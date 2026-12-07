@@ -1,0 +1,249 @@
+{
+ "sweep": {
+  "1.993": {
+   "reserved_GiB": 1.9933319091796875,
+   "lru": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 0.9186140468720557,
+    "GiB_per_token": 3.318808078765869,
+    "hit": 0.03389756944444444
+   },
+   "cycle": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.1288962359383055,
+    "GiB_per_token": 2.6022791862487793,
+    "hit": 0.2923177083333333
+   },
+   "gain": 0.22891244672588562,
+   "bytes": 0.21589946616724465,
+   "faster": 6,
+   "n": 6,
+   "median_ratio": 0.8061774459059416
+  },
+  "2.989": {
+   "reserved_GiB": 2.9889678955078125,
+   "lru": {
+    "blocks": 9,
+    "tokens": 144,
+    "tok_s": 0.9406864086110126,
+    "GiB_per_token": 3.237285614013672,
+    "hit": 0.05960648148148148
+   },
+   "cycle": {
+    "blocks": 9,
+    "tokens": 144,
+    "tok_s": 1.277481568600091,
+    "GiB_per_token": 2.219843864440918,
+    "hit": 0.40737847222222223
+   },
+   "gain": 0.3580312811007649,
+   "bytes": 0.3142885339397974,
+   "faster": 9,
+   "n": 9,
+   "median_ratio": 0.7516101778205798
+  },
+  "3.500": {
+   "reserved_GiB": 3.4998321533203125,
+   "lru": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.0086013112176893,
+    "GiB_per_token": 2.936868667602539,
+    "hit": 0.17903645833333334
+   },
+   "cycle": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.291021467429181,
+    "GiB_per_token": 2.086608409881592,
+    "hit": 0.45555555555555555
+   },
+   "gain": 0.2800116885338215,
+   "bytes": 0.2895125230148756,
+   "faster": 6,
+   "n": 6,
+   "median_ratio": 0.7979660444886235
+  },
+  "3.999": {
+   "reserved_GiB": 3.9990234375,
+   "lru": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.243768901292711,
+    "GiB_per_token": 2.1772241592407227,
+    "hit": 0.4154513888888889
+   },
+   "cycle": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.3040044913780335,
+    "GiB_per_token": 1.9795489311218262,
+    "hit": 0.4799045138888889
+   },
+   "gain": 0.04842988920427005,
+   "bytes": 0.0907923179521547,
+   "faster": 5,
+   "n": 6,
+   "median_ratio": 0.9338083497825143
+  },
+  "4.495": {
+   "reserved_GiB": 4.4954681396484375,
+   "lru": {
+    "blocks": 9,
+    "tokens": 144,
+    "tok_s": 1.3300049037739328,
+    "GiB_per_token": 2.1007776260375977,
+    "hit": 0.43929398148148147
+   },
+   "cycle": {
+    "blocks": 9,
+    "tokens": 144,
+    "tok_s": 1.4107054032670625,
+    "GiB_per_token": 1.8905830383300781,
+    "hit": 0.5084201388888889
+   },
+   "gain": 0.06067684356962855,
+   "bytes": 0.10005561040936073,
+   "faster": 8,
+   "n": 9,
+   "median_ratio": 0.9402066358995262
+  },
+  "5.998": {
+   "reserved_GiB": 5.9978485107421875,
+   "lru": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.4225593915589354,
+    "GiB_per_token": 1.8841266632080078,
+    "hit": 0.5068576388888889
+   },
+   "cycle": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.5257548186999716,
+    "GiB_per_token": 1.657569408416748,
+    "hit": 0.5746527777777778
+   },
+   "gain": 0.0725420869971185,
+   "bytes": 0.12024523574519774,
+   "faster": 5,
+   "n": 6,
+   "median_ratio": 0.9279562573083177
+  },
+  "7.986": {
+   "reserved_GiB": 7.9863739013671875,
+   "lru": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.6046769134247652,
+    "GiB_per_token": 1.5857362747192383,
+    "hit": 0.5947048611111111
+   },
+   "cycle": {
+    "blocks": 6,
+    "tokens": 96,
+    "tok_s": 1.6520660844937602,
+    "GiB_per_token": 1.459343433380127,
+    "hit": 0.6349392361111111
+   },
+   "gain": 0.029531908057339296,
+   "bytes": 0.07970609196128131,
+   "faster": 6,
+   "n": 6,
+   "median_ratio": 0.9725627528284052
+  }
+ },
+ "m3_matched": {
+  "serial": {
+   "blocks": 9,
+   "tokens": 108,
+   "tok_s": 1.051326101319157,
+   "GiB_per_token": 2.0154762268066406,
+   "hit": 0.378587962962963,
+   "ratio": 1.0
+  },
+  "overlap": {
+   "blocks": 9,
+   "tokens": 108,
+   "tok_s": 1.0966167439150245,
+   "GiB_per_token": 2.0148277282714844,
+   "hit": 0.37881944444444443,
+   "ratio": 0.9528680691327097
+  },
+  "idle-window": {
+   "blocks": 9,
+   "tokens": 108,
+   "tok_s": 1.3196858616900804,
+   "GiB_per_token": 2.123915354410807,
+   "hit": 0.43040123456790125,
+   "ratio": 0.7905306554142557
+  },
+  "idle-window-cycle": {
+   "blocks": 9,
+   "tokens": 108,
+   "tok_s": 1.4192689201898736,
+   "GiB_per_token": 1.9134712219238281,
+   "hit": 0.5042824074074074,
+   "ratio": 0.744599905210329
+  }
+ },
+ "macros": {
+  "ReplayCases": "4",
+  "ReuseNext": "35.5",
+  "ReuseSixteen": "73.5",
+  "LookaheadOne": "72.6",
+  "LookaheadTwo": "66.0",
+  "LookaheadThree": "60.1",
+  "ReplayLRU": "36.5",
+  "ReplayPartition": "35.2",
+  "ReplayLFU": "41.0",
+  "ReplayTwoQ": "34.9",
+  "ReplayCycle": "41.4",
+  "ReplayOpt": "59.6",
+  "ReplayLRUSmall": "1.1",
+  "ReplayCycleSmall": "32.0",
+  "ReplayPartitionSmall": "33.6",
+  "ReplayOptSmall": "49.2",
+  "ReplayCycleThreeQuarter": "36.1",
+  "WarmupNone": "36.0",
+  "WarmupSixtyFour": "20.9",
+  "WarmupOverall": "36.4",
+  "PolicyLargeCache": "4.495",
+  "PolicyLargeLRU": "1.33",
+  "PolicyLargeCycle": "1.41",
+  "PolicyLargeGain": "6.1",
+  "PolicyLargeBytes": "10.0",
+  "PolicyLargeLRUHit": "43.9",
+  "PolicyLargeCycleHit": "50.8",
+  "PolicyLargeFaster": "8 of 9",
+  "PolicySmallCache": "2.989",
+  "PolicySmallLRU": "0.94",
+  "PolicySmallCycle": "1.28",
+  "PolicySmallGain": "35.8",
+  "PolicySmallBytes": "31.4",
+  "PolicySmallLRUHit": "6.0",
+  "PolicySmallCycleHit": "40.7",
+  "PolicySmallFaster": "9 of 9",
+  "SweepCapacities": "7",
+  "SweepCycleWins": "7",
+  "SweepMin": "2",
+  "SweepMax": "8",
+  "SweepTopGain": "3.0",
+  "MThreeMatchedRows": "Serial & 1.05 & 1.00 & 2.02 & 37.9 \\\\\nOverlap resident experts & 1.10 & 0.95 & 2.01 & 37.9 \\\\\nAdd next-layer speculation & 1.32 & 0.79 & 2.12 & 43.0 \\\\\nAdd cycle replacement & 1.42 & 0.74 & 1.91 & 50.4 \\\\",
+  "MThreeMatchedTokens": "108",
+  "MThreeMatchedBlocks": "9",
+  "MThreeMatchedCache": "4.495",
+  "MThreeSpecGain": "20.3",
+  "MThreeCycleGain": "7.5",
+  "MThreeTotalGain": "35.0",
+  "MThreePayloadGap": "1",
+  "MThreeSwapBefore": "0.75",
+  "MThreeSwapAfter": "0.75",
+  "MThreeGenerationRows": "English & 22 & 69 & 17.7 & 1.36 & 12.92 \\\\\nPython & 27 & 25 & 19.8 & 1.17 & 12.99 \\\\\nChinese & 25 & 57 & 17.0 & 1.37 & 12.97 \\\\\nRetrieval 1K & 971 & 2 & 79.8 & -- & 14.69 \\\\\nRetrieval 4K & 3764 & 2 & 168.7 & -- & 16.73 \\\\",
+  "MThreeSpeedRange": "1.17--1.37",
+  "MThreeRetrievalCorrect": "2 of 2",
+  "MThreeLongTTFT": "168.7"
+ }
+}

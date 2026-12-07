@@ -1,63 +1,32 @@
-\section{Design}
+\section{Keeping the token moving}
 \label{sec:design}
-Figure~\ref{fig:overview} gives the overall design, and Table~\ref{tab:mapping} lists how each part of expert parallelism carries over. This section first describes how an expert travels from the SSD to the GPU. It then follows one decoding token through a layer to find where time is lost, and ends with the two mechanisms that win it back: idle-window speculation, which is new, and an expert cache that takes the place of expert replication.
+The design follows one token from routing to expert computation. The aim is to make each required byte available with little additional storage or copying, then retain that byte when reuse is likely.
 
-\begin{table}[t]
-\centering
-\small
-\caption{Expert parallelism on a GPU cluster and the corresponding mechanism in \method{}.}
-\label{tab:mapping}
-\begin{tabular}{@{}p{0.25\linewidth}p{0.31\linewidth}p{0.37\linewidth}@{}}
-\toprule
-& Expert parallelism on a cluster & \method{} \\
-\midrule
-Where experts are stored & GPU memory of many devices & records on the SSD \\
-After routing & dispatch tokens to experts & read missing experts into GPU buffers \\
-Expert computation & grouped GEMM on each GPU & one \texttt{gather\_qmm} over buffer slots \\
-Hiding transfers & overlap two micro-batches & read ahead while the GPU computes \\
-Load balancing & replicate hot experts & LRU expert cache in unified memory \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{Reading experts instead of sending tokens}
+\subsection{A direct path from SSD to GPU}
 \label{sec:fetch}
-In a cluster, tokens travel to the experts. On a laptop the token already sits next to the only GPU, so the expert has to travel instead, and every copy along the way costs memory that the cache could use.
+Each routed expert is stored as one contiguous record, already arranged in the quantized layout consumed by MLX \citep{mlx}. A cache miss assigns the record a slot in preallocated GPU arrays. The read writes directly into that slot, and the GPU later uses the same memory. Unified memory removes the need for an additional user-space staging copy. The expert files use uncached reads to avoid retaining a second copy in the operating system's page cache.
 
-\paragraph{Records and slabs.} Each expert is stored on the SSD as one page-aligned record that holds the packed weights, scales and biases of its three projections, laid out exactly as MLX \citep{mlx} lays out quantized tensors in memory. At start-up the engine allocates a \emph{slab} for each precision layout: three GPU arrays whose leading dimension indexes slots, one expert per slot. On a cache miss the engine claims a free slot and issues a single \texttt{preadv} call whose buffers point into the three arrays at that slot. Because CPU and GPU share memory, the GPU later reads the bytes exactly where the SSD put them. The files are opened with \texttt{F\_NOCACHE}, so macOS does not keep a second copy in its page cache.
+The router selects the experts before the host issues missing reads. Experts that are already resident can be computed while the others arrive. Once their buffers are ready, the missing experts pass through the same gathered matrix operations. This preserves the model's selected experts while changing when their work is issued. Therefore, the on-disk arrangement and the execution layout serve the same purpose: an expert moves from storage to computation without being unpacked into another full-sized weight buffer.
 
-\paragraph{One matmul per projection.} When the router of a layer has finished, the host reads the chosen expert ids. This is the only point in a layer where the CPU waits for the GPU. The engine maps each expert to its slot and pins the slot until the layer is done. All token-expert pairs of the layer then go through one \texttt{gather\_qmm} call per projection, with the activation function and the routing weights fused into the same compiled function. This step plays the part of the combine step in a cluster, without any communication.
+\subsection{Memory that can actually be reused}
+\label{sec:replication}
+A cache entry is useful only if keeping it does not prevent the next request from running. This matters under lazy GPU execution: a host call may have returned while the GPU still refers to its weights. Replacing those weights too early can change a computation already in flight.
 
-\subsection{The critical path of one token}
+We keep one global expert-buffer budget and account for the different record sizes used by different layers. The available slots determine how many experts a prefill batch may contain. Demand acquisition protects both hits and newly loaded experts together, and that protection remains until the relevant GPU work is safe. Optional reads are admitted only while enough slots remain for the next demand group. Appendix~\ref{sec:cache-budget} states the capacity invariant and its assumptions.
+
+Within those constraints, the replacement rule chooses which evictable slot to reuse. Since a hit saves an entire expert read, both capacity and that choice directly affect the token's storage demand. Specifically, decoding visits the layers in a fixed cycle, and the rule exploits this order: it replaces the expert whose next use is expected latest (Section~\ref{sec:replacement}). Least-recently-used replacement, our earlier choice, evicts the layer that is about to run. The budget bounds expert buffers rather than the whole process: dense weights, attention state, temporary arrays and the operating system still need memory. We measure the process separately instead of treating a cache setting as a memory measurement.
+
+\subsection{The limits of reading ahead}
 \label{sec:chain}
-Figure~\ref{fig:timeline}a shows four consecutive layers of a real decoding step. The GPU first runs attention and the router. Only then does the host know which experts the token needs, so only then can the missing ones be requested from the SSD. The GPU computes the experts once they have arrived, and the next layer cannot begin before that. The GPU and the SSD therefore take turns, and each spends much of the step waiting for the other.
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=\linewidth]{figures/timeline.pdf}
-\caption{Measured timeline of four decode layers with a 5\,GB expert cache. Gray bars are attention and routing, blue bars are expert computation, orange bars are demand reads and green bars are speculative reads, one row per I/O thread. In (a) the reads of a layer start only after its router finishes, and the SSD is idle while the GPU works. In (b) idle-window speculation reads guesses for the next layer during that idle time, so several of its experts are already in memory when its router finishes. Each panel shows the median of three traced tokens. Timing the GPU work requires a synchronization after each expert group, which slows the traced steps by 2\% in (a) and 14\% in (b).}
-\label{fig:timeline}
-\end{figure}
-
-This chain suggests a simple cost model. Let $a$ be the time a layer spends on attention and routing, $c$ the time spent computing experts, $m_\ell$ the number of experts missing in layer $\ell$, $b$ the size of one expert and $B$ the bandwidth of the SSD. A decoding step then takes about
+Routing creates a dependency that storage bandwidth alone cannot remove. A layer runs attention and its router, reads any missing experts, and computes their outputs before the next layer can proceed. A useful first approximation is
 \begin{equation}
-t_{\text{token}} \;\approx\; \sum_{\ell=1}^{40}\Big(a + c + \frac{m_\ell\, b}{B}\Big).
+ T_{\mathrm{token}} \simeq T_{\mathrm{compute}}
+       + \frac{D_{\mathrm{miss}}}{B_{\mathrm{SSD}}}
+       - T_{\mathrm{overlap}},
 \label{eq:chain}
 \end{equation}
-On our machine the reading term is about two thirds of a step, so the model points to three ways of making a step shorter. The first is to have fewer misses, which needs a larger cache. The second is to overlap reads with computation that does not depend on them, but inside a layer that is only the computation of already cached experts, which is short. The third is to read experts before the router asks for them, so that the SSD also works while the GPU computes. Section~\ref{sec:parallel-eval} measures each of these options against the others.
+where $D_{\mathrm{miss}}$ is the number of expert bytes actually fetched and $T_{\mathrm{overlap}}$ is the transfer time hidden by independent computation. The expression identifies two different opportunities: reuse reduces the bytes required, while scheduling may hide part of the time needed to deliver them.
 
-\subsection{Idle-window speculation}
-\label{sec:spec}
-Equation~\eqref{eq:chain} also shows when the SSD is idle: whenever the GPU runs attention or computes experts. Over a full step this idle time would be enough to read dozens of experts. Prefetching experts is a well-known idea \citep{moeoffload,pregated,moeinfinity,promoe,adapmoe}, and \citet{moeoffload} already guess the next layer's experts by applying that layer's gate to the current hidden state. We used the same predictor, yet our first prefetcher made decode slower. The traces suggested two causes, and our ablation later separated them.
+Computing cached experts supplies some independent work. However, a miss-heavy layer offers little of it. To give the SSD a longer head start, we predict a later layer's experts. Specifically, we follow the next-layer router predictor and the demand-first ordering of prior MoE offloading \citep{moeoffload}: guesses are issued after the current layer's demand reads have completed. Speculative entries receive low insertion priority, an established way to limit cache pollution \citep{qureshi2007}. The budget and lifetime rules apply to these reads as well.
 
-The first cause is ordering. The guesses for the next layer were issued together with the current layer's misses and shared the same I/O queue, so a wrong guess could hold up a read that the token was waiting for. The second possible cause is cache pollution. A guessed expert entered the cache as if it had just been used, so a wrong guess could push out an expert that the model needed again soon.
-
-Idle-window speculation addresses both, and it needs no training and no change to the model. When the router of a layer has finished, the engine also applies the next layer's router, with its exact scoring, to the current hidden state and keeps the top three experts as guesses. A separate thread holds these guesses back until every miss of the current layer has arrived, and only then issues their reads. The guesses therefore travel while the GPU computes, in the window where the SSD would otherwise be idle, and they never stand in front of a needed read. In addition, a guessed expert enters the cache at the end that is evicted first, similar to low-priority insertion in processor caches \citep{qureshi2007}. If the next layer uses it, it moves to the other end like any hit; if not, it is the first entry to go. A guess can never evict an expert that the current layer is using. The whole change is about forty lines in the expert store and the mixture-of-experts block. The ablation in Section~\ref{sec:parallel-eval} shows that waiting for the demand reads provides almost all of the gain, while cold insertion adds only a little. Figure~\ref{fig:timeline}b shows the effect on the same four layers: the guesses arrive while the GPU works, and the demand reads that remain are fewer and shorter.
-
-\subsection{Replication: spending memory on the cache}
-\label{sec:replication}
-Copying popular experts is the part of expert parallelism that carries over most directly. A cluster replicates experts so that no GPU becomes a bottleneck; we keep recently used experts in memory so that no read is needed at all. Each hit removes one read from the chain in Equation~\eqref{eq:chain}. We use least-recently-used replacement, which beat a frequency-based policy when we replayed routing traces from the real model. The replays also showed that the size of the cache matters much more than the replacement policy.
-
-Because the size of the cache governs decode speed, the rest of the design saves memory wherever it can. Dense FP8 weights convert to MLX's MXFP8 format without loss, so no higher-precision copy is kept. Expert reads bypass the page cache, so no expert is stored twice. Speculative reads enter the cache cold, and speculative decoding is off by default, so neither pushes useful experts out. At start-up the cache takes the memory that is free at that moment, minus a safety margin, and it always leaves at least 9\,GB to macOS. Below that, the system starts to swap and every gain is lost.
-
-The same reasoning motivates an optional approximation. When a missing expert carries only a small share of a token's routing weight, the engine can skip it and save the read. This costs some agreement with the API on open-ended text, so it is off by default, and we did not include it in the speed measurements.
+A prediction can still be costly after those safeguards. An unnecessary read uses bandwidth, and a read that is already in flight can outlast the idle interval that motivated it. Demand-first admission guarantees neither lower latency nor freedom from contention with a later layer. Therefore, we compare speculation with a schedule that simply overlaps resident expert computation with missing reads. Section~\ref{sec:parallel-eval} reports this comparison on identical work.

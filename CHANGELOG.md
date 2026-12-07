@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Expert replacement follows the layer cycle (`DEEPINFER_CACHE_POLICY=cycle`, default).** Decode
+  visits the layers in a fixed order, so LRU evicts the layer that is about to run and collapses
+  below one sweep of capacity. The store now replaces the evictable expert with the latest expected
+  next use (layers until its layer comes round, plus full sweeps weighted by its decayed use rate).
+  Matched decode on an M3 Air with speculation on: 1.33 -> 1.41 tok/s at 4.5 GiB (10% fewer expert
+  bytes, faster in 8 of 9 blocks); 0.94 -> 1.28 tok/s at 3.0 GiB (LRU hit rate 6% -> 41%; 9 of 9).
+  Outputs identical. `DEEPINFER_CACHE_POLICY=lru` restores LRU.
+- **Routing trace and policy replay** in the style of MiniMax's MFlashKV planner study
+  (`scripts/expert_trace.py`, `scripts/expert_policies.py`): per-step reuse, per-layer partitions,
+  prefill warm-up (no gain on experts), router lookahead recall (73/66/60% at distance 1/2/3) and
+  Belady's bound. Supersedes `scripts/trace_policies.py`, which compared LRU only with frequency
+  policies.
+- **Paper benchmark options**: `--configs`, `--schedule`, `--environment`; matched configs can name
+  a replacement rule.
 - **Idle-window speculation (on by default, `--spec-k 3`).** After each layer's demand reads land,
   read the next layer's 3 most likely experts (its own router on this layer's input) while the GPU
   computes, and insert them at the cold end of the LRU. Decode +11–27% at every cache size from

@@ -1,6 +1,8 @@
 """ExpertStore slab/LRU invariants on a synthetic expert file."""
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -9,7 +11,7 @@ from deepinfer_mac import format as F
 from deepinfer_mac.store import ExpertStore
 
 
-def _make(tmp_path, n):
+def _make(tmp_path, n, slots=96):
     lay = F.ExpertLayout(2, 2, 3, dim=128, inter=64)
     rng = np.random.default_rng(0)
     data = rng.integers(0, 256, size=(n, lay.stride), dtype=np.uint8)
@@ -18,18 +20,22 @@ def _make(tmp_path, n):
     (tmp_path / "experts").mkdir()
     data.tofile(tmp_path / "experts" / "L00.bin")
     (tmp_path / "layout.json").write_text(json.dumps({"experts": {"L00": lay.to_json()}}))
-    s = ExpertStore(tmp_path, budget_bytes=0)  # minimum slab (96 slots)
+    s = ExpertStore(tmp_path, budget_bytes=slots * lay.stride)
     return s, data, lay
 
 
 @pytest.fixture()
 def store(tmp_path):
-    return _make(tmp_path, 64)
+    made = _make(tmp_path, 64)
+    yield made
+    made[0].close()
 
 
 @pytest.fixture()
 def big_store(tmp_path):
-    return _make(tmp_path, 384)  # a real layer's expert count, 4x the minimum slab
+    made = _make(tmp_path, 384)
+    yield made
+    made[0].close()
 
 
 def _check(s, data, lay, key, ids):
@@ -96,6 +102,9 @@ def test_split_reads_and_page_cache_give_identical_contents(big_store):
     saved = (ExpertStore.IO_SPLIT, ExpertStore.PAGE_CACHE)
     try:
         ExpertStore.IO_SPLIT, ExpertStore.PAGE_CACHE = 4, True
+        import os
+        for fd in s.fds.values():
+            os.close(fd)
         s.fds.clear()
         for i in range(60):
             _check(s, data, lay, "L00", [(i * 11 + j) % 384 for j in range(6)])
@@ -134,3 +143,185 @@ def test_speculation_waits_for_demand_reads(big_store):
     s.spec_pool.submit(lambda: None).result()
     assert ("L00", 10) in s.slabs["L00"].lru and order == ["demand"]
     _check(s, data, lay, "L00", [10, 11, 1])
+
+
+def test_demand_hit_cannot_be_evicted_between_prefetch_and_pin(big_store):
+    """Pause after the second lock release: formerly prefetch had returned but get_slots
+    hadn't pinned its hits yet. A speculative miss could evict expert 0 in this gap."""
+    s, data, lay = big_store
+    s.prefetch("L00", range(96))
+    for f in list(s.inflight.values()):
+        f.result()
+    paused, resume = threading.Event(), threading.Event()
+    lock = s.lock
+
+    class PausingLock:
+        count = 0
+
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *args):
+            lock.release()
+            if threading.current_thread().name.startswith("demand-test"):
+                self.count += 1
+                if self.count == 2:
+                    paused.set()
+                    assert resume.wait(5)
+
+    s.lock = PausingLock()
+    with ThreadPoolExecutor(1, thread_name_prefix="demand-test") as pool:
+        demand = pool.submit(s.get_slots, "L00", [0])
+        try:
+            assert paused.wait(5)
+            s.prefetch("L00", [96], optional=True, cold=True)
+        finally:
+            resume.set()
+        slab, slots = demand.result(timeout=5)
+    s.lock = lock
+    first = np.array(slab.parts["w1.q"][slots[0]]).view(np.uint8).reshape(-1)
+    assert np.array_equal(first[:8], data[0, :8])
+    assert not slab.busy
+
+
+def test_budget_adapts_prefill_and_reserves_demand_capacity(tmp_path):
+    s, data, lay = _make(tmp_path, 384, slots=24)
+    gate = threading.Event()
+    original = s._read
+
+    def delayed(key, e, slot):
+        if e >= 100:
+            assert gate.wait(5)
+        return original(key, e, slot)
+
+    try:
+        assert s.batch_size("L00") == 6
+        assert s.array_bytes <= s.used <= s.budget == 24 * lay.stride
+        _check(s, data, lay, "L00", range(6))
+        _check(s, data, lay, "L00", range(6, 12))
+        s._read = delayed
+        s.prefetch("L00", range(100, 180), optional=True)
+        assert len(s._prefetched) == 6  # remaining six slots belong to demand
+        assert s.stats["spec_skipped"] == 74
+        _check(s, data, lay, "L00", range(12, 18))
+    finally:
+        gate.set()
+        s.close()
+
+
+def test_prefill_all_experts_with_smallest_budget(tmp_path):
+    s, data, lay = _make(tmp_path, 384, slots=24)
+    try:
+        B = s.batch_size("L00")
+        for _ in range(3):
+            for start in range(0, 384, B):
+                s.prefetch("L00", range(start + B, min(start + 2 * B, 384)), optional=True)
+                _check(s, data, lay, "L00", range(start, min(start + B, 384)))
+    finally:
+        s.close()
+
+
+def test_cold_start_prefetch_cannot_starve_later_demand_batches(tmp_path):
+    s, data, lay = _make(tmp_path, 384, slots=24)
+    gate = threading.Event()
+    original = s._read
+
+    def delayed(key, e, slot):
+        if e >= 100:
+            assert gate.wait(5)
+        return original(key, e, slot)
+
+    try:
+        s._read = delayed
+        s.prefetch("L00", range(100, 180), optional=True)
+        assert len(s._prefetched) == 6
+        for start in range(0, 60, 6):
+            _check(s, data, lay, "L00", range(start, start + 6))
+    finally:
+        gate.set()
+        s.close()
+
+
+def test_failed_read_releases_lease_and_can_retry(store, monkeypatch):
+    s, data, lay = store
+    original = s._read
+
+    def broken(*args):
+        raise OSError("injected read failure")
+
+    monkeypatch.setattr(s, "_read", broken)
+    with pytest.raises(OSError, match="injected read failure"):
+        s.get_slots("L00", [3])
+    assert not s.resident("L00", 3)
+    assert not s.slabs["L00"].busy
+    assert ("L00", 3) not in s.inflight
+    monkeypatch.setattr(s, "_read", original)
+    _check(s, data, lay, "L00", [3])
+
+
+def test_split_failure_waits_for_every_writer_before_reusing_slot(store, monkeypatch):
+    s, data, lay = store
+    gate, failed, writing = threading.Event(), threading.Event(), threading.Event()
+    original = s._read_part
+
+    def part(key, e, slot, i, n):
+        if i == 0:
+            failed.set()
+            raise OSError("failed split")
+        writing.set()
+        assert gate.wait(5)
+        original(key, e, slot, i, n)
+
+    monkeypatch.setattr(s, "IO_SPLIT", 2)
+    monkeypatch.setattr(s, "_read_part", part)
+    try:
+        s.prefetch("L00", [2])
+        assert failed.wait(5) and writing.wait(5)
+        fut = s.inflight[("L00", 2)]
+        assert not fut.done()
+        assert not s.resident("L00", 2)
+    finally:
+        gate.set()
+    with pytest.raises(OSError, match="failed split"):
+        fut.result(timeout=5)
+    monkeypatch.setattr(s, "_read_part", original)
+    _check(s, data, lay, "L00", [2])
+
+
+def test_nested_demand_lease_covers_both_overlap_groups(big_store):
+    s, data, lay = big_store
+    with s.demand("L00", [1, 2, 3]):
+        _check(s, data, lay, "L00", [1])
+        s.prefetch("L00", range(100, 200), optional=True)
+        _check(s, data, lay, "L00", [2, 3])
+        assert len(s.slabs["L00"].busy) == 3
+    assert not s.slabs["L00"].busy
+
+
+@pytest.mark.parametrize("policy", ["lru", "cycle"])
+def test_layer_sweep_below_capacity(tmp_path, policy):
+    """Decode sweeps the layers in order. With fewer slots than one sweep's experts, LRU evicts
+    exactly the layer about to run and never hits; the cycle policy keeps part of the sweep.
+    Contents stay correct under both."""
+    lay = F.ExpertLayout(2, 2, 3, dim=128, inter=64)
+    rng = np.random.default_rng(0)
+    (tmp_path / "experts").mkdir()
+    layers = [f"L{i:02d}" for i in range(8)]
+    data = {}
+    for k in layers:
+        data[k] = rng.integers(0, 256, size=(16, lay.stride), dtype=np.uint8)
+        data[k].tofile(tmp_path / "experts" / f"{k}.bin")
+    (tmp_path / "layout.json").write_text(json.dumps({"experts": {k: lay.to_json() for k in layers}}))
+    s = ExpertStore(tmp_path, budget_bytes=40 * lay.stride)  # 40 slots < 8 layers x 6 experts
+    s.POLICY = policy
+    try:
+        for step in range(12):
+            for k in layers:
+                _check(s, data[k], lay, k, [0, 1, 2, 3, 4, 5])
+        hit = s.hit_rate()
+    finally:
+        s.close()
+    if policy == "lru":
+        assert hit == 0.0
+    else:
+        assert hit > 0.5, hit

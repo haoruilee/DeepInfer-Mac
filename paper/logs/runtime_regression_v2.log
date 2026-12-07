@@ -1,0 +1,11 @@
+2026年12月 7日 星期一 17时01分44秒 CST
+26.6.2
+........................................................................ [ 90%]
+........                                                                 [100%]
+=============================== warnings summary ===============================
+tests/test_vision.py::test_multimodal_forward
+  /Users/deepinfer/DeepInfer-Mac/tests/test_vision.py:93: UserWarning: Creating a tensor from a list of numpy.ndarrays is extremely slow. Please consider converting the list to a single numpy.ndarray with numpy.array() before converting to a tensor. (Triggered internally at /Users/runner/work/pytorch/pytorch/torch/csrc/utils/tensor_new.cpp:255.)
+    _, rl, _ = rm(torch.tensor([toks]), 0, images=[[ref_img]], token_types=torch.tensor([types]))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+80 passed, 1 warning in 28.94s

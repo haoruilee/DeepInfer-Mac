@@ -1,36 +1,26 @@
-\section{Background and motivation}
+\section{From model size to working set}
 \label{sec:background}
-\subsection{DeepSeek-V4.1-Flash}
-Table~\ref{tab:model} summarizes the model. Every layer contains a mixture-of-experts block in which a router picks a few routed experts for each token, next to one shared expert. Attention combines a short sliding window with \emph{compressed sparse attention}. Keys are compressed along the sequence, and a small multi-head indexer \citep{deepseek32} chooses which compressed positions each query attends to. The selection works on two levels: one layer picks candidate blocks of positions, and the indexers of later layers only score keys inside those blocks. A few layers own the compressed caches and the others reuse them. Two layers add an \emph{Engram} module that looks up embeddings of hashed $n$-grams in very large tables, and the residual stream is mixed by Hyper-Connections with Sinkhorn-normalized matrices \citep{hyperconnections}. The release also includes draft layers for speculative decoding, called DSpark, and a vision encoder.
+The distinction between stored parameters and active parameters is what makes this experiment possible. The checkpoint contains 15,360 routed experts, but a decoding token selects 240 of them across the model. Their weights occupy several GiB, and a cache can avoid reading some of them again. Attention, routing, shared experts and the output head require about 7.6\,GiB of resident weights. This leaves room for expert reuse and temporary computation within the laptop's physical memory.
 
-The released weights are stored in FP8 for the dense layers and FP4 for the experts. The reference code also rounds activations to FP8, FP4 or BF16 at fixed points during inference. These roundings matter most where the model makes discrete choices, because a score that rounds differently can change which keys the indexer keeps or which experts the router picks.
+There are two other substantial parts of the model. Compressed sparse attention stores a compressed history and uses an indexer to choose the positions a query attends to. Engram looks up hashed $n$-grams in large embedding tables. The Engram tables occupy 114.4\,GiB after conversion, but a lookup reads only the rows addressed by the current tokens. Both mechanisms separate a large stored state from the portion needed immediately. Table~\ref{tab:model} summarizes the model and machine, and the full storage layout can be found in Appendix~\ref{app:format}.
 
-\begin{table}[t]
-\centering
-\small
-\caption{DeepSeek-V4.1-Flash and the target machine.}
+\begin{table}[htbp]
+\centering\small
+\caption{The model, checkpoint and target machine. Storage sizes are binary GiB; 24\,GB is the machine's marketed memory configuration. The parameter count excludes quantization metadata (see Appendix~\ref{app:parameter-count}).}
 \label{tab:model}
-\begin{tabular}{@{}ll@{}}
+\begin{tabular}{@{}lp{0.64\linewidth}@{}}
 \toprule
-Parameters & 754B in 40 layers, hidden size 5120 \\
-Experts per layer & 384 routed, 6 selected per token, plus 1 shared \\
-Attention & 128-token window and compressed sparse attention \\
-Indexer & 32 heads of dimension 128, keeps 512 positions per query \\
-Candidate selection & 2048 blocks of 8 positions, chosen at layer 20 \\
-Engram & layers 1 and 14, two tables of about 384M rows \\
-Release size & 510\,GB, FP8 dense weights and FP4 experts \\
-\midrule
-Machine & MacBook Air, Apple M4 with a 10-core GPU \\
-Memory & 24\,GB unified, shared by CPU and GPU \\
-Storage & 1\,TB internal SSD, about 3\,GB/s for large reads \\
+Model & DeepSeek-V4.1-Flash, 748.5B text weights, 40 layers \\
+Routed computation & 6 of 384 experts per layer, plus one shared expert \\
+Converted checkpoint & 337.6\,GiB; mixed 2/3/4-bit routed experts and 4-bit Engram rows \\
+Resident weights & 7.6\,GiB; mainly attention, shared experts and routing \\
+Machine & MacBook Air M4, 10-core GPU, 24\,GB unified memory \\
+Storage & 1\,TB internal SSD \\
+Workload & One sequence at a time; inference runs locally \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{Expert parallelism in the data center}
-DeepInfer \citep{deepinfer}, DeepSeek's inference engine, serves this model on a GPU cluster with expert parallelism. Each GPU stores a subset of the experts. After routing, an all-to-all \emph{dispatch} sends every token's hidden state to the GPUs that hold its experts, and a \emph{combine} step returns the weighted results. DeepSeek uses two further techniques to keep the GPUs busy \citep{deepseekv3}. The computation of one micro-batch overlaps with the communication of another, which hides the all-to-all, and frequently used experts are copied to several GPUs, which spreads the load. Both techniques rely on having many tokens in flight at once.
+Prior work has established that sparse activation can make flash storage useful for inference \citep{llmflash,powerinfer,moeoffload}. We ask how far that separation extends to a much larger MoE on a small unified-memory machine. A server sends token activations to devices that already hold the experts. In contrast, this machine has only one GPU. As a result, it brings the experts to the token. This reversal of data movement makes the storage path central to the design.
 
-\subsection{Why a laptop might be enough}
-The converted model is more than ten times larger than the laptop's memory, but one decoding step touches far less. The dense part of the model fits in about a third of the memory. The experts that a single token needs add up to a few gigabytes, and if half of them are already cached, the SSD has to deliver less than two gigabytes per token. At the drive's speed, that is well under a second. A token per second therefore looks reachable, provided that the dense weights stay resident, reads go straight into GPU memory, and the cache gets every byte that is left.
-
-Seen this way, the SSD takes the place that other GPUs hold under expert parallelism. This raises the question we study in the rest of the paper: \emph{which parts of expert parallelism still help when there is one GPU, one SSD and one sequence?}
+The resource tradeoff is direct. On the one hand, a larger expert cache avoids more storage reads. On the other hand, it takes memory from activations, sequence state and the operating system. Moreover, more simultaneous reads may keep the SSD busy, while they also hold more buffers out of reuse. Therefore, the runtime must manage these demands together. Otherwise, a nominally small cache can still leave too little room to execute the next layer.

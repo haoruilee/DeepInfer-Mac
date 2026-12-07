@@ -134,6 +134,8 @@ def convert_engram_rows(codes: np.ndarray, scale: np.ndarray, group: int = F.ENG
 
 class Converter:
     def __init__(self, out: Path, workers: int = 4):
+        if workers < 1:
+            raise ValueError("workers must be at least 1")
         self.out = out
         self.idx = json.load(open(INDEX))
         self.inf = json.loads(self._small("inference/config.json"))
@@ -281,6 +283,8 @@ class Converter:
         assert engram["row_bytes"] == F.ENGRAM_ROW, "engram format changed mid-conversion"
 
     def run(self, only: str | None = None, limit: int | None = None):
+        if self.workers < 1:
+            raise ValueError("workers must be at least 1")
         self.write_meta()
         todo = [t for t in self.tasks() if t[0] not in self.done and (only is None or re.match(only, t[0]))]
         if limit:
@@ -291,18 +295,33 @@ class Converter:
             jobs.put(t)
         results: dict[str, object] = {}
         cond = threading.Condition()
+        stopped = False
+        failure = None
 
         def worker():
+            nonlocal stopped, failure
             while True:
                 with cond:  # bound read-ahead when the head-of-line task is slow
-                    cond.wait_for(lambda: len(results) < 2 * self.workers)
+                    cond.wait_for(lambda: stopped or len(results) < 2 * self.workers)
+                    if stopped:
+                        return
+                    try:
+                        tid, kind, payload = jobs.get_nowait()
+                    except queue.Empty:
+                        return
                 try:
-                    tid, kind, payload = jobs.get_nowait()
-                except queue.Empty:
+                    data = self.download(kind, payload)
+                    n = sum(a.nbytes for a in (data.values() if isinstance(data, dict) else data))
+                except BaseException as exc:
+                    with cond:
+                        if failure is None:
+                            failure = (tid, exc)
+                        stopped = True
+                        cond.notify_all()
                     return
-                data = self.download(kind, payload)
-                n = sum(a.nbytes for a in (data.values() if isinstance(data, dict) else data))
                 with cond:
+                    if stopped:
+                        return
                     self.bytes_in += n
                     results[tid] = data
                     cond.notify_all()
@@ -312,18 +331,29 @@ class Converter:
             th.start()
         # convert strictly in task order so the log stays a prefix-friendly record, but let
         # downloads run ahead by up to `workers` tasks
-        for i, (tid, kind, payload) in enumerate(todo):
+        try:
+            for i, (tid, kind, payload) in enumerate(todo):
+                with cond:
+                    cond.wait_for(lambda: failure is not None or tid in results)
+                    if failure is not None:
+                        failed_id, exc = failure
+                        raise RuntimeError(f"download failed for conversion task {failed_id}") from exc
+                    data = results.pop(tid)
+                    cond.notify_all()
+                self.write(tid, kind, payload, data)
+                dt = max(time.time() - self.t0, 1e-6)
+                free = shutil.disk_usage(self.out).free / 1e9
+                print(f"[convert] {i + 1}/{len(todo)} {tid}  {self.bytes_in / 1e9:.1f} GB in, "
+                      f"{self.bytes_in / dt / 1e6:.1f} MB/s, disk free {free:.0f} GB", flush=True)
+                if free < 15:
+                    raise SystemExit("stopping: less than 15 GB free on disk")
+        finally:
+            # Wake workers waiting for space even when conversion/writing fails. An HTTP call
+            # already running cannot be cancelled; its result is discarded when it returns.
             with cond:
-                cond.wait_for(lambda: tid in results)
-                data = results.pop(tid)
+                stopped = True
+                results.clear()
                 cond.notify_all()
-            self.write(tid, kind, payload, data)
-            dt = time.time() - self.t0
-            free = shutil.disk_usage(self.out).free / 1e9
-            print(f"[convert] {i + 1}/{len(todo)} {tid}  {self.bytes_in / 1e9:.1f} GB in, "
-                  f"{self.bytes_in / dt / 1e6:.1f} MB/s, disk free {free:.0f} GB", flush=True)
-            if free < 15:
-                raise SystemExit("stopping: less than 15 GB free on disk")
 
 
 def main():

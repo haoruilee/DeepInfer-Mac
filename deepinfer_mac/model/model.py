@@ -12,6 +12,7 @@ Routed experts never live in this module: `Weights.experts.get(layer_key, ids)` 
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import mlx.core as mx
@@ -303,8 +304,10 @@ class SeqState:
         }
 
     def restore(self, snap: dict):
-        self.rings = snap["rings"]
-        self.mtp_rings = snap["mtp_rings"]
+        # Snapshots are reused by prefix caching and matched benchmarks. Ring objects are
+        # mutable even though their MLX arrays are values.
+        self.rings = [r.copy() for r in snap["rings"]]
+        self.mtp_rings = [r.copy() for r in snap["mtp_rings"]]
         for k, (n, nk, tk, ts) in snap["comp"].items():
             c = self.comp[k]
             c.kv.truncate(n)
@@ -571,7 +574,7 @@ def select_candidate_blocks(logits: mx.array, visible: mx.array, topk_blocks: in
 
 
 class MoE:
-    EXPERT_BATCH = 16  # x6 must fit the smallest slab (96 slots): pins of two calls + this batch + a prefetched one
+    EXPERT_BATCH = 16  # upper bound; the store lowers it to fit the actual byte budget
     OVERLAP = True  # decode: compute resident experts while the misses load
     LOOKAHEAD = False
     LOOKAHEAD_K = 0  # 0 = all predicted experts
@@ -637,25 +640,26 @@ class MoE:
         the misses land, then the misses. Prefill works through the experts in batches so the
         working set stays within the slab; each batch's reads overlap the previous batch's compute."""
         ids = [e for e in np.unique(idx_np).tolist() if e >= 0]
-        if x.shape[0] == 1 and self.OVERLAP:
-            self.experts.prefetch(self.key, ids)
-            spec = getattr(self, "_spec", None)
-            if spec is not None:  # after this layer's demand reads, never ahead of them
-                self._spec = None
-                self.experts.speculate(spec[0], spec[1], [self.experts.inflight.get((self.key, e)) for e in ids])
-            hits = [e for e in ids if self.experts.resident(self.key, e)]
-            groups = [g for g in (hits, [e for e in ids if e not in hits]) if g]
-        elif x.shape[0] == 1:
-            groups = [ids]
-        else:
-            B = self.EXPERT_BATCH
-            groups = [ids[i : i + B] for i in range(0, len(ids), B)]
-        for gi, group in enumerate(groups):
-            if x.shape[0] > 1 and gi + 1 < len(groups):
-                self.experts.prefetch(self.key, groups[gi + 1], optional=True)
-            y = self._experts_into(y, x, xq, w, idx_np, group)
-            if gi + 1 < len(groups):
-                mx.async_eval(y) if x.shape[0] == 1 else mx.eval(y)
+        overlap = x.shape[0] == 1 and self.OVERLAP
+        with self.experts.demand(self.key, ids) if overlap else nullcontext() as reads:
+            if overlap:
+                spec = getattr(self, "_spec", None)
+                if spec is not None:  # after this layer's demand reads, never ahead of them
+                    self._spec = None
+                    self.experts.speculate(spec[0], spec[1], reads)
+                hits = [e for e in ids if self.experts.resident(self.key, e)]
+                groups = [g for g in (hits, [e for e in ids if e not in hits]) if g]
+            elif x.shape[0] == 1:
+                groups = [ids]
+            else:
+                B = self.experts.batch_size(self.key, self.EXPERT_BATCH)
+                groups = [ids[i : i + B] for i in range(0, len(ids), B)]
+            for gi, group in enumerate(groups):
+                if x.shape[0] > 1 and gi + 1 < len(groups):
+                    self.experts.prefetch(self.key, groups[gi + 1], optional=True)
+                y = self._experts_into(y, x, xq, w, idx_np, group)
+                if gi + 1 < len(groups):
+                    mx.async_eval(y) if x.shape[0] == 1 else mx.eval(y)
         return y.astype(x.dtype)
 
     def _experts_into(self, y, x, xq, w, idx_np, group):

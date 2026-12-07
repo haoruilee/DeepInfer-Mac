@@ -1,0 +1,16 @@
+{
+  "prepared_utc": "2026-12-07T09:07:15.004540+00:00",
+  "pdf_pages": 22,
+  "pdf_sha256": "abdcce1daa36bf7d62a8e6878142179688f65b83539264c084fd8d6fe85f5b05",
+  "upload_sha256": "fab8f91b589287bce68c5b7456df040d6cf67f2069bdfdb82c682bec08d63970",
+  "upload_bytes": 3075895,
+  "source_files": 29,
+  "ancillary_files": 126,
+  "abstract_characters": 1520,
+  "metadata_ascii_only": true,
+  "measured_runtime_source_sha256": "716ac9570e7121133de3f9753139524b21d80c5ac569b4418d283127c2361483",
+  "runtime_matches_both_completed_measurement_logs": true,
+  "code_snapshot_included": true,
+  "arxiv_server_compilation": "Not performed; requires upload in the author's account.",
+  "local_build_and_visual_review": "See BUILD_VALIDATION.json."
+}

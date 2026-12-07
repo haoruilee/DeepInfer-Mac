@@ -1,0 +1,342 @@
+{
+  "protocol": "matched-prefix-cold-slab-serial-warmup-v1",
+  "source_sha256": "be32a684f7f2f294d2d698338a6e0fabedf9a819af5679a6e5b01ce3c721194e",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "mlx": "0.32.4",
+  "cache_bytes_requested": 2684354560,
+  "cache_bytes_reserved": 2676326400,
+  "cache_array_bytes": 2676326400,
+  "page_cache": false,
+  "warmup": 2,
+  "configs": {
+    "serial": [
+      false,
+      0,
+      0,
+      true,
+      true
+    ],
+    "overlap": [
+      true,
+      0,
+      0,
+      true,
+      true
+    ],
+    "idle-window": [
+      true,
+      0,
+      3,
+      true,
+      true
+    ]
+  },
+  "runs": [
+    {
+      "prompt": 0,
+      "round": 0,
+      "config": "serial",
+      "ms": [
+        1557.2737499605864,
+        4830.855833017267,
+        2541.9150410452858,
+        1653.2919999444857
+      ],
+      "prompt_ids": [
+        0,
+        128803,
+        65106,
+        3939,
+        270,
+        12709,
+        344,
+        8295,
+        16,
+        128804,
+        128822
+      ],
+      "input_ids": [
+        9238,
+        8295,
+        1754,
+        294
+      ],
+      "output_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "expected_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "start_cache_sha256": "7f82d21de0b5d889cf9928a2836864eee404185463444005cb52f0df24400288",
+      "hits": 13,
+      "misses": 947,
+      "prefetch_hits": 0,
+      "bytes": 13720043520,
+      "spec_bytes": 0,
+      "spec_skipped": 0,
+      "spec_wasted_bytes": 0,
+      "wait_s": 4.6321348457131535
+    },
+    {
+      "prompt": 0,
+      "round": 0,
+      "config": "overlap",
+      "ms": [
+        1677.1351249190047,
+        1650.0881250249222,
+        1694.8545839404687,
+        1562.8151249838993
+      ],
+      "prompt_ids": [
+        0,
+        128803,
+        65106,
+        3939,
+        270,
+        12709,
+        344,
+        8295,
+        16,
+        128804,
+        128822
+      ],
+      "input_ids": [
+        9238,
+        8295,
+        1754,
+        294
+      ],
+      "output_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "expected_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "start_cache_sha256": "7f82d21de0b5d889cf9928a2836864eee404185463444005cb52f0df24400288",
+      "hits": 13,
+      "misses": 947,
+      "prefetch_hits": 0,
+      "bytes": 13720043520,
+      "spec_bytes": 0,
+      "spec_skipped": 0,
+      "spec_wasted_bytes": 0,
+      "wait_s": 4.622765913954936
+    },
+    {
+      "prompt": 0,
+      "round": 0,
+      "config": "idle-window",
+      "ms": [
+        4533.856458030641,
+        2942.3501670826226,
+        4758.163999998942,
+        3401.0626669041812
+      ],
+      "prompt_ids": [
+        0,
+        128803,
+        65106,
+        3939,
+        270,
+        12709,
+        344,
+        8295,
+        16,
+        128804,
+        128822
+      ],
+      "input_ids": [
+        9238,
+        8295,
+        1754,
+        294
+      ],
+      "output_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "expected_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "start_cache_sha256": "7f82d21de0b5d889cf9928a2836864eee404185463444005cb52f0df24400288",
+      "hits": 13,
+      "misses": 590,
+      "prefetch_hits": 357,
+      "bytes": 14445527040,
+      "spec_bytes": 6664273920,
+      "spec_skipped": 0,
+      "spec_wasted_bytes": 725483520,
+      "wait_s": 2.9893976292805746
+    },
+    {
+      "prompt": 0,
+      "round": 1,
+      "config": "overlap",
+      "ms": [
+        1641.12608297728,
+        1615.2174170129001,
+        1575.377417029813,
+        1628.792457981035
+      ],
+      "prompt_ids": [
+        0,
+        128803,
+        65106,
+        3939,
+        270,
+        12709,
+        344,
+        8295,
+        16,
+        128804,
+        128822
+      ],
+      "input_ids": [
+        9238,
+        8295,
+        1754,
+        294
+      ],
+      "output_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "expected_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "start_cache_sha256": "7f82d21de0b5d889cf9928a2836864eee404185463444005cb52f0df24400288",
+      "hits": 13,
+      "misses": 947,
+      "prefetch_hits": 0,
+      "bytes": 13720043520,
+      "spec_bytes": 0,
+      "spec_skipped": 0,
+      "spec_wasted_bytes": 0,
+      "wait_s": 4.4202236776473
+    },
+    {
+      "prompt": 0,
+      "round": 1,
+      "config": "idle-window",
+      "ms": [
+        1323.6824170453474,
+        1289.2071249661967,
+        1193.7866660300642,
+        1269.3268340080976
+      ],
+      "prompt_ids": [
+        0,
+        128803,
+        65106,
+        3939,
+        270,
+        12709,
+        344,
+        8295,
+        16,
+        128804,
+        128822
+      ],
+      "input_ids": [
+        9238,
+        8295,
+        1754,
+        294
+      ],
+      "output_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "expected_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "start_cache_sha256": "7f82d21de0b5d889cf9928a2836864eee404185463444005cb52f0df24400288",
+      "hits": 13,
+      "misses": 892,
+      "prefetch_hits": 55,
+      "bytes": 14445527040,
+      "spec_bytes": 6664273920,
+      "spec_skipped": 0,
+      "spec_wasted_bytes": 700416000,
+      "wait_s": 3.214068302884698
+    },
+    {
+      "prompt": 0,
+      "round": 1,
+      "config": "serial",
+      "ms": [
+        1877.4285829858854,
+        5511.851208051667,
+        2920.9264169912785,
+        1617.5938750384375
+      ],
+      "prompt_ids": [
+        0,
+        128803,
+        65106,
+        3939,
+        270,
+        12709,
+        344,
+        8295,
+        16,
+        128804,
+        128822
+      ],
+      "input_ids": [
+        9238,
+        8295,
+        1754,
+        294
+      ],
+      "output_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "expected_ids": [
+        8295,
+        1754,
+        294,
+        260
+      ],
+      "start_cache_sha256": "7f82d21de0b5d889cf9928a2836864eee404185463444005cb52f0df24400288",
+      "hits": 13,
+      "misses": 947,
+      "prefetch_hits": 0,
+      "bytes": 13720043520,
+      "spec_bytes": 0,
+      "spec_skipped": 0,
+      "spec_wasted_bytes": 0,
+      "wait_s": 4.5094290698179975
+    }
+  ]
+}

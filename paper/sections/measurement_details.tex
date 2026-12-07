@@ -1,0 +1,60 @@
+\section{Measurement protocol and evidence}
+\label{app:measurement}
+\subsection{Fresh end-to-end requests}
+The generation suite uses \path{scripts/paper_benchmark.py} with a requested 4.5\,GiB cache, full prefill, greedy sampling and a limit of 128 output tokens for each of three short requests. The two retrieval requests have a 16-token output limit. The expert slab is cleared before each request; the host page cache is not purged. Prompt construction and tokenization precede the request timer. Model construction is timed separately, while work evaluated lazily on the first request is included in its latency.
+
+Time to first token is the interval from calling the stream to receiving its first output. Decode throughput is $(n-1)/(t_n-t_1)$ for $n$ emitted tokens, including the terminal token if emitted. Therefore, this rate excludes prefill and does not count a final forward pass whose output is never used. The log retains each output id, complete text and intertoken interval. Retrieval throughput is omitted from the main table because its answers are too short to characterize sustained decoding.
+
+A background thread samples macOS process resident size and physical footprint every 0.5 seconds through \texttt{proc\_pid\_rusage}. The log also records the process RSS high-water mark and MLX's peak allocation counter. The MLX peak counter is reset before each request and includes allocations managed by MLX, not all process memory. Sampled maxima may miss short-lived peaks. Physical footprint and RSS are different accounting measures and are not added together.
+
+Host-wide swap usage, VM counters and thermal status are recorded before and after each request. Swap usage rises from \SwapStart{}\,GiB before model loading to \SwapEnd{}\,GiB after the suite. Swap-in and swap-out counter deltas count pages transferred across the entire machine, not bytes attributable to the model. Other applications remain open. Therefore, these measurements describe execution in a shared desktop environment. No claim of zero swap or isolated-device throughput follows from them.
+
+\subsection{Matched schedules}
+The schedule suite uses three prompts, three rounds, eight serial warmup tokens and twelve measured tokens per prompt--round block. Each configuration restores the same prompt snapshot, clears the expert cache, and replays that warmup before consuming the same continuation. The starting cache fingerprint and generated ids must match. Schedule position rotates across rounds. The workload contains 108 measured tokens per prompt across all schedules and 324 measured tokens in total.
+
+Expert-read volume counts the record payload, excluding alignment padding, for both required and speculative reads submitted in the measured region. A final submission barrier attributes outstanding speculative submissions to that region; completion of optional work outside the timed forward calls is not charged as token latency. Cache reset drains outstanding reads before the next configuration. Thus the throughput measures forward-call latency, and the byte counter also exposes speculative work that may continue beyond it.
+
+\subsection{Commands and provenance}
+The two suites are run sequentially from the repository root, using one model process at a time:
+\begin{quote}\small
+\begin{verbatim}
+python scripts/paper_benchmark.py --suite generation \
+  --cache-gb 4.5 --tokens 128 --replay full \
+  --out paper/logs/laptop_generation.json
+
+python scripts/paper_benchmark.py --suite matched \
+  --cache-gb 4.5 --tokens 12 --rounds 3 --warmup 8 \
+  --replay full --out paper/logs/laptop_matched.json
+\end{verbatim}
+\end{quote}
+The logs contain the operating-system and MLX versions, model configuration, metadata hashes, actual expert-buffer capacity and a SHA-256 fingerprint of the runtime and benchmark sources. The matched protocol also saves its per-block data in \path{laptop_matched.matched.json}. Figure and table generation reads these files directly. Prompts, token ids and source fingerprints allow changes in workload or implementation to be distinguished from changes in the machine's state. The M4 logs were recorded before the replacement rule was added. The current runtime differs from the measured one only in \path{deepinfer_mac/store.py}, and the M4 schedules correspond to its LRU setting. The M3 logs carry the fingerprint of the current sources, except the two comparisons of Table~\ref{tab:policy}, which ran while LRU was still the default; those runs set the rule explicitly in each block.
+
+\subsection{Routing traces and replacement}
+\label{app:replacement}
+The replacement study ran on the M3 machine from the same source tree. The schedules in Tables~\ref{tab:matched} and~\ref{tab:m3matched} that do not name a rule use LRU, as the M4 runs did; the runtime default is now the expected-next-use rule (\texttt{DEEPINFER\_CACHE\_POLICY=lru} restores LRU). The trace recorder wraps the store's demand call and the routers without changing the computation, and the replay reads its output:
+\begin{quote}\small
+\begin{verbatim}
+python scripts/expert_trace.py trace.json 4.5 160
+gzip trace.json   # paper/logs/expert_trace_m3.json.gz
+SCALES=0.5,0.6,0.75,0.9,1,1.25,1.5,2,3,4 \
+POLICIES=lru,lru-per-layer,2q,lfu-decay-1k,cycle-hl4,opt \
+  python scripts/expert_policies.py \
+  paper/logs/expert_trace_m3.json.gz \
+  paper/logs/expert_policies.json
+\end{verbatim}
+\end{quote}
+The paired comparisons use \path{scripts/spec_ablation.py} with four LRU warmup tokens and 16 measured tokens per block: three rounds at 4.5 and 3.0\,GiB (\path{policy_ab_m3_4p5.json}, \path{policy_ab_m3_3p0.json}) and two rounds at the other capacities (\path{policy_sweep_m3_*.json}). For example:
+\begin{quote}\small
+\begin{verbatim}
+python scripts/spec_ablation.py out.json 3.0 3 16 \
+  idle-window,idle-window-cycle
+\end{verbatim}
+\end{quote}
+The warmup runs under LRU for both rules and leaves the same slab contents and use rates, which enter the start-state fingerprint; clearing the cache also clears the rates. As a result, no block inherits rates learned from another block's continuation. The four-schedule comparison of Table~\ref{tab:m3matched} uses the paper protocol above with \texttt{--configs serial,overlap,idle-window,idle-window-cycle}. \path{paper/figures/make_replacement.py} checks that inputs, start states and outputs agree within each prompt--round and generates the numbers and Figure~\ref{fig:replacement}.
+
+\subsection{Historical evidence}
+Earlier measurements used an allocator whose per-layout floor exceeded the requested global capacity. A run labeled 5.5\,GiB actually reserved 7.091\,GiB of expert records and observed 1.23 tokens/s. The schedule comparisons advanced a shared generation. As a result, configurations processed different tokens and inherited cache effects. Those records remain in the repository, but their reported 11--27\% improvements are not used as controlled estimates in this paper. Appendix~\ref{sec:cache-budget} preserves the allocation audit.
+
+The historical API comparison used continuations sampled on September 10, 2026 and the converted October 17 checkpoint. The per-case table of that comparison is retained in Appendix~\ref{app:api}; the version mismatch prevents isolating quantization loss. Indexer measurements in \path{bench_kernels.log} and \path{dosa_study_v2.log} are separate captured-input experiments, not fresh end-to-end benchmarks.
+
+Runtime regression validation with the official reference passes 78 tests for the implementation measured on the M4, and 80 tests for the current one, which adds the replacement tests (\path{runtime_regression_v2.log}, run on the M3). Eight sampling and converter cases fail with the earlier \texttt{a4df33c} package, and the former allocation overshoot and hit-eviction race are reproducible. Their logs are stored as \path{runtime_regression_baseline.log} and \path{runtime_regression_fixed.log}. These checks support the revised implementation; they are not throughput measurements.

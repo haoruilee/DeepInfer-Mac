@@ -1,0 +1,392 @@
+"""Routed experts streamed from SSD into preallocated slabs in unified memory.
+
+Each expert is one page-aligned record on disk (format.ExpertLayout). For every distinct layout
+the store owns one *slab*: nine MLX arrays [slots, ...] (w1/w3/w2 x packed/scales/biases),
+allocated once. A miss takes an LRU slot and a single `preadv` on an F_NOCACHE descriptor scatters
+the record straight into that slot of the nine arrays -- unified memory makes MLX allocations
+directly writable, so there is no staging copy, no per-miss allocation and no MLX call off the
+compute thread (MLX streams are per-thread). The model then runs all routed experts of a layer
+with one `gather_qmm` per projection over slot indices.
+
+The OS page cache is bypassed (F_NOCACHE): it would hold a second copy of experts we already hold,
+which a 24 GB machine cannot afford. Measured on an M4 MacBook Air: 2.8-3.15 GB/s.
+
+Slot safety: slots served by the last two `get_slots` calls stay pinned, because the compute that
+reads them is lazy until the next routing sync; eviction never hands those out.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import threading
+import time
+from collections import Counter, OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+import mlx.core as mx
+
+from . import format as F
+from .cache_plan import plan_cache
+from .model.model import ExpertWeights
+
+F_NOCACHE = 48
+_DT = {"uint32": mx.uint32, "bfloat16": mx.uint16}  # bf16 slabs are stored as uint16 bits
+
+
+class Slab:
+    def __init__(self, layout: F.ExpertLayout, slots: int, request_limit: int):
+        self.layout, self.slots = layout, slots
+        self.request_limit = request_limit
+        self.parts = {name: mx.zeros((slots, *shape), dtype=_DT[dtype]) for name, shape, dtype, _, _ in layout.parts()}
+        mx.eval(list(self.parts.values()))
+        self.nbytes = {name: n for name, _, _, _, n in layout.parts()}
+        self.order = [name for name, *_ in layout.parts()]
+        self.mem = {name: memoryview(a).cast("B") for name, a in self.parts.items()}
+        self.bf16 = {name: a.view(mx.bfloat16) for name, a in self.parts.items() if a.dtype == mx.uint16}
+        mx.eval(list(self.bf16.values()))  # evaluated views share the slab's memory (SSD writes stay visible)
+        self.lru: OrderedDict[tuple[str, int], int] = OrderedDict()  # (key, expert) -> slot
+        self.free = list(range(slots))
+        self.pins: list[set[int]] = [set(), set()]
+        self.busy: Counter[int] = Counter()  # nested demand leases, including resident hits
+
+    def iovecs(self, slot: int) -> list[memoryview]:
+        return [self.mem[n][slot * self.nbytes[n] : (slot + 1) * self.nbytes[n]] for n in self.order]
+
+    def proj(self, w: str):
+        """(packed, scales, biases, bits) of projection w1/w3/w2 across all slots."""
+        bits = {"w1": self.layout.bits_w1, "w3": self.layout.bits_w3, "w2": self.layout.bits_w2}[w]
+        return self.parts[f"{w}.q"], self.bf16[f"{w}.s"], self.bf16[f"{w}.b"], bits
+
+
+class ExpertStore:
+    # Let macOS's file cache keep evicted experts (a second-level cache: a "miss" becomes a memory
+    # copy). Peer projects measured +22% on a 24 GB M4 with it on and a smaller slab.
+    PAGE_CACHE = os.environ.get("DEEPINFER_PAGE_CACHE", "0") == "1"
+    IO_SPLIT = int(os.environ.get("DEEPINFER_IO_SPLIT", "1"))  # parallel reads per expert record
+
+    def __init__(self, root: Path, budget_bytes: int, threads: int = 8, max_request: int = 6):
+        if threads < 1 or self.IO_SPLIT < 1:
+            raise ValueError("I/O thread and split counts must be positive")
+        root = Path(root)
+        meta = json.loads((root / "layout.json").read_text())["experts"]
+        self.layouts = {
+            k: F.ExpertLayout(v["bits_w1"], v["bits_w3"], v["bits_w2"], v.get("dim", F.DIM), v.get("inter", F.INTER))
+            for k, v in meta.items()
+        }
+        self.paths = {k: root / "experts" / f"{k}.bin" for k in self.layouts}
+        self.fds: dict[str, int] = {}
+        self._fd_lock = threading.Lock()
+        self.budget = budget_bytes
+        self.plan = plan_cache(self.layouts, budget_bytes, max_request)
+        self.slabs: dict[str, Slab] = {}
+        for lay, plan in self.plan.items():
+            slab = Slab(lay, plan.slots, plan.request_limit)
+            self.slabs.update({k: slab for k, layout in self.layouts.items() if layout == lay})
+        self.used = sum(p.reserved_bytes for p in self.plan.values())
+        self.array_bytes = sum(p.array_bytes for p in self.plan.values())
+        self.inflight: dict[tuple[str, int], Future] = {}
+        self.lock = threading.Lock()
+        self.pool = ThreadPoolExecutor(threads, thread_name_prefix="expert-io")
+        self.spec_pool = ThreadPoolExecutor(1, thread_name_prefix="expert-spec")
+        self._pad = threading.local()
+        self.stats = {"hits": 0, "misses": 0, "prefetch_hits": 0, "bytes": 0, "spec_bytes": 0,
+                      "spec_skipped": 0, "spec_wasted_bytes": 0, "wait_s": 0.0}
+        self._prefetched: set[tuple[str, int]] = set()
+        self._closed = False
+
+    # -- IO
+
+    def _fd(self, key: str) -> int:
+        with self._fd_lock:
+            fd = self.fds.get(key)
+            if fd is None:
+                fd = os.open(self.paths[key], os.O_RDONLY)
+                try:
+                    if not self.PAGE_CACHE:
+                        fcntl.fcntl(fd, F_NOCACHE, 1)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                self.fds[key] = fd
+            return fd
+
+    def _read(self, key: str, e: int, slot: int) -> None:
+        """IO thread: one preadv of the whole page-aligned record, scattered into the slab."""
+        slab, lay = self.slabs[key], self.layouts[key]
+        pad = lay.stride - lay.nbytes
+        if getattr(self._pad, "buf", None) is None or len(self._pad.buf) < pad:
+            self._pad.buf = bytearray(max(pad, 1))
+        bufs = slab.iovecs(slot) + ([memoryview(self._pad.buf)[:pad]] if pad else [])
+        off, want = e * lay.stride, lay.stride
+        while want:
+            n = os.preadv(self._fd(key), bufs, off)
+            if n <= 0:
+                raise IOError(f"read failed on {key} expert {e} at {off}")
+            off, want = off + n, want - n
+            while bufs and n >= len(bufs[0]):  # short read: drop what was filled, continue
+                n -= len(bufs[0])
+                bufs.pop(0)
+            if bufs and n:
+                bufs[0] = bufs[0][n:]
+
+    def _read_part(self, key: str, e: int, slot: int, i: int, n: int) -> None:
+        """Bytes [i/n, (i+1)/n) of a record (16 KB-aligned cut points), into the right iovecs."""
+        slab, lay = self.slabs[key], self.layouts[key]
+        stride = lay.stride
+        a = (stride * i // n) // F.ALIGN * F.ALIGN
+        b = stride if i == n - 1 else (stride * (i + 1) // n) // F.ALIGN * F.ALIGN
+        if b <= a:
+            return
+        if getattr(self._pad, "buf", None) is None or len(self._pad.buf) < stride - lay.nbytes:
+            self._pad.buf = bytearray(max(stride - lay.nbytes, 1))
+        bufs = slab.iovecs(slot) + ([memoryview(self._pad.buf)[: stride - lay.nbytes]] if stride > lay.nbytes else [])
+        sel, pos = [], 0  # the iovec slices covering [a, b)
+        for v in bufs:
+            lo, hi = max(a, pos), min(b, pos + len(v))
+            if lo < hi:
+                sel.append(v[lo - pos : hi - pos])
+            pos += len(v)
+        off, want = e * stride + a, b - a
+        while want:
+            got = os.preadv(self._fd(key), sel, off)
+            if got <= 0:
+                raise IOError(f"read failed on {key} expert {e}")
+            off, want = off + got, want - got
+            while sel and got >= len(sel[0]):
+                got -= len(sel[0])
+                sel.pop(0)
+            if sel and got:
+                sel[0] = sel[0][got:]
+
+    # -- slots
+
+    def _evictable(self, slab: Slab, protect: set[int] = frozenset()):
+        pinned = slab.pins[0] | slab.pins[1] | set(slab.busy) | protect
+        for k, slot in slab.lru.items():  # oldest first
+            if slot in pinned:
+                continue
+            fut = self.inflight.get(k)
+            if fut is None or fut.done():
+                yield k, slot
+
+    def _take_slot(self, slab: Slab, optional: bool, protect: set[int] = frozenset()) -> int | None:
+        if optional:
+            pending = sum(not f.done() for k, slot in slab.lru.items()
+                          if slot not in slab.busy and (f := self.inflight.get(k)) is not None)
+            # Reserve three windows even before the lazy pin sets fill up. Merely leaving
+            # one free batch now lets a cold-start prefetch starve the second demand batch.
+            if pending >= slab.slots - 3 * slab.request_limit:
+                return None
+        candidates = list(self._evictable(slab, protect))
+        # Completed unpinned records count as available, even when the slab has no free slots.
+        # Leave a whole request available: speculative writes cannot be cancelled mid-preadv.
+        if optional and len(slab.free) + len(candidates) <= slab.request_limit:
+            return None
+        if slab.free:
+            return slab.free.pop()
+        if candidates:
+            k, slot = candidates[0]
+            self.inflight.pop(k, None)
+            del slab.lru[k]
+            if k in self._prefetched:
+                self.stats["spec_wasted_bytes"] += self.layouts[k[0]].nbytes
+            self._prefetched.discard(k)
+            return slot
+        if optional:
+            return None
+        raise MemoryError("expert cache too small for one layer's experts; raise --cache-gb")
+
+    def prefetch(self, key: str, ids, optional: bool = False, cold: bool = False) -> None:
+        """Start reads for experts not resident. `optional` (lookahead) never evicts pinned
+        slots and silently skips when the slab is full. Experts of this same request that are
+        already resident are never evicted to make room for the others. `cold` inserts at the
+        LRU end that is evicted first. Call `demand` to protect hits until compute is submitted."""
+        with self.lock:
+            self._prefetch_locked(key, list(dict.fromkeys(int(e) for e in ids)), optional, cold)
+
+    @staticmethod
+    def _join_reads(parts):
+        error = None
+        for part in parts:
+            try:
+                part.result()
+            except BaseException as exc:
+                error = error or exc
+        if error is not None:
+            raise error  # all writers have stopped before the slot becomes evictable
+
+    def _discard_failed(self, key: str, ids):
+        slab = self.slabs[key]
+        for e in ids:
+            k = (key, e)
+            fut, slot = self.inflight.get(k), slab.lru.get(k)
+            if fut is not None and fut.done() and (fut.cancelled() or fut.exception() is not None) and slot not in slab.busy:
+                del self.inflight[k]
+                del slab.lru[k]
+                self._prefetched.discard(k)
+                slab.free.append(slot)
+
+    def _prefetch_locked(self, key: str, ids, optional: bool = False, cold: bool = False):
+        if self._closed:
+            raise RuntimeError("expert store is closed")
+        if any(e < 0 for e in ids):
+            raise ValueError("expert ids must be nonnegative")
+        slab = self.slabs[key]
+        self._discard_failed(key, ids)
+        protect = {slab.lru[(key, e)] for e in ids if (key, e) in slab.lru}
+        for i, e in enumerate(ids):
+            k = (key, e)
+            if k in slab.lru:
+                continue
+            slot = self._take_slot(slab, optional, protect)
+            if slot is None:
+                self.stats["spec_skipped"] += sum((key, e) not in slab.lru for e in ids[i:])
+                return
+            slab.lru[k] = slot
+            if cold:
+                slab.lru.move_to_end(k, last=False)
+            protect.add(slot)
+            if self.IO_SPLIT > 1:
+                parts = [self.pool.submit(self._read_part, key, e, slot, i, self.IO_SPLIT) for i in range(self.IO_SPLIT)]
+                self.inflight[k] = self.pool.submit(self._join_reads, parts)
+            else:
+                self.inflight[k] = self.pool.submit(self._read, key, e, slot)
+            self.stats["bytes"] += self.layouts[key].nbytes
+            if optional:
+                self.stats["spec_bytes"] += self.layouts[key].nbytes
+                self._prefetched.add(k)
+
+    def batch_size(self, key: str, wanted: int = 16) -> int:
+        return min(wanted, self.slabs[key].request_limit)
+
+    @contextmanager
+    def demand(self, key: str, ids):
+        """Start demand reads and atomically lease *all* requested slots, including cache hits.
+
+        The compute thread holds this across resident/miss groups. `get_slots` then transfers
+        protection to the two lazy-compute pin sets before releasing its own nested lease.
+        """
+        ids = [int(e) for e in ids]
+        slab = self.slabs[key]
+        with self.lock:
+            self._prefetch_locked(key, ids)
+            mine = {slab.lru[(key, e)] for e in ids}
+            slab.busy.update(mine)
+            reads = [self.inflight.get((key, e)) for e in ids]
+        try:
+            yield reads
+        finally:
+            with self.lock:
+                slab.busy.subtract(mine)
+                slab.busy += Counter()  # remove zero counts from nested leases
+                self._discard_failed(key, ids)
+
+    SPEC_WAIT = True  # ablation switches: issue guesses only after the demand reads land ...
+    SPEC_COLD = True  # ... and insert them at the cold end of the LRU
+
+    def speculate(self, key: str, ids, after) -> None:
+        """Idle-window speculation: read `ids` of layer `key` only once the reads in `after`
+        (the current layer's demand misses) have landed, i.e. while the GPU computes and the SSD
+        would otherwise be idle. Cold insertion prefers evicting guesses; admission leaves
+        capacity for demand and leases prevent evicting its hits before compute is submitted."""
+        futs = [f for f in after if f is not None] if self.SPEC_WAIT else []
+        if not self.SPEC_WAIT:  # ablation: guesses go straight to the I/O queue, like naive prefetch
+            self.prefetch(key, ids, optional=True, cold=self.SPEC_COLD)
+            return
+
+        def go():
+            for f in futs:
+                try:
+                    f.result()
+                except Exception:  # noqa: BLE001 - the demand path reports read errors
+                    pass
+            self.prefetch(key, ids, optional=True, cold=self.SPEC_COLD)
+
+        self.spec_pool.submit(go)
+
+    def resident(self, key: str, e: int) -> bool:
+        k = (key, int(e))
+        with self.lock:
+            fut = self.inflight.get(k)
+            return k in self.slabs[key].lru and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None))
+
+    def get_slots(self, key: str, ids) -> tuple[Slab, list[int]]:
+        """Make `ids` resident; return their slab and slots (blocking until loaded)."""
+        slab = self.slabs[key]
+        ids = [int(e) for e in ids]
+        with self.lock:
+            for e in ids:
+                k = (key, e)
+                fut = self.inflight.get(k)
+                if k in slab.lru and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None)):
+                    self.stats["prefetch_hits" if k in self._prefetched else "hits"] += 1
+                else:
+                    self.stats["misses"] += 1
+                self._prefetched.discard(k)
+        with self.demand(key, ids) as reads:
+            for fut in reads:
+                if fut is not None:
+                    t = time.perf_counter()
+                    try:
+                        fut.result()
+                    finally:
+                        self.stats["wait_s"] += time.perf_counter() - t
+            with self.lock:
+                slots = [slab.lru[(key, e)] for e in ids]
+                for e in ids:
+                    self.inflight.pop((key, e), None)
+                    slab.lru.move_to_end((key, e))
+                slab.pins = [slab.pins[1], set(slots)]
+        return slab, slots
+
+    def close(self):
+        """Drain readers before closing their descriptors. Call from the compute thread."""
+        if self._closed:
+            return
+        self.spec_pool.shutdown(wait=True)
+        self.pool.shutdown(wait=True)
+        with self.lock, self._fd_lock:
+            self._closed = True
+            for fd in self.fds.values():
+                os.close(fd)
+            self.fds.clear()
+
+    def clear_cache(self):
+        """Cold-cache benchmark reset, from the sole compute thread after evaluating outputs.
+
+        Drain queued speculation and disk writes, then synchronize submitted GPU work before
+        reusing slots. This resets slab residency; it does not flush the OS page cache.
+        """
+        self.spec_pool.submit(lambda: None).result()
+        with self.lock:
+            if any(s.busy for s in self.slabs.values()):
+                raise RuntimeError("cannot clear cache during a demand lease")
+            reads = list(self.inflight.values())
+        self._join_reads(reads)
+        mx.synchronize()
+        with self.lock:
+            self.inflight.clear()
+            self._prefetched.clear()
+            for slab in set(self.slabs.values()):
+                slab.lru.clear()
+                slab.free = list(range(slab.slots))
+                slab.pins = [set(), set()]
+
+    def get(self, key: str, ids) -> list[ExpertWeights]:
+        """Per-expert views (tests, benchmarks); the model uses get_slots + gather_qmm."""
+        slab, slots = self.get_slots(key, ids)
+        out = []
+        for s in slots:
+            out.append(ExpertWeights(*[
+                (q[s], sc[s], b[s], bits, "affine") for q, sc, b, bits in (slab.proj("w1"), slab.proj("w3"), slab.proj("w2"))
+            ]))
+        return out
+
+    def hit_rate(self) -> float:
+        s = self.stats
+        n = s["hits"] + s["misses"] + s["prefetch_hits"]
+        return (s["hits"] + s["prefetch_hits"]) / n if n else 0.0

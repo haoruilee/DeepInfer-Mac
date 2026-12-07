@@ -94,7 +94,7 @@ def hero():
     body = f"""{card(W, H)}
 <text class="t3" x="64" y="104" font-size="19" font-weight="600" letter-spacing="1.5">DEEPSEEK-V4.1-FLASH · MLX · APPLE SILICON</text>
 <text class="t1" x="64" y="172" font-size="60" font-weight="700" letter-spacing="-1">DeepInfer-Mac</text>
-<text class="t1" x="64" y="232" font-size="33" font-weight="600">A 754B-parameter model</text>
+<text class="t1" x="64" y="232" font-size="33" font-weight="600">A 750B-class model</text>
 <text class="t1" x="64" y="274" font-size="33" font-weight="600">on a 24 GB MacBook Air.</text>
 <text class="t2" x="64" y="324" font-size="20">{TOTAL_GB} GB of weights, {RESIDENT_GB:.1f} GB in memory.</text>
 <text class="t2" x="64" y="354" font-size="20">Experts stream from the SSD; the next layer's</text>

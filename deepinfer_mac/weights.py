@@ -33,20 +33,22 @@ def default_expert_budget(root: Path, margin_gb: float = 4.0, os_reserve_gb: flo
     """Size the expert slabs from what is actually free right now (after the dense weights about to
     load and a safety margin), capped so macOS keeps `os_reserve_gb` even on an idle machine.
     A larger cache is the main decode lever: 1.5x capacity lifts the hit rate 0.38 -> 0.47 on real
-    routing traces. Between 2 GB and (RAM - dense - os_reserve)."""
+    routing traces. Never raise this estimate to a floor that exceeds available memory;
+    the slab planner reports an insufficient budget before allocating."""
     dense = sum(p.stat().st_size for p in (root / "dense").glob("L*.safetensors")) + (root / "dense" / "globals.safetensors").stat().st_size
     cap = total_memory() - dense - int(os_reserve_gb * (1 << 30))
     want = available_memory() - dense - int(margin_gb * (1 << 30))
-    return int(max(2 << 30, min(cap, want)))
+    return max(0, min(cap, want))
 
 
 class DiskWeights:
-    def __init__(self, root: Path, dim: int, engram_layers, expert_budget: int | None = None, io_threads: int = 8):
+    def __init__(self, root: Path, dim: int, engram_layers, expert_budget: int | None = None, io_threads: int = 8,
+                 max_request: int = 6):
         self.root = root = Path(root)
         layout = json.loads((root / "layout.json").read_text())
         self.globals = mx.load(str(root / "dense" / "globals.safetensors"))
         budget = expert_budget if expert_budget is not None else default_expert_budget(root)
-        self.experts = ExpertStore(root, budget, io_threads)
+        self.experts = ExpertStore(root, budget, io_threads, max_request=max_request)
         eg = layout.get("engram", {})
         self.engram = None
         if engram_layers:

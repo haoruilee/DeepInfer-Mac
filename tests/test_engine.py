@@ -137,3 +137,32 @@ def test_snapshot_reuse_when_history_diverges(setup):
     a, b = np.array(logits[-1]), np.array(ref_logits[-1])
     print("snapshot restore vs hand-built: max abs diff", float(np.abs(a - b).max()))
     assert np.allclose(a, b, atol=1e-4) and int(a.argmax()) == int(b.argmax())
+
+
+def test_snapshot_can_be_restored_repeatedly(setup):
+    _, llm = setup
+    m = llm.model
+    st = m.new_state()
+    m.forward(st, [100, 200, 300])
+    snap = st.snapshot()
+    outputs = []
+    for _ in range(3):
+        st.restore(snap)
+        outputs.append(np.array(m.forward(st, [400, 500])[-1]))
+        m.forward(st, list(range(600, 630)))  # overwrite the sliding window
+    for out in outputs[1:]:
+        np.testing.assert_array_equal(out, outputs[0])
+
+
+def test_ablation_replays_identical_inputs_and_cache(setup, tmp_path):
+    from scripts.spec_ablation import run_matched
+
+    _, llm = setup
+    data = run_matched(llm, ["serial", "overlap", "idle-window"], rounds=2, per=2,
+                       prompts=["Say hello."], warmup=2, out_path=tmp_path / "ablation.json")
+    runs = data["runs"]
+    assert len(runs) == 6
+    assert len({r["start_cache_sha256"] for r in runs}) == 1
+    assert all(r["input_ids"] == runs[0]["input_ids"] for r in runs)
+    assert all(r["output_ids"] == r["expected_ids"] for r in runs)
+    assert data["cache_array_bytes"] <= data["cache_bytes_reserved"] <= data["cache_bytes_requested"]

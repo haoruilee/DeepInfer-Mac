@@ -101,12 +101,18 @@ def sample_lp(logits: np.ndarray, sp: SamplingParams, rng: np.random.Generator, 
     """-> (token, its logprob, top_logprobs [(id, logprob)])."""
     lp = _distribution(logits, sp, mask)
     tok = int(np.argmax(lp)) if sp.temperature <= 0 else int(rng.choice(lp.size, p=np.exp(lp)))
+    return tok, float(lp[tok]), top_logprobs(lp, sp.top_logprobs)
+
+
+def top_logprobs(lp: np.ndarray, count: int) -> list:
+    """Alternatives from an already filtered distribution (also used by DSpark)."""
     top = []
-    if sp.top_logprobs:
-        ids = np.argpartition(-lp, sp.top_logprobs)[: sp.top_logprobs]
+    count = min(count, lp.size)
+    if count > 0:
+        ids = np.argpartition(-lp, count - 1)[:count]
         ids = ids[np.argsort(-lp[ids])]
         top = [(int(i), float(lp[i])) for i in ids]
-    return tok, float(lp[tok]), top
+    return top
 
 
 def sample(logits: np.ndarray, sp: SamplingParams, rng: np.random.Generator, mask: np.ndarray | None = None) -> int:
@@ -234,7 +240,8 @@ class LLM:
         if moe_topk:
             args.n_activated_experts = moe_topk
         budget = None if expert_cache_gb is None else int(expert_cache_gb * (1 << 30))
-        self.weights = DiskWeights(root, args.dim, args.engram_layer_ids, budget)
+        self.weights = DiskWeights(root, args.dim, args.engram_layer_ids, budget,
+                                   max_request=max(args.n_activated_experts, args.dspark_n_activated_experts))
         hasher = NgramHasher.load(args, root, cfg["engram_vocab_size"]) if args.engram_layer_ids else None
         self.model = Transformer(args, self.weights, hasher)
         from tokenizers import Tokenizer
@@ -409,4 +416,5 @@ class LLM:
         self._snap = None
 
     def close(self):
-        self._state = None
+        self.reset()
+        self.weights.experts.close()

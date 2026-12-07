@@ -163,6 +163,8 @@ class DSpark:
 
 
     def generate(self, eng, st, logits, hidden, sp, rng, grammar, stops, n_prompt):
+        if sp.max_tokens <= 0:
+            return
         if grammar is not None or hidden is None:
             yield from eng._plain_decode(st, logits, sp, rng, grammar, stops, n_prompt)
             return
@@ -172,8 +174,8 @@ class DSpark:
         self.seed(st, hidden[:-1], positions[:-1])
         mh, b = hidden[-1], st.pos - 1  # last fed position and its hidden
         lg = np.array(logits[-1], dtype=np.float32)
-        t = E.sample(lg, sp, rng)
-        yield E.RequestOutput(t, float(E.log_softmax(lg)[t]), n_prompt, text=eng.tokenizer.decode([t], skip_special_tokens=False))
+        t, lp, top = E.sample_lp(lg, sp, rng)
+        yield E.RequestOutput(t, lp, n_prompt, text=eng.tokenizer.decode([t], skip_special_tokens=False), top_logprobs=top)
         produced = 1
         mode_rate = {"spec": None, "plain": None}  # measured tokens/second per mode (EMA)
         step = 0
@@ -203,6 +205,12 @@ class DSpark:
             vlog, vhid = m.forward(st, [t] + drafts[:k], all_logits=True, want_hidden=True)
             vlog = np.array(vlog, dtype=np.float32)
             acc, nxt = accept(vlog, dlog[:k], drafts[:k], sp, rng)
+            # A stop inside an accepted block must not leave later speculative tokens in the
+            # reusable target state. As in plain decoding, the final emitted token is not fed.
+            for j, tok in enumerate(drafts[:acc]):
+                if tok in stops:
+                    acc, nxt = j, tok
+                    break
             if acc < k:
                 st.restore(snap)
                 _, vhid = m.forward(st, [t] + drafts[:acc], all_logits=True, want_hidden=True)
@@ -210,10 +218,10 @@ class DSpark:
             emitted = drafts[:acc] + [nxt]
             self._rate(mode_rate, "spec", len(emitted), time.perf_counter() - t0)
             for j, tok in enumerate(emitted):
-                lp = float(E.log_softmax(vlog[j])[tok])
+                lp = E._distribution(vlog[j], sp, None)
                 last = j == len(emitted) - 1
-                yield E.RequestOutput(tok, lp, n_prompt, draft_tok=(k + 1) if last else 0, accept_tok=(acc + 1) if last else 0,
-                                      text=eng.tokenizer.decode([tok], skip_special_tokens=False))
+                yield E.RequestOutput(tok, float(lp[tok]), n_prompt, draft_tok=(k + 1) if last else 0, accept_tok=(acc + 1) if last else 0,
+                                      text=eng.tokenizer.decode([tok], skip_special_tokens=False), top_logprobs=E.top_logprobs(lp, sp.top_logprobs))
                 produced += 1
                 if tok in stops or produced >= sp.max_tokens:
                     return
@@ -221,17 +229,9 @@ class DSpark:
 
 
 def _probs(logits: np.ndarray, sp) -> np.ndarray:
-    x = logits.astype(np.float64) / max(sp.temperature, 1e-5)
-    if sp.top_k and sp.top_k < x.size:
-        x[x < np.partition(x, -sp.top_k)[-sp.top_k]] = -np.inf
-    p = np.exp(x - x.max())
-    p /= p.sum()
-    if sp.top_p < 1.0:
-        order = np.argsort(-p)
-        c = np.cumsum(p[order])
-        p[order[np.searchsorted(c, sp.top_p) + 1 :]] = 0
-        p /= p.sum()
-    return p
+    # Draft sampling, verification, residual sampling and bonus tokens must use the same
+    # blacklist and top-p/top-k order. Otherwise rejection sampling is biased.
+    return np.exp(E._distribution(logits, sp, None))
 
 
 def accept(vlog: np.ndarray, dlog: np.ndarray, drafts: list[int], sp, rng) -> tuple[int, int]:
@@ -241,13 +241,13 @@ def accept(vlog: np.ndarray, dlog: np.ndarray, drafts: list[int], sp, rng) -> tu
     for j in range(k):
         d = drafts[j]
         if sp.temperature <= 0:
-            if int(np.argmax(vlog[j])) != d:
-                return j, int(np.argmax(vlog[j]))
+            target = int(np.argmax(E._distribution(vlog[j], sp, None)))
+            if target != d:
+                return j, target
             continue
         p, q = _probs(vlog[j], sp), _probs(dlog[j], sp)
         if rng.random() * q[d] > p[d]:  # reject with prob 1 - p/q
             r = np.maximum(p - q, 0)
             r = r / r.sum() if r.sum() > 0 else p
             return j, int(rng.choice(r.size, p=r))
-    last = vlog[k]
-    return k, int(np.argmax(last)) if sp.temperature <= 0 else int(rng.choice(last.size, p=_probs(last, sp)))
+    return k, E.sample(vlog[k], sp, rng)

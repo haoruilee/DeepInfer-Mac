@@ -1,51 +1,36 @@
 \section{Introduction}
-Mixture-of-experts models activate only a small part of their parameters for each token \citep{switch,deepseekv3}. DeepSeek-V4.1-Flash takes this far: it has 754B parameters, but every token uses only six of the 384 experts in each layer \citep{deepseek41flash}. In the data center, DeepSeek serves the model with expert parallelism \citep{deepinfer}. The experts are spread over many GPUs, each token travels to the GPUs that hold its experts, and two techniques keep the hardware busy. One overlaps the communication of a micro-batch with the computation of another, and the other replicates experts that many tokens use.
+A 750B-class model appears far beyond a laptop with 24\,GB of memory. Even after compression, the checkpoint used in this work occupies 338\,GiB. Yet a mixture-of-experts model does not use all of those parameters for each token. DeepSeek-V4.1-Flash selects six of the 384 routed experts in each of its 40 layers \citep{deepseek41flash}. Therefore, most of the model can stay on disk while a much smaller working set moves through memory.
 
-We wanted to know whether the same model can run on a MacBook Air with 24\,GB of memory, and which of these techniques still help there. The converted model is far larger than the memory, but a single token touches only a small part of it. The attention layers, routers and other dense parts fit in a third of the memory, and the experts that one token needs are only a few gigabytes. The laptop also has a device that can hold the rest: its internal SSD. We therefore treat the SSD as the place where experts live, the role that other GPUs play in a cluster.
+This paper follows that observation through to a running system. Specifically, \method{} executes the model on a single MacBook Air, using its internal SSD to hold routed experts and Engram tables. Attention, routers and other frequently used weights remain in unified memory. A selected expert is read directly into a reusable GPU buffer, computed, and retained until its space is needed. As a result, the model's size determines only the storage requirement. The active experts and their reuse determine the cost of generating a token.
 
-\method{} is built around this idea, as Figure~\ref{fig:overview} shows. When the router of a layer has chosen its experts, the engine reads each missing one from the SSD in a single call that writes directly into a slot of a GPU buffer, with no copy and no detour through the operating system's page cache. All experts of the layer then run in one gathered matrix multiplication, and recently used experts stay in memory as a cache, much as a cluster keeps copies of popular experts.
+However, making the working set fit is only the beginning. A GPU cluster can keep many tokens in flight and overlap their communication with computation \citep{deepinfer,deepseekv3}. In contrast, on this laptop one token passes through one layer at a time. The router must run before the system knows which experts to read, and those reads must finish before the missing experts can be computed. The next layer then repeats the same sequence. Therefore, although the SSD has enough capacity for the model, its bandwidth and this dependency chain govern the pace of generation.
 
-Measuring this system changed how we thought about it. A cluster has many tokens in flight, so some device always has work. A laptop decodes one token at a time, and every layer forms a strict chain: attention must finish before the router knows which experts to read, and the next layer cannot start until those experts are computed. The GPU and the SSD end up taking turns. Computing the cached experts while the missing ones load, the closest analogue of micro-batch overlap, hides only a few milliseconds per layer. Prefetching the next layer's experts should use the idle SSD, as earlier work on expert offloading suggests \citep{moeoffload}, yet in our measurements it made decode slower. An ablation shows the reason. The guesses enter the same queue as the reads the token is waiting for, and every wrong guess delays one of them.
+To shorten this chain, our design spends memory. Specifically, the dense weights stay resident, and expert reads avoid an additional user-space copy. Moreover, a bounded cache serves repeated expert use. However, the same budget also has to cover buffers whose GPU work has not finished. Therefore, we couple cache allocation, expert batching and buffer lifetime. This makes the memory constraint enforceable even when optional reads are still in flight.
 
-The fix is to wait. Idle-window speculation issues the guesses only after the current layer's reads have arrived, so they run while the GPU computes and never stand in front of a needed read. It also places guessed experts where the cache evicts first. This change, about forty lines of code, turns a slowdown into an 11--27\% speed-up across every cache size we measured, and traces confirm that the SSD now works during time it used to spend idle.
+The resulting system generates text on the target laptop. Runs with \GenerationCache{}\,GiB of reserved expert capacity produce English, Chinese and Python at \GenerationSpeedRange{} tokens per second. A \LongPromptTokens{}-token retrieval prompt completes in \LongPromptTTFT{} seconds to the first token. These measurements use full prefill and local weights throughout. Moreover, they show why feasibility should be reported together with latency: fitting the working set does not make a long prompt cheap.
 
-The engine follows the official reference implementation operation by operation, including the model's compressed sparse attention, its Engram memory, Hyper-Connections \citep{hyperconnections}, the vision encoder and the rounding steps used in training. A test suite runs DeepSeek's PyTorch code as an oracle, so that no speed-up can silently change the model.
+Once the system fits, reading the next layer's likely experts can hide some of the remaining wait. To measure this effect, a controlled comparison restores the same model state, warmup and continuation before each schedule. In these matched blocks, adding demand-first speculation increases aggregate decode throughput by \SpeculationGain{}\% over resident-expert overlap, while reading \SpeculationExtraPayload{}\% more expert data. We attribute the improvement to moving useful transfers earlier, with enough capacity reserved for the next demand group. The system exposes all three schedules so that the tradeoff can be tested on other requests and machines.
 
-In summary, we make the following contributions:
-\begin{itemize}
-  \item We map expert parallelism to a laptop with one GPU and one SSD, and build an engine that runs every component of DeepSeek-V4.1-Flash within 24\,GB with parity tests against the reference.
-  \item We describe the critical path of a decoding token, fit a simple cost model to it, and measure parallelism at six levels of the system. Only work that fills the SSD's idle time without delaying needed reads pays off.
-  \item We show why next-layer expert prefetching loses on a memory-bound laptop and how idle-window speculation, an application of a known prefetch-control idea, turns it into a gain.
-  \item We prove that the model's sparse-attention indexer can run on BF16 matrix units with unchanged scores under a mild condition on its scales, and we measure exact Top-$K$ screening in the style of DoSA \citep{dosa} on this model, where it saves little.
-\end{itemize}
-On a MacBook Air with an M4 chip, \method{} decodes 1.23 tokens per second while leaving 9\,GB of memory to macOS, agrees with DeepSeek's API on 86\% of open-ended continuation tokens, and answers a long-context retrieval question correctly at every tested length. The code, converter, tests and measurement logs are open source.
+Beyond the timing of reads, which experts stay resident matters as much. Inspired by the trace replay that MFlashKV uses to design a KV cache for sparse attention \citep{mflashkv}, we recorded expert routing and compared cache policies on it. The replay shows that least-recently-used (LRU) replacement, our original choice, fails on the order of decoding. Layers run in a fixed cycle, and as a result the oldest cache entry belongs to the layer that is about to run. To address this, we replace the expert with the latest expected next use, which reduces expert reads by \PolicyLargeBytes\% at the same capacity. On a second laptop, this rule increases matched decode throughput by \PolicyLargeGain\%, and by \PolicySmallGain\% when capacity is reduced to \PolicySmallCache{}\,GiB, where the hit rate of LRU collapses. Moreover, the same machine reproduces the schedule comparison.
 
-\begin{figure}[t]
+Together, these results give a complete implementation and a measured account of one operating point: a 750B-class MoE, one 24\,GB laptop, and SSD-backed execution. Specifically, we explain which data must remain resident, how the rest can be supplied safely, and what limits the resulting performance. Additionally, operator-level comparisons with the reference and a study of indexer arithmetic support the implementation. The implementation, converted weight layout and raw measurements are available for others to reproduce and extend this case study.
+
+\begin{figure}[htbp]
 \centering
-\resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[
-  font=\small,
-  blk/.style={draw=black!45, rounded corners=3pt, fill=white, align=center, minimum height=1.25cm, inner sep=4pt},
-  arr/.style={-{Stealth[length=6pt]}, draw=dsgray, line width=0.8pt},
-  rd/.style={-{Stealth[length=6pt]}, draw=dsorange, line width=1pt},
-  region/.style={draw, dashed, rounded corners=6pt, inner sep=8pt}]
-  \node[blk, text width=3.7cm] (att) {\textbf{Attention}\\window + compressed sparse,\\indexer, mHC, Engram};
-  \node[blk, text width=2.7cm, right=0.6cm of att] (rt) {\textbf{Router}\\6 of 384 experts\\+ shared expert};
-  \node[blk, text width=3.1cm, right=0.6cm of rt] (cache) {\textbf{Expert cache}\\hot experts replicated\\in GPU memory};
-  \node[blk, text width=3.1cm, below=0.55cm of cache] (gq) {\textbf{gather\_qmm}\\all experts of the layer,\\one quantized matmul};
-  \node[blk, text width=2.9cm, right=2.7cm of cache] (exp) {\textbf{Routed experts}\\$40\times384$, 2/3/4-bit\\208\,GB};
-  \node[blk, text width=2.9cm, below=0.55cm of exp] (eg) {\textbf{Engram tables}\\$2\times384$M rows, 4-bit\\114\,GB};
-  \coordinate (low) at ($(gq.south)+(0,-0.55)$);
-  \draw[arr] (att) -- (rt);
-  \draw[arr] (rt) -- node[above, font=\footnotesize, text=black!70] {ids} (cache);
-  \draw[arr] (cache) -- (gq);
-  \draw[rd] (exp) -- node[above, text=dsorange, font=\footnotesize\bfseries] {miss} node[below, align=center, font=\footnotesize, text=black!70] {one \texttt{preadv},\\zero-copy} (cache);
-  \draw[rd, dashed] (eg.south) |- (low) -| node[pos=0.25, above, font=\footnotesize, text=black!70] {Engram rows (layers 1, 14)} (att.south);
-  \begin{scope}[on background layer]
-    \node[region, draw=dsblue, fill=dsblue!6, fit=(att)(rt)(cache)(gq)(low), label={[anchor=south west, text=dsblue, font=\footnotesize\bfseries]north west:GPU AND UNIFIED MEMORY (24\,GB): 7.6\,GB WEIGHTS + EXPERT CACHE}] {};
-    \node[region, draw=dsorange, fill=dsorange!6, fit=(exp)(eg), label={[anchor=south west, text=dsorange, font=\footnotesize\bfseries]north west:SSD: THE EXPERT PEER}] {};
-  \end{scope}
-\end{tikzpicture}}
-\caption{Overview of \method{}. Dense weights and recently used experts are kept in unified memory, and missing experts are read from the SSD directly into slots of preallocated GPU buffers. Within a layer, attention, routing, reading and expert computation run one after another.}
+ font=\small,
+ box/.style={draw=black!45, rounded corners=3pt, align=center, minimum height=1.05cm, inner sep=5pt},
+ arr/.style={-{Stealth[length=5pt]}, line width=0.8pt},
+ node distance=0.45cm]
+ \node[box, fill=dsblue!8, text width=3.0cm] (dense) {Attention and routing\\Resident weights};
+ \node[box, fill=dsblue!8, text width=3.0cm, right=of dense] (cache) {Selected experts\\Bounded GPU buffers};
+ \node[box, fill=dsblue!8, text width=3.0cm, right=of cache] (compute) {Expert computation\\Next layer};
+ \node[box, fill=dsorange!10, text width=7.2cm, below=1.0cm of cache] (disk) {Internal SSD: 338\,GiB checkpoint\\Routed experts and Engram rows remain on disk};
+ \draw[arr] (dense) -- (cache);
+ \draw[arr] (cache) -- (compute);
+ \draw[arr, dsorange] (disk.north) -- node[right, font=\footnotesize] {read missing weights} (cache.south);
+ \node[above=0.18cm of cache, font=\small\bfseries] {24\,GB unified memory, one GPU};
+\end{tikzpicture}
+\caption{The full checkpoint lives on the SSD. Memory holds the frequently used weights and a changing set of experts. The router determines which expert records enter the buffers; the GPU consumes them in place. Engram lookup follows a separate row cache.}
 \label{fig:overview}
 \end{figure}

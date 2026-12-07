@@ -1,0 +1,385 @@
+{
+  "protocol": "static-slab-allocation-audit-v1",
+  "layout_sha256": "86e076158164d8bd716353fed358f4fb2b227144dc7592c9b3813de95dc0a49e",
+  "note": "Computed allocation plans, not measured process RSS or throughput.",
+  "rows": [
+    {
+      "requested_gib": 2,
+      "requested_bytes": 2147483648,
+      "legacy_reserved_bytes": 4600627200,
+      "planned_reserved_bytes": 2140323840,
+      "array_payload_bytes": 2140323840,
+      "layouts": [
+        {
+          "layout": {
+            "bits_w1": 3,
+            "bits_w3": 3,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 15482880,
+            "nbytes": 15482880
+          },
+          "layers": 25,
+          "legacy_slots": 96,
+          "slots": 64,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 2,
+            "bits_w3": 2,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 12533760,
+            "nbytes": 12533760
+          },
+          "layers": 17,
+          "legacy_slots": 96,
+          "slots": 52,
+          "request_limit": 13
+        },
+        {
+          "layout": {
+            "bits_w1": 4,
+            "bits_w3": 4,
+            "bits_w2": 4,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 19906560,
+            "nbytes": 19906560
+          },
+          "layers": 1,
+          "legacy_slots": 96,
+          "slots": 25,
+          "request_limit": 6
+        }
+      ]
+    },
+    {
+      "requested_gib": 2.5,
+      "requested_bytes": 2684354560,
+      "legacy_reserved_bytes": 4786421760,
+      "planned_reserved_bytes": 2676326400,
+      "array_payload_bytes": 2676326400,
+      "layouts": [
+        {
+          "layout": {
+            "bits_w1": 3,
+            "bits_w3": 3,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 15482880,
+            "nbytes": 15482880
+          },
+          "layers": 25,
+          "legacy_slots": 108,
+          "slots": 86,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 2,
+            "bits_w3": 2,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 12533760,
+            "nbytes": 12533760
+          },
+          "layers": 17,
+          "legacy_slots": 96,
+          "slots": 66,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 4,
+            "bits_w3": 4,
+            "bits_w2": 4,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 19906560,
+            "nbytes": 19906560
+          },
+          "layers": 1,
+          "legacy_slots": 96,
+          "slots": 26,
+          "request_limit": 6
+        }
+      ]
+    },
+    {
+      "requested_gib": 3.5,
+      "requested_bytes": 3758096384,
+      "legacy_reserved_bytes": 5539921920,
+      "planned_reserved_bytes": 3757916160,
+      "array_payload_bytes": 3757916160,
+      "layouts": [
+        {
+          "layout": {
+            "bits_w1": 3,
+            "bits_w3": 3,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 15482880,
+            "nbytes": 15482880
+          },
+          "layers": 25,
+          "legacy_slots": 151,
+          "slots": 129,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 2,
+            "bits_w3": 2,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 12533760,
+            "nbytes": 12533760
+          },
+          "layers": 17,
+          "legacy_slots": 103,
+          "slots": 96,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 4,
+            "bits_w3": 4,
+            "bits_w2": 4,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 19906560,
+            "nbytes": 19906560
+          },
+          "layers": 1,
+          "legacy_slots": 96,
+          "slots": 28,
+          "request_limit": 7
+        }
+      ]
+    },
+    {
+      "requested_gib": 4.5,
+      "requested_bytes": 4831838208,
+      "legacy_reserved_bytes": 6569164800,
+      "planned_reserved_bytes": 4826972160,
+      "array_payload_bytes": 4826972160,
+      "layouts": [
+        {
+          "layout": {
+            "bits_w1": 3,
+            "bits_w3": 3,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 15482880,
+            "nbytes": 15482880
+          },
+          "layers": 25,
+          "legacy_slots": 194,
+          "slots": 172,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 2,
+            "bits_w3": 2,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 12533760,
+            "nbytes": 12533760
+          },
+          "layers": 17,
+          "legacy_slots": 132,
+          "slots": 125,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 4,
+            "bits_w3": 4,
+            "bits_w2": 4,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 19906560,
+            "nbytes": 19906560
+          },
+          "layers": 1,
+          "legacy_slots": 96,
+          "slots": 30,
+          "request_limit": 7
+        }
+      ]
+    },
+    {
+      "requested_gib": 5,
+      "requested_bytes": 5368709120,
+      "legacy_reserved_bytes": 7097794560,
+      "planned_reserved_bytes": 5362974720,
+      "array_payload_bytes": 5362974720,
+      "layouts": [
+        {
+          "layout": {
+            "bits_w1": 3,
+            "bits_w3": 3,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 15482880,
+            "nbytes": 15482880
+          },
+          "layers": 25,
+          "legacy_slots": 216,
+          "slots": 194,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 2,
+            "bits_w3": 2,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 12533760,
+            "nbytes": 12533760
+          },
+          "layers": 17,
+          "legacy_slots": 147,
+          "slots": 139,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 4,
+            "bits_w3": 4,
+            "bits_w2": 4,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 19906560,
+            "nbytes": 19906560
+          },
+          "layers": 1,
+          "legacy_slots": 96,
+          "slots": 31,
+          "request_limit": 7
+        }
+      ]
+    },
+    {
+      "requested_gib": 5.5,
+      "requested_bytes": 5905580032,
+      "legacy_reserved_bytes": 7613890560,
+      "planned_reserved_bytes": 5904138240,
+      "array_payload_bytes": 5904138240,
+      "layouts": [
+        {
+          "layout": {
+            "bits_w1": 3,
+            "bits_w3": 3,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 15482880,
+            "nbytes": 15482880
+          },
+          "layers": 25,
+          "legacy_slots": 238,
+          "slots": 216,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 2,
+            "bits_w3": 2,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 12533760,
+            "nbytes": 12533760
+          },
+          "layers": 17,
+          "legacy_slots": 161,
+          "slots": 155,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 4,
+            "bits_w3": 4,
+            "bits_w2": 4,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 19906560,
+            "nbytes": 19906560
+          },
+          "layers": 1,
+          "legacy_slots": 96,
+          "slots": 31,
+          "request_limit": 7
+        }
+      ]
+    },
+    {
+      "requested_gib": 6.5,
+      "requested_bytes": 6979321856,
+      "legacy_reserved_bytes": 8655667200,
+      "planned_reserved_bytes": 6973194240,
+      "array_payload_bytes": 6973194240,
+      "layouts": [
+        {
+          "layout": {
+            "bits_w1": 3,
+            "bits_w3": 3,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 15482880,
+            "nbytes": 15482880
+          },
+          "layers": 25,
+          "legacy_slots": 281,
+          "slots": 259,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 2,
+            "bits_w3": 2,
+            "bits_w2": 3,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 12533760,
+            "nbytes": 12533760
+          },
+          "layers": 17,
+          "legacy_slots": 191,
+          "slots": 184,
+          "request_limit": 16
+        },
+        {
+          "layout": {
+            "bits_w1": 4,
+            "bits_w3": 4,
+            "bits_w2": 4,
+            "dim": 5120,
+            "inter": 2304,
+            "stride": 19906560,
+            "nbytes": 19906560
+          },
+          "layers": 1,
+          "legacy_slots": 96,
+          "slots": 33,
+          "request_limit": 8
+        }
+      ]
+    }
+  ]
+}

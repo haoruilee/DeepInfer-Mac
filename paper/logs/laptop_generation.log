@@ -1,0 +1,16 @@
+Loaded in 10.05s; reserved 4.495 GiB; full prefill
+{"case": "explanation", "prompt_tokens": 22, "output_tokens": 69, "finished_eos": true, "ttft_s": 65.02287370793056, "decode_tok_s": 0.20798215314700697, "sampled_peak_footprint_bytes": 13831908200, "mlx_peak_bytes": 13356758118, "answer_matches": null}
+Sunlight contains all colors. When it enters the atmosphere, gas molecules scatter shorter blue wavelengths much more strongly than longer red ones—a process called Rayleigh scattering.
+
+This scattered blue light reaches our eyes from every direction, making the sky appear blue. At sunset, light travels farther, so blue scatters away, leaving reds and oranges.
+{"case": "code", "prompt_tokens": 27, "output_tokens": 25, "finished_eos": true, "ttft_s": 26.602047250024043, "decode_tok_s": 0.24680478554886484, "sampled_peak_footprint_bytes": 13898689504, "mlx_peak_bytes": 13394272326, "answer_matches": null}
+def gcd(a, b):
+    while b:
+        a, b = b, a % b
+    return a
+{"case": "chinese", "prompt_tokens": 25, "output_tokens": 57, "finished_eos": true, "ttft_s": 28.205104124965146, "decode_tok_s": 0.7244635453970742, "sampled_peak_footprint_bytes": 13889006680, "mlx_peak_bytes": 13378597940, "answer_matches": null}
+内存虽小，但它是“工作台”，只暂存当前处理的数据片段；硬盘是“仓库”，存全部文件。处理大文件时，系统分批将数据调入内存，处理完即换出，循环往复，故小内存也能处理大文件。
+{"case": "retrieval_1024", "prompt_tokens": 971, "output_tokens": 2, "finished_eos": true, "ttft_s": 145.14988875004929, "decode_tok_s": 0.15767494108660138, "sampled_peak_footprint_bytes": 15715527840, "mlx_peak_bytes": 14811159790, "answer_matches": true}
+074
+{"case": "retrieval_4096", "prompt_tokens": 3764, "output_tokens": 2, "finished_eos": true, "ttft_s": 308.9621912079165, "decode_tok_s": 0.14918733554037553, "sampled_peak_footprint_bytes": 17964723408, "mlx_peak_bytes": 16998479642, "answer_matches": true}
+074

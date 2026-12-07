@@ -2,8 +2,9 @@
 \usepackage[T1]{fontenc}
 \usepackage{iclr2027_conference,times}
 \usepackage{amsmath,amssymb,amsthm,mathtools}
-\usepackage{graphicx,booktabs,array,multirow}
-\usepackage{wrapfig,placeins,pifont}
+\usepackage{graphicx,booktabs,array,multirow,float}
+\usepackage{wrapfig,pifont}
+\usepackage[section]{placeins}
 \usepackage{microtype,xcolor,url,hyperref}
 \usepackage{tikz}
 \usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
@@ -14,9 +15,9 @@
 \newcommand{\parahead}[1]{\paragraph{#1}}
 
 \hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=black,
-  pdftitle={Expert Parallelism on a Laptop: Running a 754B-Parameter MoE in 24 GB},
+  pdftitle={DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop},
   pdfauthor={Haorui Li}}
-\title{Expert Parallelism on a Laptop:\\Running a 754B-Parameter MoE in 24\,GB}
+\title{DeepInfer-Mac:\\Running a 750B-Class MoE on a 24\,GB Laptop}
 \author{%
 \textbf{Haorui Li}\\
 Southeast University\\
@@ -45,20 +46,24 @@ Southeast University\\
 \newcommand{\RR}{\mathbb R}
 \newtheorem{proposition}{Proposition}
 \newtheorem{lemma}{Lemma}
+\input{results}
+\input{results_replacement}
 \begin{document}
 \maketitle
 \lhead{} % No conference publication or review header in the preprint.
+\renewcommand{\headrulewidth}{0pt}
+\raggedbottom
 \input{sections/abstract}
 \input{sections/introduction}
 \input{sections/background}
 \input{sections/design}
 \input{sections/implementation}
-\input{sections/indexer}
 \input{sections/experiments}
+\input{sections/replacement}
+\input{sections/indexer}
 \input{sections/related_work}
 \input{sections/conclusion}
 \label{lastmainpage}
-\clearpage
 \input{sections/ai_use_statement}
 \input{sections/reproducibility_statement}
 \clearpage
@@ -67,4 +72,7 @@ Southeast University\\
 \clearpage
 \appendix
 \input{sections/appendix}
+\input{sections/cache_budget}
+\input{sections/indexer_details}
+\input{sections/measurement_details}
 \end{document}

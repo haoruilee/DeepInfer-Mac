@@ -1,0 +1,34 @@
+arXiv submission fields -- copy each value into the matching field
+Prepared locally on 2026-12-07 as a replacement (v2) of the 2026-10-26 version.
+Upload and final submission status have not been verified.
+
+TITLE
+DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop
+
+AUTHORS
+Haorui Li (Southeast University)
+
+ABSTRACT (1520 characters; arXiv limit: 1920)
+DeepInfer-Mac runs the 750B-class DeepSeek-V4.1-Flash model on a MacBook Air with 24 GB of unified memory. A mixed low-bit conversion occupies 338 GiB on the internal SSD. About 7.6 GiB of weights remain resident; routed experts and Engram rows are loaded when needed. This separation makes the model executable. However, each generated token then waits for a succession of storage reads. To shorten this wait, we organize expert weights so that reads fill reusable GPU buffers directly, and we couple cache allocation with the lifetime of those buffers. In end-to-end runs, the system generates English, Chinese and code at 0.21-0.72 tokens per second, with a largest sampled process footprint of 16.73 GiB across the tested requests. Moreover, matched decode comparisons show a 21.0% throughput gain from next-layer prefetching over resident-expert overlap alone, at the cost of additional reads. Replaying recorded routing further shows that least-recently-used replacement fails on the cyclic layer order of decoding. To address this, we replace the expert whose next use is expected latest. This rule reduces expert reads and increases matched decode throughput on a second laptop by 6.1% at 4.495 GiB of expert capacity and by 35.8% at 2.989 GiB. However, longer prompts remain costly. We describe the design, provide the implementation and measurement scripts, and identify the limits of this operating point: a model far larger than memory can run locally, while storage and prefill still govern the user's wait.
+
+COMMENTS
+22 pages, 5 figures. v2: adds expected-next-use expert replacement (Section 6) and a replication on a second laptop. Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac
+
+CATEGORIES
+Replacement: keep the categories of the existing article (recommended at v1: cs.PF, optional cs.LG).
+
+LICENSE
+Not selected. Recommended: arXiv.org perpetual, non-exclusive license 1.0.
+
+PROCESSING
+Top-level file: main.tex
+Compiler: XeLaTeX (xelatex)
+TeX Live: 2025
+
+LEAVE EMPTY
+Journal reference, DOI, report number, MSC classification, ACM classification.
+There is no journal acceptance claim or assigned arXiv identifier.
+
+AUTHOR DETAILS FROM MANUSCRIPT (review before submitting)
+Haorui Li; Southeast University; haoruileee@gmail.com
+ORCID: not supplied; do not invent one.

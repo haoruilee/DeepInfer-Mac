@@ -205,7 +205,7 @@ def indexer():
     ax.set_ylabel("ms per query block")
     ax.set_ylim(0, 275)
     ax.legend(frameon=False, loc="upper left", ncol=1, fontsize=6.3)
-    ax.set_title("(a) Exact reformulation")
+    ax.set_title("(a) Scoring kernels")
     ax = axes[1]
     layers = [2, 8, 14, 24, 28, 32, 36]
     cost = [85, 87, 91, 85, 88, 83, 81]  # scripts/dosa_study.py, seed 4096, 17 queries per layer
@@ -218,7 +218,7 @@ def indexer():
     ax.set_xticks(list(x), [f"L{l}" for l in layers], fontsize=6.5)
     ax.set_ylabel("cost vs. full scoring (%)")
     ax.set_ylim(0, 140)
-    ax.set_title("(b) Exact screening (DoSA-style)")
+    ax.set_title("(b) Exploratory screening")
     fig.tight_layout(w_pad=0.8)
     fig.savefig(OUT / "indexer.pdf")
 

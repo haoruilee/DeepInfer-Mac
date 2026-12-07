@@ -13,7 +13,7 @@
 
 <p align="center"><img src="docs/assets/hero.svg" alt="DeepInfer-Mac: 338 GB of weights, 7.6 GB in memory" width="100%"></p>
 
-DeepInfer-Mac runs **DeepSeek-V4.1-Flash** (754B parameters) on a single Apple Silicon Mac — built and
+DeepInfer-Mac runs **DeepSeek-V4.1-Flash** (748.5B text weights, a 750B-class model) on a single Apple Silicon Mac — built and
 tested on a **MacBook Air M4 with 24 GB** of unified memory. It re-implements the model-side features
 of DeepSeek's [DeepInfer](https://github.com/deepseek-ai/DeepInfer) on [MLX](https://github.com/ml-explore/mlx),
 and replaces DeepInfer's multi-GPU expert parallelism with **SSD expert streaming**: the resident dense
@@ -46,7 +46,9 @@ Supported features:
 - **SSD expert streaming:** experts live in page-aligned records; a miss takes a slot in a
   preallocated per-layout slab and one `preadv` (`F_NOCACHE`) scatters the record straight into
   unified memory. All routed experts of a layer then run as one `gather_qmm` per projection.
-  `--cache-gb` sizes the slabs (default: RAM − dense weights − 9.5 GB).
+  `--cache-gb` is a hard cap on reserved expert-slab bytes. Prefill batches adapt to the
+  available slots; optional reads reserve capacity for demand. The default estimates free memory
+  after dense weights and a safety margin. See [cache guarantees](docs/architecture.md#a-global-budget-and-reserved-demand-capacity).
 - **DSpark and confidence-scheduled verification:** draft stages, Markov head and confidence head,
   verified by speculative rejection sampling (exact at any temperature). Enable with `--spec` or
   `DEEPINFER_ENABLE_MTP_VARLEN=1`; `DEEPINFER_USE_NEXTN_DECODE` sets the maximum draft length
@@ -170,7 +172,9 @@ Dense weights stay in memory; a routed expert is read from the SSD only when the
 | Vision encoder | BF16 | BF16 | 0.9 GB | SSD |
 | Engram tables, 2 × 384M rows | FP8 + E8M0/32 | 4-bit g32 with clipping search, 160-byte rows | 114 GB | SSD |
 
-Sizes are GiB on disk (338 in total). Lossless experts (MXFP4, ~296 GB instead of 208) are a one-line change in `deepinfer_mac/format.py` for machines with more disk.
+Sizes are GiB on disk (338 in total). Lossless MXFP4 conversion helpers exist, but the on-disk
+expert store and production converter currently support affine experts; MXFP4 requires extending
+the format and runtime.
 
 ## Performance benchmarks
 
@@ -178,8 +182,8 @@ MacBook Air M4, 24 GB, internal SSD, macOS 26 — everything else closed:
 
 | | |
 | :--- | :--- |
-| Decode | **1.23 tok/s** with a 5.5 GB expert cache (keeps 9 GB free for macOS); 1.35 tok/s with 6.5 GB |
-| Idle-window speculation (default) | +11–27% decode speed at every cache size from 2.5 to 6.5 GB (interleaved, 43 of 45 blocks faster); outputs unchanged |
+| Decode, historical runs | **1.23 tok/s** at a requested 5.5 GiB cache (actually 7.091 GiB reserved); 1.35 tok/s at requested 6.5 GiB (actually 8.061 GiB) |
+| Idle-window speculation, historical runs | 11–27% faster in the old interleaving; configurations used different token segments and inherited cache state, so this is not a controlled speedup estimate |
 | Time to first token: 14-token prompt / 1K / 16K | 10 s / ~49 s / ~9 min |
 | Follow-up chat turns | prefill only the new tokens |
 | SSD expert reads | 2.7 GB/s with one read in flight, ~3.0 GB/s with several; per token at 5.5 GB: 1.2 GB needed + 0.8 GB read ahead |
@@ -187,19 +191,20 @@ MacBook Air M4, 24 GB, internal SSD, macOS 26 — everything else closed:
 
 <p align="center"><img src="docs/assets/speed.svg" alt="Decode speed against expert cache size, with and without idle-window speculation" width="100%"></p>
 
-Decode is bounded by the SSD: the expert cache size is the main lever, and speculation uses the time the SSD would otherwise sit idle. Measured on this model and machine, with all compared settings interleaved: overlapping cached and missing experts inside a layer gives +5%; naive next-layer prefetch (guesses issued alongside the needed reads) is 5–11% *slower*; issuing the guesses only after the needed reads land is what turns it into a gain. Splitting each read 4-way (1.11 vs 1.12 tok/s), the OS page cache as a second-level cache (0.20–0.61 vs 1.12) and DSpark speculative decoding (0.35 vs 1.28) all lose here. Long-prompt prefill is GPU-compute bound.
+The historical runs suggest SSD contention matters, but their advancing token stream prevents a controlled schedule comparison. The revised benchmark restores identical prompt state, cache warmup and continuation for each configuration. In a short real-model check at 2.493 GiB reserved, all outputs matched; overlap alone was faster than speculation. This is a correctness check, not a general speedup claim.
 Reproduce with `python scripts/spec_sweep.py`, `python scripts/spec_ablation.py` and `python -m deepinfer_mac bench`; raw logs are in [paper/logs](paper/logs).
 
 ## Tuning for your Mac
 
 | Flag | Default | Effect |
 | :--- | :--- | :--- |
-| `--cache-gb` | auto (free RAM − dense − 4 GB, keeping ≥ 9 GB for macOS) | Expert cache size — the main decode lever: 1.5× capacity lifts the hit rate 0.38 → 0.47 on real routing traces. Close memory-heavy apps first. |
+| `--cache-gb` | auto: min(free RAM − dense − 4 GiB, RAM − dense − 9 GiB), floored at zero | Hard expert-slab budget; too-small budgets fail before allocation. This is not a process RSS cap or a guarantee of free OS memory. |
 | `--skip-miss 0.08` | off | Skip an uncached expert carrying < 8% of a token's routing weight. Earlier, non-interleaved measurement: +19% decode speed; top-1 agreement 91.2% → 88.8%. |
 | `--skip-miss 0.12` | off | +29% decode speed, agreement 88.8%, NLL +13%. |
 | `--prefill-topk 4` | off | Route prompt tokens outside the last 140 to their top-4 experts (lossy; helps only short-to-medium prompts). |
-| `--spec-k K` | 3 | Idle-window speculation: after each layer's misses land, read the next layer's K most likely experts while the GPU computes, inserted at the cold end of the cache. +11–27% decode speed at every cache size from 2.5 to 6.5 GB (interleaved, 43 of 45 blocks faster); outputs unchanged. `0` turns it off. |
-| `--lookahead K` | off | Naive prefetch of the K most likely next-layer experts, issued alongside the needed reads. Interleaved: 5–11% slower than no prefetch on this machine; use `--spec-k` instead. |
+| `DEEPINFER_CACHE_POLICY` | `cycle` | Expert replacement rule. `cycle` replaces the expert whose next use is expected latest (decode visits layers in a fixed cycle); `lru` is the previous rule. Matched decode on an M3 Air: +6% at 4.5 GiB, +36% at 3.0 GiB, where LRU's hit rate collapses to 6%. |
+| `--spec-k K` | 3 | After demand reads finish, read K predicted next-layer experts with cold insertion and reserved demand capacity. Set `0` to disable. Performance depends on workload; compare with the matched benchmark. |
+| `--lookahead K` | off | Eagerly read predicted next-layer experts alongside demand reads. This is an ablation mode, not a reproduction of prior demand-first offloading. |
 | `--moe-topk N` | 6 | Experts per token for every token (lossy). |
 | `--spec` | off | DSpark speculative decoding (cumulative-confidence draft ranking, as DeepInfer). A throughput chooser measures speculative vs. plain steps and keeps the faster: on this 24 GB Air speculation loses (verification streams the union of the drafts' experts), so it settles on plain decoding — 1.14 tok/s. |
 
@@ -213,9 +218,11 @@ the converted model ([`scripts/score_api.py`](scripts/score_api.py)):
 
 | Cases | Top-1 agreement with the API | Notes |
 | :--- | :---: | :--- |
-| Prose, code, arithmetic, Italian (5) | 86.0% of 129 tokens | open-ended continuations; the gap is the 2/3-bit expert compression |
+| Prose, code, arithmetic, Italian (5) | 86.0% of 129 tokens | open-ended continuations; model-revision differences confound compression effects |
 | Needle retrieval at 127 / 128 / 129 / 511 / 512 / 513 / 1023 / 1024 / 1025 / 16383 / 16384 / 16385 tokens (12) | **100%** | answer `074` correct in all 12 — crosses the sliding window, compressed-key selection and the hierarchical candidate-block boundaries |
-| **All 17** (mean per case) | **96.7%** | mean NLL 0.127 (API 0.046) |
+| **All 17** (mean per case) | **96.7%** | mean of case NLLs 0.127 (API 0.046) |
+
+Across tokens the agreement is **123/141 = 87.2%**. API vectors were collected on September 10, 2026; the converted checkpoint is V4.1-Flash-1017. These comparisons do not isolate quantization loss.
 
 **Against the official PyTorch reference.** [`tests/`](tests) runs DeepSeek's `inference/model.py` —
 with CPU emulations of its TileLang kernels — as the oracle:

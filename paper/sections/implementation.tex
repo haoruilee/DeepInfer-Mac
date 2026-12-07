@@ -1,33 +1,9 @@
-\section{Implementation}
+\section{Executing the complete model}
 \label{sec:impl}
-\method{} is about 3,800 lines of Python on top of MLX \citep{mlx}, plus one Metal kernel that Section~\ref{sec:indexer} describes. We ported the official reference implementation operation by operation, because we wanted every later speed-up to be checkable against it. The engine is not lossless as a whole, since the experts are compressed, but everything else is meant to compute exactly what the reference computes.
+Attention state, Engram lookup and the residual mixers share the machine with the expert cache. \method{} implements the reference model's compressed attention, indexers, Engram lookup and Hyper-Connections in MLX, with a common forward path for prefill and decode. A streaming converter reads the released tensors, converts them one at a time and writes the final checkpoint without first storing a second complete copy of the release.
 
-\paragraph{Weight format.} Table~\ref{tab:format} shows where each part of the model ends up. The FP8 dense weights convert to MLX's MXFP8 format without any loss, because both formats store the same E4M3 values and differ only in how they share scales. The experts are requantized from FP4 to two to four bits per weight. For every group of weights the converter searches for the clipping ratio with the smallest reconstruction error, and it chooses the bit width of each layer by comparing hidden states against the original experts, as the appendix describes. Lossless MXFP4 experts would not have fit on our disk next to the download stream, but they are a one-line change for machines with more storage. The Engram tables are stored as 4-bit rows and stay within a fraction of a percent of the originals.
+The dense FP8 tensors retain their values when converted to MLX's MXFP8 representation. Routed experts use affine quantization at two to four bits per weight, selected by layer; Engram tables use four-bit rows. As a result, the conversion is lossy as a whole, and the per-layer precision choices balance reconstruction error with storage and read volume. The formats and allocation sizes can be found in Appendix~\ref{app:format}.
 
-\begin{table}[t]
-\centering
-\small
-\caption{Converted weights of DeepSeek-V4.1-Flash as stored on disk. Sizes are in GiB, which we write as GB throughout.}
-\label{tab:format}
-\begin{tabular}{@{}p{0.43\linewidth}lrl@{}}
-\toprule
-Component & Format & Size & Location \\
-\midrule
-Dense layers: attention, shared experts, routers, mHC, Engram projections & \texttt{mxfp8}, lossless & 6.9 & memory \\
-Output head and other global tensors & affine 8-bit / BF16 & 0.7 & memory \\
-Embedding & BF16, memory-mapped & 1.2 & SSD \\
-Routed experts, $40\times384$ & affine 2/3/4-bit, $g=64$ & 208.3 & SSD \\
-DSpark layers: dense parts / experts ($3\times128$) & \texttt{mxfp8} / affine 2/3-bit & 0.7 / 4.5 & SSD \\
-Vision encoder & BF16 & 0.9 & SSD \\
-Engram tables, $2\times384$M rows & affine 4-bit, $g=32$ & 114.4 & SSD \\
-\midrule
-Total on disk & & 337.6 & \\
-\bottomrule
-\end{tabular}
-\end{table}
+Long prompts introduce a different working set. Since many tokens pass through a layer together, prefill can touch most of its experts. To bound this working set, we process those experts in batches that fit the same cache budget. The engine also supports bounded replay, inherited from the upstream execution strategy, which omits much of the later-layer work on older prompt tokens. Because truncating this computation is an approximation, the end-to-end measurements use full prefill. Prefix reuse and the optional replay mode remain available for applications that make different latency tradeoffs.
 
-\paragraph{One forward path.} As in DeepInfer, prefill, decode, chunked prefill, prefix reuse and speculative verification all share one forward function that can process any chunk of tokens at any position. The state of a sequence, which includes the sliding-window buffers, the compressed caches and the compressor's unfinished tail, can be saved and restored exactly. Two features build on this. With \emph{bounded replay}, the later half of the layers processes only the last 140 tokens of a prompt, because those layers see older tokens only through compressed caches that earlier layers have already filled. This roughly halves the expert reads of a long prefill. With \emph{conversation reuse}, the engine keeps the last sequence and a snapshot taken just before the end of the last prompt, so a follow-up turn only processes its new tokens. The snapshot matters in thinking mode, where the chat template removes the previous turn's reasoning from the next prompt.
-
-\paragraph{Other components.} Engram rows are read from the SSD through a row cache. DSpark drafts are verified with speculative rejection sampling, which keeps the output distribution exact, and a small controller turns speculation off when it is slower than plain decoding. The server speaks the OpenAI, Anthropic and Responses APIs and reuses DeepSeek's own prompt rendering and output parsing \citep{deepseekrecipe}, while structured outputs use XGrammar \citep{xgrammar}. The converter never stores the 510\,GB release: it reads each tensor from the model hub with range requests, converts it on the GPU, writes it to its final place, and can resume after any interruption.
-
-\paragraph{Testing.} The test suite runs DeepSeek's PyTorch model, with CPU versions of its GPU kernels, on small random configurations that exercise every mechanism of the model. With activation rounding switched off on both sides, prefill and decode logits agree with a median cosine above 0.9999, the vision encoder matches exactly, and greedy speculative decoding produces the same tokens as greedy decoding. On the real checkpoint, every converted layer agrees with the reference on a real chat prompt, and the Engram hash ids are identical.
+Correctness checks follow the boundaries of the implementation. Specifically, small configurations are compared with the official PyTorch reference to test attention, routing, state updates and the vision encoder. Other tests force buffer eviction races, unfinished reads and repeated state restoration. These checks establish behavior for the exercised cases; they do not make the quantized checkpoint equivalent to the release. English, Chinese, code and retrieval requests supply complementary evidence that the complete text path runs with real weights. Additional interfaces and the speculative decoder are available in the repository, but are not required for the central result.

@@ -1,0 +1,155 @@
+Baseline revision: a4df33c552591f4562e9d584f4faff641697b58a
+New sampling/converter regressions against the original package (temporary checkout):
+FFFFFFF[convert] 1/8 0  0.0 GB in, 0.0 MB/s, disk free 100 GB
+F                                                                 [100%]
+=================================== FAILURES ===================================
+__________________ test_top_p_precedes_top_k_in_both_samplers __________________
+/Users/harvey/DeepInfer-Mac/tests/test_sampling.py:15: in test_top_p_precedes_top_k_in_both_samplers
+    np.testing.assert_allclose(_probs(logits, sp), [0.6, 0.4, 0])
+E   AssertionError: 
+E   Not equal to tolerance rtol=1e-07, atol=0
+E   
+E   Mismatched elements: 2 / 3 (66.7%)
+E   Mismatch at indices:
+E    [0]: 1.0 (ACTUAL), 0.6 (DESIRED)
+E    [1]: 0.0 (ACTUAL), 0.4 (DESIRED)
+E   Max absolute difference among violations: 0.4
+E   Max relative difference among violations: 1.
+E    ACTUAL: array([1., 0., 0.])
+E    DESIRED: array([0.6, 0.4, 0. ])
+_____ test_greedy_rejection_and_bonus_respect_blacklist[drafts0-expected0] _____
+/Users/harvey/DeepInfer-Mac/tests/test_sampling.py:23: in test_greedy_rejection_and_bonus_respect_blacklist
+    assert accept(logits, logits[:len(drafts)], drafts, sp, np.random.default_rng(0)) == expected
+E   assert (0, 0) == (0, 1)
+E     
+E     At index 1 diff: 0 != 1
+E     Use -v to get more diff
+_____ test_greedy_rejection_and_bonus_respect_blacklist[drafts1-expected1] _____
+/Users/harvey/DeepInfer-Mac/tests/test_sampling.py:23: in test_greedy_rejection_and_bonus_respect_blacklist
+    assert accept(logits, logits[:len(drafts)], drafts, sp, np.random.default_rng(0)) == expected
+E   assert (1, 0) == (0, 1)
+E     
+E     At index 0 diff: 1 != 0
+E     Use -v to get more diff
+_____ test_greedy_rejection_and_bonus_respect_blacklist[drafts2-expected2] _____
+/Users/harvey/DeepInfer-Mac/tests/test_sampling.py:23: in test_greedy_rejection_and_bonus_respect_blacklist
+    assert accept(logits, logits[:len(drafts)], drafts, sp, np.random.default_rng(0)) == expected
+E   assert (0, 0) == (1, 1)
+E     
+E     At index 0 diff: 0 != 1
+E     Use -v to get more diff
+_______________ test_top_logprobs_can_cover_the_whole_vocabulary _______________
+/Users/harvey/DeepInfer-Mac/tests/test_sampling.py:47: in test_top_logprobs_can_cover_the_whole_vocabulary
+    tok, lp, top = sample_lp(np.array([1., 2., 3.]), sp, np.random.default_rng(0))
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+deepinfer_mac/engine.py:106: in sample_lp
+    ids = np.argpartition(-lp, sp.top_logprobs)[: sp.top_logprobs]
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/harvey/DeepInfer-Mac/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:932: in argpartition
+    return _wrapfunc(a, 'argpartition', kth, axis=axis, kind=kind, order=order)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/harvey/DeepInfer-Mac/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:54: in _wrapfunc
+    return bound(*args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^^
+E   ValueError: kth(=10) out of bounds (3)
+___________________ test_zero_tokens_does_not_sample_or_seed ___________________
+/Users/harvey/DeepInfer-Mac/tests/test_sampling.py:108: in test_zero_tokens_does_not_sample_or_seed
+    assert list(ds.generate(None, None, None, None, SamplingParams(max_tokens=0), None, None, set(), 0)) == []
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+deepinfer_mac/dspark.py:167: in generate
+    yield from eng._plain_decode(st, logits, sp, rng, grammar, stops, n_prompt)
+               ^^^^^^^^^^^^^^^^^
+E   AttributeError: 'NoneType' object has no attribute '_plain_decode'
+_______________ test_failed_download_wakes_writer_and_can_resume _______________
+/Users/harvey/DeepInfer-Mac/tests/test_converter.py:57: in test_failed_download_wakes_writer_and_can_resume
+    assert not th.is_alive(), "ordered writer hung after download worker failed"
+E   AssertionError: ordered writer hung after download worker failed
+E   assert not True
+E    +  where True = is_alive()
+E    +    where is_alive = <Thread(Thread-1 (run), started daemon 6155071488)>.is_alive
+----------------------------- Captured stdout call -----------------------------
+[convert] 0 done, 8 to go
+[convert] 1/8 0  0.0 GB in, 0.0 MB/s, disk free 100 GB
+[convert] 2/8 1  0.0 GB in, 0.1 MB/s, disk free 100 GB
+[convert] 3/8 2  0.0 GB in, 0.0 MB/s, disk free 100 GB
+________________ test_later_failure_does_not_wait_for_slow_head ________________
+/Users/harvey/DeepInfer-Mac/tests/test_converter.py:83: in test_later_failure_does_not_wait_for_slow_head
+    assert not th.is_alive(), "writer waited for an unrelated blocked download"
+E   AssertionError: writer waited for an unrelated blocked download
+E   assert not True
+E    +  where True = is_alive()
+E    +    where is_alive = <Thread(Thread-3 (run), started daemon 6171897856)>.is_alive
+----------------------------- Captured stdout call -----------------------------
+[convert] 0 done, 8 to go
+=============================== warnings summary ===============================
+tests/test_converter.py::test_failed_download_wakes_writer_and_can_resume
+  /Users/harvey/DeepInfer-Mac/.venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2 (worker)
+  
+  Traceback (most recent call last):
+    File "/Users/harvey/.local/share/uv/python/cpython-3.12.14-macos-aarch64-none/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "/Users/harvey/.local/share/uv/python/cpython-3.12.14-macos-aarch64-none/lib/python3.12/threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "/private/var/folders/kz/tysy6xrs6zz_3xnzc9v1t58h0000gn/T/deepinfer-baseline-2hno7bqu/deepinfer_mac/convert/remote.py", line 303, in worker
+      data = self.download(kind, payload)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "/Users/harvey/DeepInfer-Mac/tests/test_converter.py", line 51, in fail
+      raise OSError("injected network error")
+  OSError: injected network error
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/test_converter.py::test_later_failure_does_not_wait_for_slow_head
+  /Users/harvey/DeepInfer-Mac/.venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-4 (worker)
+  
+  Traceback (most recent call last):
+    File "/Users/harvey/.local/share/uv/python/cpython-3.12.14-macos-aarch64-none/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "/Users/harvey/.local/share/uv/python/cpython-3.12.14-macos-aarch64-none/lib/python3.12/threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "/private/var/folders/kz/tysy6xrs6zz_3xnzc9v1t58h0000gn/T/deepinfer-baseline-2hno7bqu/deepinfer_mac/convert/remote.py", line 303, in worker
+      data = self.download(kind, payload)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "/Users/harvey/DeepInfer-Mac/tests/test_converter.py", line 77, in download
+      raise OSError("later task failed")
+  OSError: later task failed
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/test_converter.py::test_later_failure_does_not_wait_for_slow_head
+  /Users/harvey/DeepInfer-Mac/.venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-5 (worker)
+  
+  Traceback (most recent call last):
+    File "/Users/harvey/.local/share/uv/python/cpython-3.12.14-macos-aarch64-none/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "/Users/harvey/.local/share/uv/python/cpython-3.12.14-macos-aarch64-none/lib/python3.12/threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "/private/var/folders/kz/tysy6xrs6zz_3xnzc9v1t58h0000gn/T/deepinfer-baseline-2hno7bqu/deepinfer_mac/convert/remote.py", line 303, in worker
+      data = self.download(kind, payload)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "/Users/harvey/DeepInfer-Mac/tests/test_converter.py", line 77, in download
+      raise OSError("later task failed")
+  OSError: later task failed
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_sampling.py::test_top_p_precedes_top_k_in_both_samplers
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_sampling.py::test_greedy_rejection_and_bonus_respect_blacklist[drafts0-expected0]
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_sampling.py::test_greedy_rejection_and_bonus_respect_blacklist[drafts1-expected1]
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_sampling.py::test_greedy_rejection_and_bonus_respect_blacklist[drafts2-expected2]
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_sampling.py::test_top_logprobs_can_cover_the_whole_vocabulary
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_sampling.py::test_zero_tokens_does_not_sample_or_seed
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_converter.py::test_failed_download_wakes_writer_and_can_resume
+FAILED ../../../../../../../Users/harvey/DeepInfer-Mac/tests/test_converter.py::test_later_failure_does_not_wait_for_slow_head
+8 failed, 16 deselected, 3 warnings in 6.37s
+
+Original eviction race reproduced: KeyError(('L00', 0),)
+Original 2.5 GiB request: 4.457702637 GiB reserved (Slab allocation mocked).

@@ -1,0 +1,75 @@
+\section{Capacity and buffer lifetime}
+\label{sec:cache-budget}
+The store couples its allocation to the maximum live working set. The plan accounts for
+heterogeneous record sizes, sets the prefill batch size, and reserves slots for demand.
+These guarantees concern capacity and buffer lifetime; next-layer prediction and demand-first
+prefetching follow prior work \citep{moeoffload}.
+
+Let layout $g$ have aligned record size $c_g$, serve $L_g$ layers, and receive $n_g$ slots.
+Let $D$ be the largest decode routing set, including the draft model, and let $M$ be the
+requested slab budget. We require $M\geq M_{\min}=4D\sum_g c_g$ and reject smaller budgets
+before allocating. For $R=M-M_{\min}$, the initial plan is
+\begin{equation}
+n_g=4D+\left\lfloor\frac{R L_g}{\sum_h L_h c_h}\right\rfloor,
+\qquad
+B_g=\max\!\left(D,\min\!\left(16,\left\lfloor n_g/4\right\rfloor\right)\right).
+\end{equation}
+Rounding leftovers yield additional slots only when their full record size fits. Thus
+$\sum_g n_gc_g\leq M$ and $4B_g\leq n_g$. Prefill uses batches of at most $B_g$ experts;
+decode requests already fit because $B_g\geq D$. The budget covers record capacity and bounds
+the array payloads, not dense weights, KV caches, allocator overhead or process RSS.
+
+\paragraph{Admission and leases.} Two previous request groups remain pinned while lazy GPU
+work may reference them. An optional read is admitted only if (i) the number of unfinished,
+unleased reads remains at most $n_g-3B_g$, and (ii) at least $B_g$ slots remain free or
+immediately evictable. Condition (i) is needed even at cold start, when the pin sets are empty.
+Demand acquisition starts reads and pins existing hits in the same critical section. The
+outer decode lease covers both the resident and missing expert groups; each inner acquisition
+transfers protection to the lazy pin sets before releasing its lease. A failed split read is
+not considered finished until all of its writers stop.
+
+\begin{proposition}
+Under the single-compute-thread protocol, with requests of at most $B_g$ distinct experts and
+at most two previous pinned groups, admitted optional reads cannot cause demand allocation to
+run out of slots. Each acquired slot remains protected until its lease or lazy-compute pin
+is released.
+\end{proposition}
+\begin{proof}
+At a demand boundary, at most $2B_g$ slots are pinned and at most $n_g-3B_g$ contain unfinished
+unleased reads. Therefore, at least $B_g$ slots are free or evictable. Protecting resident
+members of the incoming request consumes no more than one slot per member and reduces the
+number of additional slots needed by the same amount. The remaining misses fit. Allocation
+and lease publication use one lock, and eviction excludes both leases and pins. Nested
+leases are reference-counted. As a result, releasing a subgroup cannot release the outer request.
+\end{proof}
+This is a capacity and lifetime guarantee. It does not bound I/O latency, cancel an SSD read,
+or assert that a wrong prediction never displaces an old, unpinned cache entry.
+
+\paragraph{Allocation audit.} The former allocator imposed a minimum of 96 slots separately
+on each layout, after proportionally dividing the requested budget. This exceeded that
+budget on the production manifest. Table~\ref{tab:budget-audit} reports a deterministic
+calculation from that manifest, saved in \path{logs/cache_budget_audit.json}; these are not
+RSS measurements. Regression tests exercise all experts at the minimum capacity, hold
+speculative reads unfinished across successive demand batches, force the former hit-eviction
+race, and inject both whole-record and split-read failures.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Aligned expert-record capacity in GiB. The revised allocation obeys the requested
+budget; the historical timings elsewhere used the former allocator.}
+\label{tab:budget-audit}
+\begin{tabular}{@{}rrr@{}}
+\toprule
+Requested & Former allocator & Revised allocator \\
+\midrule
+2.0 & 4.285 & 1.993 \\
+2.5 & 4.458 & 2.493 \\
+3.5 & 5.159 & 3.500 \\
+4.5 & 6.118 & 4.495 \\
+5.0 & 6.610 & 4.995 \\
+5.5 & 7.091 & 5.499 \\
+6.5 & 8.061 & 6.494 \\
+\bottomrule
+\end{tabular}
+\end{table}
+

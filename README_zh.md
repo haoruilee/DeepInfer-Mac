@@ -13,7 +13,7 @@
 
 <p align="center"><img src="docs/assets/hero.svg" alt="DeepInfer-Mac：338 GB 权重，7.6 GB 常驻内存" width="100%"></p>
 
-DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（7540 亿参数）——在
+DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（约 7485 亿文本权重，750B 级模型）——在
 **24 GB 统一内存的 MacBook Air M4** 上开发与测试。它基于 [MLX](https://github.com/ml-explore/mlx)
 复现了 DeepSeek [DeepInfer](https://github.com/deepseek-ai/DeepInfer) 的模型侧能力，并用 **SSD 专家流式加载**
 替代 DeepInfer 的多卡专家并行：常驻的稠密权重占 7.6 GB，每层每个 token 选中的 6 个路由专家按需从 SSD 读取。
@@ -43,7 +43,8 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（75
   prefill 与 decode 共用一条代码路径，可在任意位置处理任意长度的 chunk。
 - **SSD 专家流式加载：** 专家以页对齐记录存储；未命中时在预分配的 slab 中取一个槽位，一次 `preadv`（`F_NOCACHE`）
   直接写入统一内存。每层所有路由专家以每个投影一次 `gather_qmm` 完成。`--cache-gb` 设置 slab 大小
-  （默认：内存 − 稠密权重 − 9.5 GB）。
+  的严格字节上限；prefill 批大小随槽位容量调整，推测读取为后续需求预留空间。
+  默认按空闲内存、稠密权重和安全余量估算。详见[缓存约束](docs/architecture.md#a-global-budget-and-reserved-demand-capacity)。
 - **DSpark 与置信度验证调度：** 草稿层、Markov 头与置信度头，通过投机拒绝采样验证（任意温度下均精确）。
   用 `--spec` 或 `DEEPINFER_ENABLE_MTP_VARLEN=1` 开启；`DEEPINFER_USE_NEXTN_DECODE` 设置最大草稿长度（默认 5）。
   在受限于 SSD 带宽的机器上，只有专家缓存较热时才有收益。
@@ -161,7 +162,7 @@ python -m deepinfer_mac serve --port 8000   # /v1/chat/completions、/v1/respons
 | 视觉编码器 | BF16 | BF16 | 0.9 GB | SSD |
 | Engram 表，2 × 3.84 亿行 | FP8 + E8M0/32 | 4-bit g32 + 裁剪搜索，每行 160 字节 | 114 GB | SSD |
 
-以上为磁盘上的 GiB（合计 338）。磁盘充足时，在 `deepinfer_mac/format.py` 中改一行即可使用无损专家（MXFP4，约 296 GB，而非 208）。
+以上为磁盘上的 GiB（合计 338）。目前已有 MXFP4 无损转换辅助函数，但生产转换器与磁盘专家存储仍仅支持 affine 格式；使用 MXFP4 需要扩展格式与运行时。
 
 ## 性能
 
@@ -169,8 +170,8 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 
 | | |
 | :--- | :--- |
-| Decode | **1.23 tok/s**（专家缓存 5.5 GB，为 macOS 保留 9 GB）；缓存 6.5 GB 时 1.35 tok/s |
-| 空闲窗口推测读取（默认开启） | 2.5–6.5 GB 各缓存大小下解码提速 11–27%（交错测量，45 组中 43 组更快），输出不变 |
+| Decode，历史测量 | **1.23 tok/s**（请求 5.5 GiB，实际预留 7.091 GiB）；请求 6.5 GiB（实际预留 8.061 GiB）时 1.35 tok/s |
+| 空闲窗口推测读取，历史测量 | 原交错实验快 11–27%，但不同配置处理不同 token 片段并继承缓存状态，不能视为严格受控的提速估计 |
 | 首 token 延迟：14 token / 1K / 16K 的 prompt | 10 s / 约 49 s / 约 9 分钟 |
 | 多轮对话的后续轮次 | 只 prefill 新增 token |
 | SSD 专家读取 | 单个读请求 2.7 GB/s，多个并发约 3.0 GB/s；5.5 GB 缓存下每 token 需读 1.2 GB，另预读 0.8 GB |
@@ -178,19 +179,20 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 
 <p align="center"><img src="docs/assets/speed.svg" alt="不同专家缓存大小下的解码速度：有无空闲窗口推测读取" width="100%"></p>
 
-Decode 受 SSD 限制：专家缓存大小是最主要的因素，推测读取则利用 SSD 本来空闲的时间。在本模型与本机上交错实测：层内重叠计算已缓存与缺失的专家 +5%；朴素的下一层预取（与必需的读取同时发出）反而慢 5–11%；只有等必需的读取完成后再发出预取，才转为提速。专家读取 4 路拆分（1.11 对比 1.12 tok/s）、macOS 页缓存作二级缓存（0.20–0.61 对比 1.12）、DSpark 投机解码（0.35 对比 1.28）在这里都更慢。长 prompt 的 prefill 受 GPU 算力限制。
+历史结果提示 SSD 竞争会影响性能，但不同配置连续处理不同 token，无法严格比较调度策略。新版基准恢复相同 prompt 状态、缓存预热与后续输入。实际预留 2.493 GiB 的短程真实模型检查中，所有配置输出一致，单纯重叠执行比推测读取更快。这是正确性检查，不代表普遍的提速结论。
 复现：`python scripts/spec_sweep.py`、`python scripts/spec_ablation.py` 与 `python -m deepinfer_mac bench`；原始日志见 [paper/logs](paper/logs)。
 
 ## 针对你的 Mac 调优
 
 | 参数 | 默认 | 作用 |
 | :--- | :--- | :--- |
-| `--cache-gb` | 自动（空闲内存 − 稠密权重 − 4 GB，并为 macOS 保留 ≥ 9 GB） | 专家缓存大小，是 decode 速度的主要杠杆：容量提升 1.5 倍，真实路由轨迹上的命中率从 0.38 升到 0.47。建议先关闭占内存的应用。 |
+| `--cache-gb` | 自动：min(空闲内存 − 稠密权重 − 4 GiB, 总内存 − 稠密权重 − 9 GiB)，最低为零 | 专家 slab 的严格预算；预算不足时在分配前报错。不代表进程 RSS 上限，也不保证系统实际空闲内存。 |
 | `--skip-miss 0.08` | 关闭 | 未命中缓存且路由权重占比 < 8% 的专家直接跳过。早期非交错测量：decode 快 19%；top-1 一致率 91.2% → 88.8%。 |
 | `--skip-miss 0.12` | 关闭 | decode 快 29%，一致率 88.8%，NLL +13%。 |
 | `--prefill-topk 4` | 关闭 | 最后 140 个 token 之外的 prompt token 只用 top-4 专家（有损；只对短到中等长度 prompt 有效）。 |
-| `--spec-k K` | 3 | 空闲窗口推测读取：每层缺失的专家读完后，在 GPU 计算期间读取下一层最可能的 K 个专家，并放在缓存的冷端。2.5–6.5 GB 各缓存大小下解码提速 11–27%（交错测量，45 组中 43 组更快），输出不变。设为 `0` 关闭。 |
-| `--lookahead K` | 关闭 | 朴素预取：与必需的读取同时预取下一层最可能的 K 个专家。交错实测在本机上慢 5–11%；请改用 `--spec-k`。 |
+| `DEEPINFER_CACHE_POLICY` | `cycle` | 专家替换策略。`cycle` 替换预计最晚被再次使用的专家（decode 按固定顺序循环经过各层）；`lru` 为旧策略。M3 Air 上的匹配 decode：4.5 GiB 时 +6%，3.0 GiB 时 +36%（此时 LRU 命中率跌到 6%）。 |
+| `--spec-k K` | 3 | 需求读取完成后，预读下一层 K 个预测专家，冷端插入并预留需求槽位。`0` 关闭；性能取决于工作负载，请用新版匹配基准比较。 |
+| `--lookahead K` | 关闭 | 与需求读取同时预读预测专家，用于消融实验，不是对已有需求优先预取方法的复现。 |
 | `--moe-topk N` | 6 | 所有 token 使用的专家数（有损）。 |
 | `--spec` | 关闭 | DSpark 投机解码（与 DeepInfer 相同的累积置信度草稿排序）。吞吐选择器实测投机与普通步骤并保留更快者：在 24 GB 的 Air 上投机更慢（验证需读取草稿专家并集），因此会回落为普通解码——1.14 tok/s。 |
 
@@ -202,9 +204,11 @@ Decode 受 SSD 限制：专家缓存大小是最主要的因素，推测读取�
 
 | 用例 | 与 API 的 top-1 一致率 | 说明 |
 | :--- | :---: | :--- |
-| 散文、代码、算术、意大利语（5） | 129 个 token 中 86.0% | 开放式续写；差距来自 2/3-bit 专家压缩 |
+| 散文、代码、算术、意大利语（5） | 129 个 token 中 86.0% | 开放式续写；模型版本差异与压缩影响混杂 |
 | 127 / 128 / 129 / 511 / 512 / 513 / 1023 / 1024 / 1025 / 16383 / 16384 / 16385 token 的大海捞针（12） | **100%** | 12 个答案 `074` 全部正确——跨越滑动窗口、压缩 key 选择与分层候选块边界 |
-| **全部 17 个**（按用例平均） | **96.7%** | 平均 NLL 0.127（API 0.046） |
+| **全部 17 个**（按用例平均） | **96.7%** | 按用例平均的 NLL 0.127（API 0.046） |
+
+按 token 汇总的一致率为 **123/141 = 87.2%**。API 向量采集于 2026-09-10，转换后的检查点为 V4.1-Flash-1017，因此这些结果不能单独衡量量化损失。
 
 **对齐官方 PyTorch 参考实现。** [`tests/`](tests) 以 DeepSeek 的 `inference/model.py`（TileLang kernel 用 CPU 模拟）为基准：
 

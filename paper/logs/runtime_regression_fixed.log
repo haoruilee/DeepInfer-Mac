@@ -1,0 +1,7 @@
+Validation on 2026-10-26, Apple M4, Python 3.12, MLX 0.32.4
+Command: DSV41_REF=/Users/harvey/dl/dsv41-ref/inference DSV41_TOKENIZER=/Users/harvey/models/dsv41-mac/tokenizer.json .venv/bin/python -m pytest -q tests/
+Result: 78 passed, 1 warning in 46.66s
+Warning: pre-existing Torch list-of-NumPy-arrays performance warning in test_vision.py:93.
+python -m pyflakes deepinfer_mac scripts and modified tests: passed.
+git diff --check: passed.
+Real-model matched smoke: six runs, identical measured outputs and identical starting cache fingerprint.

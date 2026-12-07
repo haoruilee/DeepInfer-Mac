@@ -1,0 +1,16 @@
+{
+  "pdf_pages": 17,
+  "standalone_source_build": "passed; independently extracted arXiv source archive compiled with XeLaTeX/TeX Live 2025; all page text identical",
+  "undefined_references": false,
+  "overfull_boxes": false,
+  "visual_review": "all 17 rendered pages reviewed; updated reproducibility statement, references and commands checked at full resolution",
+  "runtime_source_sha256": "7c01c36ce4f694fd6f2dc2d3e31fa0611ae1abc84b788aca6ebcf4deea35cb95",
+  "generation_requests": 5,
+  "matched_blocks": 27,
+  "matched_tokens": 324,
+  "pdf_sha256": "bd9674feab46a336f60746d50ddea81e7302a42cdfedd30bbe5461d20638d9f9",
+  "source_archive_sha256": "b632b202f385d1b29696a0c1858e26602b3c3e788c63e5bec6ef3fad8d85802e",
+  "ancillary_manifest_verification": "104 entries passed; runtime and benchmark fingerprint matches both completed suites",
+  "derived_results_regeneration": "result macros, summary values and both figure pixel arrays identical",
+  "arxiv_kit_sha256": "cb7f750bc375a9a6ddaf874f3ba90864ec051cb5ffcd4df356bfaba8379f4913"
+}

@@ -1,0 +1,84 @@
+\section{Replacement for a layer cycle}
+\label{sec:replacement}
+The schedule comparison holds the cache fixed and asks when reads should start. The replacement rule decides how many reads remain. MFlashKV faces a related problem for sparse-attention KV blocks held in accelerator memory in front of SSDs, and chooses its cache scope, warm-up and lookahead by replaying recorded Top-$k$ selections \citep{mflashkv}. However, the MFlashKV transport and its trained lookahead do not apply here. The transport drives NVMe queues from datacenter accelerators, and the trained lookahead changes the model. In contrast, its replay methodology transfers directly. Therefore, we recorded expert routing on the second laptop and used it to answer the same questions.
+
+\subsection{What the routing trace shows}
+\label{sec:trace}
+The trace covers \ReplayCases{} requests on the M3 machine: an English essay, a Chinese article, a Python program and a section-by-section summary of a 1.4K-token document. Each decodes 160 greedy tokens with \PolicyLargeCache{}\,GiB of reserved expert capacity. We record each demand request to the expert store in order, the experts chosen by the last prompt rows of each layer, and the experts that each later router would choose from the current layer's input. The replay then feeds the demand stream of each slab layout to a cache policy of the recorded capacity, starting empty as the runs did, and counts decode accesses only. It omits speculation and buffer pins; Section~\ref{sec:policy-eval} measures the real system.
+
+Expert reuse is weaker than the KV reuse that MFlashKV reports. The next decode token reselects \ReuseNext\% of a layer's experts, and \ReuseSixteen\% were used at least once in the previous sixteen tokens. As a result, two of the MFlashKV design choices bring no gain here. Dividing each slab among its layers instead of sharing it changes the decode hit rate from \ReplayLRU\% to \ReplayPartition\%. Moreover, seeding the cache at the end of prefill with the experts chosen by the last 64 prompt rows reduces the hit rate of the first decode token from \WarmupNone\% to \WarmupSixtyFour\%: the final prompt token's own pass has already left its experts resident, and the warm-up replaces them with those of earlier rows. Lookahead without retraining is also limited. Specifically, the routers of the next three layers, applied to the current layer's input, predict \LookaheadOne\%, \LookaheadTwo\% and \LookaheadThree\% of the experts those layers actually choose. MFlashKV trains its model to make the two-layer selection exact, which a converted checkpoint cannot do.
+
+However, the trace exposes a large gap between LRU and the offline optimum. With the recorded capacity, LRU hits \ReplayLRU\% of decode accesses and Belady's algorithm \citep{belady1966}, which knows each future request, hits \ReplayOpt\%. The cause is the order of access. Decoding visits layers $0,\dots,39$ in one pass per token (termed a sweep), and an expert can next be used only when its layer comes round again. As a result, the least recently used entry belongs to the layer that is about to run. When capacity is smaller than the set of experts touched in one sweep, LRU evicts each entry shortly before its reuse, the looping pattern that motivated LIRS and adaptive insertion \citep{lirs,qureshi2007}. At 0.6 times the recorded capacity, LRU hits \ReplayLRUSmall\% of accesses and the optimum still hits \ReplayOptSmall\%. Our earlier replay compared LRU only with frequency-based policies, which ignore this order, and kept LRU.
+
+\subsection{Expected next use}
+\label{sec:cycle}
+To address this, our replacement rule estimates when each evictable expert will next be needed. Let $n$ be the number of routed layers in a sweep. An expert of layer $\ell$, observed while layer $c$ is being served, can next be used after $d=(\ell-c) \bmod n$ layers ($n$ if $d=0$). It is used then with probability $p$, its decayed use rate: each sweep multiplies the rate by $\lambda$ and a use adds $1-\lambda$, with a half-life of four sweeps and a prior of $6/384$, the routing fraction. Treating later sweeps as independent trials yields an expected next use of
+\begin{equation}
+E = d + n\,\frac{1-p}{p}
+\end{equation}
+layers, and the slot with the largest $E$ is replaced. The rule requires one rate per expert that has been used and a scan over the evictable slots at each miss, which is small beside the read it replaces. It changes only which unpinned slot is chosen. The lifetime protocol of Section~\ref{sec:replication} still decides which slots are evictable. Moreover, a speculative read that has not been consumed keeps the prior rate. As a result, it is replaced before any expert that a request has used, as the low-priority insertion of Section~\ref{sec:chain} required.
+
+Figure~\ref{fig:replacement}a shows the replay. At the recorded capacity, the rule hits \ReplayCycle\% of decode accesses, compared with \ReplayLRU\% for LRU, \ReplayLFU\% for a decayed-frequency policy and \ReplayTwoQ\% for 2Q. At 0.75 times the capacity it hits \ReplayCycleThreeQuarter\%, matching LRU with a quarter more memory. Moreover, it degrades smoothly where LRU collapses: \ReplayCycleSmall\% at 0.6 times the capacity. Per-layer partitions also avoid the collapse (\ReplayPartitionSmall\%), while they lose at the recorded capacity and above. However, most of the gap to the optimum remains, since no online rule knows the routing of the next token.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/replacement.pdf}
+\caption{(a) Decode hit rate when the recorded routing is replayed with each policy, as a function of capacity relative to the recorded \PolicyLargeCache{}\,GiB. Belady's algorithm uses future requests and bounds any online policy. (b) Decode throughput of the real system with speculation on, in matched blocks that differ only in the replacement rule. Each point aggregates six blocks of 16 tokens (nine at 3.0 and 4.5\,GiB).}
+\label{fig:replacement}
+\end{figure}
+
+\subsection{Measured effect}
+\label{sec:policy-eval}
+To test the replay on the real system, we compare the two rules with the matched protocol of Section~\ref{sec:parallel-eval}. Each block restores the same prompt state, warms the cache with the same four tokens under LRU, and then teacher-forces the same 16 tokens with demand-first speculation enabled. Only the replacement rule differs. Three prompts and three rounds give nine paired blocks, and the generated tokens agree in each block.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Matched decode blocks on the M3 machine, LRU compared with expected-next-use replacement. Throughput is total tokens over total elapsed time. Hit rate counts demand accesses served by resident or speculatively loaded experts.}
+\label{tab:policy}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Reserved capacity & Rule & Tokens/s & \shortstack{Expert bytes\\vs.\ LRU} & Hit rate & \shortstack{Faster\\blocks} \\
+\midrule
+\PolicyLargeCache{}\,GiB & LRU & \PolicyLargeLRU & -- & \PolicyLargeLRUHit\% & \\
+ & Cycle & \PolicyLargeCycle & $-$\PolicyLargeBytes\% & \PolicyLargeCycleHit\% & \PolicyLargeFaster \\
+\PolicySmallCache{}\,GiB & LRU & \PolicySmallLRU & -- & \PolicySmallLRUHit\% & \\
+ & Cycle & \PolicySmallCycle & $-$\PolicySmallBytes\% & \PolicySmallCycleHit\% & \PolicySmallFaster \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As shown in Table~\ref{tab:policy}, the measurements follow the two settings that the replay predicted. At \PolicyLargeCache{}\,GiB, the new rule reads \PolicyLargeBytes\% fewer expert bytes and increases throughput by \PolicyLargeGain\%. At \PolicySmallCache{}\,GiB, the LRU hit rate decreases to \PolicySmallLRUHit\% even with speculation, while the new rule keeps \PolicySmallCycleHit\%. As a result, throughput increases by \PolicySmallGain\%. Figure~\ref{fig:replacement}b extends the comparison to \SweepCapacities{} capacities between \SweepMin{} and \SweepMax{}\,GiB. The new rule is faster at \SweepCycleWins{} of them, and its gain shrinks to \SweepTopGain\% at \SweepMax{}\,GiB, where the two rules hit nearly as often. Overall, the gain is largest where memory is scarcest, which is where a laptop shared with other applications often operates. The rule is now the default; LRU remains available for comparison.
+
+\subsection{A second machine}
+\label{sec:second-machine}
+The measurements above, and the replication below, use a second MacBook Air with an M3 processor and 24\,GB of memory. In contrast to the M4 laptop of Section~\ref{sec:eval}, it runs no other user applications. Host swap usage is \MThreeSwapBefore{}\,MiB before the replication and \MThreeSwapAfter{}\,MiB after it. Table~\ref{tab:m3matched} repeats the matched schedule comparison of Table~\ref{tab:matched} with the same protocol, and adds the replacement rule as a fourth schedule.
+
+\begin{table}[htbp]
+\centering\small
+\caption{The matched schedule comparison repeated on the M3 machine. Each schedule processes \MThreeMatchedTokens{} measured tokens across \MThreeMatchedBlocks{} blocks with \MThreeMatchedCache{}\,GiB of reserved expert capacity. Relative time is the median per-block elapsed time relative to the serial block.}
+\label{tab:m3matched}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Schedule & Tokens/s & \shortstack{Relative\\time} & \shortstack{Expert payload\\(GiB/token)} & Hit rate (\%) \\
+\midrule
+\MThreeMatchedRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+The three shared schedules read the same expert payload per token as on the M4, within \MThreePayloadGap{}\,MiB, and are faster on the M3. On this machine, speculation gains \MThreeSpecGain\% over overlap alone, compared with \SpeculationGain\% on the M4. Moreover, the replacement rule adds \MThreeCycleGain\% on top of speculation. The machines differ in processor generation, SSD and host load. Therefore, the comparison does not isolate any one of these factors. However, the ordering of the schedules and the benefit of each addition hold on a second device.
+
+We also repeated the five requests of Table~\ref{tab:results} on the M3 machine with speculation and the new rule enabled (Table~\ref{tab:m3generation}). The prompts are tokenized identically, and each request produces the same output tokens as on the M4, so neither the schedule nor the replacement rule changes the computation. The short requests decode at \MThreeSpeedRange{} tokens per second, compared with \GenerationSpeedRange{} on the M4, and the longer retrieval prompt reaches its first token after \MThreeLongTTFT{} seconds instead of \LongPromptTTFT{}. Both retrievals return the planted access code (\MThreeRetrievalCorrect{}). The M4 requests used overlap only, on a host running other applications, so the difference combines machine, schedule, replacement rule and load.
+
+\begin{table}[htbp]
+\centering\small
+\caption{The requests of Table~\ref{tab:results} on the M3 machine with demand-first speculation and expected-next-use replacement, \PolicyLargeCache{}\,GiB of reserved expert capacity. Retrieval rows produce a two-token answer, so their decode rate is omitted.}
+\label{tab:m3generation}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Request & \shortstack{Prompt\\tokens} & \shortstack{Output\\tokens} & \shortstack{TTFT\\(s)} & \shortstack{Decode\\(tok/s)} & \shortstack{Footprint\\(GiB)} \\
+\midrule
+\MThreeGenerationRows
+\bottomrule
+\end{tabular}
+\end{table}
