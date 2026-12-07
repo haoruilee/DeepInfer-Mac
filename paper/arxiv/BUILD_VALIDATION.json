@@ -13,6 +13,9 @@
   "visual_review": "All 22 pages rendered and reviewed; Section 6 pages (8-10) checked at higher resolution. Fixed before packaging: an overfull verbatim line in the measurement appendix, a mislabeled table column, and inconsistent machine wording. No clipping or overlap observed.",
   "comparison_to_prior_pdf": "v2 adds Section 6 (replacement for a layer cycle: routing trace, expected-next-use rule, Figure 4, Tables 4-6), an appendix subsection with commands, an MFlashKV related-work paragraph, a DoSA upward-rounding note, and prose revisions throughout.",
   "arxiv_server_build": "Not performed; the author must inspect the arXiv-generated preview before submission.",
-  "standalone_upload_build": "Pending verification of this newly generated archive.",
-  "runtime_tests": "80 passed with the official reference on the M3 test machine (paper/logs/runtime_regression_v2.log)."
+  "standalone_upload_build": "Passed: fresh ZIP extraction, Tectonic XeTeX build, 22 pages, extracted page text identical to the reviewed PDF.",
+  "runtime_tests": "80 passed with the official reference on the M3 test machine (paper/logs/runtime_regression_v2.log).",
+  "standalone_upload_sha256": "8caaedc9d4140208aece7b75be5e086f0ea71cc9de50d1c73a76569aa6812965",
+  "ancillary_integrity": "Passed: 125 manifest entries. Current runtime fingerprint matches the M3 generation and matched logs and (with the ablation script set) the capacity sweeps; the two policy A/B logs match it with the earlier LRU default line; the M4 logs match the v1 fingerprint recomputed from provenance/v1. M3 requests reproduce the M4 output tokens.",
+  "figure_and_table_regeneration": "Passed: make_replacement.py run from the extracted ancillary files regenerated identical results_replacement.tex and identical replacement.png pixels."
 }
