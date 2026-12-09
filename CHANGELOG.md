@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Progress figure** (README and paper Figure 5): decode throughput as each optimization is added, in
+  matched blocks (M4 0.77 -> 1.11 tok/s, M3 1.05 -> 1.42 tok/s), beside the numbers reported at each
+  milestone with their sources (`paper/figures/make_progress.py`, `docs/assets/progress.svg`).
 - **Expert replacement follows the layer cycle (`DEEPINFER_CACHE_POLICY=cycle`, default).** Decode
   visits the layers in a fixed order, so LRU evicts the layer that is about to run and collapses
   below one sweep of capacity. The store now replaces the evictable expert with the latest expected

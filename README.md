@@ -194,6 +194,10 @@ MacBook Air M4, 24 GB, internal SSD, macOS 26 — everything else closed:
 The historical runs suggest SSD contention matters, but their advancing token stream prevents a controlled schedule comparison. The revised benchmark restores identical prompt state, cache warmup and continuation for each configuration. In a short real-model check at 2.493 GiB reserved, all outputs matched; overlap alone was faster than speculation. This is a correctness check, not a general speedup claim.
 Reproduce with `python scripts/spec_sweep.py`, `python scripts/spec_ablation.py` and `python -m deepinfer_mac bench`; raw logs are in [paper/logs](paper/logs).
 
+<p align="center"><img src="docs/assets/progress.svg" alt="Decode speed across the optimizations: milestones and matched ladder" width="100%"></p>
+
+How each optimization adds up. On the right, every configuration replays the same tokens from the same cache state, adding one technique at a time: decode goes from 0.77 to 1.11 tok/s on the M4 Air (+45%) and from 1.05 to 1.42 tok/s on a dedicated M3 Air (+35%) with cycle replacement on top. On the left are the numbers reported at each milestone; machine, cache accounting and token stream differ between them, so read them as history, not as controlled speedups. Decode is bounded by SSD reads (about 2 GB per token at about 3 GB/s), which is why the gains are steady rather than explosive. Figure data: `paper/figures/make_progress.py`.
+
 ## Tuning for your Mac
 
 | Flag | Default | Effect |

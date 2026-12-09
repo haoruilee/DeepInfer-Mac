@@ -82,3 +82,12 @@ Request & \shortstack{Prompt\\tokens} & \shortstack{Output\\tokens} & \shortstac
 \bottomrule
 \end{tabular}
 \end{table}
+
+Figure~\ref{fig:progress} puts the steps together. In the matched blocks, overlap, speculation and the new replacement rule raise decode throughput from \ProgressMFourSerial{} to \ProgressMFourBest{} tokens per second on the M4 (+\ProgressMFourGain\%), and from \ProgressMThreeSerial{} to \ProgressMThreeBest{} on the M3 (+\ProgressMThreeGain\%). The numbers reported at each development milestone rise from an estimated 0.7 to 1.42 tokens per second, but they were measured under different conditions. Each technique removes part of the SSD wait. The reads that remain still bound every step, and the total gain stays below a factor of two.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/progress.pdf}
+\caption{Decode throughput across the optimizations. (a) Numbers reported in the repository at each milestone; the first is extrapolated from the first converted layers, and machine, cache accounting and token stream differ between points, so differences are not controlled estimates. (b) Matched blocks at \PolicyLargeCache{}\,GiB of reserved expert capacity, adding one technique at a time: the same tokens and start state in every configuration (Tables~\ref{tab:matched} and~\ref{tab:m3matched}).}
+\label{fig:progress}
+\end{figure}

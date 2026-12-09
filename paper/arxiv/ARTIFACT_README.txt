@@ -72,8 +72,9 @@ Regenerate the current paper's result macros and new figures from saved logs:
   python -m pip install matplotlib
   python paper/figures/make_case_study.py
   python paper/figures/make_replacement.py
+  python paper/figures/make_progress.py
 
-This writes paper/results.tex, paper/results_replacement.tex and figure files locally; no TeX file is shipped
+This writes paper/results.tex, paper/results_replacement.tex, paper/results_progress.tex and figure files locally; no TeX file is shipped
 inside this ancillary directory. The manuscript sources are in the submission
 root. The historical indexer figure and numerical results are documented in
 paper/logs/bench_kernels.log and paper/logs/dosa_study_v2.log. The large raw

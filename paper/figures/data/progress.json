@@ -1,0 +1,13 @@
+{
+  "note": "Decode throughput reported at each development milestone. Headline numbers were measured under different conditions (machine, cache accounting, token stream) and are not controlled comparisons; the controlled comparison is the matched ladder computed from paper/logs/laptop_matched.json and paper/logs/m3_matched.json.",
+  "timeline": [
+    {"date": "2026-10-21", "label": "First full pipeline", "tok_s": 0.7, "machine": "M4", "estimate": true,
+     "source": "README.md at cc531a1: 'Decode (measured on the first converted layers, extrapolated to 40) ~0.7 tok/s'"},
+    {"date": "2026-10-21", "label": "v0.1.0", "tok_s": 1.25, "machine": "M4", "estimate": false,
+     "source": "README.md at cb4182b: '1.25 tok/s (median of 3 runs; 0.80 s/token, of which 0.55 s is SSD wait)'; default cache"},
+    {"date": "2026-10-24", "label": "Next-layer speculation", "from": "sweep2.json", "cache_label": 5.5, "machine": "M4", "estimate": false,
+     "source": "paper/figures/data/sweep2.json, speculation on, 5.5 GB cache label (7.091 GiB actually reserved)"},
+    {"date": "2026-12-07", "label": "Cycle replacement", "from": "m3_matched.json", "schedule": "idle-window-cycle", "machine": "M3", "estimate": false,
+     "source": "paper/logs/m3_matched.json, speculation + cycle replacement, 4.495 GiB reserved"}
+  ]
+}

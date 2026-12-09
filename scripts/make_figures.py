@@ -35,6 +35,8 @@ THEME = """
   .grid { stroke: #e4e3df; } .axis { stroke: #8a8984; }
   .l-ov { stroke: #2a78d6; } .l-iw { stroke: #1baf7a; } .d-ov { fill: #2a78d6; } .d-iw { fill: #1baf7a; }
   .ring { stroke: #fcfcfb; }
+  .l-m4 { stroke: #b47a27; } .l-m3 { stroke: #2a78d6; } .d-m4 { fill: #b47a27; } .d-m3 { fill: #2a78d6; }
+  .o-m4 { stroke: #b47a27; fill: #fcfcfb; } .link { stroke: #b9b7af; }
   @media (prefers-color-scheme: dark) {
     .card { fill: #161b22; stroke: #30363d; }
     .t1 { fill: #f0efec; } .t2 { fill: #c3c2b7; } .t3 { fill: #94938c; }
@@ -46,6 +48,8 @@ THEME = """
     .grid { stroke: #30363d; } .axis { stroke: #8b949e; }
     .l-ov { stroke: #3987e5; } .l-iw { stroke: #2bbd88; } .d-ov { fill: #3987e5; } .d-iw { fill: #2bbd88; }
     .ring { stroke: #161b22; }
+    .l-m4 { stroke: #c48c3c; } .l-m3 { stroke: #3987e5; } .d-m4 { fill: #c48c3c; } .d-m3 { fill: #3987e5; }
+    .o-m4 { stroke: #c48c3c; fill: #161b22; } .link { stroke: #5b5a55; }
   }
 """
 
@@ -327,8 +331,77 @@ def timeline():
     return svg(W, H, "\n".join(b), "Decode timeline with and without idle-window speculation")
 
 
+# ------------------------------------------------------------------------------ progress
+
+def _mark(machine, x, y, hollow=False):
+    if machine == "M4":  # squares for M4, circles for M3: shape carries identity as well as color
+        cls = "o-m4" if hollow else "d-m4 ring"
+        return f'<rect class="{cls}" x="{x - 8}" y="{y - 8}" width="16" height="16" rx="3" stroke-width="{3 if hollow else 2.5}"/>'
+    return f'<circle class="d-m3 ring" cx="{x}" cy="{y}" r="8.5" stroke-width="2.5"/>'
+
+
+def progress():
+    """Decode throughput across the optimizations (paper/logs/progress_summary.json)."""
+    s = json.loads((ROOT / "paper" / "logs" / "progress_summary.json").read_text())
+    W, H = 1280, 640
+    py, ph, ymax = 150, 300, 1.75
+    Y = lambda v: py + ph - v / ymax * ph  # noqa: E731
+    b = [card(W, H),
+         '<text class="t1" x="48" y="58" font-size="28" font-weight="700">Decode speed across the optimizations</text>',
+         '<text class="t2" x="48" y="90" font-size="19">Left: numbers reported at each milestone (conditions differ). Right: matched blocks, same tokens and start state.</text>']
+
+    def axes(px, pw, title):
+        out = [f'<text class="t1" x="{px}" y="{py - 24}" font-size="19" font-weight="700">{title}</text>']
+        for v in (0, 0.5, 1.0, 1.5):
+            out.append(f'<line class="grid" x1="{px}" y1="{Y(v)}" x2="{px + pw}" y2="{Y(v)}" stroke-width="1"/>'
+                       f'<text class="t3" x="{px - 12}" y="{Y(v) + 6}" font-size="16" text-anchor="end">{v:.1f}</text>')
+        out.append(f'<line class="axis" x1="{px}" y1="{py + ph}" x2="{px + pw}" y2="{py + ph}" stroke-width="1.5"/>')
+        return out
+
+    # (a) milestones
+    px, pw = 110, 470
+    b += axes(px, pw, "Reported at each milestone")
+    b.append(f'<text class="t2" x="{px - 66}" y="{py + ph / 2}" font-size="17" transform="rotate(-90 {px - 66} {py + ph / 2})" text-anchor="middle">tokens/s</text>')
+    tl = s["timeline"]
+    X = lambda i: px + (i + 0.5) / len(tl) * pw  # noqa: E731
+    b.append(f'<polyline class="link" points="{" ".join(f"{X(i):.1f},{Y(p["tok_s"]):.1f}" for i, p in enumerate(tl))}" fill="none" stroke-width="2"/>')
+    for i, p in enumerate(tl):
+        b.append(_mark(p["machine"], X(i), Y(p["tok_s"]), p["estimate"]))
+        b.append(f'<text class="t1" x="{X(i)}" y="{Y(p["tok_s"]) - 18}" font-size="17" font-weight="700" text-anchor="middle">{p["tok_s"]:.2f}{" est." if p["estimate"] else ""}</text>')
+        words = p["label"].split(" ", 1)
+        b.append(f'<text class="t3" x="{X(i)}" y="{py + ph + 26}" font-size="16" text-anchor="middle">{p["date"][5:].replace("-", "/")} · {p["machine"]}</text>')
+        for j, w in enumerate(words):
+            b.append(f'<text class="t2" x="{X(i)}" y="{py + ph + 50 + 20 * j}" font-size="16" text-anchor="middle">{w}</text>')
+
+    # (b) matched ladder
+    px, pw = 720, 510
+    b += axes(px, pw, "Matched blocks, one technique at a time")
+    steps = [("serial", "Serial", "streaming"), ("overlap", "+ Overlap", "resident"),
+             ("idle-window", "+ Next-layer", "speculation"), ("idle-window-cycle", "+ Cycle", "replacement")]
+    X = lambda i: px + (i + 0.5) / len(steps) * pw  # noqa: E731
+    for mach in ("M4", "M3"):
+        v = s["ladder"][mach]
+        pts = [(i, v[k]) for i, (k, _, _) in enumerate(steps) if k in v]
+        b.append(f'<polyline class="l-{mach.lower()}" points="{" ".join(f"{X(i):.1f},{Y(t):.1f}" for i, t in pts)}" fill="none" stroke-width="3"/>')
+        for i, t in pts:
+            b.append(_mark(mach, X(i), Y(t)))
+        i, t = pts[-1]
+        gain = 100 * s["ladder_gain"][mach]
+        dy = -20 if mach == "M3" else 34
+        b.append(f'<text class="t1" x="{X(i)}" y="{Y(t) + dy}" font-size="17" font-weight="700" text-anchor="middle">{t:.2f} (+{gain:.0f}%)</text>')
+        b.append(f'<text class="t2" x="{X(0) - 16}" y="{Y(v["serial"]) + 6}" font-size="16" text-anchor="end">{v["serial"]:.2f}</text>')
+    for i, (_, l1, l2) in enumerate(steps):
+        b.append(f'<text class="t2" x="{X(i)}" y="{py + ph + 30}" font-size="16" text-anchor="middle">{l1}</text>'
+                 f'<text class="t2" x="{X(i)}" y="{py + ph + 50}" font-size="16" text-anchor="middle">{l2}</text>')
+    ly = H - 44
+    b.append(_mark("M4", 120, ly - 6) + f'<text class="t2" x="136" y="{ly}" font-size="17">M4 Air, shared desktop session</text>')
+    b.append(_mark("M3", 440, ly - 6) + f'<text class="t2" x="456" y="{ly}" font-size="17">M3 Air, dedicated</text>')
+    b.append(_mark("M4", 680, ly - 6, hollow=True) + f'<text class="t2" x="696" y="{ly}" font-size="17">extrapolated from the first layers</text>')
+    return svg(W, H, "\n".join(b), "Decode speed across the optimizations: milestones and matched ladder")
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, f in (("hero", hero), ("chat", terminal), ("architecture", architecture), ("speed", speed), ("timeline", timeline)):
+    for name, f in (("hero", hero), ("chat", terminal), ("architecture", architecture), ("speed", speed), ("timeline", timeline), ("progress", progress)):
         (OUT / f"{name}.svg").write_text(f(), encoding="utf-8")
         print("wrote", OUT / f"{name}.svg")

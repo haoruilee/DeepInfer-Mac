@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Decode speed across the optimizations: milestones and matched ladder">
+<title>Decode speed across the optimizations: milestones and matched ladder</title>
+<style>
+  .card { fill: #fcfcfb; stroke: #e4e3df; }
+  .t1 { fill: #0b0b0b; } .t2 { fill: #52514e; } .t3 { fill: #7a7974; }
+  .ram { fill: #2a78d6; } .read { fill: #eb6834; } .spec { fill: #1baf7a; } .disk { fill: #dcdad3; } .attn { fill: #b9b7af; }
+  .gpu { fill: #e9f1fc; stroke: #2a78d6; } .ssdbox { fill: #fdf0ea; stroke: #eb6834; }
+  .box { fill: #ffffff; stroke: #c9c7bf; } .wire { stroke: #8a8984; } .ah { fill: #8a8984; }
+  .wire-read { stroke: #eb6834; } .ah-read { fill: #eb6834; } .wire-spec { stroke: #1baf7a; } .ah-spec { fill: #1baf7a; }
+  .accent { fill: #1c5cab; } .accent2 { fill: #c4501f; } .accent3 { fill: #11805a; }
+  .grid { stroke: #e4e3df; } .axis { stroke: #8a8984; }
+  .l-ov { stroke: #2a78d6; } .l-iw { stroke: #1baf7a; } .d-ov { fill: #2a78d6; } .d-iw { fill: #1baf7a; }
+  .ring { stroke: #fcfcfb; }
+  .l-m4 { stroke: #b47a27; } .l-m3 { stroke: #2a78d6; } .d-m4 { fill: #b47a27; } .d-m3 { fill: #2a78d6; }
+  .o-m4 { stroke: #b47a27; fill: #fcfcfb; } .link { stroke: #b9b7af; }
+  @media (prefers-color-scheme: dark) {
+    .card { fill: #161b22; stroke: #30363d; }
+    .t1 { fill: #f0efec; } .t2 { fill: #c3c2b7; } .t3 { fill: #94938c; }
+    .ram { fill: #3987e5; } .read { fill: #d95926; } .spec { fill: #199e70; } .disk { fill: #3a3a37; } .attn { fill: #5b5a55; }
+    .gpu { fill: #14243a; stroke: #3987e5; } .ssdbox { fill: #2e1c14; stroke: #d95926; }
+    .box { fill: #0d1117; stroke: #484f58; } .wire { stroke: #8b949e; } .ah { fill: #8b949e; }
+    .wire-read { stroke: #e0703f; } .ah-read { fill: #e0703f; } .wire-spec { stroke: #2bbd88; } .ah-spec { fill: #2bbd88; }
+    .accent { fill: #86b6ef; } .accent2 { fill: #f08a5d; } .accent3 { fill: #5fd3a6; }
+    .grid { stroke: #30363d; } .axis { stroke: #8b949e; }
+    .l-ov { stroke: #3987e5; } .l-iw { stroke: #2bbd88; } .d-ov { fill: #3987e5; } .d-iw { fill: #2bbd88; }
+    .ring { stroke: #161b22; }
+    .l-m4 { stroke: #c48c3c; } .l-m3 { stroke: #3987e5; } .d-m4 { fill: #c48c3c; } .d-m3 { fill: #3987e5; }
+    .o-m4 { stroke: #c48c3c; fill: #161b22; } .link { stroke: #5b5a55; }
+  }
+  text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'PingFang SC', 'Noto Sans Mono CJK SC', monospace; }
+</style>
+<rect class="card" x="0.5" y="0.5" width="1279" height="639" rx="16"/>
+<text class="t1" x="48" y="58" font-size="28" font-weight="700">Decode speed across the optimizations</text>
+<text class="t2" x="48" y="90" font-size="19">Left: numbers reported at each milestone (conditions differ). Right: matched blocks, same tokens and start state.</text>
+<text class="t1" x="110" y="126" font-size="19" font-weight="700">Reported at each milestone</text>
+<line class="grid" x1="110" y1="450.0" x2="580" y2="450.0" stroke-width="1"/><text class="t3" x="98" y="456.0" font-size="16" text-anchor="end">0.0</text>
+<line class="grid" x1="110" y1="364.2857142857143" x2="580" y2="364.2857142857143" stroke-width="1"/><text class="t3" x="98" y="370.2857142857143" font-size="16" text-anchor="end">0.5</text>
+<line class="grid" x1="110" y1="278.57142857142856" x2="580" y2="278.57142857142856" stroke-width="1"/><text class="t3" x="98" y="284.57142857142856" font-size="16" text-anchor="end">1.0</text>
+<line class="grid" x1="110" y1="192.8571428571429" x2="580" y2="192.8571428571429" stroke-width="1"/><text class="t3" x="98" y="198.8571428571429" font-size="16" text-anchor="end">1.5</text>
+<line class="axis" x1="110" y1="450" x2="580" y2="450" stroke-width="1.5"/>
+<text class="t2" x="44" y="300.0" font-size="17" transform="rotate(-90 44 300.0)" text-anchor="middle">tokens/s</text>
+<polyline class="link" points="168.8,330.0 286.2,235.7 403.8,239.9 521.2,206.7" fill="none" stroke-width="2"/>
+<rect class="o-m4" x="160.75" y="322.0" width="16" height="16" rx="3" stroke-width="3"/>
+<text class="t1" x="168.75" y="312.0" font-size="17" font-weight="700" text-anchor="middle">0.70 est.</text>
+<text class="t3" x="168.75" y="476" font-size="16" text-anchor="middle">10/21 · M4</text>
+<text class="t2" x="168.75" y="500" font-size="16" text-anchor="middle">First</text>
+<text class="t2" x="168.75" y="520" font-size="16" text-anchor="middle">full pipeline</text>
+<rect class="d-m4 ring" x="278.25" y="227.71428571428572" width="16" height="16" rx="3" stroke-width="2.5"/>
+<text class="t1" x="286.25" y="217.71428571428572" font-size="17" font-weight="700" text-anchor="middle">1.25</text>
+<text class="t3" x="286.25" y="476" font-size="16" text-anchor="middle">10/21 · M4</text>
+<text class="t2" x="286.25" y="500" font-size="16" text-anchor="middle">v0.1.0</text>
+<rect class="d-m4 ring" x="395.75" y="231.88661874087856" width="16" height="16" rx="3" stroke-width="2.5"/>
+<text class="t1" x="403.75" y="221.88661874087856" font-size="17" font-weight="700" text-anchor="middle">1.23</text>
+<text class="t3" x="403.75" y="476" font-size="16" text-anchor="middle">10/24 · M4</text>
+<text class="t2" x="403.75" y="500" font-size="16" text-anchor="middle">Next-layer</text>
+<text class="t2" x="403.75" y="520" font-size="16" text-anchor="middle">speculation</text>
+<circle class="d-m3 ring" cx="521.25" cy="206.6967565388788" r="8.5" stroke-width="2.5"/>
+<text class="t1" x="521.25" y="188.6967565388788" font-size="17" font-weight="700" text-anchor="middle">1.42</text>
+<text class="t3" x="521.25" y="476" font-size="16" text-anchor="middle">12/07 · M3</text>
+<text class="t2" x="521.25" y="500" font-size="16" text-anchor="middle">Cycle</text>
+<text class="t2" x="521.25" y="520" font-size="16" text-anchor="middle">replacement</text>
+<text class="t1" x="720" y="126" font-size="19" font-weight="700">Matched blocks, one technique at a time</text>
+<line class="grid" x1="720" y1="450.0" x2="1230" y2="450.0" stroke-width="1"/><text class="t3" x="708" y="456.0" font-size="16" text-anchor="end">0.0</text>
+<line class="grid" x1="720" y1="364.2857142857143" x2="1230" y2="364.2857142857143" stroke-width="1"/><text class="t3" x="708" y="370.2857142857143" font-size="16" text-anchor="end">0.5</text>
+<line class="grid" x1="720" y1="278.57142857142856" x2="1230" y2="278.57142857142856" stroke-width="1"/><text class="t3" x="708" y="284.57142857142856" font-size="16" text-anchor="end">1.0</text>
+<line class="grid" x1="720" y1="192.8571428571429" x2="1230" y2="192.8571428571429" stroke-width="1"/><text class="t3" x="708" y="198.8571428571429" font-size="16" text-anchor="end">1.5</text>
+<line class="axis" x1="720" y1="450" x2="1230" y2="450" stroke-width="1.5"/>
+<polyline class="l-m4" points="783.8,318.3 911.2,292.4 1038.8,259.3" fill="none" stroke-width="3"/>
+<rect class="d-m4 ring" x="775.75" y="310.3055917239192" width="16" height="16" rx="3" stroke-width="2.5"/>
+<rect class="d-m4 ring" x="903.25" y="284.3710669485216" width="16" height="16" rx="3" stroke-width="2.5"/>
+<rect class="d-m4 ring" x="1030.75" y="251.34221959537592" width="16" height="16" rx="3" stroke-width="2.5"/>
+<text class="t1" x="1038.75" y="293.3422195953759" font-size="17" font-weight="700" text-anchor="middle">1.11 (+45%)</text>
+<text class="t2" x="767.75" y="324.3055917239192" font-size="16" text-anchor="end">0.77</text>
+<polyline class="l-m3" points="783.8,269.8 911.2,262.0 1038.8,223.8 1166.2,206.7" fill="none" stroke-width="3"/>
+<circle class="d-m3 ring" cx="783.75" cy="269.77266834528734" r="8.5" stroke-width="2.5"/>
+<circle class="d-m3 ring" cx="911.25" cy="262.0085581859958" r="8.5" stroke-width="2.5"/>
+<circle class="d-m3 ring" cx="1038.75" cy="223.76813799598622" r="8.5" stroke-width="2.5"/>
+<circle class="d-m3 ring" cx="1166.25" cy="206.6967565388788" r="8.5" stroke-width="2.5"/>
+<text class="t1" x="1166.25" y="186.6967565388788" font-size="17" font-weight="700" text-anchor="middle">1.42 (+35%)</text>
+<text class="t2" x="767.75" y="275.77266834528734" font-size="16" text-anchor="end">1.05</text>
+<text class="t2" x="783.75" y="480" font-size="16" text-anchor="middle">Serial</text><text class="t2" x="783.75" y="500" font-size="16" text-anchor="middle">streaming</text>
+<text class="t2" x="911.25" y="480" font-size="16" text-anchor="middle">+ Overlap</text><text class="t2" x="911.25" y="500" font-size="16" text-anchor="middle">resident</text>
+<text class="t2" x="1038.75" y="480" font-size="16" text-anchor="middle">+ Next-layer</text><text class="t2" x="1038.75" y="500" font-size="16" text-anchor="middle">speculation</text>
+<text class="t2" x="1166.25" y="480" font-size="16" text-anchor="middle">+ Cycle</text><text class="t2" x="1166.25" y="500" font-size="16" text-anchor="middle">replacement</text>
+<rect class="d-m4 ring" x="112" y="582" width="16" height="16" rx="3" stroke-width="2.5"/><text class="t2" x="136" y="596" font-size="17">M4 Air, shared desktop session</text>
+<circle class="d-m3 ring" cx="440" cy="590" r="8.5" stroke-width="2.5"/><text class="t2" x="456" y="596" font-size="17">M3 Air, dedicated</text>
+<rect class="o-m4" x="672" y="582" width="16" height="16" rx="3" stroke-width="3"/><text class="t2" x="696" y="596" font-size="17">extrapolated from the first layers</text>
+</svg>

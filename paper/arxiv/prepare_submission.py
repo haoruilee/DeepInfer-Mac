@@ -107,7 +107,8 @@ def artifact_files():
             if path.is_file() and path.suffix in {".py", ".json", ".sh"} and "__pycache__" not in path.parts:
                 result[str(path.relative_to(ROOT))] = path.read_bytes()
     for name in ["LICENSE", "pyproject.toml", "paper/figures/make_case_study.py", "paper/figures/make_plots.py",
-                 "paper/figures/make_replacement.py"]:
+                 "paper/figures/make_replacement.py", "paper/figures/make_progress.py",
+                 "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
         result[name] = (ROOT / name).read_bytes()
     for path in sorted((PAPER / "logs").glob("*")):
         if path.suffix in {".json", ".log", ".gz"} and path.name != "paper_validation.json":
@@ -173,14 +174,14 @@ def main():
     abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%").replace("--", "-").split())
     assert abstract.isascii() and "\\" not in abstract and len(abstract) <= 1920
     title = "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop"
-    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 5
+    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 6
     metadata = {
         "title": title,
         "authors": "Haorui Li (Southeast University)",
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 5 figures. v2: adds expected-next-use expert replacement (Section 6) and a replication on a second laptop. Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 6 figures. v2: adds expected-next-use expert replacement (Section 6) and a replication on a second laptop. Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

@@ -182,6 +182,10 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 历史结果提示 SSD 竞争会影响性能，但不同配置连续处理不同 token，无法严格比较调度策略。新版基准恢复相同 prompt 状态、缓存预热与后续输入。实际预留 2.493 GiB 的短程真实模型检查中，所有配置输出一致，单纯重叠执行比推测读取更快。这是正确性检查，不代表普遍的提速结论。
 复现：`python scripts/spec_sweep.py`、`python scripts/spec_ablation.py` 与 `python -m deepinfer_mac bench`；原始日志见 [paper/logs](paper/logs)。
 
+<p align="center"><img src="docs/assets/progress.svg" alt="各项优化下的解码速度：里程碑与配对阶梯" width="100%"></p>
+
+各项优化的累积效果。右图中每个配置都从相同缓存状态重放相同 token，每次只加一项技术：M4 Air 上解码从 0.77 提升到 1.11 tok/s（+45%）；在专用的 M3 Air 上，再叠加 cycle 替换后从 1.05 提升到 1.42 tok/s（+35%）。左图是各个里程碑当时报告的数字，机器、缓存计量方式和 token 流各不相同，只能当作历史记录看，不是受控的加速比。解码受 SSD 读取约束（每 token 约 2 GB，SSD 约 3 GB/s），所以提升是稳步的而不是爆发式的。图的数据见 `paper/figures/make_progress.py`。
+
 ## 针对你的 Mac 调优
 
 | 参数 | 默认 | 作用 |

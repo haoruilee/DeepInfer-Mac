@@ -1,0 +1,57 @@
+{
+ "timeline": [
+  {
+   "date": "2026-10-21",
+   "label": "First full pipeline",
+   "tok_s": 0.7,
+   "machine": "M4",
+   "estimate": true,
+   "source": "README.md at cc531a1: 'Decode (measured on the first converted layers, extrapolated to 40) ~0.7 tok/s'"
+  },
+  {
+   "date": "2026-10-21",
+   "label": "v0.1.0",
+   "tok_s": 1.25,
+   "machine": "M4",
+   "estimate": false,
+   "source": "README.md at cb4182b: '1.25 tok/s (median of 3 runs; 0.80 s/token, of which 0.55 s is SSD wait)'; default cache"
+  },
+  {
+   "date": "2026-10-24",
+   "label": "Next-layer speculation",
+   "from": "sweep2.json",
+   "cache_label": 5.5,
+   "machine": "M4",
+   "estimate": false,
+   "source": "paper/figures/data/sweep2.json, speculation on, 5.5 GB cache label (7.091 GiB actually reserved)",
+   "tok_s": 1.2256613906782083
+  },
+  {
+   "date": "2026-12-07",
+   "label": "Cycle replacement",
+   "from": "m3_matched.json",
+   "schedule": "idle-window-cycle",
+   "machine": "M3",
+   "estimate": false,
+   "source": "paper/logs/m3_matched.json, speculation + cycle replacement, 4.495 GiB reserved",
+   "tok_s": 1.4192689201898736
+  }
+ ],
+ "ladder": {
+  "M4": {
+   "serial": 0.7682173816104716,
+   "overlap": 0.9195021094669571,
+   "idle-window": 1.1121703856936402
+  },
+  "M3": {
+   "serial": 1.051326101319157,
+   "overlap": 1.0966167439150245,
+   "idle-window": 1.3196858616900804,
+   "idle-window-cycle": 1.4192689201898736
+  }
+ },
+ "ladder_gain": {
+  "M4": 0.4477287449056597,
+  "M3": 0.3499797240923044
+ }
+}
