@@ -4,7 +4,7 @@ from pathlib import Path
 import mlx.core as mx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from deepinfer_mac import LLM
-llm = LLM()
+import os; llm = LLM(expert_cache_gb=float(os.environ.get("CACHE_GB", "4.5")))
 T = collections.defaultdict(float)
 def sync(x): mx.eval(x if isinstance(x, (mx.array, list)) else [v for v in (x if isinstance(x, tuple) else ()) if isinstance(v, mx.array)])
 def wrap(obj, name, tag):

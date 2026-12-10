@@ -1,0 +1,354 @@
+"""Lockstep batched decode: B sequences that share a prompt advance one token per step together.
+
+Single-sequence decode streams ~2 GB of experts from the SSD per token. Decoding B sequences at
+once reads each layer's *union* of routed experts once per step, and that union saturates
+(scripts/cluster_study.py: 3.5 GB/token at B=1 falls to 0.15 GB/token at B=1024), so the run turns
+compute-bound and the aggregate token rate grows with B. The use cases are parallel sampling from one
+prompt: best-of-N, self-consistency, RL rollouts, synthetic data.
+
+All B sequences sit at the same position, so their per-sequence state is stacked along a leading
+batch axis: sliding-window rings [B, win, D], compressed KV and indexer keys [B, groups, D]. Every
+row-wise part of the model (projections, mHC, norms, MoE, head) runs as one B-row call. The MoE uses
+the prefill path, which works through the layer's experts in slab-sized groups. Attention mirrors
+`Attention.__call__` for one query per sequence over that sequence's own keys.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from types import SimpleNamespace
+
+import mlx.core as mx
+import numpy as np
+
+from .model.model import Block, SeqState, Shared, select_candidate_blocks, topk_positions
+from .model.ops import fp4_act_quant, index_head_sum, rms_norm, rope_tail
+
+
+class BatchComp:
+    """A KV source layer's compressor state for B sequences, with room for `cap` groups."""
+
+    def __init__(self, c, B: int, cap: int):
+        self.ratio, self.n = c.ratio, c.kv.n
+        self.kv = mx.zeros((B, cap, c.kv.buf.shape[1]), dtype=mx.bfloat16)
+        if self.n:
+            self.kv[:, : self.n] = mx.broadcast_to(c.kv.view()[None].astype(mx.bfloat16), (B, self.n, self.kv.shape[2]))
+        self.ik, self.ik_n = None, 0
+        if c.index_k is not None:
+            self.ik_n = c.index_k.n
+            self.ik = mx.zeros((B, cap, c.index_k.buf.shape[1]), dtype=mx.bfloat16)
+            if self.ik_n:
+                self.ik[:, : self.ik_n] = mx.broadcast_to(c.index_k.view()[None].astype(mx.bfloat16), (B, self.ik_n, self.ik.shape[2]))
+        bc = lambda t: None if t is None else mx.broadcast_to(t[None], (B, *t.shape))  # noqa: E731
+        self.tail_kv, self.tail_score = bc(c.tail_kv), bc(c.tail_score)
+
+    def append_kv(self, x):
+        self.kv[:, self.n] = x.astype(mx.bfloat16)
+        self.n += 1
+
+    def append_ik(self, x):
+        self.ik[:, self.ik_n] = x.astype(mx.bfloat16)
+        self.ik_n += 1
+
+
+class BatchState:
+    """B copies of one prefilled sequence, ready to diverge. `max_new` sizes the KV buffers."""
+
+    def __init__(self, model, st: SeqState, B: int, max_new: int):
+        a = model.a
+        self.B, self.pos = B, st.pos
+        # a real copy: a broadcast view would share the single sequence's buffer, and the in-place
+        # ring writes below would then corrupt that sequence
+        self.ring_kv = [mx.repeat(r.kv[None], B, axis=0) for r in st.rings]
+        self.ring_pos = [r.pos.copy() for r in st.rings]
+        end = st.pos + max_new + 1
+        self.comp = {i: BatchComp(c, B, end // c.ratio + 2) for i, c in st.comp.items()}
+        # engram n-gram history per sequence (the hasher only reads st.compressed_ids)
+        self.ngram = [SimpleNamespace(compressed_ids=list(st.compressed_ids)) for _ in range(B)]
+        mx.eval(self.ring_kv, *[c.kv for c in self.comp.values()], *[c.ik for c in self.comp.values() if c.ik is not None])
+        self.a = a
+
+    def nbytes(self) -> int:
+        n = sum(r.nbytes for r in self.ring_kv)
+        for c in self.comp.values():
+            n += c.kv.nbytes + (0 if c.ik is None else c.ik.nbytes)
+        return n
+
+
+def _compress(at, x, c: BatchComp):
+    """Attention._compress for one new row per sequence: the pooled latent [B, D] or None."""
+    eps = at.a.norm_eps
+    if at.ratio == 1:
+        return rms_norm(at.c_wkv(x), at.c_norm, eps)
+    xf = x.astype(mx.float32)
+    kv, score = at.c_wkv(xf)[:, None], at.c_wgate(xf)[:, None]
+    if c.tail_kv is not None:
+        kv, score = mx.concatenate([c.tail_kv, kv], axis=1), mx.concatenate([c.tail_score, score], axis=1)
+    n = kv.shape[1]
+    full = n // at.ratio * at.ratio
+    c.tail_kv = kv[:, full:] if full < n else None
+    c.tail_score = score[:, full:] if full < n else None
+    if full == 0:
+        return None
+    assert full == at.ratio, "one new token completes at most one group"
+    pooled = (kv[:, :full] * mx.softmax(score[:, :full], axis=1, precise=True)).sum(axis=1)
+    return rms_norm(pooled.astype(x.dtype), at.c_norm, eps)
+
+
+def _indexer(at, x, qr, latent, first_group, p, sh, c: BatchComp, cs):
+    a, r, rd = at.a, at.ratio, at.a.rope_head_dim
+    B = x.shape[0]
+    if at.owns_index_k:
+        if latent is not None:
+            gpos = mx.full((B,), first_group * r, dtype=mx.int32)
+            k = rms_norm(at.i_wk(latent), at.i_k_norm, a.norm_eps)
+            c.append_ik(fp4_act_quant(rope_tail(k, at.rope.cos_sin(gpos), rd)))
+        sh.index_k = c
+    q = at.i_wq_b(qr).reshape(B, a.index_n_heads, a.index_head_dim)
+    q = fp4_act_quant(rope_tail(q, cs, rd))
+    T = (p + 1) // r
+    index_k = sh.index_k.ik[:, :T]
+    w = (at.i_weights_proj(x).astype(mx.float32) * (a.index_head_dim**-0.5 * a.index_n_heads**-0.5)).astype(mx.bfloat16)
+    score = mx.einsum("bhd,btd->bht", q.astype(mx.bfloat16), index_k)
+    score = index_head_sum(score, w).astype(mx.float32)  # [B, T]; every key is visible
+    visible = mx.full((B,), T, dtype=mx.int32)
+    if at.is_candidate_source:
+        sh.candidates = select_candidate_blocks(score, visible, a.candidate_topk_blocks, a.candidate_block_size)
+    elif at.uses_candidates:
+        score = mx.where(sh.candidates, score, -mx.inf)
+    k = min(a.index_topk, T)
+    idx = topk_positions(score, k) if k < T else mx.broadcast_to(mx.arange(T), (B, T))
+    idx = mx.sort(idx.astype(mx.int32), axis=-1)
+    ok = mx.take_along_axis(score, idx, axis=-1) > -mx.inf
+    idx = mx.where(ok, idx, -1).astype(mx.int32)
+    # pad only to a multiple of KEY_BUCKET, not to index_topk: at short context most of the 512
+    # columns are masked padding, and masked keys contribute exactly zero to the attention sums
+    width = min(a.index_topk, -(-k // KEY_BUCKET) * KEY_BUCKET)
+    if k < width:
+        idx = mx.concatenate([idx, mx.full((B, width - k), -1, dtype=mx.int32)], axis=-1)
+    return idx
+
+
+ROWWISE_MOE = os.environ.get("BT_ROWWISE_MOE") == "1"
+PROFILE = os.environ.get("BT_PROFILE") == "1"  # sync after each component and accumulate TIMES
+TIMES: dict = {}
+_MOE_HOOK = None  # set by step_ep: replaces the MoE call
+
+
+def _timed(tag, t0, *arrays):
+    if PROFILE:
+        mx.eval(*arrays)
+        t = time.perf_counter()
+        TIMES[tag] = TIMES.get(tag, 0.0) + t - t0
+        return t
+    return t0
+ROW_BLOCK = 64
+KEY_BUCKET = 64  # compressed-key width granularity: bounded recompiles of the attention core  # rows per attention-core call: bounds the [rows, K, D] fp32 gather
+
+
+def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
+    a, rd = at.a, at.a.rope_head_dim
+    B = x.shape[0]
+    proj, core = at._compiled()
+    t = time.perf_counter()
+    positions = mx.full((B,), p, dtype=mx.int32)
+    cos, sin = at.rope.cos_sin(positions)
+    qr, q, kv = proj(x, cos, sin)
+    t = _timed("attn.proj", t, qr, q, kv)
+
+    # sliding window, keys oldest first as in Attention.__call__ (the new token last)
+    win = a.window_size
+    wpos = p - win + 1 + np.arange(win)
+    slots = wpos % win
+    ring_pos = bs.ring_pos[layer]
+    present = (wpos >= 0) & (wpos < p) & (ring_pos[slots] == wpos)
+    present[-1] = True  # position p: this step's kv, written below
+    rk = bs.ring_kv[layer]
+    rk[:, p % win] = kv
+    ring_pos[p % win] = p
+    g = rk[:, mx.array(slots.astype(np.int32))]  # [B, win, D]
+    valid = mx.broadcast_to(mx.array(present)[None], (B, win))
+    t = _timed("attn.window", t, g, rk)
+
+    if at.ratio:
+        c = bs.comp[layer] if at.is_kv_source else sh.comp
+        first_group = c.n
+        latent = _compress(at, x, c) if at.is_kv_source else None
+        if at.is_kv_source:
+            sh.comp = c
+        if at.is_index_source:
+            if (p + 1) // at.ratio == 0:
+                sh.topk = mx.full((B, KEY_BUCKET), -1, dtype=mx.int32)
+            else:
+                sh.topk = _indexer(at, x, qr, latent, first_group, p, sh, c, (cos, sin))
+        t = _timed("attn.compress+indexer", t, *([sh.topk] if sh.topk is not None else []), *([latent] if latent is not None else []))
+        if latent is not None:
+            gpos = mx.full((B,), first_group * at.ratio, dtype=mx.int32)
+            c.append_kv(fp4_act_quant(rope_tail(latent, at.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True))
+        ci = sh.topk
+        gc = mx.take_along_axis(sh.comp.kv, mx.maximum(ci, 0)[..., None], axis=1)  # [B, topk, D]
+        g = mx.concatenate([g, gc], axis=1)
+        valid = mx.concatenate([valid, ci >= 0], axis=1)
+        t = _timed("attn.comp gather", t, g, valid)
+
+    outs = [core(q[b0:b0 + ROW_BLOCK], g[b0:b0 + ROW_BLOCK], valid[b0:b0 + ROW_BLOCK], cos[b0:b0 + ROW_BLOCK], sin[b0:b0 + ROW_BLOCK])
+            for b0 in range(0, B, ROW_BLOCK)]
+    out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
+    _timed("attn.core", t, out)
+    return out
+
+
+def _block(blk, x, pre_mix, p, bs, layer, sh):
+    eps = blk.a.norm_eps
+    t = time.perf_counter()
+    residual = x
+    attn_pre, attn_post, attn_comb = blk.hc_mixes(x, "attn")
+    h = rms_norm(blk.hc_pre(x, pre_mix), blk.attn_norm, eps)
+    t = _timed("mHC + norms", t, h, attn_pre, attn_post, attn_comb)
+    h = _attention(blk.attn, h, p, bs, layer, sh)
+    t = _timed("attention", t, h)
+    x = blk.hc_post(h, residual, attn_post, attn_comb)
+    residual = x
+    ffn_pre, ffn_post, ffn_comb = blk.hc_mixes(x, "ffn")
+    h = rms_norm(blk.hc_pre(x, attn_pre), blk.ffn_norm, eps)
+    t = _timed("mHC + norms", t, h, ffn_pre, ffn_post, ffn_comb)
+    if _MOE_HOOK is not None:
+        h = _MOE_HOOK(blk.ffn, h, layer)
+    elif ROWWISE_MOE:  # diagnostic: the single-sequence decode path, one row at a time
+        h = mx.concatenate([blk.ffn(h[r:r + 1]) for r in range(h.shape[0])])
+    else:
+        h = blk.ffn(h)
+    t = _timed("moe (router, shared, routed + SSD)", t, h)
+    x = blk.hc_post(h, residual, ffn_post, ffn_comb)
+    _timed("mHC + norms", t, x)
+    return x, ffn_pre
+
+
+def step(model, bs: BatchState, tokens) -> mx.array:
+    """Feed one token per sequence (len B) at position bs.pos; returns logits [B, vocab]."""
+    a = model.a
+    B, p = bs.B, bs.pos
+    tokens = [int(t) for t in tokens]
+    hash_ids = None
+    if model.ngram is not None:
+        hash_ids = np.concatenate([model.ngram(s, [t]) for s, t in zip(bs.ngram, tokens)])
+    h = model.embed_tokens(tokens)
+    h = mx.repeat(h[:, None, :], a.hc_mult, axis=1)
+    pre_mix = mx.zeros((B, a.hc_mult), dtype=mx.float32)
+    pre_mix[:, 0] = 1.0
+    sh = Shared()
+    for i, layer in enumerate(model.layers):
+        if layer.engram is not None:
+            h = layer.engram(h, hash_ids[:, a.engram_layer_ids.index(i)], None)
+        h, pre_mix = _block(layer, h, pre_mix, p, bs, i, sh)
+    bs.pos = p + 1
+    t = time.perf_counter()
+    h = Block.hc_pre(h, pre_mix)
+    out = model.head(rms_norm(h, model.norm, a.norm_eps)).astype(mx.float32)
+    _timed("head", t, out)
+    return out
+
+
+# ------------------------------------------------------------------ two-machine expert parallelism
+
+
+class Peer:
+    """One TCP connection to the other machine. `exchange` sends a list of numpy arrays (in a
+    thread, so two simultaneous large sends cannot deadlock on full socket buffers) and returns
+    the peer's list. Trusted private link only: payloads are pickled."""
+
+    def __init__(self, rank: int, host: str, port: int = 5600):
+        import socket
+
+        self.rank, self.sent, self.recv_s = rank, 0, 0.0
+        if rank == 0:
+            srv = socket.create_server(("", port), reuse_port=True)
+            self.sock, _ = srv.accept()
+            srv.close()
+        else:
+            for _ in range(600):
+                try:
+                    self.sock = socket.create_connection((host, port))
+                    break
+                except OSError:
+                    time.sleep(1)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+            self.sock.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
+
+    def _recv_exact(self, n):
+        buf = bytearray(n)
+        view, got = memoryview(buf), 0
+        while got < n:
+            k = self.sock.recv_into(view[got:], n - got)
+            if not k:
+                raise ConnectionError("peer closed")
+            got += k
+        return buf
+
+    def exchange(self, arrays):
+        import pickle
+        import struct
+        import threading
+
+        blob = pickle.dumps(arrays, protocol=5)
+        t = threading.Thread(target=self.sock.sendall, args=(struct.pack("!Q", len(blob)) + blob,))
+        t.start()
+        t0 = time.perf_counter()
+        n = struct.unpack("!Q", self._recv_exact(8))[0]
+        out = pickle.loads(self._recv_exact(n))
+        t.join()
+        self.sent += len(blob)
+        self.recv_s += time.perf_counter() - t0
+        return out
+
+
+def _np(a: mx.array) -> np.ndarray:
+    """Exact host copy; bf16 travels as its uint16 bit pattern."""
+    if a.dtype == mx.bfloat16:
+        return np.array(a.view(mx.uint16))
+    return np.array(a)
+
+
+def _mx(a: np.ndarray, bf16: bool) -> mx.array:
+    x = mx.array(a)
+    return x.view(mx.bfloat16) if bf16 else x
+
+
+def owner(expert: np.ndarray, layer: int, world: int = 2) -> np.ndarray:
+    return (expert + layer) % world
+
+
+def moe_ep(ffn, x: mx.array, peer: Peer, layer: int) -> mx.array:
+    """MoE.__call__ for B local rows when the routed experts are split between two machines:
+    each machine runs its own experts for both machines' rows, then returns the peer's share."""
+    w, idx, xq, y = ffn._rs_c(x, ffn._bias(x, None))
+    idx_np = np.array(idx).astype(np.int64)
+    t = time.perf_counter()
+    theirs = peer.exchange([_np(xq), np.array(w.astype(mx.float32)), idx_np])
+    t = _timed("ep.exchange-in", t)
+    B = x.shape[0]
+    xq_all = mx.concatenate([xq, _mx(theirs[0], xq.dtype == mx.bfloat16)])
+    w_all = mx.concatenate([w.astype(mx.float32), mx.array(theirs[1])])
+    idx_all = np.concatenate([idx_np, theirs[2]])
+    mine = owner(idx_all, layer) == peer.rank
+    idx_all = np.where(mine, idx_all, -1)
+    w_all = mx.where(mx.array(mine), w_all, 0.0)
+    shape = mx.zeros((idx_all.shape[0], 1), dtype=mx.float32)  # _slab_moe reads shape and dtype only
+    y_all = ffn._slab_moe(shape, xq_all, w_all, idx_all, mx.zeros((idx_all.shape[0], x.shape[1]), dtype=mx.float32))
+    mx.eval(y_all)
+    t = _timed("ep.own experts (2B rows)", t)
+    back = peer.exchange([np.array(y_all[B:])])
+    _timed("ep.exchange-out", t)
+    return (y + y_all[:B] + mx.array(back[0])).astype(x.dtype)
+
+
+def step_ep(model, bs: BatchState, tokens, peer: Peer) -> mx.array:
+    """`step` with the routed experts split across two machines (each holds its own B rows)."""
+    global _MOE_HOOK
+    _MOE_HOOK = lambda ffn, h, layer: moe_ep(ffn, h, peer, layer)  # noqa: E731
+    try:
+        return step(model, bs, tokens)
+    finally:
+        _MOE_HOOK = None
