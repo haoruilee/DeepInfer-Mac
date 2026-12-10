@@ -1,0 +1,103 @@
+{
+ "cap_GB": 4.5,
+ "ssd_GBs": 2.9,
+ "A": {
+  "singlex1": {
+   "crit_GB_per_tok": 2.045452032,
+   "total_GB_per_tok": 2.045452032,
+   "hit_rate": 0.41526041666666663
+  },
+  "ep-homex2": {
+   "crit_GB_per_tok": 1.1660670720000001,
+   "total_GB_per_tok": 1.589254272,
+   "hit_rate": 0.5459960937499999
+  },
+  "ep-dynamicx2": {
+   "crit_GB_per_tok": 0.9410572799999999,
+   "total_GB_per_tok": 1.591526016,
+   "hit_rate": 0.54529296875
+  },
+  "ep-homex4": {
+   "crit_GB_per_tok": 0.708216192,
+   "total_GB_per_tok": 1.131305472,
+   "hit_rate": 0.67703125
+  },
+  "ep-dynamicx4": {
+   "crit_GB_per_tok": 0.5259168000000001,
+   "total_GB_per_tok": 1.1297514240000002,
+   "hit_rate": 0.6774283854166667
+  },
+  "single-2xcache": {
+   "crit_GB_per_tok": 1.5921861120000003,
+   "total_GB_per_tok": 1.5921861120000003,
+   "hit_rate": 0.5451171874999999
+  }
+ },
+ "B": {
+  "1": {
+   "GB_per_step": 3.4947072,
+   "GB_per_tok": 3.4947072,
+   "io_tok_s_per_ssd": 0.8298263156352556
+  },
+  "2": {
+   "GB_per_step": 6.815232,
+   "GB_per_tok": 3.407616,
+   "io_tok_s_per_ssd": 0.8510348583877996
+  },
+  "4": {
+   "GB_per_step": 12.76056576,
+   "GB_per_tok": 3.19014144,
+   "io_tok_s_per_ssd": 0.9090506030980244
+  },
+  "8": {
+   "GB_per_step": 22.25267712,
+   "GB_per_tok": 2.78158464,
+   "io_tok_s_per_ssd": 1.0425711870482575
+  },
+  "16": {
+   "GB_per_step": 37.4160384,
+   "GB_per_tok": 2.3385024,
+   "io_tok_s_per_ssd": 1.2401099096584207
+  },
+  "32": {
+   "GB_per_step": 59.06820096,
+   "GB_per_tok": 1.84588128,
+   "io_tok_s_per_ssd": 1.5710652854120715
+  },
+  "64": {
+   "GB_per_step": 82.28745216,
+   "GB_per_tok": 1.28574144,
+   "io_tok_s_per_ssd": 2.2555079192283016
+  },
+  "128": {
+   "GB_per_step": 107.35045632,
+   "GB_per_tok": 0.83867544,
+   "io_tok_s_per_ssd": 3.4578334617739612
+  },
+  "256": {
+   "GB_per_step": 128.6341632,
+   "GB_per_tok": 0.5024772,
+   "io_tok_s_per_ssd": 5.7714061453932635
+  },
+  "512": {
+   "GB_per_step": 145.22400768,
+   "GB_per_tok": 0.28364064,
+   "io_tok_s_per_ssd": 10.224204824809307
+  },
+  "1024": {
+   "GB_per_step": 154.65996288,
+   "GB_per_tok": 0.15103512,
+   "io_tok_s_per_ssd": 19.20083223027863
+  },
+  "2048": {
+   "GB_per_step": 159.77127936,
+   "GB_per_tok": 0.07801332,
+   "io_tok_s_per_ssd": 37.17313915110907
+  },
+  "4096": {
+   "GB_per_step": 160.70221824,
+   "GB_per_tok": 0.03923394,
+   "io_tok_s_per_ssd": 73.91559450822426
+  }
+ }
+}
