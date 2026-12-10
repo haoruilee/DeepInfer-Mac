@@ -25,7 +25,7 @@ from deepinfer_mac import batch as BT  # noqa: E402
 
 RANK, HOST = int(sys.argv[1]), sys.argv[2]
 MODE = sys.argv[3] if len(sys.argv) > 3 else "speed"
-B = int(sys.argv[4]) if len(sys.argv) > 4 else 64
+B = int(sys.argv[4]) if len(sys.argv) > 4 else 64  # this rank's rows (ranks may differ)
 STEPS = int(sys.argv[5]) if len(sys.argv) > 5 else 8
 PROMPT = "Write a detailed essay on the history of tea in China, Japan and Britain."
 
@@ -69,12 +69,12 @@ for i in range(STEPS):
     toks = [int(rngs[r].choice(z.shape[1], p=z[r])) for r in range(B)]
     s = store.stats
     rows.append({"s": dt, "GB": (s["bytes"] - s0["bytes"]) / 1e9, "wait_s": s["wait_s"] - s0["wait_s"], "link_s": peer.recv_s - l0})
-    print(f"rank {RANK} B={B} step {i}: {dt:6.1f}s  {2*B/dt:6.2f} tok/s (both Macs)  experts {rows[-1]['GB']:6.1f} GB  "
+    print(f"rank {RANK} B={B} step {i}: {dt:6.1f}s  {B/dt:6.2f} tok/s (this Mac's rows)  experts {rows[-1]['GB']:6.1f} GB  "
           f"SSD wait {rows[-1]['wait_s']:5.1f}s  link wait {rows[-1]['link_s']:5.1f}s  peak {mx.get_peak_memory()/2**30:.1f} GB", flush=True)
 if BT.PROFILE:
     tot = sum(r["s"] for r in rows)
     print("  components: " + ", ".join(f"{k} {v:.1f}s ({100*v/tot:.0f}%)" for k, v in sorted(BT.TIMES.items(), key=lambda kv: -kv[1])))
 print(json.dumps({"rank": RANK, "B_per_rank": B, "steps": STEPS, "s_per_step": float(np.mean([r["s"] for r in rows])),
-                  "tok_s_both": 2 * B / float(np.mean([r["s"] for r in rows])), "GB_per_step": float(np.mean([r["GB"] for r in rows])),
+                  "tok_s_this_rank": B / float(np.mean([r["s"] for r in rows])), "share0": BT.EP_SHARE0, "GB_per_step": float(np.mean([r["GB"] for r in rows])),
                   "link_s_per_step": float(np.mean([r["link_s"] for r in rows])), "MB_sent_per_step": peer.sent / STEPS / 1e6,
                   "peak_GB": mx.get_peak_memory() / 2**30}), flush=True)

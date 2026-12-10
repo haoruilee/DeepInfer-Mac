@@ -316,8 +316,16 @@ def _mx(a: np.ndarray, bf16: bool) -> mx.array:
     return x.view(mx.bfloat16) if bf16 else x
 
 
+EP_SHARE0 = float(os.environ.get("EP_SHARE0", "0.5"))  # fraction of each layer's experts on rank 0
+
+
 def owner(expert: np.ndarray, layer: int, world: int = 2) -> np.ndarray:
-    return (expert + layer) % world
+    """Rank that holds (layer, expert). 0.5 alternates; otherwise a fixed pseudo-random split that
+    gives rank 0 about EP_SHARE0 of every layer's experts (heterogeneous machines)."""
+    if EP_SHARE0 == 0.5:
+        return (expert + layer) % world
+    u = ((expert * 2654435761 + layer * 40503) % 1000) / 1000.0
+    return np.where(u < EP_SHARE0, 0, 1)
 
 
 def moe_ep(ffn, x: mx.array, peer: Peer, layer: int) -> mx.array:
