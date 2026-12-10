@@ -1,13 +1,15 @@
-"""Two-machine batched decode: each Mac decodes its own B rows, and the routed experts are split
-between the Macs (expert e of layer l lives on rank (e + l) % 2), so each Mac reads only half of
-every layer's expert union from its SSD. Rank 0 listens, rank 1 connects.
+"""Multi-machine batched decode: each Mac decodes its own B rows, and the routed experts are split
+between the Macs (expert e of layer l lives on rank (e + l) % world, or by EP_SHARES), so each Mac
+reads only its share of every layer's expert union from its SSD.
 
   nll:   teacher-force a fixed text; rank 0 also runs the single-sequence path and reports both
          mean NLLs (quality check of the distributed path)
   speed: rows sampled at temperature 1.0 (seeds differ per rank and row); per-step time, expert GB
          read on this Mac, link time
 
-Usage: batch_ep.py RANK PEER_HOST [nll|speed] [B] [STEPS]   env CACHE_GB=3 BT_PROFILE=1
+Usage: batch_ep.py RANK HOST0,HOST1[,HOST2] [nll|speed] [B] [STEPS]
+  HOSTS: every rank's address in rank order (the same list on every machine); B: this rank's rows
+  env CACHE_GB=3 BT_PROFILE=1 EP_SHARES=0.4,0.3,0.3
 """
 
 import json
@@ -23,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from deepinfer_mac import LLM  # noqa: E402
 from deepinfer_mac import batch as BT  # noqa: E402
 
-RANK, HOST = int(sys.argv[1]), sys.argv[2]
+RANK, HOSTS = int(sys.argv[1]), sys.argv[2].split(",")
 MODE = sys.argv[3] if len(sys.argv) > 3 else "speed"
 B = int(sys.argv[4]) if len(sys.argv) > 4 else 64  # this rank's rows (ranks may differ)
 STEPS = int(sys.argv[5]) if len(sys.argv) > 5 else 8
@@ -34,7 +36,7 @@ model, store = llm.model, llm.weights.experts
 ids, _ = llm.chat_prompt([{"role": "user", "content": PROMPT}])
 st, logits, _, _ = llm._prefill(ids, False)
 mx.eval(logits)
-peer = BT.Peer(RANK, HOST)
+peer = BT.Mesh(RANK, HOSTS)
 print(f"rank {RANK}: connected", flush=True)
 lp = lambda z: z - z.max(-1, keepdims=True) - np.log(np.exp(z - z.max(-1, keepdims=True)).sum(-1, keepdims=True))  # noqa: E731
 
@@ -75,6 +77,6 @@ if BT.PROFILE:
     tot = sum(r["s"] for r in rows)
     print("  components: " + ", ".join(f"{k} {v:.1f}s ({100*v/tot:.0f}%)" for k, v in sorted(BT.TIMES.items(), key=lambda kv: -kv[1])))
 print(json.dumps({"rank": RANK, "B_per_rank": B, "steps": STEPS, "s_per_step": float(np.mean([r["s"] for r in rows])),
-                  "tok_s_this_rank": B / float(np.mean([r["s"] for r in rows])), "share0": BT.EP_SHARE0, "GB_per_step": float(np.mean([r["GB"] for r in rows])),
+                  "tok_s_this_rank": B / float(np.mean([r["s"] for r in rows])), "world": len(HOSTS), "shares": BT.ep_shares(len(HOSTS)), "GB_per_step": float(np.mean([r["GB"] for r in rows])),
                   "link_s_per_step": float(np.mean([r["link_s"] for r in rows])), "MB_sent_per_step": peer.sent / STEPS / 1e6,
                   "peak_GB": mx.get_peak_memory() / 2**30}), flush=True)

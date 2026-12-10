@@ -250,56 +250,80 @@ def step(model, bs: BatchState, tokens) -> mx.array:
     return out
 
 
-# ------------------------------------------------------------------ two-machine expert parallelism
+# ------------------------------------------------------------------ multi-machine expert parallelism
 
 
-class Peer:
-    """One TCP connection to the other machine. `exchange` sends a list of numpy arrays (in a
-    thread, so two simultaneous large sends cannot deadlock on full socket buffers) and returns
-    the peer's list. Trusted private link only: payloads are pickled."""
+class Mesh:
+    """TCP connections between `world` machines, one per pair. Rank r listens on port + r, accepts
+    the higher ranks and connects to the lower ones. `exchange` sends one list of numpy arrays to
+    every peer (in threads, so simultaneous large sends cannot deadlock on full socket buffers)
+    and returns {peer rank: its list}. Trusted private link only: payloads are pickled."""
 
-    def __init__(self, rank: int, host: str, port: int = 5600):
+    def __init__(self, rank: int, hosts: list[str], port: int = 5600):
         import socket
+        import struct
 
-        self.rank, self.sent, self.recv_s = rank, 0, 0.0
-        if rank == 0:
-            srv = socket.create_server(("", port), reuse_port=True)
-            self.sock, _ = srv.accept()
-            srv.close()
-        else:
+        self.rank, self.world, self.sent, self.recv_s = rank, len(hosts), 0, 0.0
+        self.socks: dict[int, socket.socket] = {}
+        srv = socket.create_server(("", port + rank), reuse_port=True) if rank < self.world - 1 else None
+        for r in range(rank):  # lower ranks: connect, then say who we are
             for _ in range(600):
                 try:
-                    self.sock = socket.create_connection((host, port))
+                    sk = socket.create_connection((hosts[r], port + r))
                     break
                 except OSError:
                     time.sleep(1)
-        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
-            self.sock.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
+            else:
+                raise ConnectionError(f"rank {r} at {hosts[r]} did not answer")
+            sk.sendall(struct.pack("!I", rank))
+            self.socks[r] = sk
+        while len(self.socks) < self.world - 1:  # higher ranks connect to us
+            sk, _ = srv.accept()
+            self.socks[struct.unpack("!I", self._recv_exact(sk, 4))[0]] = sk
+        if srv is not None:
+            srv.close()
+        for sk in self.socks.values():
+            sk.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                sk.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
+        self.peers = sorted(self.socks)
 
-    def _recv_exact(self, n):
+    @staticmethod
+    def _recv_exact(sk, n):
         buf = bytearray(n)
         view, got = memoryview(buf), 0
         while got < n:
-            k = self.sock.recv_into(view[got:], n - got)
+            k = sk.recv_into(view[got:], n - got)
             if not k:
                 raise ConnectionError("peer closed")
             got += k
         return buf
 
-    def exchange(self, arrays):
+    def exchange(self, per_peer: dict) -> dict:
         import pickle
         import struct
         import threading
 
-        blob = pickle.dumps(arrays, protocol=5)
-        t = threading.Thread(target=self.sock.sendall, args=(struct.pack("!Q", len(blob)) + blob,))
-        t.start()
         t0 = time.perf_counter()
-        n = struct.unpack("!Q", self._recv_exact(8))[0]
-        out = pickle.loads(self._recv_exact(n))
-        t.join()
-        self.sent += len(blob)
+        out, threads = {}, []
+
+        def send(r):
+            blob = pickle.dumps(per_peer[r], protocol=5)
+            self.sent += len(blob)
+            self.socks[r].sendall(struct.pack("!Q", len(blob)) + blob)
+
+        def recv(r):
+            n = struct.unpack("!Q", self._recv_exact(self.socks[r], 8))[0]
+            out[r] = pickle.loads(self._recv_exact(self.socks[r], n))
+
+        for r in self.peers:
+            threads += [threading.Thread(target=send, args=(r,)), threading.Thread(target=recv, args=(r,))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if len(out) != len(self.peers):
+            raise ConnectionError("a peer closed during exchange")
         self.recv_s += time.perf_counter() - t0
         return out
 
@@ -316,46 +340,66 @@ def _mx(a: np.ndarray, bf16: bool) -> mx.array:
     return x.view(mx.bfloat16) if bf16 else x
 
 
-EP_SHARE0 = float(os.environ.get("EP_SHARE0", "0.5"))  # fraction of each layer's experts on rank 0
+def ep_shares(world: int) -> list[float]:
+    """Each rank's fraction of every layer's experts: EP_SHARES=0.4,0.3,0.3 or equal."""
+    env = os.environ.get("EP_SHARES")
+    sh = [float(v) for v in env.split(",")] if env else [1.0 / world] * world
+    assert len(sh) == world and abs(sum(sh) - 1) < 1e-6, "EP_SHARES needs one fraction per rank, summing to 1"
+    return sh
 
 
 def owner(expert: np.ndarray, layer: int, world: int = 2) -> np.ndarray:
-    """Rank that holds (layer, expert). 0.5 alternates; otherwise a fixed pseudo-random split that
-    gives rank 0 about EP_SHARE0 of every layer's experts (heterogeneous machines)."""
-    if EP_SHARE0 == 0.5:
+    """Rank that holds (layer, expert). Equal shares alternate; unequal shares (machines of
+    different speed) use a fixed pseudo-random split."""
+    sh = ep_shares(world)
+    if max(sh) - min(sh) < 1e-9:
         return (expert + layer) % world
     u = ((expert * 2654435761 + layer * 40503) % 1000) / 1000.0
-    return np.where(u < EP_SHARE0, 0, 1)
+    return np.searchsorted(np.cumsum(sh)[:-1], u, side="right")
 
 
-def moe_ep(ffn, x: mx.array, peer: Peer, layer: int) -> mx.array:
-    """MoE.__call__ for B local rows when the routed experts are split between two machines:
-    each machine runs its own experts for both machines' rows, then returns the peer's share."""
+def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
+    """MoE.__call__ for this machine's rows when the routed experts are split between the
+    machines: each machine runs its own experts for every machine's rows, then returns the
+    other machines' shares."""
     w, idx, xq, y = ffn._rs_c(x, ffn._bias(x, None))
     idx_np = np.array(idx).astype(np.int64)
     t = time.perf_counter()
-    theirs = peer.exchange([_np(xq), np.array(w.astype(mx.float32)), idx_np])
+    msg = [_np(xq), np.array(w.astype(mx.float32)), idx_np]
+    theirs = mesh.exchange({r: msg for r in mesh.peers})
     t = _timed("ep.exchange-in", t)
-    B = x.shape[0]
-    xq_all = mx.concatenate([xq, _mx(theirs[0], xq.dtype == mx.bfloat16)])
-    w_all = mx.concatenate([w.astype(mx.float32), mx.array(theirs[1])])
-    idx_all = np.concatenate([idx_np, theirs[2]])
-    mine = owner(idx_all, layer) == peer.rank
+    bf = xq.dtype == mx.bfloat16
+    order = [mesh.rank] + mesh.peers  # own rows first
+    xq_all = mx.concatenate([xq] + [_mx(theirs[r][0], bf) for r in mesh.peers])
+    w_all = mx.concatenate([w.astype(mx.float32)] + [mx.array(theirs[r][1]) for r in mesh.peers])
+    idx_all = np.concatenate([idx_np] + [theirs[r][2] for r in mesh.peers])
+    mine = owner(idx_all, layer, mesh.world) == mesh.rank
     idx_all = np.where(mine, idx_all, -1)
     w_all = mx.where(mx.array(mine), w_all, 0.0)
-    shape = mx.zeros((idx_all.shape[0], 1), dtype=mx.float32)  # _slab_moe reads shape and dtype only
-    y_all = ffn._slab_moe(shape, xq_all, w_all, idx_all, mx.zeros((idx_all.shape[0], x.shape[1]), dtype=mx.float32))
+    n = idx_all.shape[0]
+    y_all = mx.zeros((n, x.shape[1]), dtype=mx.float32)
+    if mine.any():
+        shape = mx.zeros((n, 1), dtype=mx.float32)  # _slab_moe reads its shape and dtype only
+        y_all = ffn._slab_moe(shape, xq_all, w_all, idx_all, y_all)
     mx.eval(y_all)
-    t = _timed("ep.own experts (2B rows)", t)
-    back = peer.exchange([np.array(y_all[B:])])
+    t = _timed("ep.own experts (all ranks' rows)", t)
+    back, o = {}, x.shape[0]
+    for r in order[1:]:
+        k = theirs[r][2].shape[0]
+        back[r] = [np.array(y_all[o : o + k])]
+        o += k
+    got = mesh.exchange(back)
     _timed("ep.exchange-out", t)
-    return (y + y_all[:B] + mx.array(back[0])).astype(x.dtype)
+    y = y + y_all[: x.shape[0]]
+    for r in mesh.peers:
+        y = y + mx.array(got[r][0])
+    return y.astype(x.dtype)
 
 
-def step_ep(model, bs: BatchState, tokens, peer: Peer) -> mx.array:
-    """`step` with the routed experts split across two machines (each holds its own B rows)."""
+def step_ep(model, bs: BatchState, tokens, mesh: Mesh) -> mx.array:
+    """`step` with the routed experts split across machines (each decodes its own rows)."""
     global _MOE_HOOK
-    _MOE_HOOK = lambda ffn, h, layer: moe_ep(ffn, h, peer, layer)  # noqa: E731
+    _MOE_HOOK = lambda ffn, h, layer: moe_ep(ffn, h, mesh, layer)  # noqa: E731
     try:
         return step(model, bs, tokens)
     finally:
