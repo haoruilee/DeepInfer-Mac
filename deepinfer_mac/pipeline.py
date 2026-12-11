@@ -76,7 +76,8 @@ def best_split(speed, base, fixed, bounds, skip=()):
 
 
 class Stage:
-    def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler):
+    def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None):
+        """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
         self.rank, self.n = mesh.rank, mesh.world
         assert len(stages) == self.n and self.n >= 2
@@ -91,7 +92,9 @@ class Stage:
         self.pending = [set() for _ in range(waves)]  # layers a wave still waits for
         self.got = [set() for _ in range(waves)]  # (plan version, layer) packs received
         self.held: dict = {}  # wave -> message waiting for its plan or its packs
-        self.states = [BT.BatchState(model, st, rows, max_new, layers=range(lo, hi)) for _ in range(waves)]
+        if make_state is None:
+            make_state = lambda layers: BT.BatchState(model, st, rows, max_new, layers=layers)  # noqa: E731
+        self.states = [make_state(range(lo, hi)) for _ in range(waves)]
         # this machine never runs the far layers: give their dense weights back
         keep = range(max(0, lo - MARGIN), min(nl, hi + MARGIN)) if (DYNAMIC or FORCE) else range(lo, hi)
         self.next_moe = [model.layers[i].ffn.next_moe if i in keep and i + 1 in keep else None for i in range(nl)]

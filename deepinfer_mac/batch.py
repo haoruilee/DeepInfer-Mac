@@ -110,6 +110,41 @@ class BatchState:
         return n
 
 
+def concat_states(parts: list) -> BatchState:
+    """The rows of several states (different prompts of one token length) as one state. The parts
+    are consumed layer by layer, so the peak is one layer above the result."""
+    a = parts[0]
+    if len(parts) == 1:
+        return a
+    assert all(p.pos == a.pos and p.fp8 == a.fp8 for p in parts)
+    assert all(np.array_equal(x, y) for p in parts for x, y in zip(p.ring_pos, a.ring_pos)), "prompts differ in length"
+
+    def cat(xs):
+        if xs[0] is None:
+            return None
+        out = mx.concatenate(xs)
+        mx.eval(out)
+        return out
+
+    for name in ("ring_kv", "ring_scale"):
+        for i in range(len(getattr(a, name))):
+            out = cat([getattr(p, name)[i] for p in parts])
+            for p in parts:
+                getattr(p, name)[i] = None
+            getattr(a, name)[i] = out
+    for L, c in a.comp.items():
+        assert all((p.comp[L].n, p.comp[L].ik_n) == (c.n, c.ik_n) for p in parts)
+        for name in ("kv", "ik", "tail_kv", "tail_score"):
+            out = cat([getattr(p.comp[L], name) for p in parts])
+            for p in parts:
+                setattr(p.comp[L], name, None)
+            setattr(c, name, out)
+    a.ngram = [g for p in parts for g in p.ngram]
+    a.B = sum(p.B for p in parts)
+    mx.clear_cache()
+    return a
+
+
 def _compress(at, x, c: BatchComp):
     """Attention._compress for one new row per sequence: the pooled latent [B, D] or None."""
     eps = at.a.norm_eps
@@ -259,6 +294,8 @@ def _moe_rows(ffn, x, xq, w, idx_np, y):
     st = ffn.experts
     ids = [e for e in np.unique(idx_np).tolist() if e >= 0]
     _LAST_IDS[ffn.key] = ids
+    if hasattr(st, "reserve"):
+        st.reserve(ffn.key, ids)
     n = st.batch_size(ffn.key, ffn.EXPERT_BATCH)
     groups = [ids[i : i + n] for i in range(0, len(ids), n)]
     for gi, group in enumerate(groups):
@@ -275,6 +312,8 @@ def _readahead(ffn):
     (with many diverged rows, nearly the same set), so the SSD works through the attention."""
     ids = _LAST_IDS.get(ffn.key)
     if READAHEAD and ids and hasattr(ffn.experts, "prefetch"):
+        if hasattr(ffn.experts, "reserve"):
+            ffn.experts.reserve(ffn.key, ids[:READAHEAD])
         ffn.experts.prefetch(ffn.key, ids[:READAHEAD], optional=True)
 
 

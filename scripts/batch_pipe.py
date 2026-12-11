@@ -3,7 +3,7 @@ layers of stage s; WAVES waves of ROWS rows circulate, so every machine always h
 
 Usage: batch_pipe.py RANK HOST0,HOST1[,HOST2] STAGES ROWS WAVES STEPS
   STAGES e.g. 0-13,14-26,27-39 (inclusive layer ranges, one per host in rank order)
-  env CACHE_GB=4, PIPE_DYNAMIC=1 (move the stage boundaries to the measured speeds), PIPE_MARGIN=4
+  env PROMPTS=16 (distinct requests per wave; default 1), CACHE_GB=4, PIPE_DYNAMIC=1 (move the stage boundaries to the measured speeds), PIPE_MARGIN=4
 """
 
 import json
@@ -22,20 +22,33 @@ from deepinfer_mac import pipeline as PL  # noqa: E402
 
 RANK, HOSTS, SPEC = int(sys.argv[1]), sys.argv[2].split(","), sys.argv[3]
 ROWS, WAVES, STEPS = int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])
-PROMPT = "Write a detailed essay on the history of tea in China, Japan and Britain."
+NP = int(os.environ.get("PROMPTS", "1"))  # distinct requests; each gets ROWS / NP rows of every wave
+assert ROWS % NP == 0
+
+from prompts import equal_length_ids  # noqa: E402
 
 llm = LLM(expert_cache_gb=float(os.environ.get("CACHE_GB", "4")))
-ids, _ = llm.chat_prompt([{"role": "user", "content": PROMPT}])
-st, logits, _, _ = llm._prefill(ids, False)
-mx.eval(logits)
 stages = PL.parse_stages(SPEC, len(llm.model.layers))
-mesh = BT.Mesh(RANK, HOSTS)
-stage = PL.Stage(llm.model, st, mesh, stages, ROWS, WAVES, STEPS + 2, mx.random.categorical)
+own = range(*stages[RANK])
 mx.random.seed(7)
-first = None
-if RANK == 0:
-    first = [np.array(mx.random.categorical(mx.broadcast_to(logits[-1:], (ROWS, logits.shape[-1])))).tolist() for _ in range(WAVES)]
-del logits
+# one prefill per request on every machine (each needs the state of its own layers)
+parts, first, t0 = [[] for _ in range(WAVES)], [[] for _ in range(WAVES)], time.perf_counter()
+for ids in equal_length_ids(llm, NP):
+    llm.reset()
+    st, logits, _, _ = llm._prefill(ids, False)
+    mx.eval(logits)
+    for w in range(WAVES):
+        parts[w].append(BT.BatchState(llm.model, st, ROWS // NP, STEPS + 2, layers=own))
+        if RANK == 0:
+            first[w] += np.array(mx.random.categorical(mx.broadcast_to(logits[-1:], (ROWS // NP, logits.shape[-1])))).tolist()
+    del st, logits
+llm.reset()
+print(f"rank {RANK}: {NP} prompts of {len(ids)} tokens prefilled in {time.perf_counter() - t0:.0f}s", flush=True)
+states = [BT.concat_states(p) for p in parts]
+mesh = BT.Mesh(RANK, HOSTS)
+stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, mx.random.categorical, make_state=lambda layers: states.pop(0))
+if RANK != 0:
+    first = None
 print(f"rank {RANK}: layers {stages[RANK][0]}-{stages[RANK][1]-1}, {WAVES} waves x {ROWS} rows, state {sum(b.nbytes() for b in stage.states)/1e9:.1f} GB, "
       f"MLX active {mx.get_active_memory()/2**30:.1f} GB", flush=True)
 
@@ -55,7 +68,7 @@ def on_step(r):
 t0 = time.perf_counter()
 stage.run(STEPS, first, on_step)
 half = stage.log[len(stage.log) // 2:]
-out = {"rank": RANK, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS, "waves": WAVES, "steps": STEPS,
+out = {"rank": RANK, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS, "prompts": NP, "waves": WAVES, "steps": STEPS,
        "stage_s": float(np.mean([r["s"] for r in half])), "idle_s": float(np.mean([r["idle_s"] for r in half])),
        "GB_per_stage": float(np.mean([r["GB"] for r in half])), "ssd_wait_s": float(np.mean([r["ssd_wait_s"] for r in half])),
        "peak_GB": mx.get_peak_memory() / 2**30}

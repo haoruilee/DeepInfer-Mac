@@ -86,6 +86,7 @@ class ExpertStore:
         self.fds: dict[str, int] = {}
         self._fd_lock = threading.Lock()
         self.budget = budget_bytes
+        self._needed: set = set()  # reserved by the running layer, not yet used (see reserve)
         self.plan = plan_cache(self.layouts, budget_bytes, max_request)
         self.slabs: dict[str, Slab] = {}
         for lay, plan in self.plan.items():
@@ -202,6 +203,13 @@ class ExpertStore:
             return None
         if slab.free:
             return slab.free.pop()
+        if self._needed:
+            # Experts reserved for the running layer and not used yet are read exactly once: a
+            # read-ahead never displaces them, and a demand read does only as a last resort.
+            spare = [c for c in candidates if c[0] not in self._needed]
+            if optional and not spare:
+                return None
+            candidates = spare or candidates
         if candidates:
             k, slot = candidates[0] if self.POLICY == "lru" else self._victim(candidates)
             self.inflight.pop(k, None)
@@ -241,6 +249,14 @@ class ExpertStore:
         for e in ids:
             k = (key, e)
             self._rate[k] = (self._p(k) * self._lam + (1 - self._lam), self._sweep)
+
+    def reserve(self, key: str, ids) -> None:
+        """Declare the experts the running layer is about to use (a many-row step knows them all
+        from the router). Until each is used it is not evicted in favour of anything else: under
+        the cycle policy an expert read ahead for this layer otherwise looks a whole cycle away
+        and is the first to go, to be read again a moment later. Replaces the last reservation."""
+        with self.lock:
+            self._needed = {(key, int(e)) for e in ids}
 
     def prefetch(self, key: str, ids, optional: bool = False, cold: bool = False) -> None:
         """Start reads for experts not resident. `optional` (lookahead) never evicts pinned
@@ -370,6 +386,7 @@ class ExpertStore:
                 else:
                     self.stats["misses"] += 1
                 self._prefetched.discard(k)
+                self._needed.discard(k)
         with self.demand(key, ids) as reads:
             for fut in reads:
                 if fut is not None:

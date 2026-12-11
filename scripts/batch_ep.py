@@ -75,6 +75,6 @@ if BT.PROFILE:
     tot = sum(r["s"] for r in rows)
     print("  components: " + ", ".join(f"{k} {v:.1f}s ({100*v/tot:.0f}%)" for k, v in sorted(BT.TIMES.items(), key=lambda kv: -kv[1])))
 print(json.dumps({"rank": RANK, "B_per_rank": B, "steps": STEPS, "s_per_step": float(np.mean([r["s"] for r in rows])),
-                  "tok_s_this_rank": B / float(np.mean([r["s"] for r in rows])), "world": len(HOSTS), "shares": BT.ep_shares(len(HOSTS)), "GB_per_step": float(np.mean([r["GB"] for r in rows])),
+                  "tok_s_this_rank": B / float(np.mean([r["s"] for r in rows])), "tokens_this_rank": B * STEPS, "world": len(HOSTS), "shares": BT.ep_shares(len(HOSTS)), "GB_per_step": float(np.mean([r["GB"] for r in rows])),
                   "link_s_per_step": float(np.mean([r["link_s"] for r in rows])), "MB_sent_per_step": peer.sent / STEPS / 1e6,
                   "peak_GB": mx.get_peak_memory() / 2**30}), flush=True)

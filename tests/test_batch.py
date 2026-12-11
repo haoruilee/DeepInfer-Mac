@@ -138,3 +138,30 @@ def test_layer_pipeline_matches_one_machine(setup, tmp_path, stages, force):
     procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(port), str(tmp_path / "tok.npy"), job], env=env) for r in range(n)]
     assert all(p.wait(timeout=300) == 0 for p in procs)
     assert np.array_equal(np.load(tmp_path / "tok.npy"), np.array(want))
+
+
+def test_concat_states_of_different_prompts(setup):
+    """Rows prefilled from different prompts of one length, joined into one state, decode exactly
+    as each prompt's own batch does."""
+    root, llm = setup
+    prompts = [PROMPT, [t + 1 for t in PROMPT[:-1]] + [PROMPT[-1]]]
+    greedy = lambda lg: mx.argmax(lg, axis=-1)  # noqa: E731
+    rng = np.random.default_rng(2)
+    first = [[int(t) for t in rng.integers(3, llm.args.vocab_size, 2)] for _ in prompts]
+    want, parts = [], []
+    for pr, toks in zip(prompts, first):
+        llm.reset()
+        st, _, _, _ = llm._prefill(pr, False)
+        bs = BT.BatchState(llm.model, st, 2, 8)
+        parts.append(BT.BatchState(llm.model, st, 2, 8))
+        rows = []
+        for _ in range(6):
+            toks = np.array(BT.step(llm.model, bs, toks, sampler=greedy)).tolist()
+            rows.append(toks)
+        want.append(np.array(rows))
+    bs = BT.concat_states(parts)
+    toks, got = first[0] + first[1], []
+    for _ in range(6):
+        toks = np.array(BT.step(llm.model, bs, toks, sampler=greedy)).tolist()
+        got.append(toks)
+    assert np.array_equal(np.array(got), np.concatenate(want, axis=1))
