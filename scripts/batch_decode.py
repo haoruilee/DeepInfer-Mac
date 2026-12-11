@@ -86,25 +86,17 @@ if MODE == "nll":
 for B in BS:
     st, logits = fresh()
     bs = BT.BatchState(model, st, B, STEPS + 2)
-    rngs = [np.random.default_rng(1000 + r) for r in range(B)]
-    lg = np.array(logits[-1])
-    toks = []
-    for r in range(B):
-        p = np.exp(lg - lg.max())
-        toks.append(int(rngs[r].choice(len(p), p=p / p.sum())))
+    mx.random.seed(1000)
+    toks = np.array(mx.random.categorical(mx.broadcast_to(logits[-1:], (B, logits.shape[-1])))).tolist()
     rows = []
     for i in range(STEPS):
         s0, t0 = dict(store.stats), time.perf_counter()
-        out = BT.step(model, bs, toks)
-        lgb = np.array(out)
+        toks = np.array(BT.step(model, bs, toks, sampler=mx.random.categorical)).tolist()
         dt = time.perf_counter() - t0
         s = store.stats
-        z = np.exp(lgb - lgb.max(-1, keepdims=True))
-        z /= z.sum(-1, keepdims=True)
-        toks = [int(rngs[r].choice(z.shape[1], p=z[r])) for r in range(B)]
-        rows.append({"step": i, "s": dt, "union": None, "GB": (s["bytes"] - s0["bytes"]) / 1e9, "wait_s": s["wait_s"] - s0["wait_s"]})
+        rows.append({"step": i, "s": dt, "GB": (s["bytes"] - s0["bytes"]) / 1e9, "wait_s": s["wait_s"] - s0["wait_s"]})
         print(f"B={B:5d} step {i}: {dt:6.1f}s  {B/dt:6.2f} tok/s  experts {rows[-1]['GB']:6.1f} GB  "
-              f"SSD wait {rows[-1]['wait_s']:5.1f}s  peak {mx.get_peak_memory()/2**30:.1f} GB", flush=True)
+              f"SSD wait {rows[-1]['wait_s']:5.1f}s  peak {mx.get_peak_memory()/2**30:.1f} GB  compressor {BT.compressor_gb():.1f} GB", flush=True)
     if BT.PROFILE:
         tot = sum(r["s"] for r in rows)
         print("  components over all steps: " + ", ".join(f"{k} {v:.1f}s ({100*v/tot:.0f}%)" for k, v in sorted(BT.TIMES.items(), key=lambda kv: -kv[1])), flush=True)

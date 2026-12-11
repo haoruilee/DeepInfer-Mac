@@ -171,7 +171,7 @@ def _timed(tag, t0, *arrays):
         TIMES[tag] = TIMES.get(tag, 0.0) + t - t0
         return t
     return t0
-ROW_BLOCK = 64
+ROW_BLOCK = int(os.environ.get("BT_ROW_BLOCK", "64"))
 KEY_BUCKET = 64  # compressed-key width granularity: bounded recompiles of the attention core  # rows per attention-core call: bounds the [rows, K, D] fp32 gather
 
 
@@ -239,34 +239,93 @@ def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
     return out
 
 
+GROUPS_AHEAD = int(os.environ.get("BT_GROUPS_AHEAD", "3"))  # expert groups read ahead within a layer
+READAHEAD = int(os.environ.get("BT_READAHEAD", "64"))  # next layer's experts read during attention
+_LAST_IDS: dict = {}  # layer key -> experts this machine ran for it at the previous step
+
+
+def _moe_rows(ffn, x, xq, w, idx_np, y):
+    """The routed experts of a multi-row call (MoE._slab_moe's prefill branch), with the SSD kept
+    busy: reads run GROUPS_AHEAD groups ahead of the compute instead of one. With many rows the
+    GPU finishes a group of experts faster than the SSD delivers the next one, so the read queue
+    must never run dry. Records the experts used, for the next step's cross-layer readahead."""
+    st = ffn.experts
+    ids = [e for e in np.unique(idx_np).tolist() if e >= 0]
+    _LAST_IDS[ffn.key] = ids
+    n = st.batch_size(ffn.key, ffn.EXPERT_BATCH)
+    groups = [ids[i : i + n] for i in range(0, len(ids), n)]
+    for gi, group in enumerate(groups):
+        for g in groups[gi + 1 : gi + 1 + GROUPS_AHEAD]:
+            st.prefetch(ffn.key, g, optional=True)
+        y = ffn._experts_into(y, x, xq, w, idx_np, group)
+        if gi + 1 < len(groups):
+            mx.eval(y)
+    return y
+
+
+def _readahead(ffn):
+    """Before a layer's attention: start reading the experts its MoE used at the previous step
+    (with many diverged rows, nearly the same set), so the SSD works through the attention."""
+    ids = _LAST_IDS.get(ffn.key)
+    if READAHEAD and ids and hasattr(ffn.experts, "prefetch"):
+        ffn.experts.prefetch(ffn.key, ids[:READAHEAD], optional=True)
+
+
+@mx.compile
+def _hc_post_rows(x, residual, post, comb):
+    """Block._hc_post without its [rows, j, k, d] intermediate (671 MB at 2048 rows): the same
+    fp32 products added in the same order, one residual stream at a time."""
+    r = residual.astype(mx.float32)
+    acc = comb[:, 0, :, None] * r[:, 0, None, :]
+    for j in range(1, r.shape[1]):
+        acc = acc + comb[:, j, :, None] * r[:, j, None, :]
+    return (post[..., None] * x.astype(mx.float32)[:, None, :] + acc).astype(x.dtype)
+
+
+HC_FAST = os.environ.get("BT_HC_FAST", "1") == "1"
+
+
 def _block(blk, x, pre_mix, p, bs, layer, sh):
     eps = blk.a.norm_eps
+    hc_post = _hc_post_rows if HC_FAST else blk.hc_post
     t = time.perf_counter()
     residual = x
     attn_pre, attn_post, attn_comb = blk.hc_mixes(x, "attn")
+    t = _timed("mHC mixes", t, attn_pre, attn_post, attn_comb)
     h = rms_norm(blk.hc_pre(x, pre_mix), blk.attn_norm, eps)
-    t = _timed("mHC + norms", t, h, attn_pre, attn_post, attn_comb)
+    t = _timed("mHC pre + norm", t, h)
     h = _attention(blk.attn, h, p, bs, layer, sh)
     t = _timed("attention", t, h)
-    x = blk.hc_post(h, residual, attn_post, attn_comb)
+    x = hc_post(h, residual, attn_post, attn_comb)
+    t = _timed("mHC post", t, x)
     residual = x
     ffn_pre, ffn_post, ffn_comb = blk.hc_mixes(x, "ffn")
+    t = _timed("mHC mixes", t, ffn_pre, ffn_post, ffn_comb)
     h = rms_norm(blk.hc_pre(x, attn_pre), blk.ffn_norm, eps)
-    t = _timed("mHC + norms", t, h, ffn_pre, ffn_post, ffn_comb)
+    t = _timed("mHC pre + norm", t, h)
     if _MOE_HOOK is not None:
         h = _MOE_HOOK(blk.ffn, h, layer)
     elif ROWWISE_MOE:  # diagnostic: the single-sequence decode path, one row at a time
         h = mx.concatenate([blk.ffn(h[r:r + 1]) for r in range(h.shape[0])])
-    else:
+    elif h.shape[0] == 1 or not hasattr(blk.ffn.experts, "get_slots"):
         h = blk.ffn(h)
+    else:
+        w, idx, xq, y = blk.ffn._rs_c(h, blk.ffn._bias(h, None))
+        h = _moe_rows(blk.ffn, h, xq, w, np.array(idx).astype(np.int64), y).astype(h.dtype)
     t = _timed("moe (router, shared, routed + SSD)", t, h)
-    x = blk.hc_post(h, residual, ffn_post, ffn_comb)
-    _timed("mHC + norms", t, x)
+    x = hc_post(h, residual, ffn_post, ffn_comb)
+    _timed("mHC post", t, x)
     return x, ffn_pre
 
 
-def step(model, bs: BatchState, tokens) -> mx.array:
-    """Feed one token per sequence (len B) at position bs.pos; returns logits [B, vocab]."""
+HEAD_BLOCK = 512  # rows per head call when sampling on the GPU
+
+
+def step(model, bs: BatchState, tokens, sampler=None):
+    """Feed one token per sequence (len B) at position bs.pos; returns logits [B, vocab].
+    With `sampler` (logits block -> token ids, e.g. mx.random.categorical), the head runs in
+    blocks of rows and only the sampled ids [B] come back: the [B, vocab] logits (1 GB at 2048
+    rows, and again as a host copy) never exist."""
     a = model.a
     B, p = bs.B, bs.pos
     tokens = [int(t) for t in tokens]
@@ -281,11 +340,19 @@ def step(model, bs: BatchState, tokens) -> mx.array:
     for i, layer in enumerate(model.layers):
         if layer.engram is not None:
             h = layer.engram(h, hash_ids[:, a.engram_layer_ids.index(i)], None)
+        _readahead(layer.ffn)
         h, pre_mix = _block(layer, h, pre_mix, p, bs, i, sh)
     bs.pos = p + 1
     t = time.perf_counter()
-    h = Block.hc_pre(h, pre_mix)
-    out = model.head(rms_norm(h, model.norm, a.norm_eps)).astype(mx.float32)
+    h = rms_norm(Block.hc_pre(h, pre_mix), model.norm, a.norm_eps)
+    if sampler is None:
+        out = model.head(h).astype(mx.float32)
+    else:
+        parts = []
+        for b0 in range(0, B, HEAD_BLOCK):
+            parts.append(sampler(model.head(h[b0 : b0 + HEAD_BLOCK]).astype(mx.float32)))
+            mx.eval(parts[-1])
+        out = mx.concatenate(parts)
     _timed("head", t, out)
     return out
 
@@ -419,8 +486,8 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
     n = idx_all.shape[0]
     y_all = mx.zeros((n, x.shape[1]), dtype=mx.float32)
     if mine.any():
-        shape = mx.zeros((n, 1), dtype=mx.float32)  # _slab_moe reads its shape and dtype only
-        y_all = ffn._slab_moe(shape, xq_all, w_all, idx_all, y_all)
+        shape = mx.zeros((max(n, 2), 1), dtype=mx.float32)  # read for its row count and dtype only
+        y_all = _moe_rows(ffn, shape, xq_all, w_all, idx_all, y_all)
     mx.eval(y_all)
     t = _timed("ep.own experts (all ranks' rows)", t)
     back, o = {}, x.shape[0]
@@ -436,11 +503,24 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
     return y.astype(x.dtype)
 
 
-def step_ep(model, bs: BatchState, tokens, mesh: Mesh) -> mx.array:
+def step_ep(model, bs: BatchState, tokens, mesh: Mesh, sampler=None):
     """`step` with the routed experts split across machines (each decodes its own rows)."""
     global _MOE_HOOK
     _MOE_HOOK = lambda ffn, h, layer: moe_ep(ffn, h, mesh, layer)  # noqa: E731
     try:
-        return step(model, bs, tokens)
+        return step(model, bs, tokens, sampler)
     finally:
         _MOE_HOOK = None
+
+
+def compressor_gb() -> float:
+    """GB of RAM macOS's memory compressor occupies now: the sign that a run is over its memory
+    budget (compute slows by a third well before anything fails)."""
+    import subprocess
+
+    out = subprocess.check_output(["vm_stat"], text=True)
+    page = int(out.split("page size of")[1].split()[0])
+    for line in out.splitlines():
+        if line.startswith("Pages occupied by compressor"):
+            return int(line.split(":")[1].strip().rstrip(".")) * page / 1e9
+    return 0.0

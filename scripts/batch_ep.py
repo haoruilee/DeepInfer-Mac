@@ -59,20 +59,18 @@ if MODE == "nll":
     sys.exit(0)
 
 bs = BT.BatchState(model, st, B, STEPS + 2)
-rngs = [np.random.default_rng(100000 * (RANK + 1) + r) for r in range(B)]
-p0 = np.exp(lp(np.array(logits[-1])))
-toks = [int(g.choice(len(p0), p=p0)) for g in rngs]
+mx.random.seed(100000 * (RANK + 1))
+toks = np.array(mx.random.categorical(mx.broadcast_to(logits[-1:], (B, logits.shape[-1])))).tolist()
 rows = []
 for i in range(STEPS):
     s0, t0, l0 = dict(store.stats), time.perf_counter(), peer.recv_s
-    lg = np.array(BT.step_ep(model, bs, toks, peer))
+    toks = np.array(BT.step_ep(model, bs, toks, peer, sampler=mx.random.categorical)).tolist()
     dt = time.perf_counter() - t0
-    z = np.exp(lp(lg))
-    toks = [int(rngs[r].choice(z.shape[1], p=z[r])) for r in range(B)]
     s = store.stats
     rows.append({"s": dt, "GB": (s["bytes"] - s0["bytes"]) / 1e9, "wait_s": s["wait_s"] - s0["wait_s"], "link_s": peer.recv_s - l0})
     print(f"rank {RANK} B={B} step {i}: {dt:6.1f}s  {B/dt:6.2f} tok/s (this Mac's rows)  experts {rows[-1]['GB']:6.1f} GB  "
-          f"SSD wait {rows[-1]['wait_s']:5.1f}s  link wait {rows[-1]['link_s']:5.1f}s  peak {mx.get_peak_memory()/2**30:.1f} GB", flush=True)
+          f"SSD wait {rows[-1]['wait_s']:5.1f}s  link wait {rows[-1]['link_s']:5.1f}s  peak {mx.get_peak_memory()/2**30:.1f} GB  "
+          f"compressor {BT.compressor_gb():.1f} GB", flush=True)
 if BT.PROFILE:
     tot = sum(r["s"] for r in rows)
     print("  components: " + ", ".join(f"{k} {v:.1f}s ({100*v/tot:.0f}%)" for k, v in sorted(BT.TIMES.items(), key=lambda kv: -kv[1])))
