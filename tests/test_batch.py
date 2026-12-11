@@ -165,3 +165,53 @@ def test_concat_states_of_different_prompts(setup):
         toks = np.array(BT.step(llm.model, bs, toks, sampler=greedy)).tolist()
         got.append(toks)
     assert np.array_equal(np.array(got), np.concatenate(want, axis=1))
+
+
+def test_thermal_io_dp_matches_exhaustive_search():
+    """Proposition 2: the O(N * L^2) bottleneck DP finds the exact global optimum of the non-linearly
+    coupled passive-thermal + SSD-overlap minimax fixed-point problem."""
+    import itertools
+    from deepinfer_mac import pipeline as PL
+    from deepinfer_mac import scaling as SC
+
+    layers = SC.default_v41_layers()[:12]
+    nodes = [SC.preset_node("m4", "cold", "n0"), SC.preset_node("m3", "warm", "n1"), SC.preset_node("m4_dev", "cold", "n2")]
+    for eff in (12.0, 96.0):
+        opt = SC.plan_thermal_io_stages(nodes, layers, rows=2048, eff_streams=eff, cache_gb=4.0)
+        best_brute = min(
+            SC.pipeline_fixed_point(nodes, layers, [(0, c1), (c1, c2), (c2, len(layers))], rows=2048, eff_streams=eff)["T_cycle_s"]
+            for c1, c2 in itertools.combinations(range(1, len(layers)), 2)
+        )
+        assert abs(opt["T_cycle_s"] - best_brute) < 1e-6
+    # Losing idle slack (duty < 1 -> 1) stretches stage compute superlinearly and drops active MHz.
+    s_slack = SC.stage_time(nodes[0], layers, 0, 4, 2048, 12.0, T_cycle=12.0)
+    s_tight = SC.stage_time(nodes[0], layers, 0, 4, 2048, 12.0, T_cycle=5.0)
+    assert s_tight["cmp_s"] > s_slack["cmp_s"] and s_tight["freq_mhz"] < s_slack["freq_mhz"]
+    # Thermal-aware best_split penalizes loading an under-utilized fanless stage past its idle cushion.
+    _, t_flat = PL.best_split([1.0, 1.0], np.ones(6), [0.0, 0.0], [(2, 4)])
+    _, t_therm = PL.best_split([1.0, 1.0], np.ones(6), [0.0, 0.0], [(2, 4)], duty=[0.65, 1.0], alpha=1.88)
+    assert t_therm > t_flat
+
+
+def test_affinity_wave_grouping_reduces_union_bytes():
+    """Packing requests into waves by routing-signature overlap strictly cuts expert union bytes
+    compared with cyclic/random assignment across distinct clusters."""
+    from deepinfer_mac import scaling as SC
+
+    rng = np.random.default_rng(7)
+    clusters = [[set(rng.choice(48, size=6, replace=False) + 48 * c) for _ in range(8)] for c in range(4)]
+    sigs = []
+    for i in range(16):
+        c = i % 4  # interleaved arrival order: FIFO puts all 4 clusters into every wave
+        sigs.append([set(list(clusters[c][l])[:5] + [int(rng.integers(0, 384))]) for l in range(8)])
+    weights = [12.5, 15.5, 12.5, 15.5, 12.5, 15.5, 15.5, 19.9]
+    fifo = [list(range(w * 4, (w + 1) * 4)) for w in range(4)]
+    aff = SC.group_waves_by_affinity(sigs, 4, weights)
+    assert sorted(i for g in aff for i in g) == list(range(16))
+    assert all(len(g) == 4 for g in aff)
+
+    def union_cost(groups):
+        return sum(len(set().union(*(sigs[i][l] for i in g))) * weights[l] for g in groups for l in range(8))
+
+    assert union_cost(aff) < 0.7 * union_cost(fifo)
+

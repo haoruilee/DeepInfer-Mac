@@ -1,0 +1,85 @@
+\section{Scaling across fanless laptops}
+\label{sec:scaling}
+Single-sequence optimizations cannot lift a single SSD far above \ScaleBaseTokS{} tokens per second, because each step still reads close to two gigabytes of routed weights. Raising aggregate throughput by two or more orders of magnitude requires two changes at once: amortizing each expert read across a large batch of concurrent sequences, and pooling the memory, storage bandwidth and passive heat dissipation of multiple laptops. However, neither datacenter expert parallelism nor standard pipeline partitioners transfer directly to fanless consumer machines.
+
+\subsection{Wave-circulating layer pipeline and active-layer reservation}
+\label{sec:wave-pipeline}
+Datacenter MoE systems distribute experts across devices and exchange activations twice per layer \citep{deepseekv3,deepinfer}. Over a Thunderbolt bridge between 24\,GB MacBook Airs (4.70\,GB/s direct, 2.36\,GB/s across two hops), expert parallelism hits two limits. First, every machine must retain all 40 layers of resident dense weights (7.6\,GiB) and all 40 sliding-window KV rings, restricting the per-machine batch size. Second, 80 synchronous exchanges per decode step send over 2\,GB per machine and stall behind the slowest peer at every layer.
+
+To remove both limits, we organize $N$ laptops into a wave-circulating layer pipeline \citep{gpipe,pipedream,petals}. Machine $s\in\{0,\dots,N-1\}$ owns a contiguous layer interval $S_s=[\ell_s,\ell_{s+1})$, releases the dense weights of all other layers, and allocates sliding-window KV rings (stored losslessly in FP8 codes and BF16 block scales, 2.79\,MB per sequence instead of 5.24\,MB) only for $S_s$. We circulate $W=N$ lockstep waves of $B$ rows each, so that $N B$ sequences advance concurrently and every machine always has an active wave. Passing a wave across a stage boundary sends one message of roughly 45\,MB (hidden streams, Hyper-Connection state, active sparse-attention indices and any newly compressed KV rows), reducing inter-machine traffic by $45\times$ relative to expert parallelism. Crucially, per-machine window-KV memory becomes invariant to cluster size: $N$ waves across $L/N$ local layers occupy $N\cdot B\cdot (L/N)\,c_{\mathrm{ring}} = B L c_{\mathrm{ring}}$ bytes, while per-machine dense weights fall as $W_{\mathrm{dense}}/N$. Only the compact compressed-KV replica ($0.38\,\mathrm{GB}$ per 2048-row wave) grows with $N$, allowing 24\,GB laptops to sustain $B=2048$ rows per wave from $N=2$ up to $N=40$.
+
+Large multi-prompt waves expose a failure mode in the cycle replacement policy of Section~\ref{sec:cycle}. When a wave combines $P=16$ unrelated prompts across $B=2048$ rows, each layer touches nearly all 384 experts ($4.8$--$7.6\,\mathrm{GB}$ per layer), exceeding the $4\,\mathrm{GiB}$ expert slab. The runtime therefore executes a layer in slab-sized expert groups while reading the next group ahead. Under Eq.~(1), however, an expert prefetched for the \emph{currently executing} layer ($\ell=c$) receives cyclic distance $d=L=40$---appearing a full sweep away---and is evicted before its own group runs. On three laptops, this thrashing caused each expert to be read \ScaleReserveReadsBefore{} times per use and stretched the slowest stage to \ScaleReserveStageBefore{}\,s. Reserving the running layer's active demand set until consumption eliminates these self-evictions, lowering reads per use to \ScaleReserveReadsAfter{} and cutting the same stage to \ScaleReserveStageAfter{}\,s.
+
+\subsection{Coupled passive-thermal and storage load balancing}
+\label{sec:thermal-io}
+Partitioning layers across fanless laptops exposes a physical coupling absent on active-cooled servers. Existing pipeline partitioners assume each device has a load-invariant execution rate \citep{pipedream,alpa}. On a fanless MacBook Air, sustained GPU power is bounded by passive chassis dissipation $P_{\mathrm{th},s}(T_{\mathrm{amb}})$. Across \ScaleThermSamples{} hardware-telemetry samples collected during our multi-laptop runs (Figure~\ref{fig:scaling}a), burst GPU power follows CMOS frequency scaling $P_{\mathrm{act},s}(f)=P_{0,s}(f/f_{0,s})^{\alpha_s}$ with $\alpha_s=\ScaleDVFSAlpha{}$ on M4 ($P_0=13.8\,\mathrm{W}$ at $f_0=1375\,\mathrm{MHz}$) and $\alpha_s=1.62$ on M3. Within a pipeline cycle of period $T=\max_r T_r$, stage $s$ actively computes for $T_{\mathrm{cmp},s}$ and spends $T-T_{\mathrm{cmp},s}$ waiting on SSD reads or upstream waves, yielding compute duty cycle $u_s = T_{\mathrm{cmp},s}/T$. Enforcing time-averaged thermal balance $u_s P_{\mathrm{act},s}(f_s)\le P_{\mathrm{th},s}$ with $f_{0,s}/f_s = T_{\mathrm{cmp},s}/\tau_{0,s}$ (where $\tau_{0,s}$ is unthrottled GPU time on $S_s$) gives the closed-form thermally coupled compute time
+\begin{equation}
+\label{eq:thermal-cmp}
+T_{\mathrm{cmp},s}(S_s \mid T) = \max\!\left(\tau_{0,s}(S_s),\; \tau_{0,s}(S_s)^{\frac{\alpha_s}{\alpha_s-1}}\left(\frac{P_{0,s}}{P_{\mathrm{th},s}\,T}\right)^{\frac{1}{\alpha_s-1}}\right).
+\end{equation}
+Because $\frac{\alpha_s}{\alpha_s-1}\approx 2.14$ on M4, assigning additional layers while shrinking $T$ (removing idle slack so $u_s\to 1$) causes stage compute time to grow \emph{quadratically} in $\tau_{0,s}$. This explains why both static linear rebalancing and reactive one-layer hill climbing over-predict gains on compute-bound runs and oscillate when a newly loaded fanless machine heats up. Conversely, asynchronous SSD read-ahead overlaps with actual GPU execution $T_{\mathrm{cmp},s}$, leaving non-overlapped storage stall
+\begin{equation}
+\label{eq:io-stall}
+\tau_{\mathrm{io},s}(S_s \mid T) = \max\!\Big(\tau_{\mathrm{start},s}(S_s),\; \frac{D_s(S_s)}{\beta_s} - \eta_s\,T_{\mathrm{cmp},s}(S_s \mid T)\Big),
+\end{equation}
+where $D_s(S_s)$ is the stage's expected SSD read volume (determined by per-layer quantized record sizes $b_\ell\in\{12.5,15.5,19.9\}\,\mathrm{MB}$ and the coupon-collector union $384[1-(1-6/384)^{P_{\mathrm{eff}}}]$), $\beta_s$ is NVMe bandwidth, and $\eta_s\in[0,1)$ is read-ahead overlap efficiency. Storage stalls keep $u_s<1$ and thereby preserve higher GPU clocks on SSD-bound workloads.
+
+Let $T_s(S_s \mid T) = t_{\mathrm{fix},s} + T_{\mathrm{cmp},s}(S_s \mid T) + \tau_{\mathrm{io},s}(S_s \mid T)$. Although Eq.~\eqref{eq:thermal-cmp} couples every machine's clock to the global bottleneck $T$, the partition problem remains globally tractable:
+
+\begin{proposition}[Exact minimax decoupling]
+\label{prop:thermal-dp}
+For $\alpha_s > 1$ and $\eta_s \in [0,1]$, $T_s(S_s \mid T)$ is continuous and non-increasing in $T>0$. Consequently, for any partition $\Pi=(S_0,\dots,S_{N-1})$, the fixed point $T(\Pi)=\max_s T_s(S_s \mid T(\Pi))$ is unique, and $T(\Pi)\le T$ holds if and only if $T_s^\star(S_s)\le T$ for all $s$, where $T_s^\star(a,b)$ is the unique positive root of $T_s([a,b)\mid T)=T$. Hence $\min_{\Pi} T(\Pi) = \min_{0=\ell_0<\dots<\ell_N=L} \max_{0\le s<N} T_s^\star(\ell_s,\ell_{s+1})$, which dynamic programming solves globally in $O(N L^2)$ root evaluations.
+\end{proposition}
+
+\emph{Proof.} Write $T_{\mathrm{cmp},s}+\tau_{\mathrm{io},s} = \max\big(T_{\mathrm{cmp},s}+\tau_{\mathrm{start},s},\; (1-\eta_s)T_{\mathrm{cmp},s} + D_s/\beta_s\big)$. Since $1-\eta_s\ge 0$, both branches increase monotonically with $T_{\mathrm{cmp},s}$, while $T_{\mathrm{cmp},s}(S_s\mid T)$ in Eq.~\eqref{eq:thermal-cmp} decreases monotonically with $T$ until reaching $\tau_{0,s}$. Thus $g_s(T)=T_s(S_s\mid T)-T$ is continuous, strictly decreasing, positive as $T\to 0^+$ and negative as $T\to\infty$, giving a unique root $T_s^\star(S_s)$ with $T_s(S_s\mid T)\le T \Leftrightarrow T\ge T_s^\star(S_s)$. Taking the maximum over $s$ yields $\max_s T_s(S_s\mid T)\le T \Leftrightarrow \max_s T_s^\star(S_s)\le T$, which decouples the stage costs for dynamic programming.\hfill$\square$
+
+Finally, to reduce $D_s(S_s)$ itself when serving $M=W P$ distinct queued requests across $W$ waves, we introduce \emph{expert-affinity wave packing}. Prefill already evaluates every layer's router on each prompt's final token; we use this zero-cost 40-layer routing signature to cluster the $M$ requests into $W$ equal-sized waves minimizing byte-weighted expert union via furthest-point weighted-Jaccard seeding and 2-opt swap refinement before decoding begins.
+
+\subsection{Measured multi-laptop scaling and the fanless scaling law}
+\label{sec:scaling-eval}
+We evaluate two- and three-laptop configurations across two 24\,GB M4 MacBook Airs and one 24\,GB M3 MacBook Air daisy-chained over Thunderbolt Bridge, under both room-temperature ($25^\circ\mathrm{C}$) and cold-ambient ($12^\circ\mathrm{C}$) conditions, with $4\,\mathrm{GiB}$ of reserved expert slab per machine and $B=2048$ rows per wave (Table~\ref{tab:scaling}).
+
+\begin{table}[htbp]
+\centering\small
+\setlength{\tabcolsep}{4.2pt}
+\caption{Multi-laptop decode throughput on 24\,GB MacBook Airs ($B=2048$ rows per wave for layer pipelines; $B=880+950+1240$ for 3-Mac expert parallelism). Multipliers are relative to the \ScaleBaseTokS{}\,tok/s single-stream baseline.}
+\label{tab:scaling}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Configuration & Stages / Split & Prompts & \shortstack{All-step\\(tok/s)} & \shortstack{Vs.\ 1-stream} & \shortstack{Steady\\(tok/s)} & \shortstack{Peak\\(GiB)} \\
+\midrule
+3-Mac pipe, cold (bal.) & \texttt{0-12,13-25,26-39} & 1 & \textbf{\ScaleThreeSameBalAll} & \textbf{\ScaleThreeSameBalMult$\times$} & \ScaleThreeSameBalHalf & 15.7 \\
+3-Mac pipe, cold (init.) & \texttt{0-11,12-22,23-39} & 1 & \ScaleThreeSameOrigAll & \ScaleThreeSameOrigMult$\times$ & \ScaleThreeSameOrigHalf & 17.4 \\
+3-Mac EP, cold & weighted shares & 1 & \ScaleThreeEPAll & \ScaleThreeEPMult$\times$ & -- & 16.5 \\
+3-Mac pipe, warm & \texttt{0-11,12-22,23-39} & 1 & 87.3 & 68.7$\times$ & \ScaleThreeSameWarmHalf & 16.7 \\
+3-Mac pipe, cold (bal.) & \texttt{0-13,14-27,28-39} & 16 & \textbf{\ScaleThreeMixBalAll} & \textbf{\ScaleThreeMixBalMult$\times$} & \textbf{\ScaleThreeMixBalHalf} & 18.5 \\
+3-Mac pipe, cold (init.) & \texttt{0-11,12-23,24-39} & 16 & \ScaleThreeMixOrigAll & 59.2$\times$ & \ScaleThreeMixOrigHalf & 19.3 \\
+3-Mac pipe, warm & \texttt{0-11,12-22,23-39} & 16 & 78.5 & 61.8$\times$ & \ScaleThreeMixWarmHalf & 19.2 \\
+2-Mac pipe, cold & \texttt{0-20,21-39} & 1 & \ScaleTwoSameColdAll & \ScaleTwoSameColdMult$\times$ & \ScaleTwoSameColdHalf & 16.6 \\
+2-Mac pipe, warm & \texttt{0-20,21-39} & 1 & 52.8 & 41.6$\times$ & \ScaleTwoSameWarmHalf & 16.4 \\
+2-Mac pipe, cold & \texttt{0-20,21-39} & 16 & \ScaleTwoMixColdAll & \ScaleTwoMixColdMult$\times$ & \ScaleTwoMixColdHalf & 18.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Four results stand out in Table~\ref{tab:scaling} and Figure~\ref{fig:scaling}:
+
+\parahead{Wave pipelining outperforms expert parallelism.} Under matched cold conditions on three laptops, the balanced wave pipeline reaches \ScaleThreeSameBalAll{}\,tok/s (\ScaleThreeSameBalMult$\times$ single-stream, 184,320 tokens over 30 steps), beating three-machine expert parallelism (\ScaleThreeEPAll{}\,tok/s, \ScaleThreeEPMult$\times$) by \ScalePipeOverEPPct\%. In the expert-parallel run, Ranks~0 and~1 spend \ScaleEPLinkWaitZero{}\,s and \ScaleEPLinkWaitOne{}\,s of every \ScaleEPStepS{}\,s step waiting on network synchronization; in the balanced wave pipeline, inter-stage idle time is under 1.7\,s.
+
+\parahead{Telemetry confirms duty-cycle thermal coupling.} In the initial cold three-machine run (\texttt{0-11,12-22,23-39}), Rank~0 (M4) completes 12 layers in \ScaleMFourStageSlack{}\,s and idles 6.1\,s per wave ($u_0=0.68$), sustaining an active GPU clock of \ScaleMFourFreqSlack{}\,MHz at \ScaleMFourPowSlack{}\,W. Moving to the Proposition~\ref{prop:thermal-dp} partition (\texttt{0-12,13-25,26-39}) gives Rank~0 one extra layer and eliminates its idle cushion ($u_0=1.0$); its active GPU clock drops 26\% to \ScaleMFourFreqTight{}\,MHz (\ScaleMFourPowTight{}\,W) and stage time rises to \ScaleMFourStageTight{}\,s (M3 similarly drops from \ScaleMThreeFreqSlack{} to \ScaleMThreeFreqTight{}\,MHz). Throughput still increases from \ScaleThreeSameOrigAll{} to \ScaleThreeSameBalAll{}\,tok/s, whereas a thermal-oblivious linear model over-predicts 127\,tok/s and online one-layer migration degrades warm throughput from \ScaleThreeSameWarmHalf{} to 74.9--76.0\,tok/s by chasing thermal transients.
+
+\parahead{Byte-aware rebalancing delivers full gains in the SSD-bound regime.} On 16 unrelated prompts, deeper layers carry larger 3-bit and 4-bit expert records ($5.95$--$7.64\,\mathrm{GB}$ per layer in layers 20--39 versus $4.81\,\mathrm{GB}$ in layers 4--19). The solver shifts the three-machine split to \texttt{0-13,14-27,28-39} (14, 14 and 12 layers), equalizing per-stage SSD reads to $56.3$, $58.2$ and $58.8\,\mathrm{GB}$. Because $4.3$--$8.3\,\mathrm{s}$ of SSD wait keeps GPU duty cycle near $u_0=0.74$, Rank~0 retains \ScaleMFourFreqMix{}\,MHz without thermal collapse, raising aggregate throughput by \ScaleMixRebalGainAll\% overall (\ScaleThreeMixOrigAll{} to \ScaleThreeMixBalAll{}\,tok/s, \ScaleThreeMixBalMult$\times$) and by \ScaleMixRebalGainHalf\% in steady state (\ScaleThreeMixOrigHalf{} to \ScaleThreeMixBalHalf{}\,tok/s). Scaling from two to three laptops on 16 mixed prompts rises linearly with aggregate SSD count (\ScaleTwoMixColdAll{} to \ScaleThreeMixBalAll{}\,tok/s, $+49\%$). Across all seven multi-laptop pipeline configurations, the coupled model matches measured steady-state throughput within \ScaleModelMAPE\% mean absolute error.
+
+\parahead{Affinity packing and the multi-regime scaling law.} Replaying the recorded M3 routing traces of Section~\ref{sec:trace} across $W=4$ waves of $P=16$ requests shows that zero-lookahead expert-affinity wave packing reduces per-step SSD reads by \ScaleAffRedSixteen\%, closing \ScaleAffOracleClosed\% of the gap to an oracle that groups requests by ground-truth topic. Combining Proposition~\ref{prop:thermal-dp} with affinity packing yields the asymptotic fanless scaling law for $N$ homogeneous laptops (Figure~\ref{fig:scaling}c):
+\begin{equation}
+\label{eq:scaling-law}
+\Theta(N,B,P,\rho) \;\approx\; N \cdot \min\!\left(\frac{B\,\nu_0}{W_{\mathrm{tot}}}\left(\frac{P_{\mathrm{th}}(T_{\mathrm{amb}})}{P_0}\right)^{\!1/\alpha},\; \frac{B\,\beta}{(1-\rho)\,D_{\mathrm{model}}(P_{\mathrm{eff}})}\right),
+\end{equation}
+for $1\le N\le L$ stages in one pipeline pod, and $K\,\Theta(L,\dots)$ across $K$ data-parallel pods of $L=40$ laptops. Every added fanless laptop contributes both chassis surface area ($+P_{\mathrm{th}}$) and an independent internal NVMe SSD ($+\beta$) at near-constant per-node memory. For our four-laptop cluster (adding a third M4 Air), the DP solver selects \texttt{0-9,10-19,20-30,31-39} and projects \ScaleFourPredSame{}\,tok/s (\ScaleFourPredSameMult$\times$, crossing $100\times$) on shared-prompt batches and \ScaleFourPredMixHalf{}--\ScaleFourPredAffHalf{}\,tok/s steady-state on 16-prompt waves. A full 40-laptop pod (one layer per laptop) projects \ScalePodFortySame{}\,tok/s (\ScalePodFortySameMult$\times$, crossing $1{,}000\times$) in the compute-thermal regime and \ScalePodFortyAff{}\,tok/s (\ScalePodFortyAffMult$\times$) under affinity-grouped mixed serving, while \ScalePodsTenThousand{} data-parallel pods (\ScaleNodesTenThousand{} laptops) reach $10{,}000\times$ without cross-pod communication.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/scaling.pdf}
+\caption{(a) Burst GPU power ($p_{90}$) versus active GPU clock across \ScaleThermSamples{} \texttt{powermetrics} samples on M4 and M3 MacBook Airs; removing idle slack ($u\!:\!0.68\to 1.0$) forces DVFS down the $f^{1.88}$ curve to meet the passive thermal budget $P_{\mathrm{th}}$. (b) Measured aggregate decode throughput on 1--3 fanless laptops and Proposition~\ref{prop:thermal-dp} projections for 4 laptops (open markers). (c) Multi-regime fanless scaling law across a single 40-stage wave-pipeline pod ($N\le 40$) and data-parallel pods ($N>40$).}
+\label{fig:scaling}
+\end{figure}

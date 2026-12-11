@@ -18,8 +18,10 @@ RSYNC=(rsync -a --partial --progress -e "ssh -o ServerAliveInterval=15")
 PHOME=$("${SSH[@]}" "$PEER" 'echo $HOME')
 NEED_KB=$(( $(du -sk "$HOME/models/dsv41-mac" | cut -f1) + 4 * 1024 * 1024 ))
 FREE_KB=$("${SSH[@]}" "$PEER" 'df -k "$HOME" | tail -1 | awk "{print \$4}"')
-echo "peer home $PHOME; free $((FREE_KB / 1048576)) GiB; need $((NEED_KB / 1048576)) GiB"
-[ "$FREE_KB" -gt "$NEED_KB" ] || { echo "not enough space on the peer"; exit 1; }
+HAVE_KB=$("${SSH[@]}" "$PEER" 'du -sk "$HOME/models/dsv41-mac" 2>/dev/null | cut -f1 || echo 0')
+AVAIL_KB=$(( FREE_KB + ${HAVE_KB:-0} ))
+echo "peer home $PHOME; free $((FREE_KB / 1048576)) GiB (+ $(( ${HAVE_KB:-0} / 1048576 )) GiB already copied); need $((NEED_KB / 1048576)) GiB"
+[ "$AVAIL_KB" -gt "$NEED_KB" ] || { echo "not enough space on the peer"; exit 1; }
 
 echo "== uv and CPython"
 "${SSH[@]}" "$PEER" 'mkdir -p ~/.local/bin ~/.local/share/uv ~/dl ~/models ~/runs'
@@ -28,8 +30,8 @@ echo "== uv and CPython"
 
 echo "== repository, .venv and reference code"
 # an interrupted openrsync run can leave empty symlinks that later runs refuse to replace
-"${SSH[@]}" "$PEER" 'for l in ~/DeepInfer-Mac/.venv/bin/python*; do [ -L "$l" ] && [ -z "$(readlink "$l")" ] && rm "$l"; done; true'
-"${RSYNC[@]}" --exclude __pycache__ --exclude .DS_Store --exclude paper "$HOME/DeepInfer-Mac" "$PEER:"
+"${SSH[@]}" "$PEER" 'sh -c '\''for l in "$HOME"/DeepInfer-Mac/.venv/bin/python*; do [ -L "$l" ] && [ -z "$(readlink "$l")" ] && rm "$l"; done; true'\'''
+"${RSYNC[@]}" --exclude .git --exclude __pycache__ --exclude .DS_Store --exclude paper "$HOME/DeepInfer-Mac" "$PEER:"
 "${RSYNC[@]}" "$HOME/dl/dsv41-ref" "$PEER:dl/"
 if [ "$PHOME" != "$HOME" ]; then
   echo "== rewriting $HOME -> $PHOME in uv's Python links and the venv"
@@ -46,7 +48,7 @@ scp -q "$MANIFEST" "$PEER:models/weights.blake2b.txt"
 echo "== verifying weights against the manifest"
 "${SSH[@]}" "$PEER" 'cd ~/models && ~/DeepInfer-Mac/.venv/bin/python - <<"EOF"
 import hashlib, os
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 want = {}
 for line in open("weights.blake2b.txt"):
     h, p = line.rstrip("\n").split(" ", 1)
@@ -60,7 +62,7 @@ def digest(p):
     return p, d.hexdigest()
 if __name__ == "__main__":
     present = [p for p in want if os.path.exists(p)]
-    with ProcessPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(8) as ex:
         bad = [p for p, h in ex.map(digest, present) if h != want[p]]
     missing = sorted(set(want) - set(present))
     print(f"{len(present) - len(bad)} of {len(want)} files match; missing {len(missing)}; mismatched {len(bad)}")

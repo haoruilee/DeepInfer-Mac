@@ -34,6 +34,7 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 - 结构化输出
 - 图像输入（ViT + aligner，VL 路由偏置）
 - 基于 [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe) 的 OpenAI / Anthropic / Responses 兼容服务
+- 多台无风扇 Mac 批量吞吐扩展：循环微批层流水线（`deepinfer_mac/pipeline.py`、`scripts/batch_pipe.py`）、专家并行（`deepinfer_mac/batch.py`）与被动散热–SSD 耦合动态规划分段（`deepinfer_mac/scaling.py`）——三台 24 GB MacBook Air 雷电网桥串联下，同提示词批解码达 **118.0 tok/s（单流 92.9 倍）**，16 条独立提示词混合批解码达 **89.6 tok/s（70.5 倍）**（详见[技术报告](paper/)第 7 节）
 
 <details>
 <summary>特性细节与配置</summary>
@@ -63,7 +64,7 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 
 相比 DeepInfer 未包含：
 
-- 多设备并行（Attention DP/CP、MoE EP + EPLB）、多请求 batch 不变性
+- 数据中心级 Attention DP/CP 与 EPLB、连续批处理的 batch 不变性
 
 ## 实际效果
 

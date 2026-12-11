@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 TAG = sys.argv[1]
-HOSTS = {"M4": "test-ds-2@192.168.2.1", "M3": "deepinfer@192.168.2.2", "dev": None}
+HOSTS = {"M4": "test-ds-2@192.168.2.1", "M3": "deepinfer@192.168.2.2", "dev": None, "M4-2": "deepinfer@192.168.2.4"}
 runs = Path.home() / "runs"
 t0, t1 = next((int(a), int(b)) for tag, a, b in (ln.split() for ln in (runs / "cold_index.txt").read_text().splitlines()) if tag == TAG)
 

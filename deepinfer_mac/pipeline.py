@@ -53,15 +53,17 @@ MARGIN = int(os.environ.get("PIPE_MARGIN", "4"))
 DYNAMIC = os.environ.get("PIPE_DYNAMIC", "0") == "1"
 TABU = int(os.environ.get("PIPE_TABU", "40"))  # tokens before a split that measured worse is tried again
 GAIN = float(os.environ.get("PIPE_GAIN", "0.05"))  # replan when the slowest stage would shorten by this much
+THERMAL_ALPHA = float(os.environ.get("PIPE_THERMAL_ALPHA", "1.88"))  # 0 disables duty-cycle DVFS penalty
 # test hook: "3:0-1,2-5;5:0-3,4-5" switches to that split when token 3 (5) of a wave is due
 FORCE = {int(k): v for k, v in (x.split(":") for x in os.environ.get("PIPE_FORCE", "").split(";") if x)}
 
 
-def best_split(speed, base, fixed, bounds, skip=()):
+def best_split(speed, base, fixed, bounds, skip=(), duty=None, alpha=None):
     """Boundaries minimizing the slowest stage's predicted time.
     speed[s]: seconds per unit of layer cost on machine s; base[i]: relative cost of layer i;
     fixed[s]: per-step time outside the layers; bounds[j]: allowed (min, max) for boundary j;
-    skip: boundary tuples not to propose.
+    skip: boundary tuples not to propose; duty[s]: observed active compute duty cycle in (0, 1];
+    alpha: passive-thermal DVFS exponent (> 1) inflating stages whose idle slack vanishes.
     -> (stages [(lo, hi)], predicted slowest stage time)"""
     n, cum = len(base), np.concatenate([[0.0], np.cumsum(base)])
     best = (None, float("inf"))
@@ -69,7 +71,12 @@ def best_split(speed, base, fixed, bounds, skip=()):
         edges = (0, *bs, n)
         if any(y <= x for x, y in zip(edges, edges[1:])) or bs in skip:
             continue
-        t = max(fixed[s] + speed[s] * (cum[edges[s + 1]] - cum[edges[s]]) for s in range(len(speed)))
+        t = 0.0
+        for s in range(len(speed)):
+            cmp_s = speed[s] * (cum[edges[s + 1]] - cum[edges[s]])
+            if duty is not None and alpha and alpha > 1.0 and 0.0 < duty[s] < 1.0:
+                cmp_s *= duty[s] ** (-1.0 / alpha)
+            t = max(t, fixed[s] + cmp_s)
         if t < best[1]:
             best = ([(edges[s], edges[s + 1]) for s in range(len(speed))], t)
     return best
@@ -254,7 +261,8 @@ class Stage:
                 return
         skip = {c for c, until in self.tabu.items() if until > k}
         bounds = [(max(a, c - 1), min(b, c + 1)) for (a, b), c in zip(self.bounds, cut(self.plan))]
-        plan, t = best_split(self.speed, self.base, self.fixed, bounds, skip)
+        duty = [min(1.0, max(0.25, (float(np.mean(m)) - self.fixed[s]) / max(now, 1e-6))) for s, m in enumerate(self.meas)]
+        plan, t = best_split(self.speed, self.base, self.fixed, bounds, skip, duty=duty, alpha=THERMAL_ALPHA)
         if plan is not None and plan != self.plan and t < (1 - GAIN) * now:
             self.trial = (self.plan, now)
             self._switch(k, plan, t, now)

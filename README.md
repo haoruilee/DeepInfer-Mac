@@ -35,6 +35,7 @@ Supported features:
 - Structured outputs
 - Image input (ViT + aligner, VL routing bias)
 - OpenAI / Anthropic / Responses-compatible server on [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe)
+- Multi-Mac batched throughput: wave-circulating layer pipeline (`deepinfer_mac/pipeline.py`, `scripts/batch_pipe.py`), expert parallelism (`deepinfer_mac/batch.py`), and coupled passive-thermal / SSD stage partitioning (`deepinfer_mac/scaling.py`) — up to **118.0 tok/s (92.9x single-stream)** on shared-prompt batches and **89.6 tok/s (70.5x)** across 16 distinct prompts on three 24 GB MacBook Airs over Thunderbolt Bridge (see Section 7 of the [technical report](paper/))
 
 <details>
 <summary>Feature details and configuration</summary>
@@ -71,7 +72,7 @@ Supported hardware:
 
 Not included (compared with DeepInfer):
 
-- Multi-device parallelism (Attention DP/CP, MoE EP + EPLB), batch-invariant multi-request batching
+- Datacenter Attention DP/CP and EPLB, batch-invariant continuous batching
 
 ## What it looks like
 

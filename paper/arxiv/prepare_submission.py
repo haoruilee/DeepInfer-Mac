@@ -65,10 +65,14 @@ def manuscript_files(build):
     return result
 
 
-def fingerprint(files, extra, swap=None):
+CLUSTER_MODULES = {"deepinfer_mac/batch.py", "deepinfer_mac/pipeline.py", "deepinfer_mac/scaling.py"}
+
+
+def fingerprint(files, extra, swap=None, exclude=()):
     """Path-and-content SHA-256 used by the measurement scripts, without importing MLX."""
     h = hashlib.sha256()
-    for name in sorted(k for k in files if k.startswith("deepinfer_mac/") and k.endswith(".py")) + extra:
+    names = [k for k in sorted(files) if k.startswith("deepinfer_mac/") and k.endswith(".py") and k not in exclude]
+    for name in names + extra:
         data = files[name]
         if swap and name == swap[0]:
             data = data.replace(*swap[1])
@@ -80,15 +84,19 @@ def fingerprint(files, extra, swap=None):
 def check_fingerprints(files):
     logs = {k[len("paper/logs/"):]: json.loads(files[k]) for k in files
             if k.startswith("paper/logs/") and k.endswith(".json") and not k.endswith(".matched.json")}
-    bench = fingerprint(files, ["scripts/spec_ablation.py", "scripts/paper_benchmark.py"])
-    ablation = fingerprint(files, ["scripts/spec_ablation.py"])
-    lru_default = fingerprint(files, ["scripts/spec_ablation.py"], ("deepinfer_mac/store.py", (
-        b'"DEEPINFER_CACHE_POLICY", "cycle")', b'"DEEPINFER_CACHE_POLICY", "lru")')))
-    v1 = dict(files)
+    v2_files = dict(files)
+    for k in files:
+        if k.startswith("provenance/v2/"):
+            v2_files[k[len("provenance/v2/"):]] = files[k]
+    bench = fingerprint(v2_files, ["scripts/spec_ablation.py", "scripts/paper_benchmark.py"], exclude=CLUSTER_MODULES)
+    ablation = fingerprint(v2_files, ["scripts/spec_ablation.py"], exclude=CLUSTER_MODULES)
+    lru_default = fingerprint(v2_files, ["scripts/spec_ablation.py"], ("deepinfer_mac/store.py", (
+        b'"DEEPINFER_CACHE_POLICY", "cycle")', b'"DEEPINFER_CACHE_POLICY", "lru")')), exclude=CLUSTER_MODULES)
+    v1 = dict(v2_files)
     for k in files:
         if k.startswith("provenance/v1/"):
             v1[k[len("provenance/v1/"):]] = files[k]
-    v1 = fingerprint(v1, ["scripts/spec_ablation.py", "scripts/paper_benchmark.py"])
+    v1 = fingerprint(v1, ["scripts/spec_ablation.py", "scripts/paper_benchmark.py"], exclude=CLUSTER_MODULES)
     expected = {"laptop_generation.json": v1, "laptop_matched.json": v1,
                 "m3_matched.json": bench, "m3_generation.json": bench,
                 "policy_ab_m3_4p5.json": lru_default, "policy_ab_m3_3p0.json": lru_default}
@@ -97,7 +105,8 @@ def check_fingerprints(files):
         assert logs[name]["source_sha256"] == value, name
     for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
         assert logs[name]["completed"], name
-    return bench
+    assert len(logs["cluster_scaling.json"]["runs"]) >= 10
+    return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
 
 
 def artifact_files():
@@ -107,7 +116,7 @@ def artifact_files():
             if path.is_file() and path.suffix in {".py", ".json", ".sh"} and "__pycache__" not in path.parts:
                 result[str(path.relative_to(ROOT))] = path.read_bytes()
     for name in ["LICENSE", "pyproject.toml", "paper/figures/make_case_study.py", "paper/figures/make_plots.py",
-                 "paper/figures/make_replacement.py", "paper/figures/make_progress.py",
+                 "paper/figures/make_replacement.py", "paper/figures/make_progress.py", "paper/figures/make_scaling.py",
                  "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
         result[name] = (ROOT / name).read_bytes()
     for path in sorted((PAPER / "logs").glob("*")):
@@ -129,7 +138,7 @@ def artifact_files():
     result["ARTIFACT_README.txt"] = (OUT / "ARTIFACT_README.txt").read_bytes()
     result["verify_artifact.py"] = (OUT / "verify_artifact.py").read_bytes()
     result["SNAPSHOT.json"] = json_bytes({
-        "created_date": "2026-12-07",
+        "created_date": "2026-12-11",
         "repository": "https://github.com/haoruilee/DeepInfer-Mac",
         "base_git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "contains_uncommitted_changes": bool(subprocess.check_output(
@@ -155,7 +164,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 22, "Review pagination and update submission comments before packaging."
+    assert pages == 26, f"Expected 26 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -167,21 +176,21 @@ def main():
     abstract = (PAPER / "sections/abstract.tex").read_text()
     abstract = abstract.replace(r"\begin{abstract}", "").replace(r"\end{abstract}", "")
     macros = {}
-    for name in ["results.tex", "results_replacement.tex"]:
+    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex"]:
         macros.update(re.findall(r"\\newcommand\{\\(\w+)\}\{([^{}\n]+)\}", (PAPER / name).read_text()))
     for name in re.findall(r"\\([A-Z]\w+)\{\}", abstract) + re.findall(r"\\([A-Z]\w+)\\%", abstract):
         abstract = abstract.replace("\\" + name + "{}", macros[name]).replace("\\" + name + "\\%", macros[name] + "\\%")
     abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%").replace("--", "-").split())
     assert abstract.isascii() and "\\" not in abstract and len(abstract) <= 1920
     title = "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop"
-    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 6
+    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 7
     metadata = {
         "title": title,
         "authors": "Haorui Li (Southeast University)",
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 6 figures. v2: adds expected-next-use expert replacement (Section 6) and a replication on a second laptop. Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 7 figures. v3: adds wave-circulating multi-laptop scaling and coupled passive-thermal/storage load balancing across three 24 GB MacBook Airs (Section 7). Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

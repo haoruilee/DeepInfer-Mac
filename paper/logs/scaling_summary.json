@@ -1,0 +1,35 @@
+{
+  "mape_pct": 3.81,
+  "model_predictions_h2": {
+    "cold_p3_same": 99.68,
+    "cold_p3_same_bal": 114.93,
+    "cold_p3_mixed": 62.67,
+    "cold_p3_mixed_bal": 81.7,
+    "cold_p2_same": 72.62,
+    "cold_p2_mixed": 58.57,
+    "pipe3b": 86.06
+  },
+  "four_mac_plans": {
+    "same_all": {
+      "spec": "0-9,10-19,20-30,31-39",
+      "tok_s": 151.7
+    },
+    "same_h2": {
+      "spec": "0-9,10-19,20-30,31-39",
+      "tok_s": 148.1
+    },
+    "mixed_h2": {
+      "spec": "0-10,11-21,22-30,31-39",
+      "tok_s": 102.5
+    },
+    "mixed_affinity_h2": {
+      "spec": "0-9,10-20,21-30,31-39",
+      "tok_s": 120.2
+    }
+  },
+  "pod40_tok_s": {
+    "same": 1280.6,
+    "mixed": 917.4,
+    "mixed_affinity": 1077.8
+  }
+}
