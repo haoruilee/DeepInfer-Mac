@@ -75,7 +75,11 @@ def main():
 
     # Multi-laptop scaling archive.
     cluster = log("cluster_scaling.json")
-    assert len(cluster["runs"]) >= 10 and cluster["runs"]["cold_p3_same_bal"]["tok_s_all"] > 117.0
+    assert (
+        len(cluster["runs"]) >= 23
+        and cluster["runs"]["cold_p4_same_rebal"]["tok_s_all"] > 152.0
+        and cluster["runs"]["cold_p4_mixed64_aff_big"]["tok_s_all"] > 118.0
+    )
 
     print(f"Verified {count} files.")
     print(f"Current cluster runtime SHA256 {cluster_sha}: {len(cluster['runs'])} archived multi-Mac runs.")

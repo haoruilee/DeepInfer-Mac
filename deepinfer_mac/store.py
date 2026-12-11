@@ -86,7 +86,8 @@ class ExpertStore:
         self.fds: dict[str, int] = {}
         self._fd_lock = threading.Lock()
         self.budget = budget_bytes
-        self._needed: set = set()  # reserved by the running layer, not yet used (see reserve)
+        self._max_request = max_request
+        self._needed: set = set()  # reserved by the running/next layer, not yet used (see reserve)
         self.plan = plan_cache(self.layouts, budget_bytes, max_request)
         self.slabs: dict[str, Slab] = {}
         for lay, plan in self.plan.items():
@@ -257,6 +258,39 @@ class ExpertStore:
         and is the first to go, to be read again a moment later. Replaces the last reservation."""
         with self.lock:
             self._needed = {(key, int(e)) for e in ids}
+
+    def reserve_add(self, key: str, ids) -> None:
+        """Union upcoming-layer read-ahead targets into the active reservation without dropping
+        any unconsumed experts of the currently finishing layer."""
+        with self.lock:
+            self._needed.update((key, int(e)) for e in ids)
+
+    def replan_for_keys(self, keys, max_batch: int = 24) -> None:
+        """Reallocate slabs strictly for the layer `keys` owned by this pipeline stage, reclaiming
+        dead slabs of released layers and raising multi-row group sizes when budget permits."""
+        import gc
+
+        sub = {k: self.layouts[k] for k in keys if k in self.layouts}
+        if not sub or set(sub) == set(self.slabs):
+            return
+        self.clear_cache()
+        uniq = set(sub.values())
+        max_req = 16 if self.budget >= sum(4 * 16 * lay.stride for lay in uniq) else self._max_request
+        new_plan = plan_cache(sub, self.budget, max_req, max_batch=max_batch)
+        with self.lock:
+            self._needed.clear()
+            self.slabs.clear()
+            self.plan = new_plan
+            for lay, p in new_plan.items():
+                slab = Slab(lay, p.slots, p.request_limit)
+                self.slabs.update({k: slab for k, layout in sub.items() if layout == lay})
+            self.used = sum(p.reserved_bytes for p in new_plan.values())
+            self.array_bytes = sum(p.array_bytes for p in new_plan.values())
+            ordered = sorted(sub, key=lambda k: (not k.startswith("L"), k))
+            self._pos = {k: i for i, k in enumerate(ordered)}
+            self._sweep, self._at = 0, -1
+        gc.collect()
+        mx.clear_cache()
 
     def prefetch(self, key: str, ids, optional: bool = False, cold: bool = False) -> None:
         """Start reads for experts not resident. `optional` (lookahead) never evicts pinned

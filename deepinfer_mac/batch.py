@@ -100,6 +100,7 @@ class BatchState:
         self.comp = {i: BatchComp(c, B, end // c.ratio + 2) for i, c in st.comp.items()}
         # engram n-gram history per sequence (the hasher only reads st.compressed_ids)
         self.ngram = [SimpleNamespace(compressed_ids=list(st.compressed_ids)) for _ in range(B)]
+        self.last_ids: dict[str, list[int]] = {}  # per-wave previous-step routed experts per layer
         mx.eval(self.ring_kv, self.ring_scale, *[c.kv for c in self.comp.values()], *[c.ik for c in self.comp.values() if c.ik is not None])
         self.a = a
 
@@ -140,6 +141,7 @@ def concat_states(parts: list) -> BatchState:
                 setattr(p.comp[L], name, None)
             setattr(c, name, out)
     a.ngram = [g for p in parts for g in p.ngram]
+    a.last_ids = {}
     a.B = sum(p.B for p in parts)
     mx.clear_cache()
     return a
@@ -281,40 +283,112 @@ def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
     return out
 
 
-GROUPS_AHEAD = int(os.environ.get("BT_GROUPS_AHEAD", "3"))  # expert groups read ahead within a layer
-READAHEAD = int(os.environ.get("BT_READAHEAD", "64"))  # next layer's experts read during attention
-_LAST_IDS: dict = {}  # layer key -> experts this machine ran for it at the previous step
+GROUPS_AHEAD = int(os.environ.get("BT_GROUPS_AHEAD", "4"))  # expert groups read ahead within a layer
+READAHEAD = int(os.environ.get("BT_READAHEAD", "96"))  # next layer's experts read across layer/wave tails
+BATCH_EXPERT_GROUP = int(os.environ.get("BT_EXPERT_GROUP", "24"))
+FUSED_GATHER_QMM = os.environ.get("BT_GATHER_QMM", "1") == "1"
 
 
-def _moe_rows(ffn, x, xq, w, idx_np, y):
-    """The routed experts of a multi-row call (MoE._slab_moe's prefill branch), with the SSD kept
-    busy: reads run GROUPS_AHEAD groups ahead of the compute instead of one. With many rows the
-    GPU finishes a group of experts faster than the SSD delivers the next one, so the read queue
-    must never run dry. Records the experts used, for the next step's cross-layer readahead."""
+def _fast_batch_ffn(xr, rhs, wk, limit, p1, p3, p2):
+    """1D-sorted gather_qmm over slab slots: xr [n, 1, D], rhs [n] uint32 sorted, wk [n, 1, 1].
+    Called directly without outer mx.compile so varying per-group pair counts N never accumulate
+    per-shape compiled graphs over long runs (_swiglu_c and act_quant are already compiled)."""
+    from .model.model import _swiglu_c
+    from .model.ops import act_quant
+
+    g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=64, bits=p1[3], sorted_indices=True)
+    u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=64, bits=p3[3], sorted_indices=True)
+    h = act_quant((wk * _swiglu_c(g, u, limit)).astype(xr.dtype))
+    o = mx.gather_qmm(h, *p2[:3], rhs_indices=rhs, transpose=True, group_size=64, bits=p2[3], sorted_indices=True)
+    return o.reshape(-1, o.shape[-1]).astype(mx.float32)
+
+
+def _issue_readahead(st, key: str, ids: list[int] | None) -> None:
+    if READAHEAD and ids and hasattr(st, "prefetch"):
+        sub = ids[:READAHEAD]
+        if hasattr(st, "reserve_add"):
+            st.reserve_add(key, sub)
+        elif hasattr(st, "reserve"):
+            st.reserve(key, sub)
+        st.prefetch(key, sub, optional=True)
+
+
+def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_target: tuple[str, list[int] | None] | None = None):
+    """Multi-row routed experts with single-pass pair bucketing, 1D-sorted gather_qmm, and
+    continuous cross-layer / cross-wave NVMe read-ahead during tail groups."""
     st = ffn.experts
-    ids = [e for e in np.unique(idx_np).tolist() if e >= 0]
-    _LAST_IDS[ffn.key] = ids
+    flat_e = idx_np.reshape(-1)
+    valid_mask = flat_e >= 0
+    if not valid_mask.all():
+        valid_pos = np.flatnonzero(valid_mask)
+        fe = flat_e[valid_pos]
+        order_all = valid_pos[np.argsort(fe, kind="stable")]
+        fe_sorted = flat_e[order_all]
+    else:
+        order_all = np.argsort(flat_e, kind="stable")
+        fe_sorted = flat_e[order_all]
+    if fe_sorted.size == 0:
+        return y
+
+    # Unique sorted expert ids and exact contiguous slice boundaries [bounds[i] : bounds[i+1]] per expert.
+    diff_idx = np.flatnonzero(np.diff(fe_sorted)) + 1
+    bounds = np.empty(diff_idx.size + 2, dtype=np.int64)
+    bounds[0] = 0
+    bounds[1:-1] = diff_idx
+    bounds[-1] = fe_sorted.size
+    ids = fe_sorted[bounds[:-1]].tolist()
+    if last_ids is not None:
+        last_ids[ffn.key] = ids
     if hasattr(st, "reserve"):
         st.reserve(ffn.key, ids)
-    n = st.batch_size(ffn.key, ffn.EXPERT_BATCH)
-    groups = [ids[i : i + n] for i in range(0, len(ids), n)]
-    for gi, group in enumerate(groups):
+
+    n = st.batch_size(ffn.key, max(ffn.EXPERT_BATCH, BATCH_EXPERT_GROUP))
+    n_exp = len(ids)
+    groups = [ids[i : i + n] for i in range(0, n_exp, n)]
+    g_cuts = [(i, min(i + n, n_exp)) for i in range(0, n_exp, n)]
+    topk = idx_np.shape[1]
+    max_eid = max(ffn.n_routed, int(fe_sorted[-1]) + 1)
+    slot_lut = np.empty(max_eid, dtype=np.uint32)
+    lim_arr = mx.array(ffn.a.swiglu_limit, dtype=mx.float32)
+    next_queued = False
+
+    for gi, (group, (e0, e1)) in enumerate(zip(groups, g_cuts)):
         for g in groups[gi + 1 : gi + 1 + GROUPS_AHEAD]:
             st.prefetch(ffn.key, g, optional=True)
-        y = ffn._experts_into(y, x, xq, w, idx_np, group)
+        # As soon as all groups of this layer are queued, stream the next layer (or next wave's first layer)
+        # while the GPU computes the remaining groups + hc_post.
+        if not next_queued and next_target is not None and gi + 1 + GROUPS_AHEAD >= len(groups):
+            _issue_readahead(st, next_target[0], next_target[1])
+            next_queued = True
+
+        if FUSED_GATHER_QMM and hasattr(st, "get_slots"):
+            slab, slots = st.get_slots(ffn.key, group)
+            slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
+            p0, p1_idx = int(bounds[e0]), int(bounds[e1])
+            pair_pos = order_all[p0:p1_idx]
+            pair_slots = slot_lut[fe_sorted[p0:p1_idx]]
+            s_ord = np.argsort(pair_slots, kind="stable")
+            pair_pos = pair_pos[s_ord]
+            pair_slots = pair_slots[s_ord]
+            rows_np = (pair_pos // topk).astype(np.int32)
+            cols_np = (pair_pos % topk).astype(np.int32)
+            r = mx.array(rows_np)
+            rhs = mx.array(pair_slots)
+            xr = xq[r][:, None, :]
+            wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None, None]
+            q1, q3, q2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+            o = _fast_batch_ffn(xr, rhs, wk, lim_arr, q1, q3, q2)
+            y = y.at[r].add(o)
+        else:
+            y = ffn._experts_into(y, x, xq, w, idx_np, group)
         if gi + 1 < len(groups):
             mx.eval(y)
     return y
 
 
-def _readahead(ffn):
-    """Before a layer's attention: start reading the experts its MoE used at the previous step
-    (with many diverged rows, nearly the same set), so the SSD works through the attention."""
-    ids = _LAST_IDS.get(ffn.key)
-    if READAHEAD and ids and hasattr(ffn.experts, "prefetch"):
-        if hasattr(ffn.experts, "reserve"):
-            ffn.experts.reserve(ffn.key, ids[:READAHEAD])
-        ffn.experts.prefetch(ffn.key, ids[:READAHEAD], optional=True)
+def _readahead(ffn, bs: BatchState):
+    """Before a layer's attention: top up any read-ahead slots for this wave's experts at `ffn`."""
+    _issue_readahead(ffn.experts, ffn.key, bs.last_ids.get(ffn.key))
 
 
 @mx.compile
@@ -331,7 +405,7 @@ def _hc_post_rows(x, residual, post, comb):
 HC_FAST = os.environ.get("BT_HC_FAST", "1") == "1"
 
 
-def _block(blk, x, pre_mix, p, bs, layer, sh):
+def _block(blk, x, pre_mix, p, bs, layer, sh, next_target=None):
     eps = blk.a.norm_eps
     hc_post = _hc_post_rows if HC_FAST else blk.hc_post
     t = time.perf_counter()
@@ -357,7 +431,8 @@ def _block(blk, x, pre_mix, p, bs, layer, sh):
         h = blk.ffn(h)
     else:
         w, idx, xq, y = blk.ffn._rs_c(h, blk.ffn._bias(h, None))
-        h = _moe_rows(blk.ffn, h, xq, w, np.array(idx).astype(np.int64), y).astype(h.dtype)
+        h = _moe_rows(blk.ffn, h, xq, w, np.array(idx).astype(np.int64), y,
+                      last_ids=bs.last_ids, next_target=next_target).astype(h.dtype)
     t = _timed("moe (router, shared, routed + SSD)", t, h)
     x = hc_post(h, residual, ffn_post, ffn_comb)
     _timed("mHC post", t, x)
@@ -378,15 +453,17 @@ def step_begin(model, bs: BatchState, tokens):
     return h, pre_mix, hash_ids
 
 
-def step_layers(model, bs: BatchState, h, pre_mix, sh: Shared, hash_ids, lo: int, hi: int):
+def step_layers(model, bs: BatchState, h, pre_mix, sh: Shared, hash_ids, lo: int, hi: int,
+                next_target: tuple[str, list[int] | None] | None = None):
     """Layers [lo, hi) at position bs.pos; advances bs.pos. -> (h, pre_mix)"""
     a, p = model.a, bs.pos
     for i in range(lo, hi):
         layer = model.layers[i]
         if layer.engram is not None:
             h = layer.engram(h, hash_ids[:, a.engram_layer_ids.index(i)], None)
-        _readahead(layer.ffn)
-        h, pre_mix = _block(layer, h, pre_mix, p, bs, i, sh)
+        _readahead(layer.ffn, bs)
+        nxt = (model.layers[i + 1].ffn.key, bs.last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else next_target
+        h, pre_mix = _block(layer, h, pre_mix, p, bs, i, sh, next_target=nxt)
     bs.pos = p + 1
     return h, pre_mix
 
@@ -435,7 +512,8 @@ class Mesh:
         for r in range(rank):  # lower ranks: connect, then say who we are
             for _ in range(600):
                 try:
-                    sk = socket.create_connection((hosts[r], port + r))
+                    sk = socket.create_connection((hosts[r], port + r), timeout=3.0)
+                    sk.settimeout(None)
                     break
                 except OSError:
                     time.sleep(1)

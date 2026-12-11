@@ -3,20 +3,25 @@
 ## Unreleased
 
 - **Multi-laptop wave-circulating layer pipeline and coupled passive-thermal / I/O load balancing**
-  (`deepinfer_mac/batch.py`, `deepinfer_mac/pipeline.py`, `deepinfer_mac/scaling.py`, paper Section 7):
-  - Circulating `N` lockstep waves of `B=2048` rows across `N` Thunderbolt-bridged 24 GB MacBook Airs
-    keeps per-node window-KV memory invariant to `N` (lossless FP8 window-KV rings, 2.79 MB/sequence)
-    and reduces inter-machine traffic 45x vs. expert parallelism.
-  - Active-layer cache reservation (`ExpertStore.reserve`) prevents the `cycle` replacement policy from
-    evicting prefetched expert groups of the currently executing layer (2.65 -> 0.99 reads/use; slowest
-    3-Mac mixed stage 57.7 s -> 29.5 s).
+  (`deepinfer_mac/batch.py`, `deepinfer_mac/pipeline.py`, `deepinfer_mac/store.py`, `deepinfer_mac/scaling.py`, paper Section 7):
+  - Circulating `N` lockstep waves of `B=2048–2560` rows (up to 10,240 concurrent sequences) across `N`
+    Thunderbolt-bridged 24 GB MacBook Airs keeps per-node window-KV memory invariant to `N` (lossless FP8
+    window-KV rings, 2.79 MB/sequence) and reduces inter-machine traffic 45x vs. expert parallelism.
+  - Four lossless runtime optimizations for multi-prompt SSD streaming: active-layer cache reservation
+    (`ExpertStore.reserve` / `reserve_add`, 2.65 -> 0.99 reads/use; slowest 3-Mac mixed stage 57.7 s -> 29.5 s),
+    stage-scoped slab replanning (`ExpertStore.replan_for_keys`, expanding Layer 39's 4-bit slab from 29 to
+    78–85 slots), 360° cross-layer and cross-wave NVMe read-ahead, and single-pass pair bucketing with
+    1D-sorted `gather_qmm` without dynamic graph recompilation.
   - Coupled passive-thermal DVFS ($P \propto f^{1.88}$) and NVMe overlap model solved globally in
-    $O(N L^2)$ by bottleneck dynamic programming (`plan_thermal_io_stages`, `STAGES=auto`, 3.8% MAPE
-    across seven 2- and 3-Mac configurations), plus zero-lookahead expert-affinity wave packing
-    (`group_waves_by_affinity`, `PIPE_AFFINITY=1`, -17.3% SSD traffic on recorded traces).
-  - Measured on three 24 GB MacBook Airs (2x M4 + 1x M3): **118.0 tok/s (92.9x single-stream)** on
-    shared-prompt batches (+18.3% over 3-Mac expert parallelism at 99.7 tok/s) and **89.6 tok/s (70.5x)**
-    across 16 unrelated prompts (+19.0% overall, +25.6% steady-state from byte-aware rebalancing).
+    $O(N L^2)$ by bottleneck dynamic programming (`plan_thermal_io_stages`, `STAGES=auto`, 3.8% calibration
+    MAPE on 2–3 Macs and 8.7% zero-refit MAPE across 15 2–4 Mac runs), plus zero-lookahead expert-affinity
+    wave packing (`group_waves_by_affinity`, `PIPE_AFFINITY=1`, -17.3% SSD traffic on recorded traces;
+    -9.0% measured NVMe reads and +6.4% steady-state throughput on a controlled 64-request 4-Mac hardware A/B).
+  - Measured across four 24 GB MacBook Airs (3x M4 + 1x M3) over a 3-hop Thunderbolt Bridge with 17,777
+    5-second node telemetry records and 14,157 DVFS burst samples: **152.6 tok/s (120.2x single-stream,
+    143.9 tok/s steady-state; 192.4 tok/s 3-step cold burst)** on shared-prompt batches (+26.9% over 4-Mac
+    expert parallelism at 120.2 tok/s) and **118.9 tok/s (93.7x, 112.0 tok/s steady-state)** across 64 distinct
+    prompts (**3.59x** faster than an Exo-style 1-wave 4-Mac ring at 33.1 tok/s).
 - **Progress figure** (README and paper Figure 5): decode throughput as each optimization is added, in
   matched blocks (M4 0.77 -> 1.11 tok/s, M3 1.05 -> 1.42 tok/s), beside the numbers reported at each
   milestone with their sources (`paper/figures/make_progress.py`, `docs/assets/progress.svg`).

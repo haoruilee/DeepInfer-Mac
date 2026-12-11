@@ -111,6 +111,8 @@ class Stage:
         model.layers[keep[-1]].ffn.next_moe = None  # the last reference to a released layer
         if not self.last:
             model.head = None
+        if hasattr(model.w.experts, "replan_for_keys") and os.environ.get("PIPE_REPLAN_SLABS", "1") == "1":
+            model.w.experts.replan_for_keys([f"L{i:02d}" for i in keep])
         gc.collect()
         mx.clear_cache()
         # planner (first machine)
@@ -295,10 +297,14 @@ class Stage:
             sh.comp = sh.index_k = bs.comp[src]
         sh.topk, sh.candidates = topk, cand
         p, layer_s = bs.pos, []
+        nw = (w + 1) % len(self.states)
+        nlo = self.rng[nw][0]
+        next_wave_target = (model.layers[nlo].ffn.key, self.states[nw].last_ids.get(model.layers[nlo].ffn.key))
         for i in range(lo, hi):
             model.layers[i].ffn.next_moe = self.next_moe[i] if i + 1 < hi else None
             t1 = time.perf_counter()
-            h, pre_mix = BT.step_layers(model, bs, h, pre_mix, sh, hash_ids, i, i + 1)
+            nxt = (model.layers[i + 1].ffn.key, bs.last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else next_wave_target
+            h, pre_mix = BT.step_layers(model, bs, h, pre_mix, sh, hash_ids, i, i + 1, next_target=nxt)
             bs.pos = p
             mx.eval(h, pre_mix)
             layer_s.append(time.perf_counter() - t1)

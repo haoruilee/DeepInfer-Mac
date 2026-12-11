@@ -105,7 +105,7 @@ def check_fingerprints(files):
         assert logs[name]["source_sha256"] == value, name
     for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
         assert logs[name]["completed"], name
-    assert len(logs["cluster_scaling.json"]["runs"]) >= 10
+    assert len(logs["cluster_scaling.json"]["runs"]) >= 23
     return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
 
 
@@ -138,7 +138,7 @@ def artifact_files():
     result["ARTIFACT_README.txt"] = (OUT / "ARTIFACT_README.txt").read_bytes()
     result["verify_artifact.py"] = (OUT / "verify_artifact.py").read_bytes()
     result["SNAPSHOT.json"] = json_bytes({
-        "created_date": "2026-12-11",
+        "created_date": "2026-12-12",
         "repository": "https://github.com/haoruilee/DeepInfer-Mac",
         "base_git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "contains_uncommitted_changes": bool(subprocess.check_output(
@@ -164,7 +164,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 26, f"Expected 26 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 27, f"Expected 27 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -180,7 +180,7 @@ def main():
         macros.update(re.findall(r"\\newcommand\{\\(\w+)\}\{([^{}\n]+)\}", (PAPER / name).read_text()))
     for name in re.findall(r"\\([A-Z]\w+)\{\}", abstract) + re.findall(r"\\([A-Z]\w+)\\%", abstract):
         abstract = abstract.replace("\\" + name + "{}", macros[name]).replace("\\" + name + "\\%", macros[name] + "\\%")
-    abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%").replace("--", "-").split())
+    abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%").replace("---", " -- ").replace("--", "-").split())
     assert abstract.isascii() and "\\" not in abstract and len(abstract) <= 1920
     title = "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop"
     assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 7
@@ -190,7 +190,7 @@ def main():
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 7 figures. v3: adds wave-circulating multi-laptop scaling and coupled passive-thermal/storage load balancing across three 24 GB MacBook Airs (Section 7). Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 7 figures. v3: adds 1- to 4-laptop wave-circulating pipeline scaling (152.6 tok/s, 120.2x single-stream), expert-affinity wave packing, and coupled passive-thermal/storage load balancing across four 24 GB MacBook Airs (Section 7). Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

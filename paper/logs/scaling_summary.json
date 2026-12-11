@@ -1,5 +1,6 @@
 {
-  "mape_pct": 3.81,
+  "mape_23_pct": 3.81,
+  "mape_all_15_zero_refit_pct": 8.68,
   "model_predictions_h2": {
     "cold_p3_same": 99.68,
     "cold_p3_same_bal": 114.93,
@@ -7,24 +8,47 @@
     "cold_p3_mixed_bal": 81.7,
     "cold_p2_same": 72.62,
     "cold_p2_mixed": 58.57,
-    "pipe3b": 86.06
+    "pipe3b": 86.06,
+    "cold_p4_same_bal": 143.99,
+    "cold_p4_same_big": 145.85,
+    "cold_p4_same_rebal": 145.85,
+    "cold_p4_mixed16_bal": 102.67,
+    "cold_p4_mixed16_big": 116.92,
+    "cold_p4_mixed64_fifo": 106.21,
+    "cold_p4_mixed64_aff": 113.39,
+    "cold_p4_mixed64_aff_big": 124.72
   },
-  "four_mac_plans": {
-    "same_all": {
-      "spec": "0-9,10-19,20-30,31-39",
-      "tok_s": 151.7
+  "four_mac_measured": {
+    "same_rebal_b2560": {
+      "all": 152.595,
+      "h2": 143.939,
+      "mult": 120.15
     },
-    "same_h2": {
-      "spec": "0-9,10-19,20-30,31-39",
-      "tok_s": 148.1
+    "same_bal_b2048": {
+      "all": 143.098,
+      "h2": 128.036,
+      "mult": 112.68
     },
-    "mixed_h2": {
-      "spec": "0-10,11-21,22-30,31-39",
-      "tok_s": 102.5
+    "mixed64_aff_b2560": {
+      "all": 118.933,
+      "h2": 111.964,
+      "mult": 93.65
     },
-    "mixed_affinity_h2": {
-      "spec": "0-9,10-20,21-30,31-39",
-      "tok_s": 120.2
+    "mixed64_aff_b2048": {
+      "all": 104.192,
+      "h2": 96.616
+    },
+    "mixed64_fifo_b2048": {
+      "all": 99.683,
+      "h2": 90.842
+    },
+    "ep4": {
+      "all": 120.248,
+      "mult": 94.68
+    },
+    "exo_ring1": {
+      "all": 33.121,
+      "h2": 31.159
     }
   },
   "pod40_tok_s": {

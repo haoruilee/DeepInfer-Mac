@@ -215,3 +215,45 @@ def test_affinity_wave_grouping_reduces_union_bytes():
 
     assert union_cost(aff) < 0.7 * union_cost(fifo)
 
+
+def test_sorted_gather_qmm_and_replan_match_fallback(setup):
+    """1D-sorted gather_qmm + cross-layer read-ahead + reserve_add reproduce the per-expert
+    fallback path token-for-token, and replan_for_keys drops unused layout slabs cleanly."""
+    _, llm = setup
+    greedy = lambda lg: mx.argmax(lg, axis=-1)  # noqa: E731
+    first = [5, 11, 17, 23]
+    outs = []
+    orig_qmm, orig_ra = BT.FUSED_GATHER_QMM, BT.READAHEAD
+    try:
+        for use_fast, ra in ((False, 0), (True, 96)):
+            BT.FUSED_GATHER_QMM = use_fast
+            BT.READAHEAD = ra
+            llm.reset()
+            st, _, _, _ = llm._prefill(PROMPT, False)
+            bs = BT.BatchState(llm.model, st, len(first), 8)
+            toks, seq = list(first), []
+            for _ in range(5):
+                toks = np.array(BT.step(llm.model, bs, toks, sampler=greedy)).tolist()
+                seq.append(toks)
+            outs.append(seq)
+    finally:
+        BT.FUSED_GATHER_QMM, BT.READAHEAD = orig_qmm, orig_ra
+    assert outs[0] == outs[1]
+
+    store = next(l.ffn.experts for l in llm.model.layers if hasattr(l.ffn.experts, "slabs"))
+    k0 = sorted(store.layouts)[0]
+    k1 = sorted(store.layouts)[1]
+    store.reserve(k0, [1])
+    store.reserve_add(k1, [2])
+    assert (k0, 1) in store._needed and (k1, 2) in store._needed
+    store.reserve(k0, ())
+    all_keys = sorted(store.slabs)
+    if len(all_keys) >= 2:
+        keep = [all_keys[0]]
+        before_slots = store.slabs[keep[0]].slots
+        store.replan_for_keys(keep)
+        assert sorted(store.slabs) == keep
+        assert store.slabs[keep[0]].slots >= before_slots
+        store.replan_for_keys(all_keys)
+
+
