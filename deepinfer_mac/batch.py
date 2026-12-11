@@ -44,12 +44,16 @@ class BatchComp:
         bc = lambda t: None if t is None else mx.broadcast_to(t[None], (B, *t.shape))  # noqa: E731
         self.tail_kv, self.tail_score = bc(c.tail_kv), bc(c.tail_score)
 
+    new_kv = new_ik = None  # rows appended by the current step (a layer pipeline forwards them)
+
     def append_kv(self, x):
-        self.kv[:, self.n] = x.astype(mx.bfloat16)
+        self.new_kv = x.astype(mx.bfloat16)
+        self.kv[:, self.n] = self.new_kv
         self.n += 1
 
     def append_ik(self, x):
-        self.ik[:, self.ik_n] = x.astype(mx.bfloat16)
+        self.new_ik = x.astype(mx.bfloat16)
+        self.ik[:, self.ik_n] = self.new_ik
         self.ik_n += 1
 
 
@@ -76,18 +80,20 @@ def _fp8_decode(codes: mx.array, scales: mx.array) -> mx.array:
 class BatchState:
     """B copies of one prefilled sequence, ready to diverge. `max_new` sizes the KV buffers."""
 
-    def __init__(self, model, st: SeqState, B: int, max_new: int, fp8: bool | None = None):
+    def __init__(self, model, st: SeqState, B: int, max_new: int, fp8: bool | None = None, layers=None):
+        """layers: the layers whose window KV this state holds (a pipeline stage's own; default all)."""
         a = model.a
         self.B, self.pos = B, st.pos
         self.fp8 = FP8_RINGS if fp8 is None else fp8
+        own = set(range(len(st.rings)) if layers is None else layers)
         # real copies: a broadcast view would share the single sequence's buffer, and the in-place
         # ring writes would then corrupt that sequence
         if self.fp8:
-            enc = [_fp8_encode(r.kv) for r in st.rings]
-            self.ring_kv = [mx.repeat(c[None], B, axis=0) for c, _ in enc]
-            self.ring_scale = [mx.repeat(sc[None], B, axis=0) for _, sc in enc]
+            enc = [_fp8_encode(r.kv) if i in own else None for i, r in enumerate(st.rings)]
+            self.ring_kv = [None if e is None else mx.repeat(e[0][None], B, axis=0) for e in enc]
+            self.ring_scale = [None if e is None else mx.repeat(e[1][None], B, axis=0) for e in enc]
         else:
-            self.ring_kv = [mx.repeat(r.kv[None], B, axis=0) for r in st.rings]
+            self.ring_kv = [mx.repeat(r.kv[None], B, axis=0) if i in own else None for i, r in enumerate(st.rings)]
             self.ring_scale = []
         self.ring_pos = [r.pos.copy() for r in st.rings]
         end = st.pos + max_new + 1
@@ -98,7 +104,7 @@ class BatchState:
         self.a = a
 
     def nbytes(self) -> int:
-        n = sum(r.nbytes for r in self.ring_kv) + sum(r.nbytes for r in self.ring_scale)
+        n = sum(r.nbytes for r in self.ring_kv if r is not None) + sum(r.nbytes for r in self.ring_scale if r is not None)
         for c in self.comp.values():
             n += c.kv.nbytes + (0 if c.ik is None else c.ik.nbytes)
         return n
@@ -171,6 +177,7 @@ def _timed(tag, t0, *arrays):
         TIMES[tag] = TIMES.get(tag, 0.0) + t - t0
         return t
     return t0
+HEAD_BLOCK = 512  # rows per head call when sampling on the GPU
 ROW_BLOCK = int(os.environ.get("BT_ROW_BLOCK", "64"))
 KEY_BUCKET = 64  # compressed-key width granularity: bounded recompiles of the attention core  # rows per attention-core call: bounds the [rows, K, D] fp32 gather
 
@@ -318,43 +325,56 @@ def _block(blk, x, pre_mix, p, bs, layer, sh):
     return x, ffn_pre
 
 
-HEAD_BLOCK = 512  # rows per head call when sampling on the GPU
-
-
-def step(model, bs: BatchState, tokens, sampler=None):
-    """Feed one token per sequence (len B) at position bs.pos; returns logits [B, vocab].
-    With `sampler` (logits block -> token ids, e.g. mx.random.categorical), the head runs in
-    blocks of rows and only the sampled ids [B] come back: the [B, vocab] logits (1 GB at 2048
-    rows, and again as a host copy) never exist."""
+def step_begin(model, bs: BatchState, tokens):
+    """Embed one token per sequence -> (h [B, hc, d], pre_mix, engram hash ids or None)."""
     a = model.a
-    B, p = bs.B, bs.pos
     tokens = [int(t) for t in tokens]
     hash_ids = None
     if model.ngram is not None:
         hash_ids = np.concatenate([model.ngram(s, [t]) for s, t in zip(bs.ngram, tokens)])
     h = model.embed_tokens(tokens)
     h = mx.repeat(h[:, None, :], a.hc_mult, axis=1)
-    pre_mix = mx.zeros((B, a.hc_mult), dtype=mx.float32)
+    pre_mix = mx.zeros((bs.B, a.hc_mult), dtype=mx.float32)
     pre_mix[:, 0] = 1.0
-    sh = Shared()
-    for i, layer in enumerate(model.layers):
+    return h, pre_mix, hash_ids
+
+
+def step_layers(model, bs: BatchState, h, pre_mix, sh: Shared, hash_ids, lo: int, hi: int):
+    """Layers [lo, hi) at position bs.pos; advances bs.pos. -> (h, pre_mix)"""
+    a, p = model.a, bs.pos
+    for i in range(lo, hi):
+        layer = model.layers[i]
         if layer.engram is not None:
             h = layer.engram(h, hash_ids[:, a.engram_layer_ids.index(i)], None)
         _readahead(layer.ffn)
         h, pre_mix = _block(layer, h, pre_mix, p, bs, i, sh)
     bs.pos = p + 1
+    return h, pre_mix
+
+
+def step_end(model, h, pre_mix, sampler=None):
+    """Final norm and head: logits [B, vocab], or with `sampler` the sampled ids [B] (the head
+    then runs in blocks of rows, so the [B, vocab] logits -- 1 GB at 2048 rows -- never exist)."""
     t = time.perf_counter()
-    h = rms_norm(Block.hc_pre(h, pre_mix), model.norm, a.norm_eps)
+    h = rms_norm(Block.hc_pre(h, pre_mix), model.norm, model.a.norm_eps)
     if sampler is None:
         out = model.head(h).astype(mx.float32)
     else:
         parts = []
-        for b0 in range(0, B, HEAD_BLOCK):
+        for b0 in range(0, h.shape[0], HEAD_BLOCK):
             parts.append(sampler(model.head(h[b0 : b0 + HEAD_BLOCK]).astype(mx.float32)))
             mx.eval(parts[-1])
         out = mx.concatenate(parts)
     _timed("head", t, out)
     return out
+
+
+def step(model, bs: BatchState, tokens, sampler=None):
+    """Feed one token per sequence (len B) at position bs.pos; returns logits [B, vocab], or the
+    sampled ids [B] with `sampler` (logits block -> ids, e.g. mx.random.categorical)."""
+    h, pre_mix, hash_ids = step_begin(model, bs, tokens)
+    h, pre_mix = step_layers(model, bs, h, pre_mix, Shared(), hash_ids, 0, len(model.layers))
+    return step_end(model, h, pre_mix, sampler)
 
 
 # ------------------------------------------------------------------ multi-machine expert parallelism
@@ -370,7 +390,7 @@ class Mesh:
         import socket
         import struct
 
-        self.rank, self.world, self.sent, self.recv_s = rank, len(hosts), 0, 0.0
+        self.rank, self.world, self.sent, self.recv_s, self.expert_s = rank, len(hosts), 0, 0.0, 0.0
         self.socks: dict[int, socket.socket] = {}
         srv = socket.create_server(("", port + rank), reuse_port=True) if rank < self.world - 1 else None
         for r in range(rank):  # lower ranks: connect, then say who we are
@@ -406,22 +426,63 @@ class Mesh:
             got += k
         return buf
 
+    def send(self, r: int, items: list) -> None:
+        """One message to rank r: numpy arrays as raw buffers after a small pickled header (no
+        copy), anything else inside the header."""
+        import pickle
+        import struct
+
+        arrs = [np.ascontiguousarray(v) if isinstance(v, np.ndarray) else v for v in items]
+        head = pickle.dumps([(v.dtype.str, v.shape) if isinstance(v, np.ndarray) else ("obj", v) for v in arrs])
+        sk = self.socks[r]
+        sk.sendall(struct.pack("!Q", len(head)) + head)
+        for v in arrs:
+            if isinstance(v, np.ndarray) and v.size:
+                sk.sendall(memoryview(v).cast("B"))
+                self.sent += v.nbytes
+
+    def recv(self, r: int) -> list:
+        import pickle
+        import struct
+
+        sk = self.socks[r]
+        head = pickle.loads(self._recv_exact(sk, struct.unpack("!Q", self._recv_exact(sk, 8))[0]))
+        items = []
+        for kind, val in head:
+            if kind == "obj":
+                items.append(val)
+                continue
+            arr = np.empty(val, dtype=np.dtype(kind))
+            view, got = memoryview(arr).cast("B") if arr.size else None, 0
+            while got < arr.nbytes:
+                k = sk.recv_into(view[got:], arr.nbytes - got)
+                if not k:
+                    raise ConnectionError("peer closed")
+                got += k
+            items.append(arr)
+        return items
+
     def exchange(self, per_peer: dict) -> dict:
+        """per_peer: {rank: [numpy arrays or floats]}. Arrays travel as raw buffers after a small
+        pickled header (no copy on send; one recv_into per array on receipt)."""
         import pickle
         import struct
         import threading
 
         t0 = time.perf_counter()
-        out, threads = {}, []
+        out, threads, errors = {}, [], []
 
         def send(r):
-            blob = pickle.dumps(per_peer[r], protocol=5)
-            self.sent += len(blob)
-            self.socks[r].sendall(struct.pack("!Q", len(blob)) + blob)
+            try:
+                self.send(r, per_peer[r])
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
 
         def recv(r):
-            n = struct.unpack("!Q", self._recv_exact(self.socks[r], 8))[0]
-            out[r] = pickle.loads(self._recv_exact(self.socks[r], n))
+            try:
+                out[r] = self.recv(r)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
 
         for r in self.peers:
             threads += [threading.Thread(target=send, args=(r,)), threading.Thread(target=recv, args=(r,))]
@@ -429,8 +490,8 @@ class Mesh:
             t.start()
         for t in threads:
             t.join()
-        if len(out) != len(self.peers):
-            raise ConnectionError("a peer closed during exchange")
+        if errors:
+            raise errors[0]
         self.recv_s += time.perf_counter() - t0
         return out
 
@@ -447,22 +508,44 @@ def _mx(a: np.ndarray, bf16: bool) -> mx.array:
     return x.view(mx.bfloat16) if bf16 else x
 
 
+_SHARES: dict = {}  # world -> current shares (EP_SHARES at start; rebalanced when EP_DYNAMIC=1)
+EP_DYNAMIC = os.environ.get("EP_DYNAMIC", "0") == "1"
+
+
 def ep_shares(world: int) -> list[float]:
     """Each rank's fraction of every layer's experts: EP_SHARES=0.4,0.3,0.3 or equal."""
-    env = os.environ.get("EP_SHARES")
-    sh = [float(v) for v in env.split(",")] if env else [1.0 / world] * world
-    assert len(sh) == world and abs(sum(sh) - 1) < 1e-6, "EP_SHARES needs one fraction per rank, summing to 1"
-    return sh
+    if world not in _SHARES:
+        env = os.environ.get("EP_SHARES")
+        sh = [float(v) for v in env.split(",")] if env else [1.0 / world] * world
+        assert len(sh) == world and abs(sum(sh) - 1) < 1e-6, "EP_SHARES needs one fraction per rank, summing to 1"
+        _SHARES[world] = sh
+    return _SHARES[world]
 
 
 def owner(expert: np.ndarray, layer: int, world: int = 2) -> np.ndarray:
     """Rank that holds (layer, expert). Equal shares alternate; unequal shares (machines of
-    different speed) use a fixed pseudo-random split."""
+    different speed) cut a fixed pseudo-random order, so a small change of shares moves few experts."""
     sh = ep_shares(world)
-    if max(sh) - min(sh) < 1e-9:
+    if max(sh) - min(sh) < 1e-9 and not EP_DYNAMIC:
         return (expert + layer) % world
     u = ((expert * 2654435761 + layer * 40503) % 1000) / 1000.0
     return np.searchsorted(np.cumsum(sh)[:-1], u, side="right")
+
+
+def rebalance(mesh: "Mesh", expert_s: float) -> list[float]:
+    """After a step: every rank reports the seconds it spent on its experts, and all ranks move
+    the shares toward equal expert time (thermal throttling changes the machines' speeds within
+    minutes). Every rank computes the same shares from the same numbers."""
+    expert_s = float(np.float32(expert_s))
+    got = mesh.exchange({r: [expert_s] for r in mesh.peers})
+    times = {mesh.rank: float(np.float32(expert_s)), **{r: float(np.float32(v[0])) for r, v in got.items()}}
+    sh = ep_shares(mesh.world)
+    mean = sum(times.values()) / mesh.world
+    new = [sh[r] * (mean / max(times[r], 1e-3)) ** 0.5 for r in range(mesh.world)]
+    new = [min(max(v / sum(new), 0.1), 0.8) for v in new]
+    _SHARES[mesh.world] = [round(v / sum(new), 4) for v in new]
+    _SHARES[mesh.world][-1] = round(1 - sum(_SHARES[mesh.world][:-1]), 4)
+    return _SHARES[mesh.world]
 
 
 def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
@@ -472,12 +555,14 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
     w, idx, xq, y = ffn._rs_c(x, ffn._bias(x, None))
     idx_np = np.array(idx).astype(np.int64)
     t = time.perf_counter()
-    msg = [_np(xq), np.array(w.astype(mx.float32)), idx_np]
+    # xq is fp8-fake-quantized: it travels exactly as one byte per value plus scales
+    codes, scales = _fp8_encode(xq)
+    msg = [np.array(codes), _np(scales), np.array(w.astype(mx.float32)), idx_np.astype(np.int16)]
     theirs = mesh.exchange({r: msg for r in mesh.peers})
+    theirs = {r: [_fp8_decode(mx.array(v[0]), _mx(v[1], True)).astype(xq.dtype), v[2], v[3].astype(np.int64)] for r, v in theirs.items()}
     t = _timed("ep.exchange-in", t)
-    bf = xq.dtype == mx.bfloat16
     order = [mesh.rank] + mesh.peers  # own rows first
-    xq_all = mx.concatenate([xq] + [_mx(theirs[r][0], bf) for r in mesh.peers])
+    xq_all = mx.concatenate([xq] + [theirs[r][0] for r in mesh.peers])
     w_all = mx.concatenate([w.astype(mx.float32)] + [mx.array(theirs[r][1]) for r in mesh.peers])
     idx_all = np.concatenate([idx_np] + [theirs[r][2] for r in mesh.peers])
     mine = owner(idx_all, layer, mesh.world) == mesh.rank
@@ -489,6 +574,7 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
         shape = mx.zeros((max(n, 2), 1), dtype=mx.float32)  # read for its row count and dtype only
         y_all = _moe_rows(ffn, shape, xq_all, w_all, idx_all, y_all)
     mx.eval(y_all)
+    mesh.expert_s += time.perf_counter() - t
     t = _timed("ep.own experts (all ranks' rows)", t)
     back, o = {}, x.shape[0]
     for r in order[1:]:
@@ -507,10 +593,15 @@ def step_ep(model, bs: BatchState, tokens, mesh: Mesh, sampler=None):
     """`step` with the routed experts split across machines (each decodes its own rows)."""
     global _MOE_HOOK
     _MOE_HOOK = lambda ffn, h, layer: moe_ep(ffn, h, mesh, layer)  # noqa: E731
+    mesh.expert_s = 0.0
     try:
-        return step(model, bs, tokens, sampler)
+        out = step(model, bs, tokens, sampler)
+        mx.eval(out)
     finally:
         _MOE_HOOK = None
+    if EP_DYNAMIC:
+        rebalance(mesh, mesh.expert_s)
+    return out
 
 
 def compressor_gb() -> float:

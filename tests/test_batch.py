@@ -1,6 +1,7 @@
 """Lockstep batched decode and its multi-machine expert-parallel form, on the tiny checkpoint."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -79,19 +80,61 @@ def test_rows_are_independent(setup):
     assert _cos(full[:, :3], half) > 0.9999
 
 
-@pytest.mark.parametrize("rows", [[3, 3], [2, 3, 1]])
-def test_expert_parallel_matches_one_machine(setup, tmp_path, rows):
-    """2 and 3 local processes (unequal row counts) reproduce the one-process batch."""
+@pytest.mark.parametrize("rows,dynamic", [([3, 3], "0"), ([2, 3, 1], "0"), ([2, 3, 1], "1")])
+def test_expert_parallel_matches_one_machine(setup, tmp_path, rows, dynamic):
+    """2 and 3 local processes (unequal row counts) reproduce the one-process batch, also when
+    the expert shares are rebalanced after every step."""
     root, llm = setup
     n = sum(rows)
     steps = _tokens(n, llm.args.vocab_size)
     want, _ = _local(llm, steps, n)
     job = json.dumps({"prompt": PROMPT, "steps": steps, "rows": rows})
-    port = 5700 + 10 * len(rows)
+    port = 5700 + 10 * len(rows) + 40 * int(dynamic)
+    env = dict(os.environ, EP_DYNAMIC=dynamic)
     worker = str(Path(__file__).resolve().parent / "ep_worker.py")
-    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(len(rows)), str(port), str(tmp_path / f"r{r}.npy"), job])
+    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(len(rows)), str(port), str(tmp_path / f"r{r}.npy"), job], env=env)
              for r in range(len(rows))]
     assert all(p.wait(timeout=300) == 0 for p in procs)
     got = np.concatenate([np.load(tmp_path / f"r{r}.npy") for r in range(len(rows))], axis=1)
     assert got.shape == want.shape
     assert _cos(got, want) > 0.9999
+
+
+@pytest.mark.parametrize(
+    "stages,force",
+    [
+        ("0-2,3-5", ""),
+        ("0-1,2-3,4-5", ""),
+        ("0-2,3-4,5-5", ""),
+        # layers migrate while the waves run: downstream and upstream, across both KV sources
+        ("0-2,3-5", "2:0-0,1-5;4:0-4,5-5;5:0-2,3-5"),
+        ("0-1,2-3,4-5", "2:0-2,3-3,4-5;3:0-0,1-4,5-5;5:0-1,2-3,4-5"),
+    ],
+)
+def test_layer_pipeline_matches_one_machine(setup, tmp_path, stages, force):
+    """2 and 3 local processes, each running a range of layers, produce exactly the greedy tokens
+    of the one-process batch, for every wave. The splits put stage boundaries before, at and after
+    the KV-source layers (2, 4), so the compressed-KV replicas and index state are exercised.
+    With `force`, the stage boundaries change at the given tokens and the tokens must not."""
+    root, llm = setup
+    n = stages.count(",") + 1
+    rng = np.random.default_rng(1)
+    first = [[int(t) for t in rng.integers(3, llm.args.vocab_size, 3)] for _ in range(n)]
+    steps = 7
+    want = []
+    for toks in first:
+        llm.reset()
+        st, logits, _, _ = llm._prefill(PROMPT, False)
+        bs = BT.BatchState(llm.model, st, 3, steps + 2)
+        row = []
+        for _ in range(steps):
+            toks = np.array(BT.step(llm.model, bs, toks, sampler=lambda lg: mx.argmax(lg, axis=-1))).tolist()
+            row.append(toks)
+        want.append(row)
+    job = json.dumps({"prompt": PROMPT, "stages": stages, "first": first, "steps": steps})
+    port = 5900 + 20 * ["0-2,3-5", "0-1,2-3,4-5", "0-2,3-4,5-5"].index(stages) + (60 if force else 0)
+    worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
+    env = dict(os.environ, PIPE_FORCE=force, PIPE_MARGIN="6")
+    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(port), str(tmp_path / "tok.npy"), job], env=env) for r in range(n)]
+    assert all(p.wait(timeout=300) == 0 for p in procs)
+    assert np.array_equal(np.load(tmp_path / "tok.npy"), np.array(want))

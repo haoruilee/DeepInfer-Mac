@@ -1,0 +1,404 @@
+"""Layer-pipeline batched decode: each machine runs a contiguous range of layers.
+
+The expert-parallel form (batch.step_ep) exchanges every MoE layer's inputs and outputs, twice per
+layer, and the machines wait for each other at every exchange. Here machine s owns layers
+[lo_s, hi_s): it keeps only those layers' dense weights (a third of the 8 GB on three machines),
+only their window KV, and reads only their experts from its SSD. A wave of rows passes through
+the machines in order, one message per machine and step: the hidden streams, the mHC mix, the
+attention indices in force, and the compressed-KV rows the upstream KV sources appended (each
+downstream machine keeps a replica, since later layers attend to them). The last machine samples
+and returns the token ids to the first.
+
+As many waves circulate as there are machines, so every machine always has a wave to work on;
+throughput is one wave's rows per stage time, and the stage boundaries are chosen so the stages
+take equal time.
+
+The boundaries move while the pipeline runs (PIPE_DYNAMIC=1). A fanless Mac that heats up slows
+to half its speed within minutes, and then every other machine waits for it. Each stage reports
+its time per layer with the wave; the first machine fits a speed per machine and a relative cost
+per layer, and when moving a boundary by one layer would shorten the slowest stage it issues a
+new plan for a wave at the moment that wave is between steps. The move is then judged by the
+measured stage times and undone if it did not help. The machines that lose layers send those layers' window
+KV (and, for a KV source, the compressor state) straight to the new owner, 0.14 GB per layer for
+2048 rows, and the wave continues under the new plan; the other waves follow as they come round.
+The tokens do not depend on the plan. Each machine keeps the dense weights of PIPE_MARGIN layers
+either side of its first range, which bounds how far a boundary can move.
+"""
+
+from __future__ import annotations
+
+import collections
+import gc
+import itertools
+import os
+import queue
+import threading
+import time
+
+import mlx.core as mx
+import numpy as np
+
+from . import batch as BT
+from .model.model import Shared
+
+
+def parse_stages(spec: str, n_layers: int) -> list[tuple[int, int]]:
+    """"0-13,14-26,27-39" -> [(0, 14), (14, 27), (27, 40)]; the ranges must tile the layers."""
+    out = [(int(a), int(b) + 1) for a, b in (part.split("-") for part in spec.split(","))]
+    assert out[0][0] == 0 and out[-1][1] == n_layers and all(x[1] == y[0] for x, y in zip(out, out[1:])), spec
+    return out
+
+
+MARGIN = int(os.environ.get("PIPE_MARGIN", "4"))
+DYNAMIC = os.environ.get("PIPE_DYNAMIC", "0") == "1"
+TABU = int(os.environ.get("PIPE_TABU", "40"))  # tokens before a split that measured worse is tried again
+GAIN = float(os.environ.get("PIPE_GAIN", "0.05"))  # replan when the slowest stage would shorten by this much
+# test hook: "3:0-1,2-5;5:0-3,4-5" switches to that split when token 3 (5) of a wave is due
+FORCE = {int(k): v for k, v in (x.split(":") for x in os.environ.get("PIPE_FORCE", "").split(";") if x)}
+
+
+def best_split(speed, base, fixed, bounds, skip=()):
+    """Boundaries minimizing the slowest stage's predicted time.
+    speed[s]: seconds per unit of layer cost on machine s; base[i]: relative cost of layer i;
+    fixed[s]: per-step time outside the layers; bounds[j]: allowed (min, max) for boundary j;
+    skip: boundary tuples not to propose.
+    -> (stages [(lo, hi)], predicted slowest stage time)"""
+    n, cum = len(base), np.concatenate([[0.0], np.cumsum(base)])
+    best = (None, float("inf"))
+    for bs in itertools.product(*[range(a, b + 1) for a, b in bounds]):
+        edges = (0, *bs, n)
+        if any(y <= x for x, y in zip(edges, edges[1:])) or bs in skip:
+            continue
+        t = max(fixed[s] + speed[s] * (cum[edges[s + 1]] - cum[edges[s]]) for s in range(len(speed)))
+        if t < best[1]:
+            best = ([(edges[s], edges[s + 1]) for s in range(len(speed))], t)
+    return best
+
+
+class Stage:
+    def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler):
+        self.model, self.mesh, self.sampler = model, mesh, sampler
+        self.rank, self.n = mesh.rank, mesh.world
+        assert len(stages) == self.n and self.n >= 2
+        self.first, self.last = self.rank == 0, self.rank == self.n - 1
+        self.a, nl = model.a, len(model.layers)
+        lo, hi = stages[self.rank]
+        self.plan0 = [tuple(x) for x in stages]
+        self.bounds = [(max(1, b - MARGIN), min(nl - 1, b + MARGIN)) for b in (x[1] for x in stages[:-1])]
+        self.rng = [(lo, hi)] * waves  # this machine's layers, per wave
+        self.wplan = [self.plan0] * waves
+        self.ver = [0] * waves
+        self.pending = [set() for _ in range(waves)]  # layers a wave still waits for
+        self.got = [set() for _ in range(waves)]  # (plan version, layer) packs received
+        self.held: dict = {}  # wave -> message waiting for its plan or its packs
+        self.states = [BT.BatchState(model, st, rows, max_new, layers=range(lo, hi)) for _ in range(waves)]
+        # this machine never runs the far layers: give their dense weights back
+        keep = range(max(0, lo - MARGIN), min(nl, hi + MARGIN)) if (DYNAMIC or FORCE) else range(lo, hi)
+        self.next_moe = [model.layers[i].ffn.next_moe if i in keep and i + 1 in keep else None for i in range(nl)]
+        for i in range(nl):
+            if i not in keep:
+                model.layers[i] = None
+        model.layers[keep[-1]].ffn.next_moe = None  # the last reference to a released layer
+        if not self.last:
+            model.head = None
+        gc.collect()
+        mx.clear_cache()
+        # planner (first machine)
+        self.plan, self.plan_ver, self.cool = self.plan0, 0, 0
+        self.base = np.ones(nl)
+        self.speed, self.fixed = [None] * self.n, [0.0] * self.n
+        self.plans: list = []  # (time, token index, stages, predicted slowest stage, slowest stage before)
+        self.meas = [collections.deque(maxlen=waves) for _ in range(self.n)]  # stage times under the current plan
+        self.trial = None  # (previous plan, its measured slowest stage): a move awaiting its verdict
+        self.tabu: dict = {}  # boundaries that measured worse -> token index until which they are not retried
+        self.inq: queue.Queue = queue.Queue()
+        self.outq: queue.Queue = queue.Queue(maxsize=16)
+        self.log: list = []  # per processed wave-step: dict
+        self.done_at: list = []  # last stage: (time, wave, token index)
+        self.tokens: dict = {}  # last stage: (wave, k) -> sampled ids
+        self._err: list = []
+        self._stopping = False
+        for r in mesh.peers:
+            threading.Thread(target=self._receiver, args=(r,), daemon=True).start()
+        threading.Thread(target=self._sender, daemon=True).start()
+
+    # -- transport threads: the compute thread never blocks on a socket
+
+    def _receiver(self, r):
+        try:
+            while True:
+                m = self.mesh.recv(r)
+                if m[0][0] == "stop":
+                    self._stopping = True
+                self.inq.put(m)
+                if m[0][0] == "stop":
+                    return
+        except BaseException as exc:  # noqa: BLE001
+            if not self._stopping:  # a peer closing after the stop is the normal end
+                self._err.append(exc)
+                self.inq.put([("stop",)])
+
+    def _sender(self):
+        try:
+            while True:
+                dst, items = self.outq.get()
+                if dst is None:
+                    return
+                self.mesh.send(dst, items)
+        except BaseException as exc:  # noqa: BLE001
+            self._err.append(exc)
+
+    # -- moving layers between machines
+
+    def _apply_plan(self, w, plan, ver):
+        """Wave w is between steps: hand the layers this machine loses to their new owners and note
+        the ones it must receive before the wave can run here."""
+        bs = self.states[w]
+        old, new = range(*self.rng[w]), range(*plan[self.rank])
+        lost: dict = {}
+        for L in old:
+            if L not in new:
+                lost.setdefault(next(r for r, (a, b) in enumerate(plan) if a <= L < b), []).append(L)
+        for r, layers in lost.items():
+            metas, arrays = [], []
+            for L in layers:
+                meta = {"L": L, "fp8": bs.fp8, "comp": None}
+                arrays += [BT._np(bs.ring_kv[L]), bs.ring_pos[L]]
+                if bs.fp8:
+                    arrays.append(BT._np(bs.ring_scale[L]))
+                    bs.ring_scale[L] = None
+                bs.ring_kv[L] = None
+                if L in bs.comp:  # KV source: the compressor's open group; upstream has no replica
+                    c = bs.comp[L]
+                    cm = {"n": c.n, "ik_n": c.ik_n, "tail": c.tail_kv is not None, "full": r < self.rank, "ik": c.ik is not None}
+                    if cm["tail"]:
+                        arrays += [np.array(c.tail_kv), np.array(c.tail_score)]
+                    if cm["full"]:
+                        arrays.append(BT._np(c.kv[:, : c.n]))
+                        if cm["ik"]:
+                            arrays.append(BT._np(c.ik[:, : c.ik_n]))
+                    meta["comp"] = cm
+                metas.append(meta)
+            self.outq.put((r, [("pack", w, ver, metas)] + arrays))
+        if lost:
+            mx.clear_cache()
+        self.rng[w], self.wplan[w], self.ver[w] = plan[self.rank], plan, ver
+        self.pending[w] = {L for L in new if L not in old and (ver, L) not in self.got[w]}
+        self.got[w] = {g for g in self.got[w] if g[0] > ver}
+
+    def _install(self, m):
+        (_, w, ver, metas), arrays = m[0], list(m[1:])
+        bs = self.states[w]
+        for meta in metas:
+            L = meta["L"]
+            bs.ring_kv[L] = BT._mx(arrays.pop(0), not meta["fp8"])
+            bs.ring_pos[L] = arrays.pop(0).copy()
+            if meta["fp8"]:
+                bs.ring_scale[L] = BT._mx(arrays.pop(0), True)
+            cm = meta["comp"]
+            if cm is not None:
+                c = bs.comp[L]
+                c.tail_kv, c.tail_score = (mx.array(arrays.pop(0)), mx.array(arrays.pop(0))) if cm["tail"] else (None, None)
+                if cm["full"]:
+                    c.kv[:, : cm["n"]] = BT._mx(arrays.pop(0), True)
+                    if cm["ik"]:
+                        c.ik[:, : cm["ik_n"]] = BT._mx(arrays.pop(0), True)
+                assert cm["full"] or (c.n, c.ik_n) == (cm["n"], cm["ik_n"]), "downstream replica out of date"
+                c.n, c.ik_n = cm["n"], cm["ik_n"]
+                mx.eval(c.kv, *([c.ik] if c.ik is not None else []))
+            mx.eval(bs.ring_kv[L])
+            if ver == self.ver[w]:
+                self.pending[w].discard(L)
+            else:
+                self.got[w].add((ver, L))
+
+    def _observe(self, stats):
+        """Planner: per-layer times of every stage for one wave-step -> speeds and layer costs."""
+        settled = [tuple(s["range"]) for s in stats] == [tuple(x) for x in self.plan]
+        for s in stats:
+            t, (lo, hi) = np.array(s["layer_s"]), s["range"]
+            if settled:
+                self.meas[s["rank"]].append(t.sum() + s["fixed_s"])
+            sp = t.sum() / self.base[lo:hi].sum()
+            self.speed[s["rank"]] = sp if self.speed[s["rank"]] is None else 0.5 * self.speed[s["rank"]] + 0.5 * sp
+            self.fixed[s["rank"]] = 0.5 * self.fixed[s["rank"]] + 0.5 * s["fixed_s"]
+            self.base[lo:hi] = 0.7 * self.base[lo:hi] + 0.3 * t / sp
+        self.base /= self.base.mean()
+
+    def _replan(self, k):
+        if k in FORCE:
+            plan = parse_stages(FORCE[k], len(self.base))
+            if plan != self.plan:
+                self.plan, self.plan_ver = plan, self.plan_ver + 1
+            return
+        if not DYNAMIC or any(s is None for s in self.speed):
+            return
+        self.cool -= 1
+        if self.cool > 0 or not all(self.meas):
+            return
+        # The model (a speed per machine times a cost per layer) only proposes: a machine short of
+        # memory or heating up does not slow down in proportion. So a boundary moves one layer at
+        # a time, the move is judged by the stage times measured after it, and a move that did not
+        # help is undone and not retried for a while.
+        now = max(float(np.mean(m)) for m in self.meas)
+        cut = lambda plan: tuple(x[1] for x in plan[:-1])  # noqa: E731
+        if self.trial is not None:
+            prev, before = self.trial
+            self.trial = None
+            if now > (1 - GAIN / 2) * before:
+                self.tabu[cut(self.plan)] = k + TABU
+                self._switch(k, prev, before, now)
+                return
+        skip = {c for c, until in self.tabu.items() if until > k}
+        bounds = [(max(a, c - 1), min(b, c + 1)) for (a, b), c in zip(self.bounds, cut(self.plan))]
+        plan, t = best_split(self.speed, self.base, self.fixed, bounds, skip)
+        if plan is not None and plan != self.plan and t < (1 - GAIN) * now:
+            self.trial = (self.plan, now)
+            self._switch(k, plan, t, now)
+
+    def _switch(self, k, plan, t, now):
+        self.plan, self.plan_ver = plan, self.plan_ver + 1
+        self.cool = 3 * len(self.states)  # a round to change over, a cold one, a measured one
+        for m in self.meas:
+            m.clear()
+        self.plans.append((time.perf_counter(), k, plan, float(t), float(now)))
+
+    # -- one wave through this machine's layers
+
+    def _run(self, w, k, h, pre_mix, hash_ids, topk, cand, appends, t_wait, stats, t_fixed=0.0):
+        bs, st, model = self.states[w], self.model.w.experts.stats, self.model
+        lo, hi = self.rng[w]
+        own_src = [L for L in self.a.kv_source_layers if lo <= L < hi]
+        src = max((L for L in self.a.kv_source_layers if L < lo), default=None)  # replica in force on entry
+        s0, t0 = dict(st), time.perf_counter()
+        for L, kv, ik in appends:  # upstream KV sources' new rows -> replicas
+            c = bs.comp[L]
+            if kv is not None:
+                c.append_kv(mx.array(kv).view(mx.bfloat16))
+            if ik is not None:
+                c.append_ik(mx.array(ik).view(mx.bfloat16))
+        for L in own_src:
+            bs.comp[L].new_kv = bs.comp[L].new_ik = None
+        sh = Shared()
+        if src is not None:
+            sh.comp = sh.index_k = bs.comp[src]
+        sh.topk, sh.candidates = topk, cand
+        p, layer_s = bs.pos, []
+        for i in range(lo, hi):
+            model.layers[i].ffn.next_moe = self.next_moe[i] if i + 1 < hi else None
+            t1 = time.perf_counter()
+            h, pre_mix = BT.step_layers(model, bs, h, pre_mix, sh, hash_ids, i, i + 1)
+            bs.pos = p
+            mx.eval(h, pre_mix)
+            layer_s.append(time.perf_counter() - t1)
+        bs.pos = p + 1
+        t1 = time.perf_counter()
+        if self.last:
+            toks = np.array(BT.step_end(model, h, pre_mix, self.sampler)).astype(np.int32)
+            me = {"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}
+            self.tokens[(w, k)] = toks
+            self.done_at.append((time.perf_counter(), w, k))
+            self.outq.put((0, [("tok", w, k + 1, stats + [me]), toks]))
+        else:
+            mine = [(L, bs.comp[L].new_kv, bs.comp[L].new_ik) for L in own_src]
+            arrays = [BT._np(h), np.array(pre_mix)]
+            flags = {"hash": hash_ids is not None, "topk": sh.topk is not None, "cand": sh.candidates is not None, "app": [],
+                     "ver": self.ver[w]}
+            if hash_ids is not None:
+                arrays.append(np.asarray(hash_ids))
+            if sh.topk is not None:
+                arrays.append(np.array(sh.topk))
+            if sh.candidates is not None:
+                arrays.append(np.array(sh.candidates))
+            for L, kv, ik in list(appends) + mine:
+                kv = None if kv is None else (kv if isinstance(kv, np.ndarray) else BT._np(kv))
+                ik = None if ik is None else (ik if isinstance(ik, np.ndarray) else BT._np(ik))
+                flags["app"].append((L, kv is not None, ik is not None))
+                arrays += [v for v in (kv, ik) if v is not None]
+            flags["stats"] = stats + [{"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}]
+            self.outq.put((self.rank + 1, [("h", w, k, flags)] + arrays))
+        s = st
+        self.log.append({"wave": w, "k": k, "s": time.perf_counter() - t0 + t_fixed, "idle_s": t_wait, "GB": (s["bytes"] - s0["bytes"]) / 1e9,
+                         "ssd_wait_s": s["wait_s"] - s0["wait_s"], "t": time.perf_counter(), "range": (lo, hi)})
+
+    def _begin(self, w, k, toks, t_wait):
+        t0 = time.perf_counter()
+        h, pre_mix, hash_ids = BT.step_begin(self.model, self.states[w], toks)
+        mx.eval(h)
+        self._run(w, k, h, pre_mix, hash_ids, None, None, [], t_wait, [], time.perf_counter() - t0)
+
+    def _unpack(self, m):
+        (_, w, k, flags), arrays = m[0], list(m[1:])
+        h = mx.array(arrays.pop(0)).view(mx.bfloat16)
+        pre_mix = mx.array(arrays.pop(0))
+        hash_ids = arrays.pop(0) if flags["hash"] else None
+        topk = mx.array(arrays.pop(0)) if flags["topk"] else None
+        cand = mx.array(arrays.pop(0)) if flags["cand"] else None
+        appends = [(L, arrays.pop(0) if has_kv else None, arrays.pop(0) if has_ik else None) for L, has_kv, has_ik in flags["app"]]
+        return w, k, h, pre_mix, hash_ids, topk, cand, appends
+
+    def _ready(self, w) -> bool:
+        m = self.held.get(w)
+        if m is None or self.pending[w]:
+            return False
+        return m[0][0] == "tok" or m[0][3]["ver"] == self.ver[w]
+
+    def run(self, steps: int, first_tokens=None, on_step=None):
+        """Decode `steps` tokens per row of every wave. first_tokens (first machine): one id list
+        per wave. Returns when the pipeline has drained."""
+        if self.first:
+            for w, toks in enumerate(first_tokens):
+                self._begin(w, 0, toks, 0.0)
+        live, t_idle = len(self.states), 0.0
+        while True:
+            t0 = time.perf_counter()
+            m = self.inq.get()
+            t_idle += time.perf_counter() - t0
+            if self._err:
+                raise self._err[0]
+            kind = m[0][0]
+            if kind == "stop":
+                break
+            if kind == "pack":
+                self._install(m)
+                w = m[0][1]
+            elif kind == "plan":
+                _, w, ver, plan = m[0]
+                self._apply_plan(w, plan, ver)
+            elif kind == "tok":  # first machine: the last one sampled token k for wave w
+                _, w, k, stats = m[0]
+                self._observe(stats)
+                if k >= steps:
+                    live -= 1
+                    if live == 0:
+                        self._stopping = True
+                        for r in self.mesh.peers:
+                            self.outq.put((r, [("stop",)]))
+                        break
+                    continue
+                self._replan(k)
+                if self.ver[w] != self.plan_ver:
+                    for r in self.mesh.peers:
+                        self.outq.put((r, [("plan", w, self.plan_ver, self.plan)]))
+                    self._apply_plan(w, self.plan, self.plan_ver)
+                self.held[w] = m
+            else:
+                w = m[0][1]
+                self.held[w] = m
+            if not self._ready(w):
+                continue
+            m = self.held.pop(w)
+            if m[0][0] == "tok":
+                self._begin(w, m[0][2], m[1].tolist(), t_idle)
+            else:
+                (*args,) = self._unpack(m)
+                self._run(*args, t_idle, m[0][3]["stats"])
+            t_idle = 0.0
+            if on_step is not None:
+                on_step(self.log[-1])
+        self.outq.put((None, None))
+        while not self.outq.empty():  # let the sender flush the stop messages
+            time.sleep(0.01)
+        time.sleep(0.5)
+        if self._err:
+            raise self._err[0]

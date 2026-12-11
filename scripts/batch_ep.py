@@ -70,7 +70,7 @@ for i in range(STEPS):
     rows.append({"s": dt, "GB": (s["bytes"] - s0["bytes"]) / 1e9, "wait_s": s["wait_s"] - s0["wait_s"], "link_s": peer.recv_s - l0})
     print(f"rank {RANK} B={B} step {i}: {dt:6.1f}s  {B/dt:6.2f} tok/s (this Mac's rows)  experts {rows[-1]['GB']:6.1f} GB  "
           f"SSD wait {rows[-1]['wait_s']:5.1f}s  link wait {rows[-1]['link_s']:5.1f}s  peak {mx.get_peak_memory()/2**30:.1f} GB  "
-          f"compressor {BT.compressor_gb():.1f} GB", flush=True)
+          f"compressor {BT.compressor_gb():.1f} GB  own-experts {peer.expert_s:.1f}s  shares {BT.ep_shares(len(HOSTS))}", flush=True)
 if BT.PROFILE:
     tot = sum(r["s"] for r in rows)
     print("  components: " + ", ".join(f"{k} {v:.1f}s ({100*v/tot:.0f}%)" for k, v in sorted(BT.TIMES.items(), key=lambda kv: -kv[1])))
