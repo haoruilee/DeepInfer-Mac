@@ -5,8 +5,8 @@
   "compatibility_scope": "Local XeTeX check with Tectonic, not TeX Live 2025 as for v1 and not the arXiv service. arXiv's XeLaTeX/TeX Live 2025 build must be inspected in the submission preview.",
   "command": "tectonic -X compile --keep-intermediates --keep-logs main.tex (log: build-tectonic.log; supplied main.bbl produced by this build)",
   "exit_code": 0,
-  "pages": 22,
-  "local_pdf_sha256": "24b9044263ba55c02e24dbd624a1ff0b54a5f7fbb21ccfb225114d8f2c2c90db",
+  "pages": 26,
+  "local_pdf_sha256": "1e55da28d9644bd8f12608ebd5f4f87eb437eafae25587ee0e258bd684d90296",
   "undefined_references": false,
   "overfull_boxes": false,
   "remaining_log_notices": "Seven underfull boxes (two bibliography entries, one appendix paragraph); visually checked.",
@@ -14,8 +14,5 @@
   "comparison_to_prior_pdf": "v2 adds Section 6 (replacement for a layer cycle: routing trace, expected-next-use rule, Figures 4-5, Tables 4-6), an appendix subsection with commands, an MFlashKV related-work paragraph, a DoSA upward-rounding note, and prose revisions throughout.",
   "arxiv_server_build": "Not performed; the author must inspect the arXiv-generated preview before submission.",
   "runtime_tests": "80 passed with the official reference on the M3 test machine (paper/logs/runtime_regression_v2.log).",
-  "standalone_upload_build": "Passed: fresh ZIP extraction, Tectonic XeTeX build, 22 pages, extracted page text identical to the reviewed PDF.",
-  "standalone_upload_sha256": "7cba5081adb74e1a0bada9381cb1598fa78008d430277473a5fc77fc9801d4de",
-  "ancillary_integrity": "Passed: 129 manifest entries. Current runtime fingerprint matches the M3 generation and matched logs and (with the ablation script set) the capacity sweeps; the two policy A/B logs match it with the earlier LRU default line; the M4 logs match the v1 fingerprint recomputed from provenance/v1. M3 requests reproduce the M4 output tokens.",
-  "figure_and_table_regeneration": "Passed: make_replacement.py and make_progress.py run from the extracted ancillary files regenerated identical results_replacement.tex and results_progress.tex, and identical replacement.png and progress.png pixels."
+  "standalone_upload_build": "Pending verification of this newly generated archive."
 }
