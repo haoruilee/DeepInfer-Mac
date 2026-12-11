@@ -55,6 +55,21 @@ def test_batch_of_one_is_single_decode(setup):
     assert np.array_equal(got, want)
 
 
+def test_fp8_rings_are_exact(setup):
+    """Storing the window KV as fp8 codes + scales loses nothing: identical logits to bf16 rings."""
+    _, llm = setup
+    steps = _tokens(3, llm.args.vocab_size)
+    outs = {}
+    for fp8 in (True, False):
+        llm.reset()
+        st, logits, _, _ = llm._prefill(PROMPT, False)
+        bs = BT.BatchState(llm.model, st, 3, STEPS + 2, fp8=fp8)
+        outs[fp8] = np.stack([np.array(BT.step(llm.model, bs, toks)) for toks in steps])
+        outs[fp8, "bytes"] = sum(r.nbytes for r in bs.ring_kv) + sum(r.nbytes for r in bs.ring_scale)
+    assert np.array_equal(outs[True], outs[False])
+    assert outs[True, "bytes"] < 0.54 * outs[False, "bytes"]
+
+
 def test_rows_are_independent(setup):
     """A row's logits do not depend on which other rows share its batch."""
     _, llm = setup

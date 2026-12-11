@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import mlx.core as mx
 import numpy as np
 
+from .model import ops
 from .model.model import Block, SeqState, Shared, select_candidate_blocks, topk_positions
 from .model.ops import fp4_act_quant, index_head_sum, rms_norm, rope_tail
 
@@ -52,25 +53,52 @@ class BatchComp:
         self.ik_n += 1
 
 
+FP8_RINGS = os.environ.get("BT_FP8_RINGS", "1") == "1"
+
+
+def _fp8_encode(kv: mx.array):
+    """The window KV is fp8-fake-quantized (act_quant: e4m3 values times a power-of-two scale per
+    32 values), so it is stored exactly as one byte per value plus the scales: 1.06 instead of 2
+    bytes per value. -> (codes uint8 [..., D], scales bf16 [..., D // 32])"""
+    shape = kv.shape
+    xf = kv.astype(mx.float32).reshape(*shape[:-1], shape[-1] // 32, 32)
+    amax = mx.maximum(mx.abs(xf).max(axis=-1, keepdims=True), 1e-4)
+    s = ops._pow2_ceil_log2(amax / ops.FP8_MAX)
+    return mx.to_fp8(xf / s).reshape(shape), s.squeeze(-1).astype(mx.bfloat16)
+
+
+def _fp8_decode(codes: mx.array, scales: mx.array) -> mx.array:
+    shape = codes.shape
+    v = mx.from_fp8(codes, dtype=mx.float32).reshape(*shape[:-1], shape[-1] // 32, 32)
+    return (v * scales.astype(mx.float32)[..., None]).reshape(shape).astype(mx.bfloat16)
+
+
 class BatchState:
     """B copies of one prefilled sequence, ready to diverge. `max_new` sizes the KV buffers."""
 
-    def __init__(self, model, st: SeqState, B: int, max_new: int):
+    def __init__(self, model, st: SeqState, B: int, max_new: int, fp8: bool | None = None):
         a = model.a
         self.B, self.pos = B, st.pos
-        # a real copy: a broadcast view would share the single sequence's buffer, and the in-place
-        # ring writes below would then corrupt that sequence
-        self.ring_kv = [mx.repeat(r.kv[None], B, axis=0) for r in st.rings]
+        self.fp8 = FP8_RINGS if fp8 is None else fp8
+        # real copies: a broadcast view would share the single sequence's buffer, and the in-place
+        # ring writes would then corrupt that sequence
+        if self.fp8:
+            enc = [_fp8_encode(r.kv) for r in st.rings]
+            self.ring_kv = [mx.repeat(c[None], B, axis=0) for c, _ in enc]
+            self.ring_scale = [mx.repeat(sc[None], B, axis=0) for _, sc in enc]
+        else:
+            self.ring_kv = [mx.repeat(r.kv[None], B, axis=0) for r in st.rings]
+            self.ring_scale = []
         self.ring_pos = [r.pos.copy() for r in st.rings]
         end = st.pos + max_new + 1
         self.comp = {i: BatchComp(c, B, end // c.ratio + 2) for i, c in st.comp.items()}
         # engram n-gram history per sequence (the hasher only reads st.compressed_ids)
         self.ngram = [SimpleNamespace(compressed_ids=list(st.compressed_ids)) for _ in range(B)]
-        mx.eval(self.ring_kv, *[c.kv for c in self.comp.values()], *[c.ik for c in self.comp.values() if c.ik is not None])
+        mx.eval(self.ring_kv, self.ring_scale, *[c.kv for c in self.comp.values()], *[c.ik for c in self.comp.values() if c.ik is not None])
         self.a = a
 
     def nbytes(self) -> int:
-        n = sum(r.nbytes for r in self.ring_kv)
+        n = sum(r.nbytes for r in self.ring_kv) + sum(r.nbytes for r in self.ring_scale)
         for c in self.comp.values():
             n += c.kv.nbytes + (0 if c.ik is None else c.ik.nbytes)
         return n
@@ -165,11 +193,19 @@ def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
     present = (wpos >= 0) & (wpos < p) & (ring_pos[slots] == wpos)
     present[-1] = True  # position p: this step's kv, written below
     rk = bs.ring_kv[layer]
-    rk[:, p % win] = kv
+    sl = mx.array(slots.astype(np.int32))
+    if bs.fp8:
+        rs = bs.ring_scale[layer]
+        rk[:, p % win], rs[:, p % win] = _fp8_encode(kv)
+        window = lambda b0, b1: _fp8_decode(rk[b0:b1][:, sl], rs[b0:b1][:, sl])  # noqa: E731
+        t = _timed("attn.window", t, rk, rs)
+    else:
+        rk[:, p % win] = kv
+        window = lambda b0, b1: rk[b0:b1][:, sl]  # noqa: E731
+        t = _timed("attn.window", t, rk)
     ring_pos[p % win] = p
-    g = rk[:, mx.array(slots.astype(np.int32))]  # [B, win, D]
     valid = mx.broadcast_to(mx.array(present)[None], (B, win))
-    t = _timed("attn.window", t, g, rk)
+    gc = None
 
     if at.ratio:
         c = bs.comp[layer] if at.is_kv_source else sh.comp
@@ -188,12 +224,16 @@ def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
             c.append_kv(fp4_act_quant(rope_tail(latent, at.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True))
         ci = sh.topk
         gc = mx.take_along_axis(sh.comp.kv, mx.maximum(ci, 0)[..., None], axis=1)  # [B, topk, D]
-        g = mx.concatenate([g, gc], axis=1)
         valid = mx.concatenate([valid, ci >= 0], axis=1)
-        t = _timed("attn.comp gather", t, g, valid)
+        t = _timed("attn.comp gather", t, gc, valid)
 
-    outs = [core(q[b0:b0 + ROW_BLOCK], g[b0:b0 + ROW_BLOCK], valid[b0:b0 + ROW_BLOCK], cos[b0:b0 + ROW_BLOCK], sin[b0:b0 + ROW_BLOCK])
-            for b0 in range(0, B, ROW_BLOCK)]
+    outs = []
+    for b0 in range(0, B, ROW_BLOCK):  # the window is gathered (and fp8-decoded) per block of rows
+        b1 = min(B, b0 + ROW_BLOCK)
+        g = window(b0, b1)
+        if gc is not None:
+            g = mx.concatenate([g, gc[b0:b1]], axis=1)
+        outs.append(core(q[b0:b1], g, valid[b0:b1], cos[b0:b1], sin[b0:b1]))
     out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
     _timed("attn.core", t, out)
     return out
