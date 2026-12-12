@@ -20,6 +20,7 @@ SSH_OPTS=(-o ServerAliveInterval=30 -o ServerAliveCountMax=20)
 run() { echo "mkdir -p ~/runs && cd ~/DeepInfer-Mac && env $ENVS .venv/bin/python scripts/batch_pipe.py $1 $HOSTS $STAGES $ROWS $WAVES $STEPS > ~/runs/${TAG}_r$1.log 2>&1"; }
 
 for h in $M4 $M3 $([ "$N" -ge 4 ] && echo $M4B); do
+  rsync -a --exclude '__pycache__' ~/DeepInfer-Mac/deepinfer_mac ~/DeepInfer-Mac/scripts "${h}:DeepInfer-Mac/"
   ssh "${SSH_OPTS[@]}" "$h" "pkill -f 'batch_(ep|pipe).py' || true"
 done
 pkill -f 'batch_(ep|pipe).py' || true

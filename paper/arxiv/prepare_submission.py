@@ -105,7 +105,7 @@ def check_fingerprints(files):
         assert logs[name]["source_sha256"] == value, name
     for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
         assert logs[name]["completed"], name
-    assert len(logs["cluster_scaling.json"]["runs"]) >= 23
+    assert len(logs["cluster_scaling.json"]["runs"]) >= 30
     return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
 
 
@@ -164,7 +164,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 27, f"Expected 27 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 28, f"Expected 28 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -190,7 +190,7 @@ def main():
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 7 figures. v3: adds 1- to 4-laptop wave-circulating pipeline scaling (152.6 tok/s, 120.2x single-stream), expert-affinity wave packing, and coupled passive-thermal/storage load balancing across four 24 GB MacBook Airs (Section 7). Code and measurement logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 7 figures. v4: adds loop-cut anchor-streaming slabs (Proposition 1), single-pass multi-request prefill, deferred state expansion, active-key sparse-window compaction, and 30 multi-laptop runs up to 165.7 tok/s (130.5x) shared-prompt and 130.7 tok/s sustained (102.9x; 174.7 tok/s burst) across 64 distinct prompts on four 24 GB MacBook Airs, with peer comparisons against EP, Exo, FlexGen and LRU+FIFO (Section 7). Code and logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

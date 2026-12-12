@@ -76,9 +76,12 @@ def main():
     # Multi-laptop scaling archive.
     cluster = log("cluster_scaling.json")
     assert (
-        len(cluster["runs"]) >= 23
-        and cluster["runs"]["cold_p4_same_rebal"]["tok_s_all"] > 152.0
-        and cluster["runs"]["cold_p4_mixed64_aff_big"]["tok_s_all"] > 118.0
+        len(cluster["runs"]) >= 30
+        and cluster["runs"]["cold_p4_v4_same_b2560"]["tok_s_all"] > 165.0
+        and cluster["runs"]["cold_p4_v4_mixed64_ultra"]["tok_s_all"] > 130.0
+        and cluster["runs"]["smoke_p4_v4_b3840"]["tok_s_all"] > 174.0
+        and cluster["runs"]["cold_p4_flexgen64"]["tok_s_all"] > 48.0
+        and cluster["runs"]["cold_p4_lru_fifo64"]["tok_s_all"] > 88.0
     )
 
     print(f"Verified {count} files.")

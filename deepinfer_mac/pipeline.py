@@ -99,10 +99,8 @@ class Stage:
         self.pending = [set() for _ in range(waves)]  # layers a wave still waits for
         self.got = [set() for _ in range(waves)]  # (plan version, layer) packs received
         self.held: dict = {}  # wave -> message waiting for its plan or its packs
-        if make_state is None:
-            make_state = lambda layers: BT.BatchState(model, st, rows, max_new, layers=layers)  # noqa: E731
-        self.states = [make_state(range(lo, hi)) for _ in range(waves)]
-        # this machine never runs the far layers: give their dense weights back
+        # Release unowned dense weights and replan slabs BEFORE allocating multi-thousand-row BatchStates,
+        # saving ~5.7 GiB of unified-memory peak and unlocking up to 4096 rows/wave on 24 GB Macs.
         keep = range(max(0, lo - MARGIN), min(nl, hi + MARGIN)) if (DYNAMIC or FORCE) else range(lo, hi)
         self.next_moe = [model.layers[i].ffn.next_moe if i in keep and i + 1 in keep else None for i in range(nl)]
         for i in range(nl):
@@ -113,6 +111,11 @@ class Stage:
             model.head = None
         if hasattr(model.w.experts, "replan_for_keys") and os.environ.get("PIPE_REPLAN_SLABS", "1") == "1":
             model.w.experts.replan_for_keys([f"L{i:02d}" for i in keep])
+        gc.collect()
+        mx.clear_cache()
+        if make_state is None:
+            make_state = lambda layers: BT.BatchState(model, st, rows, max_new, layers=layers)  # noqa: E731
+        self.states = [make_state(range(lo, hi)) for _ in range(waves)]
         gc.collect()
         mx.clear_cache()
         # planner (first machine)
@@ -415,6 +418,172 @@ class Stage:
                 on_step(self.log[-1])
         self.outq.put((None, None))
         while not self.outq.empty():  # let the sender flush the stop messages
+            time.sleep(0.01)
+        time.sleep(0.5)
+        if self._err:
+            raise self._err[0]
+
+    def _run_flexgen_superbatch(self, k, hs, pre_mixes, hash_list, topks, cands, appends_list, t_wait, t_fixed=0.0):
+        """FlexGen weight-major column sweep: sweep layers [lo, hi) in the outer loop and fuse all
+        W sub-batches into ONE MoE call per layer so each layer's SSD weights stream once per step."""
+        from .model.model import Block
+        from .model.ops import rms_norm
+
+        w_cnt = len(self.states)
+        st, model, a = self.model.w.experts.stats, self.model, self.a
+        eps = a.norm_eps
+        hc_post = BT._hc_post_rows if BT.HC_FAST else Block.hc_post
+        lo, hi = self.rng[0]
+        own_src = [L for L in a.kv_source_layers if lo <= L < hi]
+        src = max((L for L in a.kv_source_layers if L < lo), default=None)
+        s0, t0 = dict(st), time.perf_counter()
+
+        shs = []
+        for w in range(w_cnt):
+            bs = self.states[w]
+            for L, kv, ik in appends_list[w]:
+                c = bs.comp[L]
+                if kv is not None:
+                    c.append_kv(mx.array(kv).view(mx.bfloat16))
+                if ik is not None:
+                    c.append_ik(mx.array(ik).view(mx.bfloat16))
+            for L in own_src:
+                bs.comp[L].new_kv = bs.comp[L].new_ik = None
+            sh = Shared()
+            if src is not None:
+                sh.comp = sh.index_k = bs.comp[src]
+            sh.topk, sh.candidates = topks[w], cands[w]
+            shs.append(sh)
+
+        p = self.states[0].pos
+        b_rows = self.states[0].B
+        x_cat = mx.concatenate(hs, axis=0)
+        pm_cat = mx.concatenate(pre_mixes, axis=0)
+        for i in range(lo, hi):
+            layer = model.layers[i]
+            if layer.engram is not None:
+                hid_cat = np.concatenate([hm[:, a.engram_layer_ids.index(i)] for hm in hash_list], axis=0)
+                x_cat = layer.engram(x_cat, hid_cat, None)
+            attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn")
+            h_in = rms_norm(layer.hc_pre(x_cat, pm_cat), layer.attn_norm, eps)
+            attn_outs = [
+                BT._attention(layer.attn, h_in[w * b_rows : (w + 1) * b_rows], p, self.states[w], i, shs[w])
+                for w in range(w_cnt)
+            ]
+            x_cat = hc_post(mx.concatenate(attn_outs, axis=0), x_cat, attn_post, attn_comb)
+            ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn")
+            h_ffn = rms_norm(layer.hc_pre(x_cat, attn_pre), layer.ffn_norm, eps)
+            ffn = layer.ffn
+            if not hasattr(ffn, "_rs_c"):
+                ffn._rs_c = mx.compile(ffn._route_shared)
+            if h_ffn.shape[0] == 1 or not hasattr(ffn.experts, "get_slots"):
+                h_moe = ffn(h_ffn)
+            else:
+                w_rt, idx_rt, xq, y = ffn._rs_c(h_ffn, ffn._bias(h_ffn, None))
+                nxt = (model.layers[i + 1].ffn.key, self.states[0].last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else None
+                h_moe = BT._moe_rows(ffn, h_ffn, xq, w_rt, np.array(idx_rt).astype(np.int64), y,
+                                     last_ids=self.states[0].last_ids, next_target=nxt).astype(h_ffn.dtype)
+            x_cat = hc_post(h_moe, x_cat, ffn_post, ffn_comb)
+            pm_cat = ffn_pre
+            mx.eval(x_cat, pm_cat)
+
+        for bs in self.states:
+            bs.pos = p + 1
+
+        if self.last:
+            tok_arrs = []
+            for w in range(w_cnt):
+                tw = np.array(BT.step_end(model, x_cat[w * b_rows : (w + 1) * b_rows],
+                                          pm_cat[w * b_rows : (w + 1) * b_rows], self.sampler)).astype(np.int32)
+                self.tokens[(w, k)] = tw
+                tok_arrs.append(tw)
+            now = time.perf_counter()
+            for w in range(w_cnt):
+                self.done_at.append((now, w, k))
+            self.outq.put((0, [("fg_tok", k + 1)] + tok_arrs))
+        else:
+            arrays = [BT._np(x_cat), np.array(pm_cat)]
+            w_flags = []
+            for w in range(w_cnt):
+                bs, sh, hm = self.states[w], shs[w], hash_list[w]
+                mine = [(L, bs.comp[L].new_kv, bs.comp[L].new_ik) for L in own_src]
+                fl = {"hash": hm is not None, "topk": sh.topk is not None, "cand": sh.candidates is not None, "app": []}
+                if hm is not None:
+                    arrays.append(np.asarray(hm))
+                if sh.topk is not None:
+                    arrays.append(np.array(sh.topk))
+                if sh.candidates is not None:
+                    arrays.append(np.array(sh.candidates))
+                for L, kv, ik in list(appends_list[w]) + mine:
+                    kv = None if kv is None else (kv if isinstance(kv, np.ndarray) else BT._np(kv))
+                    ik = None if ik is None else (ik if isinstance(ik, np.ndarray) else BT._np(ik))
+                    fl["app"].append((L, kv is not None, ik is not None))
+                    arrays += [v for v in (kv, ik) if v is not None]
+                w_flags.append(fl)
+            self.outq.put((self.rank + 1, [("fg_h", k, w_flags)] + arrays))
+        dt = time.perf_counter() - t0 + t_fixed
+        gb = (st["bytes"] - s0["bytes"]) / 1e9
+        wait_s = st["wait_s"] - s0["wait_s"]
+        self.log.append({"wave": 0, "k": k, "s": dt / w_cnt, "super_s": dt, "idle_s": t_wait / w_cnt,
+                         "super_idle_s": t_wait, "GB": gb / w_cnt, "super_GB": gb,
+                         "ssd_wait_s": wait_s / w_cnt, "t": time.perf_counter(), "range": (lo, hi)})
+
+    def run_flexgen(self, steps: int, first_tokens=None, on_step=None):
+        """FlexGen / GPipe weight-major synchronized multi-stage sweep across all W sub-batches."""
+        w_cnt = len(self.states)
+        b_rows = self.states[0].B
+        if self.first:
+            t0 = time.perf_counter()
+            beg = [BT.step_begin(self.model, self.states[w], first_tokens[w]) for w in range(w_cnt)]
+            hs, pms, hids = [x[0] for x in beg], [x[1] for x in beg], [x[2] for x in beg]
+            mx.eval(*hs)
+            self._run_flexgen_superbatch(0, hs, pms, hids, [None] * w_cnt, [None] * w_cnt,
+                                         [[] for _ in range(w_cnt)], 0.0, time.perf_counter() - t0)
+            if on_step is not None:
+                on_step(self.log[-1])
+        t_idle = 0.0
+        while True:
+            t0 = time.perf_counter()
+            m = self.inq.get()
+            t_idle += time.perf_counter() - t0
+            if self._err:
+                raise self._err[0]
+            kind = m[0][0]
+            if kind == "stop":
+                break
+            if kind == "fg_tok":
+                _, k = m[0]
+                if k >= steps:
+                    self._stopping = True
+                    for r in self.mesh.peers:
+                        self.outq.put((r, [("stop",)]))
+                    break
+                tok_arrs = m[1:]
+                tb = time.perf_counter()
+                beg = [BT.step_begin(self.model, self.states[w], tok_arrs[w].tolist()) for w in range(w_cnt)]
+                hs, pms, hids = [x[0] for x in beg], [x[1] for x in beg], [x[2] for x in beg]
+                mx.eval(*hs)
+                self._run_flexgen_superbatch(k, hs, pms, hids, [None] * w_cnt, [None] * w_cnt,
+                                             [[] for _ in range(w_cnt)], t_idle, time.perf_counter() - tb)
+            elif kind == "fg_h":
+                _, k, w_flags = m[0]
+                arrays = list(m[1:])
+                x_cat = mx.array(arrays.pop(0)).view(mx.bfloat16)
+                pm_cat = mx.array(arrays.pop(0))
+                hs = [x_cat[w * b_rows : (w + 1) * b_rows] for w in range(w_cnt)]
+                pms = [pm_cat[w * b_rows : (w + 1) * b_rows] for w in range(w_cnt)]
+                hids, topks, cands, apps = [], [], [], []
+                for fl in w_flags:
+                    hids.append(arrays.pop(0) if fl["hash"] else None)
+                    topks.append(mx.array(arrays.pop(0)) if fl["topk"] else None)
+                    cands.append(mx.array(arrays.pop(0)) if fl["cand"] else None)
+                    apps.append([(L, arrays.pop(0) if hk else None, arrays.pop(0) if hi_f else None) for L, hk, hi_f in fl["app"]])
+                self._run_flexgen_superbatch(k, hs, pms, hids, topks, cands, apps, t_idle)
+            t_idle = 0.0
+            if on_step is not None:
+                on_step(self.log[-1])
+        self.outq.put((None, None))
+        while not self.outq.empty():
             time.sleep(0.01)
         time.sleep(0.5)
         if self._err:

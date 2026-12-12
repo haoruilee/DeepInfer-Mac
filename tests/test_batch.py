@@ -257,3 +257,61 @@ def test_sorted_gather_qmm_and_replan_match_fallback(setup):
         store.replan_for_keys(all_keys)
 
 
+def test_prefill_equal_prompts_and_flexgen_schedule(setup, tmp_path):
+    """Single-pass multi-prompt prefill and FlexGen weight-major multi-stage schedule both
+    reproduce sequential prefill + single-process batched greedy decode exactly."""
+    import subprocess
+
+    root, llm = setup
+    p0 = list(PROMPT)
+    p1 = [t + 1 for t in PROMPT[:-1]] + [PROMPT[-1]]
+    greedy = lambda lg: mx.argmax(lg, axis=-1)  # noqa: E731
+
+    # 1. prefill_equal_prompts vs sequential _prefill
+    want_first, want_seq = [], []
+    for pr in (p0, p1):
+        llm.reset()
+        st, lg, _, _ = llm._prefill(pr, False)
+        f_tok = int(mx.argmax(lg[-1]))
+        want_first.append(f_tok)
+        bs = BT.BatchState(llm.model, st, 2, 8)
+        toks = [f_tok, f_tok]
+        rows = []
+        for _ in range(5):
+            toks = np.array(BT.step(llm.model, bs, toks, sampler=greedy)).tolist()
+            rows.append(toks)
+        want_seq.append(np.array(rows))
+
+    llm.reset()
+    sts, lgs, sigs = BT.prefill_equal_prompts(llm.model, [p0, p1], want_logits=True)
+    got_first = [int(mx.argmax(lgs[i])) for i in range(2)]
+    assert got_first == want_first
+    assert len(sigs) == 2 and all(len(s) == len(llm.model.layers) for s in sigs)
+    bs_cat = BT.concat_states([BT.BatchState(llm.model, sts[0], 2, 8), BT.BatchState(llm.model, sts[1], 2, 8)])
+    toks = [got_first[0], got_first[0], got_first[1], got_first[1]]
+    got_seq = []
+    for _ in range(5):
+        toks = np.array(BT.step(llm.model, bs_cat, toks, sampler=greedy)).tolist()
+        got_seq.append(toks)
+    assert np.array_equal(np.array(got_seq), np.concatenate(want_seq, axis=1))
+
+    # 2. 2-stage FlexGen weight-major sweep matches 1-process greedy decode
+    first_waves = [[7, 13, 19], [11, 23, 29]]
+    steps = 5
+    want_fg = []
+    for toks_w in first_waves:
+        llm.reset()
+        st, _, _, _ = llm._prefill(PROMPT, False)
+        bs = BT.BatchState(llm.model, st, 3, steps + 2)
+        row = []
+        for _ in range(steps):
+            toks_w = np.array(BT.step(llm.model, bs, toks_w, sampler=greedy)).tolist()
+            row.append(toks_w)
+        want_fg.append(row)
+    job = json.dumps({"prompt": PROMPT, "stages": "0-2,3-5", "first": first_waves, "steps": steps, "schedule": "flexgen"})
+    worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
+    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), "5985", str(tmp_path / "fg.npy"), job]) for r in range(2)]
+    assert all(p.wait(timeout=300) == 0 for p in procs)
+    assert np.array_equal(np.load(tmp_path / "fg.npy"), np.array(want_fg))
+
+

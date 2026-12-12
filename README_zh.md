@@ -34,7 +34,7 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 - 结构化输出
 - 图像输入（ViT + aligner，VL 路由偏置）
 - 基于 [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe) 的 OpenAI / Anthropic / Responses 兼容服务
-- 多台无风扇 Mac 批量吞吐扩展：循环微批层流水线（`deepinfer_mac/pipeline.py`、`scripts/batch_pipe.py`）、专家并行（`deepinfer_mac/batch.py`）与被动散热–SSD 耦合动态规划分段及专家亲和分波（`deepinfer_mac/scaling.py`）——四台 24 GB MacBook Air 雷电网桥串联下，同提示词批解码达 **152.6 tok/s（单流 120.2 倍，稳态 143.9 tok/s）**（较四机专家并行高 26.9%），64 条独立提示词混合批解码达 **118.9 tok/s（单流 93.7 倍，为 Exo 式单波次环网的 3.59 倍）**（详见[技术报告](paper/)第 7 节）
+- 多台无风扇 Mac 批量吞吐扩展：循环微批层流水线（`deepinfer_mac/pipeline.py`、`scripts/batch_pipe.py`）、专家并行（`deepinfer_mac/batch.py`）、破环锚点流式缓存（`deepinfer_mac/store.py`）与被动散热–SSD 耦合动态规划分段及专家亲和分波（`deepinfer_mac/scaling.py`）——四台 24 GB MacBook Air 雷电网桥串联下，同提示词批解码达 **165.7 tok/s（单流 130.5 倍，稳态 160.5 tok/s，3 步突发 192.4 tok/s）**（较四机专家并行高 37.8%），64 条独立提示词持续批解码首次破百倍达 **130.7 tok/s（单流 102.9 倍，稳态 124.2 tok/s；4 步大并发突发 174.7 tok/s / 137.6 倍）**，实机全方位超越 Exo 式单波次环网（**3.95 倍**）、FlexGen 四阶段权重主序扫描（**2.67 倍**）与传统 LRU+FIFO 卸载（稳态 **+52.3%**，NVMe 读取 **-23.6%**；详见[技术报告](paper/)第 7 节）
 
 <details>
 <summary>特性细节与配置</summary>

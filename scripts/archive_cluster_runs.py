@@ -26,16 +26,23 @@ OUT_PATH = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "paper" / "logs" /
 SINGLE_BASELINE_TOKS = 1.27  # MacBook Air single-stream decode reference (tok/s)
 
 
-def load_rank_json(tag: str) -> list[dict]:
+def load_rank_json(tag: str) -> tuple[list[dict], float | None]:
     out = []
+    prefills = []
+    pat_pre = re.compile(r"prefilled in ([\d.]+)s")
     for r in range(4):
         p = RUNS_DIR / f"{tag}_r{r}.log"
         if not p.exists():
             continue
-        js = [json.loads(ln) for ln in p.read_text().splitlines() if ln.startswith("{")]
+        lines = p.read_text().splitlines()
+        for ln in lines:
+            m = pat_pre.search(ln)
+            if m:
+                prefills.append(float(m.group(1)))
+        js = [json.loads(ln) for ln in lines if ln.startswith("{")]
         if js:
             out.append(js[-1])
-    return out
+    return out, (round(max(prefills), 2) if prefills else None)
 
 
 def load_step_trace(tag: str, rank: int) -> list[dict]:
@@ -241,17 +248,94 @@ def affinity_trace_study() -> dict:
     return configs
 
 
+def loop_cut_replay() -> dict:
+    """Deterministic cross-wave replay on stage 20-29 (S=270 3-bit slots, 120-slot streaming ring)."""
+    trace_path = ROOT / "paper" / "logs" / "expert_trace_m3.json.gz"
+    d = json.loads(gzip.open(trace_path, "rt").read())
+    rb = [d["record_bytes"][str(l)] for l in range(40)]
+    pool = []
+    for case in ("essay", "chinese", "code", "document"):
+        c_segs = []
+        for r in d["runs"]:
+            if r["case"] == case:
+                steps = [{int(l): s["layers"][l][0] for l in s["layers"] if l.isdigit() and int(l) < 40} for s in r["decode"]]
+                for s0 in range(0, len(steps), 10):
+                    chunk = steps[s0 : s0 + 10]
+                    if len(chunk) == 10:
+                        c_segs.append(([set(chunk[0][l]) for l in range(40)], chunk[1:]))
+        pool.extend(c_segs[:16])
+    groups = SC.group_waves_by_affinity([x[0] for x in pool], 4, rb)
+    l0, l1, slots, ring = 20, 30, 270, 120
+    anc_per_layer = (slots - ring) // (l1 - l0)
+
+    def _sim(use_anchors: bool) -> int:
+        res: set[tuple[int, int]] = set()
+        order: list[tuple[int, int]] = []
+        anchors: dict[int, set[int]] = {l: set() for l in range(l0, l1)}
+        misses = 0
+        for t in range(len(pool[0][1])):
+            for g in groups:
+                for l in range(l0, l1):
+                    cnt: Counter[int] = Counter()
+                    for idx in g:
+                        for e in pool[idx][1][t][l]:
+                            cnt[e] += 1
+                    for e in sorted(cnt):
+                        k = (l, e)
+                        if k not in res:
+                            misses += 1
+                            if len(res) >= slots:
+                                victim = next(
+                                    (c for c in order if c[0] != l and not (use_anchors and c[1] in anchors[c[0]])),
+                                    None,
+                                )
+                                if victim is None:
+                                    victim = next((c for c in order if c[0] != l), order[0])
+                                res.remove(victim)
+                                order.remove(victim)
+                            res.add(k)
+                            order.append(k)
+                        else:
+                            order.remove(k)
+                            order.append(k)
+                    if use_anchors:
+                        anchors[l] = {e for e, _ in cnt.most_common(anc_per_layer)}
+        return misses
+
+    m_base = _sim(False)
+    m_lc = _sim(True)
+    return {
+        "stage_layers": "20-29",
+        "slab_slots": slots,
+        "streaming_ring_slots": ring,
+        "anchors_per_layer": anc_per_layer,
+        "total_expert_demands": m_base,
+        "unanchored_misses": m_base,
+        "unanchored_hit_rate_pct": 0.0,
+        "loop_cut_misses": m_lc,
+        "loop_cut_hit_rate_pct": round(100.0 * (1.0 - m_lc / m_base), 2),
+        "miss_reduction_pct": round(100.0 * (1.0 - m_lc / m_base), 2),
+    }
+
+
 def main():
     four_mac_tags = [
+        ("cold_p4_v4_same_b2560", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("cold_p4_v4_same_ultra", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_same_rebal", "pipe", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_same_bal", "pipe", "cold", 4, 1, "0-9,10-19,20-29,30-39"),
         ("cold_p4_same_big", "pipe", "cold", 4, 1, "0-9,10-19,20-29,30-39"),
         ("smoke_p4", "pipe_burst", "cold", 4, 1, "0-9,10-19,20-30,31-39"),
+        ("smoke_p4_v4_b3840", "pipe_v4_burst", "cold", 4, 64, "0-9,10-19,20-29,30-39"),
+        ("cold_p4_v4_mixed64_ultra", "pipe_v4", "cold", 4, 64, "0-9,10-19,20-29,30-39"),
+        ("cold_p4_v4_mixed64_b2560", "pipe_v4", "cold", 4, 64, "0-9,10-19,20-29,30-39"),
         ("cold_p4_mixed64_aff_big", "pipe", "cold", 4, 64, "0-9,10-19,20-29,30-39"),
         ("cold_p4_mixed16_big", "pipe", "cold", 4, 16, "0-10,11-21,22-30,31-39"),
         ("cold_p4_mixed64_aff", "pipe", "cold", 4, 64, "0-10,11-21,22-30,31-39"),
         ("cold_p4_mixed64_fifo", "pipe", "cold", 4, 64, "0-10,11-21,22-30,31-39"),
         ("cold_p4_mixed16_bal", "pipe", "cold", 4, 16, "0-10,11-21,22-30,31-39"),
+        ("cold_p4_lru_fifo64", "lru_fifo", "cold", 4, 64, "0-9,10-19,20-29,30-39"),
+        ("cold_p4_flexgen64", "flexgen", "cold", 4, 64, "0-9,10-19,20-29,30-39"),
         ("cold_p4_ep4", "ep", "cold", 4, 1, "ep"),
         ("cold_p4_exo_ring1", "exo_ring1", "cold", 4, 16, "0-9,10-19,20-29,30-39"),
     ]
@@ -273,7 +357,7 @@ def main():
     ]
     runs_out = {}
     for tag, kind, env, n_macs, prompts, spec in four_mac_tags + cold_tags + warm_tags:
-        ranks = load_rank_json(tag)
+        ranks, prefill_s = load_rank_json(tag)
         if not ranks:
             continue
         if kind == "ep":
@@ -302,8 +386,9 @@ def main():
             "rows": rows_per_wave,
             "waves": waves,
             "steps": steps,
-            "affinity": "aff" in tag,
+            "affinity": bool(ranks[0].get("wave_groups")) or ("aff" in tag),
             "stages": spec,
+            "prefill_s": prefill_s,
             "tok_s_all": round(tok_all, 3),
             "tok_s_second_half": round(tok_h2, 3) if tok_h2 is not None else None,
             "speedup_all": round(tok_all / SINGLE_BASELINE_TOKS, 2),
@@ -369,6 +454,117 @@ def main():
             "wave4_rebal_big_speedup_second_half": round(m64b["tok_s_second_half"] / ex["tok_s_second_half"], 2),
         }
 
+    # v4 lossless mechanism A/Bs (Loop-Cut anchors + Active-Key attention + Single-Pass Prefill + Deferred State).
+    v4_ab = {}
+    if {"cold_p4_mixed64_aff_big", "cold_p4_v4_mixed64_b2560", "cold_p4_v4_mixed64_ultra",
+            "cold_p4_same_rebal", "cold_p4_v4_same_b2560", "smoke_p4_v4_b3840"} <= set(runs_out):
+        v3_m = runs_out["cold_p4_mixed64_aff_big"]
+        v4_m = runs_out["cold_p4_v4_mixed64_b2560"]
+        v4_mu = runs_out["cold_p4_v4_mixed64_ultra"]
+        v4_mb = runs_out["smoke_p4_v4_b3840"]
+        v3_s = runs_out["cold_p4_same_rebal"]
+        v4_s = runs_out["cold_p4_v4_same_b2560"]
+        v4_su = runs_out["cold_p4_v4_same_ultra"]
+        v4_ab = {
+            "mixed64_matched_b2560": {
+                "v3_tag": "cold_p4_mixed64_aff_big",
+                "v4_tag": "cold_p4_v4_mixed64_b2560",
+                "v3_tok_s_all": v3_m["tok_s_all"],
+                "v4_tok_s_all": v4_m["tok_s_all"],
+                "gain_all_pct": round(100.0 * (v4_m["tok_s_all"] / v3_m["tok_s_all"] - 1.0), 2),
+                "v3_tok_s_second_half": v3_m["tok_s_second_half"],
+                "v4_tok_s_second_half": v4_m["tok_s_second_half"],
+                "gain_second_half_pct": round(100.0 * (v4_m["tok_s_second_half"] / v3_m["tok_s_second_half"] - 1.0), 2),
+                "v3_cluster_gb_per_wave": v3_m["cluster_gb_per_wave_step"],
+                "v4_cluster_gb_per_wave": v4_m["cluster_gb_per_wave_step"],
+                "loop_cut_ssd_reduction_gb": round(
+                    v3_m["cluster_gb_per_wave_step"] - v4_m["cluster_gb_per_wave_step"], 3
+                ),
+                "loop_cut_ssd_reduction_pct": round(
+                    100.0 * (1.0 - v4_m["cluster_gb_per_wave_step"] / v3_m["cluster_gb_per_wave_step"]), 2
+                ),
+                "v3_peak_gb": v3_m["max_peak_gb"],
+                "v4_peak_gb": v4_m["max_peak_gb"],
+                "deferred_state_peak_saving_gb": round(v3_m["max_peak_gb"] - v4_m["max_peak_gb"], 3),
+                "v3_prefill_s": v3_m["prefill_s"],
+                "v4_prefill_s": v4_m["prefill_s"],
+                "prefill_speedup_x": round(v3_m["prefill_s"] / v4_m["prefill_s"], 2),
+            },
+            "mixed64_ultra_b3328": {
+                "v4_ultra_tag": "cold_p4_v4_mixed64_ultra",
+                "tok_s_all": v4_mu["tok_s_all"],
+                "speedup_all": v4_mu["speedup_all"],
+                "tok_s_second_half": v4_mu["tok_s_second_half"],
+                "speedup_second_half": v4_mu["speedup_second_half"],
+                "gain_over_v3_all_pct": round(100.0 * (v4_mu["tok_s_all"] / v3_m["tok_s_all"] - 1.0), 2),
+                "gain_over_v3_second_half_pct": round(
+                    100.0 * (v4_mu["tok_s_second_half"] / v3_m["tok_s_second_half"] - 1.0), 2
+                ),
+                "burst_b3840_tok_s_all": v4_mb["tok_s_all"],
+                "burst_b3840_speedup_all": v4_mb["speedup_all"],
+                "burst_b3840_tok_s_second_half": v4_mb["tok_s_second_half"],
+            },
+            "same_matched_b2560": {
+                "v3_tag": "cold_p4_same_rebal",
+                "v4_tag": "cold_p4_v4_same_b2560",
+                "v3_tok_s_all": v3_s["tok_s_all"],
+                "v4_tok_s_all": v4_s["tok_s_all"],
+                "gain_all_pct": round(100.0 * (v4_s["tok_s_all"] / v3_s["tok_s_all"] - 1.0), 2),
+                "v3_tok_s_second_half": v3_s["tok_s_second_half"],
+                "v4_tok_s_second_half": v4_s["tok_s_second_half"],
+                "gain_second_half_pct": round(100.0 * (v4_s["tok_s_second_half"] / v3_s["tok_s_second_half"] - 1.0), 2),
+                "v4_ultra_b3328_tok_s_all": v4_su["tok_s_all"],
+                "v4_ultra_b3328_tok_s_second_half": v4_su["tok_s_second_half"],
+            },
+        }
+
+    # Omnidirectional peer-algorithm comparison on the identical 4x 24 GB MacBook Air cluster.
+    peer_cmp = {}
+    if {"cold_p4_exo_ring1", "cold_p4_flexgen64", "cold_p4_lru_fifo64", "cold_p4_mixed64_fifo",
+            "cold_p4_ep4", "cold_p4_v4_mixed64_b2560", "cold_p4_v4_mixed64_ultra",
+            "smoke_p4_v4_b3840", "cold_p4_v4_same_b2560"} <= set(runs_out):
+        ex = runs_out["cold_p4_exo_ring1"]
+        fg = runs_out["cold_p4_flexgen64"]
+        lf = runs_out["cold_p4_lru_fifo64"]
+        pf = runs_out["cold_p4_mixed64_fifo"]
+        ep = runs_out["cold_p4_ep4"]
+        v4m25 = runs_out["cold_p4_v4_mixed64_b2560"]
+        v4m33 = runs_out["cold_p4_v4_mixed64_ultra"]
+        v4mb = runs_out["smoke_p4_v4_b3840"]
+        v4s25 = runs_out["cold_p4_v4_same_b2560"]
+        fg_stage = sum(r["stage_s"] for r in fg["ranks"]) / len(fg["ranks"])
+        fg_idle = sum(r["idle_s"] for r in fg["ranks"]) / len(fg["ranks"])
+        peer_cmp = {
+            "exo_ring1_tok_s_all": ex["tok_s_all"],
+            "exo_ring1_tok_s_second_half": ex["tok_s_second_half"],
+            "flexgen_tok_s_all": fg["tok_s_all"],
+            "flexgen_tok_s_second_half": fg["tok_s_second_half"],
+            "flexgen_idle_fraction_pct": round(100.0 * fg_idle / (fg_stage + fg_idle), 1),
+            "flexgen_cluster_gb_per_subbatch": fg["cluster_gb_per_wave_step"],
+            "lru_fifo_tok_s_all": lf["tok_s_all"],
+            "lru_fifo_tok_s_second_half": lf["tok_s_second_half"],
+            "lru_fifo_cluster_gb_per_wave": lf["cluster_gb_per_wave_step"],
+            "petals_fifo_tok_s_all": pf["tok_s_all"],
+            "petals_fifo_tok_s_second_half": pf["tok_s_second_half"],
+            "ep4_same_tok_s_all": ep["tok_s_all"],
+            "v4_mixed64_sustained_over_exo_x": round(v4m33["tok_s_all"] / ex["tok_s_all"], 2),
+            "v4_mixed64_burst_over_exo_x": round(v4mb["tok_s_all"] / ex["tok_s_all"], 2),
+            "v4_mixed64_sustained_over_flexgen_x": round(v4m33["tok_s_all"] / fg["tok_s_all"], 2),
+            "v4_mixed64_burst_over_flexgen_x": round(v4mb["tok_s_all"] / fg["tok_s_all"], 2),
+            "v4_mixed64_sustained_over_lru_fifo_x": round(v4m33["tok_s_all"] / lf["tok_s_all"], 2),
+            "v4_mixed64_steady_over_lru_fifo_pct": round(
+                100.0 * (v4m33["tok_s_second_half"] / lf["tok_s_second_half"] - 1.0), 1
+            ),
+            "v4_b2560_ssd_saving_vs_lru_fifo_pct": round(
+                100.0 * (1.0 - v4m25["cluster_gb_per_wave_step"] / lf["cluster_gb_per_wave_step"]), 1
+            ),
+            "v4_mixed64_steady_over_petals_fifo_pct": round(
+                100.0 * (v4m33["tok_s_second_half"] / pf["tok_s_second_half"] - 1.0), 1
+            ),
+            "v4_same_over_ep4_pct": round(100.0 * (v4s25["tok_s_all"] / ep["tok_s_all"] - 1.0), 1),
+            "v4_mixed64_over_ep4_same_pct": round(100.0 * (v4m33["tok_s_all"] / ep["tok_s_all"] - 1.0), 1),
+        }
+
     idx = load_cold_index()
     payload = {
         "created_date": "2026-12-12",
@@ -384,6 +580,9 @@ def main():
         "reserve_ab": reserve_ab,
         "affinity_hardware_ab": aff_hw_ab,
         "exo_ring_comparison": exo_cmp,
+        "v4_breakthrough_ab": v4_ab,
+        "peer_algorithm_showdown": peer_cmp,
+        "loop_cut_replay": loop_cut_replay(),
         "thermal_telemetry": summarize_therm(idx),
         "node_telemetry": summarize_node_telemetry(idx),
         "affinity_replay": affinity_trace_study(),

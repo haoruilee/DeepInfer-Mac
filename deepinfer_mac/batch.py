@@ -216,13 +216,37 @@ def _timed(tag, t0, *arrays):
     return t0
 HEAD_BLOCK = 512  # rows per head call when sampling on the GPU
 ROW_BLOCK = int(os.environ.get("BT_ROW_BLOCK", "64"))
-KEY_BUCKET = 64  # compressed-key width granularity: bounded recompiles of the attention core  # rows per attention-core call: bounds the [rows, K, D] fp32 gather
+KEY_BUCKET = int(os.environ.get("BT_KEY_BUCKET", "16"))  # compressed-key width granularity
+WIN_BUCKET = 16  # active sliding-window width granularity
+ACTIVE_ATTN = os.environ.get("BT_ACTIVE_ATTN", "1") == "1"
+
+
+def _compiled_core_woa(at):
+    fn = getattr(at, "_core_woa_c", None)
+    if fn is None:
+        a = at.a
+
+        def _woa(q, g, valid, cos, sin):
+            s = (q.astype(mx.float32) @ g.astype(mx.float32).swapaxes(-1, -2)) * at.scale
+            s = mx.where(valid[:, None, :], s, -mx.inf)
+            m = mx.maximum(s.max(-1, keepdims=True), -1e30)
+            p = mx.exp(s - m)
+            denom = p.sum(-1, keepdims=True) + mx.exp(at.sink[None, :, None] - m)
+            o = ((p.astype(mx.bfloat16).astype(mx.float32) @ g.astype(mx.float32)) / denom).astype(q.dtype)
+            o = rope_tail(o, (cos, sin), a.rope_head_dim, inverse=True)
+            o = ops.act_quant(o.reshape(o.shape[0], a.o_groups, -1))
+            return at.wo_a(o)
+
+        fn = at._core_woa_c = mx.compile(_woa)
+    return fn
 
 
 def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
     a, rd = at.a, at.a.rope_head_dim
     B = x.shape[0]
     proj, core = at._compiled()
+    use_active = ACTIVE_ATTN
+    core_fn = _compiled_core_woa(at) if use_active else core
     t = time.perf_counter()
     positions = mx.full((B,), p, dtype=mx.int32)
     cos, sin = at.rope.cos_sin(positions)
@@ -237,7 +261,21 @@ def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
     present = (wpos >= 0) & (wpos < p) & (ring_pos[slots] == wpos)
     present[-1] = True  # position p: this step's kv, written below
     rk = bs.ring_kv[layer]
-    sl = mx.array(slots.astype(np.int32))
+    if use_active:
+        act_slots = slots[present]
+        nw = len(act_slots)
+        wb = -(-nw // WIN_BUCKET) * WIN_BUCKET
+        if nw < wb:
+            pad_slots = np.pad(act_slots, (0, wb - nw), constant_values=act_slots[0])
+            w_mask = np.concatenate([np.ones(nw, dtype=bool), np.zeros(wb - nw, dtype=bool)])
+        else:
+            pad_slots = act_slots
+            w_mask = np.ones(nw, dtype=bool)
+        sl = mx.array(pad_slots.astype(np.int32))
+        valid = mx.broadcast_to(mx.array(w_mask)[None], (B, wb))
+    else:
+        sl = mx.array(slots.astype(np.int32))
+        valid = mx.broadcast_to(mx.array(present)[None], (B, win))
     if bs.fp8:
         rs = bs.ring_scale[layer]
         rk[:, p % win], rs[:, p % win] = _fp8_encode(kv)
@@ -248,7 +286,6 @@ def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
         window = lambda b0, b1: rk[b0:b1][:, sl]  # noqa: E731
         t = _timed("attn.window", t, rk)
     ring_pos[p % win] = p
-    valid = mx.broadcast_to(mx.array(present)[None], (B, win))
     gc = None
 
     if at.ratio:
@@ -277,8 +314,10 @@ def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
         g = window(b0, b1)
         if gc is not None:
             g = mx.concatenate([g, gc[b0:b1]], axis=1)
-        outs.append(core(q[b0:b1], g, valid[b0:b1], cos[b0:b1], sin[b0:b1]))
+        outs.append(core_fn(q[b0:b1], g, valid[b0:b1], cos[b0:b1], sin[b0:b1]))
     out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
+    if use_active:
+        out = at.wo_b(out)
     _timed("attn.core", t, out)
     return out
 
@@ -287,6 +326,8 @@ GROUPS_AHEAD = int(os.environ.get("BT_GROUPS_AHEAD", "4"))  # expert groups read
 READAHEAD = int(os.environ.get("BT_READAHEAD", "96"))  # next layer's experts read across layer/wave tails
 BATCH_EXPERT_GROUP = int(os.environ.get("BT_EXPERT_GROUP", "24"))
 FUSED_GATHER_QMM = os.environ.get("BT_GATHER_QMM", "1") == "1"
+HIT_FIRST = os.environ.get("BT_HIT_FIRST", "1") == "1"
+ASYNC_DB = os.environ.get("BT_ASYNC_DB", "1") == "1"
 
 
 def _fast_batch_ffn(xr, rhs, wk, limit, p1, p3, p2):
@@ -336,7 +377,31 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     bounds[0] = 0
     bounds[1:-1] = diff_idx
     bounds[-1] = fe_sorted.size
-    ids = fe_sorted[bounds[:-1]].tolist()
+    uniq_e = fe_sorted[bounds[:-1]]
+    counts_arr = bounds[1:] - bounds[:-1]
+    ids_sorted = uniq_e.tolist()
+    max_eid = max(ffn.n_routed, int(fe_sorted[-1]) + 1)
+    e_start = np.zeros(max_eid, dtype=np.int64)
+    e_end = np.zeros(max_eid, dtype=np.int64)
+    e_start[uniq_e] = bounds[:-1]
+    e_end[uniq_e] = bounds[1:]
+
+    # Loop-cut per-layer hot anchor admission: keep top-count experts anchored outside the streaming ring.
+    if hasattr(st, "anchor_cap") and st.anchor_cap(ffn.key) > 0:
+        prev_anc = {e for _, e in st._anchors.get(ffn.key, ())}
+        bonus = np.array([64 if int(e) in prev_anc else 0 for e in uniq_e], dtype=np.int64)
+        anc_ord = np.argsort(-(counts_arr + bonus), kind="stable")
+        st.update_anchors(ffn.key, uniq_e[anc_ord].tolist())
+
+    # Hit-first group scheduling: execute already-resident experts on the GPU immediately while NVMe reads misses.
+    if HIT_FIRST and FUSED_GATHER_QMM and hasattr(st, "resident") and len(ids_sorted) > 1:
+        hits, misses = [], []
+        for e in ids_sorted:
+            (hits if st.resident(ffn.key, e) else misses).append(e)
+        ids = hits + misses if (hits and misses) else ids_sorted
+    else:
+        ids = ids_sorted
+
     if last_ids is not None:
         last_ids[ffn.key] = ids
     if hasattr(st, "reserve"):
@@ -345,14 +410,14 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     n = st.batch_size(ffn.key, max(ffn.EXPERT_BATCH, BATCH_EXPERT_GROUP))
     n_exp = len(ids)
     groups = [ids[i : i + n] for i in range(0, n_exp, n)]
-    g_cuts = [(i, min(i + n, n_exp)) for i in range(0, n_exp, n)]
     topk = idx_np.shape[1]
-    max_eid = max(ffn.n_routed, int(fe_sorted[-1]) + 1)
     slot_lut = np.empty(max_eid, dtype=np.uint32)
     lim_arr = mx.array(ffn.a.swiglu_limit, dtype=mx.float32)
     next_queued = False
+    reordered = ids is not ids_sorted
+    prev_y = None
 
-    for gi, (group, (e0, e1)) in enumerate(zip(groups, g_cuts)):
+    for gi, group in enumerate(groups):
         for g in groups[gi + 1 : gi + 1 + GROUPS_AHEAD]:
             st.prefetch(ffn.key, g, optional=True)
         # As soon as all groups of this layer are queued, stream the next layer (or next wave's first layer)
@@ -364,9 +429,15 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
         if FUSED_GATHER_QMM and hasattr(st, "get_slots"):
             slab, slots = st.get_slots(ffn.key, group)
             slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
-            p0, p1_idx = int(bounds[e0]), int(bounds[e1])
-            pair_pos = order_all[p0:p1_idx]
-            pair_slots = slot_lut[fe_sorted[p0:p1_idx]]
+            if not reordered:
+                e0 = gi * n
+                e1 = min(e0 + n, n_exp)
+                p0, p1_idx = int(bounds[e0]), int(bounds[e1])
+                pair_pos = order_all[p0:p1_idx]
+                pair_slots = slot_lut[fe_sorted[p0:p1_idx]]
+            else:
+                pair_pos = np.concatenate([order_all[e_start[e] : e_end[e]] for e in group])
+                pair_slots = slot_lut[flat_e[pair_pos]]
             s_ord = np.argsort(pair_slots, kind="stable")
             pair_pos = pair_pos[s_ord]
             pair_slots = pair_slots[s_ord]
@@ -382,7 +453,15 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
         else:
             y = ffn._experts_into(y, x, xq, w, idx_np, group)
         if gi + 1 < len(groups):
-            mx.eval(y)
+            if ASYNC_DB and FUSED_GATHER_QMM:
+                if prev_y is not None:
+                    mx.eval(prev_y)
+                mx.async_eval(y)
+                prev_y = y
+            else:
+                mx.eval(y)
+    if prev_y is not None:
+        mx.eval(y)
     return y
 
 
@@ -491,6 +570,83 @@ def step(model, bs: BatchState, tokens, sampler=None):
     h, pre_mix, hash_ids = step_begin(model, bs, tokens)
     h, pre_mix = step_layers(model, bs, h, pre_mix, Shared(), hash_ids, 0, len(model.layers))
     return step_end(model, h, pre_mix, sampler)
+
+
+def prefill_equal_prompts(model, prompt_list: list[list[int]], keep_rings=None, want_logits: bool = True):
+    """Prefill M equal-length prompts in ONE 40-layer SSD sweep instead of 2*M full sweeps.
+
+    Runs per-sequence causal Attention into each prompt's own SeqState while batching Engram, mHC,
+    RMSNorm, and MoE across all M*L tokens per layer so each layer's routed experts stream from
+    NVMe at most once. Also captures each prompt's final-token 40-layer routing signature.
+    -> (states [SeqState], last_logits [M, vocab] or None, signatures [M][n_layers])
+    """
+    m_cnt = len(prompt_list)
+    assert m_cnt >= 1
+    seq_len = len(prompt_list[0])
+    assert seq_len >= 1 and all(len(p) == seq_len for p in prompt_list), "prompts must share length"
+    a = model.a
+    eps = a.norm_eps
+    keep_set = None if keep_rings is None else set(keep_rings)
+    hc_post = _hc_post_rows if HC_FAST else Block.hc_post
+
+    sts = [model.new_state() for _ in range(m_cnt)]
+    shs = [Shared() for _ in range(m_cnt)]
+    hashes = []
+    for st, toks in zip(sts, prompt_list):
+        toks = [int(t) for t in toks]
+        hashes.append(model.ngram(st, toks, None) if model.ngram is not None else None)
+        st.tokens.extend(toks)
+    flat_toks = [int(t) for toks in prompt_list for t in toks]
+    x_cat = mx.repeat(model.embed_tokens(flat_toks)[:, None, :], a.hc_mult, axis=1)
+    pm_cat = mx.zeros((m_cnt * seq_len, a.hc_mult), dtype=mx.float32)
+    pm_cat[:, 0] = 1.0
+    positions = mx.arange(0, seq_len)
+    signatures: list[list[list[int]]] = [[[] for _ in range(len(model.layers))] for _ in range(m_cnt)]
+
+    for i, layer in enumerate(model.layers):
+        if layer.engram is not None:
+            hid_cat = np.concatenate([hm[:, a.engram_layer_ids.index(i)] for hm in hashes], axis=0)
+            x_cat = layer.engram(x_cat, hid_cat, None)
+        attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn")
+        h_in = rms_norm(layer.hc_pre(x_cat, pm_cat), layer.attn_norm, eps)
+        attn_outs = [
+            layer.attn(h_in[m * seq_len : (m + 1) * seq_len], positions, sts[m], sts[m].rings[i], shs[m], 0, 0)
+            for m in range(m_cnt)
+        ]
+        if keep_set is not None and i not in keep_set:
+            for st in sts:
+                st.rings[i].kv = None
+        h_attn = attn_outs[0] if m_cnt == 1 else mx.concatenate(attn_outs, axis=0)
+        x_cat = hc_post(h_attn, x_cat, attn_post, attn_comb)
+
+        ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn")
+        h_ffn = rms_norm(layer.hc_pre(x_cat, attn_pre), layer.ffn_norm, eps)
+        ffn = layer.ffn
+        if not hasattr(ffn, "_rs_c"):
+            ffn._rs_c = mx.compile(ffn._route_shared)
+        if h_ffn.shape[0] == 1 or not hasattr(ffn.experts, "get_slots"):
+            w_rt, idx_rt = ffn.route(h_ffn)
+            idx_np = np.array(idx_rt).astype(np.int64)
+            h_moe = ffn(h_ffn)
+        else:
+            w_rt, idx_rt, xq, y = ffn._rs_c(h_ffn, ffn._bias(h_ffn, None))
+            idx_np = np.array(idx_rt).astype(np.int64)
+            h_moe = _moe_rows(ffn, h_ffn, xq, w_rt, idx_np, y).astype(h_ffn.dtype)
+        for m in range(m_cnt):
+            signatures[m][i] = idx_np[(m + 1) * seq_len - 1].tolist()
+        x_cat = hc_post(h_moe, x_cat, ffn_post, ffn_comb)
+        pm_cat = ffn_pre
+        mx.eval(x_cat, pm_cat)
+
+    for st in sts:
+        st.pos = seq_len
+    logits = None
+    if want_logits and model.head is not None:
+        last_idx = mx.array([(m + 1) * seq_len - 1 for m in range(m_cnt)], dtype=mx.int32)
+        h_last = Block.hc_pre(x_cat[last_idx], pm_cat[last_idx])
+        logits = model.head(rms_norm(h_last, model.norm, eps)).astype(mx.float32)
+        mx.eval(logits)
+    return sts, logits, signatures
 
 
 # ------------------------------------------------------------------ multi-machine expert parallelism

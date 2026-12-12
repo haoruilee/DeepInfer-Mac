@@ -72,6 +72,8 @@ class ExpertStore:
     # run, and LRU collapses once capacity drops below one sweep (scripts/expert_policies.py).
     POLICY = os.environ.get("DEEPINFER_CACHE_POLICY", "cycle")
     CYCLE_HALF_LIFE = float(os.environ.get("DEEPINFER_CYCLE_HALF_LIFE", "4"))  # in layer sweeps
+    USE_RESERVE = os.environ.get("STORE_RESERVE", "1") == "1"
+    LOOP_CUT = os.environ.get("STORE_LOOP_CUT", "1") == "1"
 
     def __init__(self, root: Path, budget_bytes: int, threads: int = 8, max_request: int = 6):
         if threads < 1 or self.IO_SPLIT < 1:
@@ -88,11 +90,15 @@ class ExpertStore:
         self.budget = budget_bytes
         self._max_request = max_request
         self._needed: set = set()  # reserved by the running/next layer, not yet used (see reserve)
+        self._anchors: dict[str, set[tuple[str, int]]] = {}  # per-layer loop-cut hot anchors
+        self._layers_per_slab: dict[int, int] = {}
         self.plan = plan_cache(self.layouts, budget_bytes, max_request)
         self.slabs: dict[str, Slab] = {}
         for lay, plan in self.plan.items():
             slab = Slab(lay, plan.slots, plan.request_limit)
-            self.slabs.update({k: slab for k, layout in self.layouts.items() if layout == lay})
+            matched = [k for k, layout in self.layouts.items() if layout == lay]
+            self.slabs.update({k: slab for k in matched})
+            self._layers_per_slab[id(slab)] = len(matched)
         self.used = sum(p.reserved_bytes for p in self.plan.values())
         self.array_bytes = sum(p.array_bytes for p in self.plan.values())
         self.inflight: dict[tuple[str, int], Future] = {}
@@ -204,12 +210,14 @@ class ExpertStore:
             return None
         if slab.free:
             return slab.free.pop()
-        if self._needed:
-            # Experts reserved for the running layer and not used yet are read exactly once: a
-            # read-ahead never displaces them, and a demand read does only as a last resort.
-            spare = [c for c in candidates if c[0] not in self._needed]
+        if self._needed or self._anchors:
+            # Experts reserved for the running layer (and loop-cut per-layer hot anchors outside the
+            # 5-group streaming arena) are protected from cold streaming misses.
+            spare = [c for c in candidates if c[0] not in self._needed and c[0] not in self._anchors.get(c[0][0], ())]
             if optional and not spare:
                 return None
+            if not spare and self._needed:
+                spare = [c for c in candidates if c[0] not in self._needed]
             candidates = spare or candidates
         if candidates:
             k, slot = candidates[0] if self.POLICY == "lru" else self._victim(candidates)
@@ -256,14 +264,34 @@ class ExpertStore:
         from the router). Until each is used it is not evicted in favour of anything else: under
         the cycle policy an expert read ahead for this layer otherwise looks a whole cycle away
         and is the first to go, to be read again a moment later. Replaces the last reservation."""
+        if not self.USE_RESERVE:
+            return
         with self.lock:
             self._needed = {(key, int(e)) for e in ids}
 
     def reserve_add(self, key: str, ids) -> None:
         """Union upcoming-layer read-ahead targets into the active reservation without dropping
         any unconsumed experts of the currently finishing layer."""
+        if not self.USE_RESERVE:
+            return
         with self.lock:
             self._needed.update((key, int(e)) for e in ids)
+
+    def anchor_cap(self, key: str) -> int:
+        """Per-layer loop-cut anchor budget leaving a 5-group streaming ring untouched."""
+        if not self.LOOP_CUT or self.POLICY == "lru":
+            return 0
+        slab = self.slabs[key]
+        n_lay = max(1, self._layers_per_slab.get(id(slab), 1))
+        return max(0, (slab.slots - 5 * slab.request_limit) // n_lay)
+
+    def update_anchors(self, key: str, ids_ranked) -> None:
+        """Anchor the top `anchor_cap(key)` hottest experts of `key` against multi-wave sweep eviction."""
+        cap = self.anchor_cap(key)
+        if cap <= 0:
+            return
+        with self.lock:
+            self._anchors[key] = {(key, int(e)) for e in ids_ranked[:cap]}
 
     def replan_for_keys(self, keys, max_batch: int = 24) -> None:
         """Reallocate slabs strictly for the layer `keys` owned by this pipeline stage, reclaiming
@@ -279,11 +307,15 @@ class ExpertStore:
         new_plan = plan_cache(sub, self.budget, max_req, max_batch=max_batch)
         with self.lock:
             self._needed.clear()
+            self._anchors.clear()
+            self._layers_per_slab.clear()
             self.slabs.clear()
             self.plan = new_plan
             for lay, p in new_plan.items():
                 slab = Slab(lay, p.slots, p.request_limit)
-                self.slabs.update({k: slab for k, layout in sub.items() if layout == lay})
+                matched = [k for k, layout in sub.items() if layout == lay]
+                self.slabs.update({k: slab for k in matched})
+                self._layers_per_slab[id(slab)] = len(matched)
             self.used = sum(p.reserved_bytes for p in new_plan.values())
             self.array_bytes = sum(p.array_bytes for p in new_plan.values())
             ordered = sorted(sub, key=lambda k: (not k.startswith("L"), k))
@@ -465,6 +497,8 @@ class ExpertStore:
         with self.lock:
             self.inflight.clear()
             self._prefetched.clear()
+            self._needed.clear()
+            self._anchors.clear()
             self._rate.clear()
             self._sweep, self._at = 0, -1
             for slab in set(self.slabs.values()):

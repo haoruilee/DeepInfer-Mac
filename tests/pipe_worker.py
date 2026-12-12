@@ -19,6 +19,9 @@ mx.eval(logits)
 stages = PL.parse_stages(job["stages"], len(llm.model.layers))
 mesh = BT.Mesh(rank, ["127.0.0.1"] * len(stages), port)
 stage = PL.Stage(llm.model, st, mesh, stages, len(job["first"][0]), len(job["first"]), job["steps"] + 2, lambda lg: mx.argmax(lg, axis=-1))
-stage.run(job["steps"], job["first"] if rank == 0 else None)
+if job.get("schedule") == "flexgen":
+    stage.run_flexgen(job["steps"], job["first"] if rank == 0 else None)
+else:
+    stage.run(job["steps"], job["first"] if rank == 0 else None)
 if stage.last:
     np.save(out, np.stack([[stage.tokens[(w, k)] for k in range(job["steps"])] for w in range(len(job["first"]))]))
