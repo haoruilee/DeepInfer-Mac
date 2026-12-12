@@ -12,6 +12,7 @@ Routed experts never live in this module: `Weights.experts.get(layer_key, ids)` 
 
 from __future__ import annotations
 
+import os
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
@@ -327,6 +328,7 @@ class Shared:
         self.index_k: Growable | None = None
         self.topk: mx.array | None = None
         self.candidates: mx.array | None = None
+        self.candidate_blocks: mx.array | None = None
 
 
 # ------------------------------------------------------------------------------ attention
@@ -407,6 +409,10 @@ class Attention:
         T = end // r
         index_k = sh.index_k.view(T).astype(mx.bfloat16)
         w = (self.i_weights_proj(x).astype(mx.float32) * (a.index_head_dim**-0.5 * a.index_n_heads**-0.5)).astype(mx.bfloat16)
+        from .flash_indexer_mlx import flash_indexer_enabled, run_flash_indexer
+
+        if flash_indexer_enabled() and T >= 2048:
+            return run_flash_indexer(self, q, w, visible, index_k, T, sh)
         # query blocks keep the [rows, heads, T] score tensor near 512 MB at long context
         QB = max(1, self.INDEX_SCORE_BUDGET // (a.index_n_heads * max(T, 1)))
         outs, cands = [], []
@@ -533,6 +539,86 @@ class Attention:
         src[pos_np[-keep:] % win] = np.arange(L - keep, L)
         has = mx.array(src >= 0)
         ring.kv = mx.where(has[:, None], kv[mx.array(np.maximum(src, 0))], ring.kv)
+        ring.pos = ring.pos.copy()
+        ring.pos[pos_np[-keep:] % win] = pos_np[-keep:]
+        return out
+
+    def forward_last_source_replay(
+        self, x_all: mx.array, positions: mx.array, st: SeqState, ring: Ring, sh: Shared, start: int, replay_from: int
+    ) -> mx.array | None:
+        """Exact YOCO boundary specialization for `layer_id == max(kv_source_layers)` when `replay_from > 0`:
+        compresses KV + appends `index_k` across all `L` rows and updates `ring` on the tail `window_size` rows,
+        then runs Q projections, `_indexer`, and sparse `_core` ONLY on the replayed suffix `[replay_from:]`."""
+        a, rd, r = self.a, self.a.rope_head_dim, self.ratio
+        L = x_all.shape[0]
+        win = a.window_size
+        pos_np = np.arange(start, start + L)
+
+        c = st.comp[self.layer_id]
+        first_group = c.kv.n
+        latent = self._compress(x_all, c)
+        sh.comp = c
+        if self.owns_index_k:
+            if latent is not None:
+                gpos = mx.arange(first_group, first_group + latent.shape[0]) * r
+                k = rms_norm(self.i_wk(latent), self.i_k_norm, a.norm_eps)
+                k = fp4_act_quant(rope_tail(k, self.rope.cos_sin(gpos), rd))
+                c.index_k.append(k)
+            sh.index_k = c.index_k
+        if latent is not None:
+            gpos = mx.arange(first_group, first_group + latent.shape[0]) * r
+            lat_q = fp4_act_quant(rope_tail(latent, self.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True)
+            c.kv.append(lat_q)
+
+        keep = min(L, win)
+        kv_start = (L - keep) if replay_from >= L else max(0, min(replay_from - win + 1, L - keep))
+        cos_kv, sin_kv = self.rope.cos_sin(positions[kv_start:])
+        kv_tail = act_quant(rope_tail(rms_norm(self.wkv(x_all[kv_start:]), self.kv_norm, a.norm_eps), (cos_kv, sin_kv), rd))
+
+        out = None
+        if replay_from < L:
+            x_rep = x_all[replay_from:]
+            pos_rep = positions[replay_from:]
+            L_rep = x_rep.shape[0]
+            _, core = self._compiled()
+            cos_r, sin_r = self.rope.cos_sin(pos_rep)
+            qr_r = rms_norm(self.wq_a(x_rep), self.q_norm, a.norm_eps)
+            q_r = rope_tail(self.wq_b(qr_r).reshape(L_rep, a.n_heads, a.head_dim), (cos_r, sin_r), rd)
+
+            pos_rep_np = np.arange(start + replay_from, start + L)
+            wpos = pos_rep_np[:, None] - win + 1 + np.arange(win)[None, :]
+            slot = wpos % win
+            in_ring = (wpos >= 0) & (wpos < start) & (ring.pos[slot] == wpos)
+            in_chunk = wpos >= (start + kv_start)
+            widx = mx.array(
+                np.where(in_chunk, win + wpos - (start + kv_start), np.where(in_ring, slot, -1)).astype(np.int32)
+            )
+            wsrc = mx.concatenate([ring.kv, kv_tail])
+
+            if self.is_index_source:
+                if (start + L) // r == 0:
+                    sh.topk = mx.full((L_rep, a.index_topk), -1, dtype=mx.int32)
+                else:
+                    sh.topk = self._indexer(x_rep, qr_r, None, first_group, pos_rep, sh, c, start + L)
+            cidx = sh.topk
+
+            outs = []
+            for b0 in range(0, L_rep, self.Q_BLOCK):
+                b1 = min(L_rep, b0 + self.Q_BLOCK)
+                wi = widx[b0:b1]
+                g, valid = wsrc[mx.maximum(wi, 0)], wi >= 0
+                if cidx is not None:
+                    ci = cidx[b0:b1]
+                    g = mx.concatenate([g, sh.comp.kv.buf[mx.maximum(ci, 0)]], axis=1)
+                    valid = mx.concatenate([valid, ci >= 0], axis=1)
+                outs.append(core(q_r[b0:b1], g, valid, cos_r[b0:b1], sin_r[b0:b1]))
+            out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
+
+        tail_len = kv_tail.shape[0]
+        src = np.full(win, -1, dtype=np.int32)
+        src[pos_np[-keep:] % win] = np.arange(tail_len - keep, tail_len)
+        has = mx.array(src >= 0)
+        ring.kv = mx.where(has[:, None], kv_tail[mx.array(np.maximum(src, 0))], ring.kv)
         ring.pos = ring.pos.copy()
         ring.pos[pos_np[-keep:] % win] = pos_np[-keep:]
         return out
@@ -939,17 +1025,24 @@ class Transformer:
         pre_mix[:, 0] = 1.0
         sh = Shared()
         last_source = max(a.kv_source_layers)
+        from .flash_indexer_mlx import flash_indexer_enabled
+
+        hoist_min_l = int(os.environ.get("DEEPINFER_HOIST_YOCO_MIN_L", "256"))
+        hoist_yoco = bool(replay_from) and flash_indexer_enabled() and L >= hoist_min_l
+        sliced_at_source = False
         hiddens = []
         for i, layer in enumerate(self.layers):
             if replay_from and i == last_source + 1 and replay_from >= L:
                 st.pos = start + L  # a non-final prefill chunk: the decoder replays nothing
                 return (None, None) if want_hidden else None
-            if replay_from and i == last_source + 1:
+            if replay_from and i == last_source + 1 and not sliced_at_source:
                 h, pre_mix, positions = h[replay_from:], pre_mix[replay_from:], positions[replay_from:]
                 if sh.topk is not None:
                     sh.topk = sh.topk[replay_from:]
                 if sh.candidates is not None:
                     sh.candidates = sh.candidates[replay_from:]
+                if sh.candidate_blocks is not None:
+                    sh.candidate_blocks = sh.candidate_blocks[replay_from:]
                 hash_ids = None if hash_ids is None else hash_ids[replay_from:]
                 image_mask = None if image_mask is None else image_mask[replay_from:]
                 engram_mask = None if engram_mask is None else engram_mask[replay_from:]
@@ -957,6 +1050,29 @@ class Transformer:
                 h = layer.engram(h, hash_ids[:, a.engram_layer_ids.index(i)], engram_mask)
             if i in a.dspark_target_layer_ids:
                 hiddens.append(h.mean(axis=1))
+            if hoist_yoco and i == last_source and i not in a.dspark_target_layer_ids:
+                eps = a.norm_eps
+                h_in = rms_norm(layer.hc_pre(h, pre_mix), layer.attn_norm, eps)
+                attn_out = layer.attn.forward_last_source_replay(
+                    h_in, positions, st, st.rings[i], sh, start=start, replay_from=replay_from
+                )
+                if replay_from >= L:
+                    st.pos = start + L
+                    return (None, None) if want_hidden else None
+                h_rep = h[replay_from:]
+                attn_pre, attn_post, attn_comb = layer.hc_mixes(h_rep, "attn")
+                x_mid = layer.hc_post(attn_out, h_rep, attn_post, attn_comb)
+                ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_mid, "ffn")
+                img_rep = None if image_mask is None else image_mask[replay_from:]
+                ffn_out = layer.ffn(rms_norm(layer.hc_pre(x_mid, attn_pre), layer.ffn_norm, eps), img_rep)
+                h = layer.hc_post(ffn_out, x_mid, ffn_post, ffn_comb)
+                pre_mix = ffn_pre
+                positions = positions[replay_from:]
+                hash_ids = None if hash_ids is None else hash_ids[replay_from:]
+                image_mask = img_rep
+                engram_mask = None if engram_mask is None else engram_mask[replay_from:]
+                sliced_at_source = True
+                continue
             replayed = bool(replay_from) and i > last_source
             q0 = start + (replay_from if replayed else 0)
             h, pre_mix = layer(h, positions, pre_mix, st, st.rings[i], sh, image_mask, start=q0, floor=q0 if replayed else 0)

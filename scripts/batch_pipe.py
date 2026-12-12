@@ -31,9 +31,11 @@ AFFINITY = os.environ.get("PIPE_AFFINITY", "0") == "1" and NP > 1 and WAVES > 1
 DISTINCT_WAVES = AFFINITY or (os.environ.get("PIPE_DISTINCT_WAVES", "0") == "1" and NP > 1 and WAVES > 1)
 SCHEDULE = os.environ.get("PIPE_SCHEDULE", "wave").lower()
 BATCH_PREFILL = os.environ.get("PIPE_BATCH_PREFILL", "1") == "1"
+SHOWCASE_FILE = os.environ.get("PIPE_SHOWCASE_FILE", "").strip()
+UI_RANK = int(os.environ.get("PIPE_UI_RANK", str(min(2, len(HOSTS) - 1)))) if SHOWCASE_FILE else None
 assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen")
 
-from prompts import equal_length_ids  # noqa: E402
+from prompts import PROMPTS as PROMPT_TEXTS, equal_length_ids  # noqa: E402
 
 cache_gb = float(os.environ.get("CACHE_GB", "4"))
 t_boot = time.perf_counter()
@@ -137,6 +139,19 @@ gc.collect()
 mx.clear_cache()
 
 
+wave_prompt_ids_copy = [list(g) for g in wave_prompt_idxs]
+n_ui = NP if NP >= 16 else min(16, ROWS)
+ui_indices = [p * (ROWS // NP) for p in range(NP)] if NP >= 16 else [i * max(1, ROWS // n_ui) for i in range(n_ui)]
+
+if UI_RANK is not None:
+    if RANK == 0:
+        ui_first = [[first[w][idx] for idx in ui_indices] for w in range(WAVES)]
+        if UI_RANK != 0:
+            mesh.send(UI_RANK, [("ui_init", ui_first)])
+    elif RANK == UI_RANK:
+        ui_first = mesh.recv(0)[0][1]
+
+
 def _build_next_wave_state(layers):
     idxs = wave_prompt_idxs.pop(0)
     parts = [BT.BatchState(llm.model, raw_states[i], ROWS // NP, STEPS + 2, layers=layers) for i in idxs]
@@ -146,7 +161,8 @@ def _build_next_wave_state(layers):
     return BT.concat_states(parts)
 
 
-stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, mx.random.categorical, make_state=_build_next_wave_state)
+stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, mx.random.categorical,
+                 make_state=_build_next_wave_state, ui_rank=UI_RANK, ui_indices=ui_indices if UI_RANK is not None else None)
 raw_states.clear()
 gc.collect()
 mx.clear_cache()
@@ -166,10 +182,74 @@ def on_step(r):
 
 
 t0 = time.perf_counter()
+showcase_fp = None
+ui_ts: list[float] = []
+if UI_RANK is not None and RANK == UI_RANK:
+    sc_path = Path(SHOWCASE_FILE).expanduser()
+    sc_path.parent.mkdir(parents=True, exist_ok=True)
+    showcase_fp = sc_path.open("w", encoding="utf-8")
+    streams_meta = []
+    for w in range(WAVES):
+        p_idxs = wave_prompt_ids_copy[w]
+        for slot_i, row_idx in enumerate(ui_indices):
+            p_id = p_idxs[min(len(p_idxs) - 1, row_idx // (ROWS // NP))]
+            t_id = int(ui_first[w][slot_i])
+            streams_meta.append({
+                "wave": w,
+                "slot": slot_i,
+                "prompt_id": p_id,
+                "prompt": PROMPT_TEXTS[p_id % len(PROMPT_TEXTS)],
+                "first_tok_id": t_id,
+                "first_text": llm.tokenizer.decode([t_id], skip_special_tokens=False),
+            })
+    showcase_fp.write(json.dumps({
+        "event": "init",
+        "ts": time.time(),
+        "stages": [f"{a}-{b-1}" for a, b in stages],
+        "rows": ROWS,
+        "waves": WAVES,
+        "prompts_per_wave": NP,
+        "steps": STEPS,
+        "direct_links": {f"{a}-{b}": ip for (a, b), ip in mesh.direct.items()},
+        "streams": streams_meta,
+    }, ensure_ascii=False) + "\n")
+    showcase_fp.flush()
+
+
+def on_tokens(uw, uk, sub_toks, ustats):
+    if showcase_fp is None:
+        return
+    now = time.time()
+    ui_ts.append(now)
+    inst_tok_s = ROWS / max(ui_ts[-1] - ui_ts[-2], 1e-3) if len(ui_ts) >= 2 else 0.0
+    avg_tok_s = (ROWS * (len(ui_ts) - 1)) / max(ui_ts[-1] - ui_ts[0], 1e-3) if len(ui_ts) >= 2 else inst_tok_s
+    pieces = [llm.tokenizer.decode([int(t)], skip_special_tokens=False) for t in np.asarray(sub_toks).tolist()]
+    st_summary = [
+        {"rank": s["rank"], "layers": f"{s['range'][0]}-{s['range'][1]-1}", "stage_s": round(float(sum(s["layer_s"]) + s["fixed_s"]), 2)}
+        for s in ustats
+    ]
+    showcase_fp.write(json.dumps({
+        "event": "wave_done",
+        "ts": now,
+        "wave": int(uw),
+        "step": int(uk),
+        "emitted_tokens": int(ROWS * len(ui_ts)),
+        "batch_rows": ROWS,
+        "inst_tok_s": round(inst_tok_s, 2),
+        "avg_tok_s": round(avg_tok_s, 2),
+        "pieces": pieces,
+        "stages": st_summary,
+    }, ensure_ascii=False) + "\n")
+    showcase_fp.flush()
+
+
 if SCHEDULE == "flexgen":
     stage.run_flexgen(STEPS, first, on_step)
 else:
-    stage.run(STEPS, first, on_step)
+    stage.run(STEPS, first, on_step, on_tokens=on_tokens if showcase_fp is not None else None)
+if showcase_fp is not None:
+    showcase_fp.write(json.dumps({"event": "done", "ts": time.time()}) + "\n")
+    showcase_fp.close()
 half = stage.log[len(stage.log) // 2:]
 out = {"rank": RANK, "schedule": SCHEDULE, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS,
        "prompts": NP, "waves": WAVES, "steps": STEPS,

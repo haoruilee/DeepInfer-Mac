@@ -34,7 +34,8 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 - 结构化输出
 - 图像输入（ViT + aligner，VL 路由偏置）
 - 基于 [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe) 的 OpenAI / Anthropic / Responses 兼容服务
-- 多台无风扇 Mac 批量吞吐扩展：循环微批层流水线（`deepinfer_mac/pipeline.py`、`scripts/batch_pipe.py`）、专家并行（`deepinfer_mac/batch.py`）、破环锚点流式缓存（`deepinfer_mac/store.py`）与被动散热–SSD 耦合动态规划分段及专家亲和分波（`deepinfer_mac/scaling.py`）——四台 24 GB MacBook Air 雷电网桥串联下，同提示词批解码达 **165.7 tok/s（单流 130.5 倍，稳态 160.5 tok/s，3 步突发 192.4 tok/s）**（较四机专家并行高 37.8%），64 条独立提示词持续批解码首次破百倍达 **130.7 tok/s（单流 102.9 倍，稳态 124.2 tok/s；4 步大并发突发 174.7 tok/s / 137.6 倍）**，实机全方位超越 Exo 式单波次环网（**3.95 倍**）、FlexGen 四阶段权重主序扫描（**2.67 倍**）与传统 LRU+FIFO 卸载（稳态 **+52.3%**，NVMe 读取 **-23.6%**；详见[技术报告](paper/)第 7 节）
+- 长上下文 Prefill 稀疏注意力索引加速（`deepinfer_mac/model/flash_indexer_mlx.py`）：16K SLC 驻留因果分块、两趟 16-bit BF16 线程组基数 Top-K、紧凑两级 `simdgroup_bfloat8x8` 硬件张量核 Gather 候选块评分（512K 下候选状态显存压缩 64 倍）、YOCO Layer-20 Replay 边界提升与严格 BF16 预舍入筛选下界——在 Apple M4 上将全 8 个 Indexer 层提速 **3.24 倍（64K，100.6% 等效 MFU）**、**4.18 倍（128K，125.4% MFU）**、**4.92 倍（256K，143.0% MFU）** 至 **5.52 倍（512K，154.6% MFU；候选层单层达 56.6 倍）**，全 48 组测试 **0 Top-K 误差**
+- 多台无风扇 Mac 批量吞吐扩展：循环微批层流水线（`deepinfer_mac/pipeline.py`、`scripts/batch_pipe.py`）、专家并行（`deepinfer_mac/batch.py`）、破环锚点流式缓存（`deepinfer_mac/store.py`）与散热–SSD 耦合动态规划分段、YOCO 非对称重平衡及专家亲和分波（`deepinfer_mac/scaling.py`）——四台 24 GB MacBook Air 雷电互联下，同提示词 24 步持续批解码达 **170.0 tok/s（单流 133.9 倍；被动散热 165.7 tok/s；15,360 并发序列单波峰值 216.7 tok/s / 170.6 倍）**（较四机专家并行高 41.4%），64 条独立多语言/代码提示词 24 步持续批解码达 **139.9 tok/s（单流 110.2 倍，稳态破百倍达 132.3 tok/s / 104.2 倍）**，实机全方位超越 Exo 式单波次环网（**3.07–4.23 倍**）、FlexGen 四阶段权重主序扫描（**2.86 倍**）与传统 LRU+FIFO 卸载（稳态 **+62.4%**，NVMe 读取 **-23.6%**；详见[技术报告](paper/)）
 
 <details>
 <summary>特性细节与配置</summary>

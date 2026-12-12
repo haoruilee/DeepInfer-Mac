@@ -320,6 +320,11 @@ def loop_cut_replay() -> dict:
 
 def main():
     four_mac_tags = [
+        ("fan_p4_v5_same_b2560", "pipe_v5_fan", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v5_same_b3840", "pipe_v5_fan", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v5_mixed64_yoco_b3328", "pipe_v5_fan", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v5_mixed64_eq_b3328", "pipe_v5_fan", "fan_cold", 4, 64, "0-9,10-19,20-29,30-39"),
+        ("fan_p4_exo_ring1_mixed64_b3328", "exo_ring1_v5", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
         ("cold_p4_v4_same_b2560", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_v4_same_ultra", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_same_rebal", "pipe", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
@@ -340,6 +345,10 @@ def main():
         ("cold_p4_exo_ring1", "exo_ring1", "cold", 4, 16, "0-9,10-19,20-29,30-39"),
     ]
     cold_tags = [
+        ("fan_p3_v5_same_b2560", "pipe_v5_fan", "fan_cold", 3, 1, "0-12,13-25,26-39"),
+        ("fan_p3_v5_mixed48_b2560", "pipe_v5_fan", "fan_cold", 3, 48, "0-13,14-27,28-39"),
+        ("fan_p2_v5_same_b2560", "pipe_v5_fan", "fan_cold", 2, 1, "0-20,21-39"),
+        ("fan_p2_v5_mixed32_b2560", "pipe_v5_fan", "fan_cold", 2, 32, "0-20,21-39"),
         ("cold_p3_same_bal", "pipe", "cold", 3, 1, "0-12,13-25,26-39"),
         ("cold_p3_same", "pipe", "cold", 3, 1, "0-11,12-22,23-39"),
         ("cold_ep3", "ep", "cold", 3, 1, "ep"),
@@ -565,6 +574,94 @@ def main():
             "v4_mixed64_over_ep4_same_pct": round(100.0 * (v4m33["tok_s_all"] / ep["tok_s_all"] - 1.0), 1),
         }
 
+    # v5 fan-cooled + YOCO-rebalanced extreme sprint comparison.
+    v5_ab = {}
+    if "fan_p4_v5_same_b2560" in runs_out and "cold_p4_v4_same_b2560" in runs_out:
+        f25 = runs_out["fan_p4_v5_same_b2560"]
+        p25 = runs_out["cold_p4_v4_same_b2560"]
+        v5_ab["same_matched_b2560_fan_vs_passive"] = {
+            "passive_v4_tag": "cold_p4_v4_same_b2560",
+            "fan_v5_tag": "fan_p4_v5_same_b2560",
+            "passive_tok_s_all": p25["tok_s_all"],
+            "fan_tok_s_all": f25["tok_s_all"],
+            "gain_all_pct": round(100.0 * (f25["tok_s_all"] / p25["tok_s_all"] - 1.0), 2),
+            "passive_tok_s_second_half": p25["tok_s_second_half"],
+            "fan_tok_s_second_half": f25["tok_s_second_half"],
+            "gain_second_half_pct": round(100.0 * (f25["tok_s_second_half"] / p25["tok_s_second_half"] - 1.0), 2),
+            "fan_speedup_over_single_all": f25["speedup_all"],
+            "fan_speedup_over_single_second_half": f25["speedup_second_half"],
+        }
+    if "fan_p4_v5_same_b3840" in runs_out:
+        f38 = runs_out["fan_p4_v5_same_b3840"]
+        v5_ab["same_ultra_b3840_15360seqs"] = {
+            "tag": "fan_p4_v5_same_b3840",
+            "concurrent_sequences": f38["rows"] * f38["waves"],
+            "tok_s_all": f38["tok_s_all"],
+            "tok_s_second_half": f38["tok_s_second_half"],
+            "speedup_all": f38["speedup_all"],
+            "speedup_second_half": f38["speedup_second_half"],
+            "cluster_gb_per_wave_step": f38["cluster_gb_per_wave_step"],
+            "max_peak_gb": f38["max_peak_gb"],
+        }
+    if "fan_p4_v5_mixed64_yoco_b3328" in runs_out and "cold_p4_v4_mixed64_ultra" in runs_out:
+        fm = runs_out["fan_p4_v5_mixed64_yoco_b3328"]
+        pm = runs_out["cold_p4_v4_mixed64_ultra"]
+        v5_ab["mixed64_yoco_fan_vs_passive_v4"] = {
+            "passive_v4_tag": "cold_p4_v4_mixed64_ultra",
+            "fan_v5_yoco_tag": "fan_p4_v5_mixed64_yoco_b3328",
+            "passive_stages": pm["stages"],
+            "fan_yoco_stages": fm["stages"],
+            "passive_tok_s_all": pm["tok_s_all"],
+            "fan_yoco_tok_s_all": fm["tok_s_all"],
+            "gain_all_pct": round(100.0 * (fm["tok_s_all"] / pm["tok_s_all"] - 1.0), 2),
+            "passive_tok_s_second_half": pm["tok_s_second_half"],
+            "fan_yoco_tok_s_second_half": fm["tok_s_second_half"],
+            "gain_second_half_pct": round(100.0 * (fm["tok_s_second_half"] / pm["tok_s_second_half"] - 1.0), 2),
+            "fan_yoco_speedup_all": fm["speedup_all"],
+            "fan_yoco_speedup_second_half": fm["speedup_second_half"],
+        }
+    if "fan_p4_v5_mixed64_eq_b3328" in runs_out and "cold_p4_v4_mixed64_ultra" in runs_out:
+        feq = runs_out["fan_p4_v5_mixed64_eq_b3328"]
+        pm = runs_out["cold_p4_v4_mixed64_ultra"]
+        v5_ab["mixed64_deconfounded_fan_only_eq_stages"] = {
+            "passive_eq_tag": "cold_p4_v4_mixed64_ultra",
+            "fan_eq_tag": "fan_p4_v5_mixed64_eq_b3328",
+            "stages": "0-9,10-19,20-29,30-39",
+            "passive_tok_s_all": pm["tok_s_all"],
+            "fan_eq_tok_s_all": feq["tok_s_all"],
+            "pure_fan_gain_all_pct": round(100.0 * (feq["tok_s_all"] / pm["tok_s_all"] - 1.0), 2),
+            "passive_tok_s_second_half": pm["tok_s_second_half"],
+            "fan_eq_tok_s_second_half": feq["tok_s_second_half"],
+            "pure_fan_gain_second_half_pct": round(100.0 * (feq["tok_s_second_half"] / pm["tok_s_second_half"] - 1.0), 2),
+        }
+    if "fan_p4_v5_mixed64_eq_b3328" in runs_out and "fan_p4_v5_mixed64_yoco_b3328" in runs_out:
+        feq = runs_out["fan_p4_v5_mixed64_eq_b3328"]
+        fm = runs_out["fan_p4_v5_mixed64_yoco_b3328"]
+        v5_ab["mixed64_deconfounded_yoco_rebal_only_under_fan"] = {
+            "fan_eq_tag": "fan_p4_v5_mixed64_eq_b3328",
+            "fan_yoco_tag": "fan_p4_v5_mixed64_yoco_b3328",
+            "fan_eq_tok_s_all": feq["tok_s_all"],
+            "fan_yoco_tok_s_all": fm["tok_s_all"],
+            "pure_yoco_gain_all_pct": round(100.0 * (fm["tok_s_all"] / feq["tok_s_all"] - 1.0), 2),
+            "fan_eq_tok_s_second_half": feq["tok_s_second_half"],
+            "fan_yoco_tok_s_second_half": fm["tok_s_second_half"],
+            "pure_yoco_gain_second_half_pct": round(100.0 * (fm["tok_s_second_half"] / feq["tok_s_second_half"] - 1.0), 2),
+        }
+    if "fan_p4_exo_ring1_mixed64_b3328" in runs_out and "fan_p4_v5_mixed64_yoco_b3328" in runs_out:
+        fexo = runs_out["fan_p4_exo_ring1_mixed64_b3328"]
+        fm = runs_out["fan_p4_v5_mixed64_yoco_b3328"]
+        mean_stage = sum(r["stage_s"] for r in fexo["ranks"]) / len(fexo["ranks"])
+        mean_idle = sum(r["idle_s"] for r in fexo["ranks"]) / len(fexo["ranks"])
+        v5_ab["matched_b3328_64prompt_yoco_vs_exo_ring1"] = {
+            "exo_matched_tag": "fan_p4_exo_ring1_mixed64_b3328",
+            "wave4_v5_tag": "fan_p4_v5_mixed64_yoco_b3328",
+            "exo_tok_s_all": fexo["tok_s_all"],
+            "exo_tok_s_second_half": fexo["tok_s_second_half"],
+            "exo_idle_fraction_pct": round(100.0 * mean_idle / (mean_stage + mean_idle), 1),
+            "wave4_over_exo_matched_all_x": round(fm["tok_s_all"] / fexo["tok_s_all"], 2),
+            "wave4_over_exo_matched_second_half_x": round(fm["tok_s_second_half"] / fexo["tok_s_second_half"], 2),
+        }
+
     idx = load_cold_index()
     payload = {
         "created_date": "2026-12-12",
@@ -581,6 +678,7 @@ def main():
         "affinity_hardware_ab": aff_hw_ab,
         "exo_ring_comparison": exo_cmp,
         "v4_breakthrough_ab": v4_ab,
+        "v5_fan_breakthrough_ab": v5_ab,
         "peer_algorithm_showdown": peer_cmp,
         "loop_cut_replay": loop_cut_replay(),
         "thermal_telemetry": summarize_therm(idx),

@@ -37,6 +37,902 @@
     "bridge_3hop_topology": "M4-0 <-> M3-1 <-> M4-dev <-> M4-3"
   },
   "runs": {
+    "fan_p4_v5_same_b2560": {
+      "kind": "pipe_v5_fan",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 1,
+      "rows": 2560,
+      "waves": 4,
+      "steps": 24,
+      "affinity": false,
+      "stages": "0-8,9-18,19-29,30-39",
+      "prefill_s": 20.8,
+      "tok_s_all": 170.048,
+      "tok_s_second_half": 158.922,
+      "speedup_all": 133.9,
+      "speedup_second_half": 125.14,
+      "tokens": 245760,
+      "cluster_gb_per_wave_step": 34.924,
+      "max_peak_gb": 18.085,
+      "ranks": [
+        {
+          "rank": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 16.00378461379235,
+          "idle_s": 0.048887816915642666,
+          "GB_per_stage": 8.630492160000001,
+          "ssd_wait_s": 0.0017483200044807745,
+          "peak_GB": 16.44417716935277,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              175,
+              24
+            ],
+            [
+              12.53,
+              152,
+              24
+            ]
+          ],
+          "plans": []
+        },
+        {
+          "rank": 1,
+          "schedule": "wave",
+          "layers": "9-18",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 15.839939664934112,
+          "idle_s": 0.19366406164651076,
+          "GB_per_stage": 5.342100479999999,
+          "ssd_wait_s": 0.0007421125289207945,
+          "peak_GB": 17.380231518298388,
+          "layers_end": [
+            "9-18",
+            "9-18",
+            "9-18",
+            "9-18"
+          ],
+          "slabs": [
+            [
+              12.53,
+              262,
+              24
+            ],
+            [
+              15.48,
+              86,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "schedule": "wave",
+          "layers": "19-29",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 13.658171306412745,
+          "idle_s": 2.3909288723746918,
+          "GB_per_stage": 10.05382656,
+          "ssd_wait_s": 0.15247490147157805,
+          "peak_GB": 18.08471131324768,
+          "layers_end": [
+            "19-29",
+            "19-29",
+            "19-29",
+            "19-29"
+          ],
+          "slabs": [
+            [
+              12.53,
+              81,
+              20
+            ],
+            [
+              15.48,
+              232,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "schedule": "wave",
+          "layers": "30-39",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 12.648477907125198,
+          "idle_s": 3.4159778907724103,
+          "GB_per_stage": 10.89709056,
+          "ssd_wait_s": 0.11994365151895181,
+          "peak_GB": 17.346810836344957,
+          "layers_end": [
+            "30-39",
+            "30-39",
+            "30-39",
+            "30-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              197,
+              24
+            ],
+            [
+              19.91,
+              78,
+              19
+            ]
+          ],
+          "tok_s_all": 170.0476459502296,
+          "tok_s_second_half": 158.92217913522322,
+          "tokens": 245760
+        }
+      ]
+    },
+    "fan_p4_v5_same_b3840": {
+      "kind": "pipe_v5_fan",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 1,
+      "rows": 3840,
+      "waves": 4,
+      "steps": 16,
+      "affinity": false,
+      "stages": "0-8,9-18,19-29,30-39",
+      "prefill_s": 21.3,
+      "tok_s_all": 159.104,
+      "tok_s_second_half": 155.183,
+      "speedup_all": 125.28,
+      "speedup_second_half": 122.19,
+      "tokens": 245760,
+      "cluster_gb_per_wave_step": 22.554,
+      "max_peak_gb": 22.712,
+      "ranks": [
+        {
+          "rank": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 3840,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "stage_s": 22.947461407465198,
+          "idle_s": 1.7076136536898048,
+          "GB_per_stage": 5.340879360000001,
+          "ssd_wait_s": 0.017295839589678508,
+          "peak_GB": 20.500149734318256,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              157,
+              24
+            ],
+            [
+              12.53,
+              140,
+              24
+            ]
+          ],
+          "plans": []
+        },
+        {
+          "rank": 1,
+          "schedule": "wave",
+          "layers": "9-18",
+          "rows": 3840,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "stage_s": 24.746725729244645,
+          "idle_s": 5.836847049067728e-05,
+          "GB_per_stage": 3.28939776,
+          "ssd_wait_s": 0.0036200090835336596,
+          "peak_GB": 21.787666399031878,
+          "layers_end": [
+            "9-18",
+            "9-18",
+            "9-18",
+            "9-18"
+          ],
+          "slabs": [
+            [
+              12.53,
+              232,
+              24
+            ],
+            [
+              15.48,
+              82,
+              20
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "schedule": "wave",
+          "layers": "19-29",
+          "rows": 3840,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "stage_s": 20.022656057222775,
+          "idle_s": 4.675265278556253,
+          "GB_per_stage": 6.96881664,
+          "ssd_wait_s": 0.012542445956569281,
+          "peak_GB": 22.71171324327588,
+          "layers_end": [
+            "19-29",
+            "19-29",
+            "19-29",
+            "19-29"
+          ],
+          "slabs": [
+            [
+              12.53,
+              78,
+              19
+            ],
+            [
+              15.48,
+              207,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "schedule": "wave",
+          "layers": "30-39",
+          "rows": 3840,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "stage_s": 18.64886629296734,
+          "idle_s": 6.066783350282094,
+          "GB_per_stage": 6.954785279999999,
+          "ssd_wait_s": 0.00017414156809536507,
+          "peak_GB": 21.583038561046124,
+          "layers_end": [
+            "30-39",
+            "30-39",
+            "30-39",
+            "30-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              172,
+              24
+            ],
+            [
+              19.91,
+              76,
+              19
+            ]
+          ],
+          "tok_s_all": 159.10389968827351,
+          "tok_s_second_half": 155.1834876440051,
+          "tokens": 245760
+        }
+      ]
+    },
+    "fan_p4_v5_mixed64_yoco_b3328": {
+      "kind": "pipe_v5_fan",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 64,
+      "rows": 3328,
+      "waves": 4,
+      "steps": 24,
+      "affinity": true,
+      "stages": "0-8,9-17,18-28,29-39",
+      "prefill_s": 82.1,
+      "tok_s_all": 139.901,
+      "tok_s_second_half": 132.321,
+      "speedup_all": 110.16,
+      "speedup_second_half": 104.19,
+      "tokens": 319488,
+      "cluster_gb_per_wave_step": 150.773,
+      "max_peak_gb": 20.482,
+      "ranks": [
+        {
+          "rank": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 24.169000887977138,
+          "idle_s": 0.6136073246677066,
+          "GB_per_stage": 35.27851008,
+          "ssd_wait_s": 1.3918036756458605,
+          "peak_GB": 18.704555816948414,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              157,
+              24
+            ],
+            [
+              12.53,
+              140,
+              24
+            ]
+          ],
+          "plans": [],
+          "wave_groups": [
+            [
+              3,
+              8,
+              18,
+              21,
+              24,
+              30,
+              31,
+              34,
+              44,
+              47,
+              52,
+              53,
+              57,
+              60,
+              61,
+              62
+            ],
+            [
+              2,
+              4,
+              9,
+              15,
+              19,
+              27,
+              28,
+              33,
+              35,
+              39,
+              40,
+              42,
+              50,
+              55,
+              56,
+              63
+            ],
+            [
+              5,
+              6,
+              13,
+              16,
+              17,
+              20,
+              25,
+              29,
+              32,
+              36,
+              37,
+              43,
+              46,
+              49,
+              54,
+              59
+            ],
+            [
+              0,
+              1,
+              7,
+              10,
+              11,
+              12,
+              14,
+              22,
+              23,
+              26,
+              38,
+              41,
+              45,
+              48,
+              51,
+              58
+            ]
+          ]
+        },
+        {
+          "rank": 1,
+          "schedule": "wave",
+          "layers": "9-17",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 24.971242886229447,
+          "idle_s": 8.791400008097601e-05,
+          "GB_per_stage": 26.264064,
+          "ssd_wait_s": 0.6362145240794538,
+          "peak_GB": 18.845060665160418,
+          "layers_end": [
+            "9-17",
+            "9-17",
+            "9-17",
+            "9-17"
+          ],
+          "slabs": [
+            [
+              12.53,
+              229,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "schedule": "wave",
+          "layers": "18-28",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 22.183000862901583,
+          "idle_s": 2.8514372126628587,
+          "GB_per_stage": 41.87171328,
+          "ssd_wait_s": 2.498693037825433,
+          "peak_GB": 20.35055934265256,
+          "layers_end": [
+            "18-28",
+            "18-28",
+            "18-28",
+            "18-28"
+          ],
+          "slabs": [
+            [
+              12.53,
+              93,
+              23
+            ],
+            [
+              15.48,
+              195,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "schedule": "wave",
+          "layers": "29-39",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 21.732210817750758,
+          "idle_s": 3.354894763729135,
+          "GB_per_stage": 47.358720000000005,
+          "ssd_wait_s": 4.602598215404821,
+          "peak_GB": 20.481641460210085,
+          "layers_end": [
+            "29-39",
+            "29-39",
+            "29-39",
+            "29-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              174,
+              24
+            ],
+            [
+              19.91,
+              75,
+              18
+            ]
+          ],
+          "tok_s_all": 139.90130555441792,
+          "tok_s_second_half": 132.3208348885343,
+          "tokens": 319488
+        }
+      ]
+    },
+    "fan_p4_v5_mixed64_eq_b3328": {
+      "kind": "pipe_v5_fan",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 64,
+      "rows": 3328,
+      "waves": 4,
+      "steps": 24,
+      "affinity": true,
+      "stages": "0-9,10-19,20-29,30-39",
+      "prefill_s": 80.7,
+      "tok_s_all": 125.914,
+      "tok_s_second_half": 116.024,
+      "speedup_all": 99.15,
+      "speedup_second_half": 91.36,
+      "tokens": 319488,
+      "cluster_gb_per_wave_step": 150.156,
+      "max_peak_gb": 19.867,
+      "ranks": [
+        {
+          "rank": 0,
+          "schedule": "wave",
+          "layers": "0-9",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 28.051476400122436,
+          "idle_s": 0.04446981331178298,
+          "GB_per_stage": 38.5406208,
+          "ssd_wait_s": 1.4538311222549964,
+          "peak_GB": 19.735852636396885,
+          "layers_end": [
+            "0-9",
+            "0-9",
+            "0-9",
+            "0-9"
+          ],
+          "slabs": [
+            [
+              15.48,
+              149,
+              24
+            ],
+            [
+              12.53,
+              150,
+              24
+            ]
+          ],
+          "plans": [],
+          "wave_groups": [
+            [
+              3,
+              8,
+              18,
+              21,
+              24,
+              30,
+              31,
+              34,
+              44,
+              47,
+              52,
+              53,
+              57,
+              60,
+              61,
+              62
+            ],
+            [
+              2,
+              4,
+              9,
+              15,
+              19,
+              27,
+              28,
+              33,
+              35,
+              39,
+              40,
+              42,
+              50,
+              55,
+              56,
+              63
+            ],
+            [
+              5,
+              6,
+              13,
+              16,
+              17,
+              20,
+              25,
+              29,
+              32,
+              36,
+              37,
+              43,
+              46,
+              49,
+              54,
+              59
+            ],
+            [
+              0,
+              1,
+              7,
+              10,
+              11,
+              12,
+              14,
+              22,
+              23,
+              26,
+              38,
+              41,
+              45,
+              48,
+              51,
+              58
+            ]
+          ]
+        },
+        {
+          "rank": 1,
+          "schedule": "wave",
+          "layers": "10-19",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 28.45610600866227,
+          "idle_s": 0.04229992010489999,
+          "GB_per_stage": 29.87590656,
+          "ssd_wait_s": 0.6273356674573733,
+          "peak_GB": 19.86665352061391,
+          "layers_end": [
+            "10-19",
+            "10-19",
+            "10-19",
+            "10-19"
+          ],
+          "slabs": [
+            [
+              12.53,
+              232,
+              24
+            ],
+            [
+              15.48,
+              82,
+              20
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "schedule": "wave",
+          "layers": "20-29",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 18.21905687406009,
+          "idle_s": 10.31677937759135,
+          "GB_per_stage": 38.3910912,
+          "ssd_wait_s": 0.535167514642429,
+          "peak_GB": 19.45607463642955,
+          "layers_end": [
+            "20-29",
+            "20-29",
+            "20-29",
+            "20-29"
+          ],
+          "slabs": [
+            [
+              15.48,
+              270,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "schedule": "wave",
+          "layers": "30-39",
+          "rows": 3328,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 24,
+          "stage_s": 20.19614584806398,
+          "idle_s": 8.39199338366719,
+          "GB_per_stage": 43.34879232,
+          "ssd_wait_s": 4.143794550783544,
+          "peak_GB": 19.441376324743032,
+          "layers_end": [
+            "30-39",
+            "30-39",
+            "30-39",
+            "30-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              172,
+              24
+            ],
+            [
+              19.91,
+              76,
+              19
+            ]
+          ],
+          "tok_s_all": 125.91439976629447,
+          "tok_s_second_half": 116.02407102517687,
+          "tokens": 319488
+        }
+      ]
+    },
+    "fan_p4_exo_ring1_mixed64_b3328": {
+      "kind": "exo_ring1_v5",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 64,
+      "rows": 3328,
+      "waves": 1,
+      "steps": 8,
+      "affinity": false,
+      "stages": "0-8,9-17,18-28,29-39",
+      "prefill_s": 77.1,
+      "tok_s_all": 45.634,
+      "tok_s_second_half": 43.813,
+      "speedup_all": 35.93,
+      "speedup_second_half": 34.5,
+      "tokens": 26624,
+      "cluster_gb_per_wave_step": 162.381,
+      "max_peak_gb": 12.988,
+      "ranks": [
+        {
+          "rank": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 3328,
+          "prompts": 64,
+          "waves": 1,
+          "steps": 8,
+          "stage_s": 16.8859690312529,
+          "idle_s": 57.72256695850956,
+          "GB_per_stage": 35.6364288,
+          "ssd_wait_s": 3.8146765255660284,
+          "peak_GB": 12.987733567133546,
+          "layers_end": [
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              157,
+              24
+            ],
+            [
+              12.53,
+              140,
+              24
+            ]
+          ],
+          "plans": []
+        },
+        {
+          "rank": 1,
+          "schedule": "wave",
+          "layers": "9-17",
+          "rows": 3328,
+          "prompts": 64,
+          "waves": 1,
+          "steps": 8,
+          "stage_s": 16.59879821848881,
+          "idle_s": 58.29997711426404,
+          "GB_per_stage": 27.046563839999997,
+          "ssd_wait_s": 0.9052123391884379,
+          "peak_GB": 12.947511842474341,
+          "layers_end": [
+            "9-17"
+          ],
+          "slabs": [
+            [
+              12.53,
+              229,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "schedule": "wave",
+          "layers": "18-28",
+          "rows": 3328,
+          "prompts": 64,
+          "waves": 1,
+          "steps": 8,
+          "stage_s": 19.629660458216676,
+          "idle_s": 55.53401696900255,
+          "GB_per_stage": 46.18764288,
+          "ssd_wait_s": 5.1791905805584975,
+          "peak_GB": 12.896584061905742,
+          "layers_end": [
+            "18-28"
+          ],
+          "slabs": [
+            [
+              12.53,
+              93,
+              23
+            ],
+            [
+              15.48,
+              195,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "schedule": "wave",
+          "layers": "29-39",
+          "rows": 3328,
+          "prompts": 64,
+          "waves": 1,
+          "steps": 8,
+          "stage_s": 22.0950041770011,
+          "idle_s": 53.348474146001536,
+          "GB_per_stage": 53.5099392,
+          "ssd_wait_s": 6.790059314411337,
+          "peak_GB": 12.89658428914845,
+          "layers_end": [
+            "29-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              174,
+              24
+            ],
+            [
+              19.91,
+              75,
+              18
+            ]
+          ],
+          "tok_s_all": 45.6344119862049,
+          "tok_s_second_half": 43.81281618706259,
+          "tokens": 26624
+        }
+      ]
+    },
     "cold_p4_v4_same_b2560": {
       "kind": "pipe_v4",
       "ambient": "cold",
@@ -3230,6 +4126,124 @@
         }
       ]
     },
+    "fan_p3_v5_same_b2560": {
+      "kind": "pipe_v5_fan",
+      "ambient": "fan_cold",
+      "n_macs": 3,
+      "prompts": 1,
+      "rows": 2560,
+      "waves": 3,
+      "steps": 24,
+      "affinity": false,
+      "stages": "0-12,13-25,26-39",
+      "prefill_s": 20.0,
+      "tok_s_all": 107.237,
+      "tok_s_second_half": 105.223,
+      "speedup_all": 84.44,
+      "speedup_second_half": 82.85,
+      "tokens": 184320,
+      "cluster_gb_per_wave_step": 38.087,
+      "max_peak_gb": 17.713,
+      "ranks": [
+        {
+          "rank": 0,
+          "schedule": "wave",
+          "layers": "0-12",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 3,
+          "steps": 24,
+          "stage_s": 24.26259009725133,
+          "idle_s": 3.88426067527487e-05,
+          "GB_per_stage": 11.57343232,
+          "ssd_wait_s": 0.013251239183268303,
+          "peak_GB": 17.0547858402133,
+          "layers_end": [
+            "0-12",
+            "0-12",
+            "0-12"
+          ],
+          "slabs": [
+            [
+              15.48,
+              140,
+              24
+            ],
+            [
+              12.53,
+              186,
+              24
+            ]
+          ],
+          "plans": []
+        },
+        {
+          "rank": 1,
+          "schedule": "wave",
+          "layers": "13-25",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 3,
+          "steps": 24,
+          "stage_s": 20.948963935221805,
+          "idle_s": 3.284520004690017,
+          "GB_per_stage": 11.540500480000002,
+          "ssd_wait_s": 0.022273932800291933,
+          "peak_GB": 17.128467366099358,
+          "layers_end": [
+            "13-25",
+            "13-25",
+            "13-25"
+          ],
+          "slabs": [
+            [
+              12.53,
+              153,
+              24
+            ],
+            [
+              15.48,
+              167,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "schedule": "wave",
+          "layers": "26-39",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 3,
+          "steps": 24,
+          "stage_s": 17.224732305531184,
+          "idle_s": 7.077023527714321,
+          "GB_per_stage": 14.973050879999997,
+          "ssd_wait_s": 0.112105145985778,
+          "peak_GB": 17.713250275701284,
+          "layers_end": [
+            "26-39",
+            "26-39",
+            "26-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              196,
+              24
+            ],
+            [
+              19.91,
+              74,
+              18
+            ]
+          ],
+          "tok_s_all": 107.2370653292277,
+          "tok_s_second_half": 105.22335677682152,
+          "tokens": 184320
+        }
+      ]
+    },
     "cold_p3_same_bal": {
       "kind": "pipe",
       "ambient": "cold",
@@ -4265,6 +5279,74 @@
       "v4_ultra_b3328_tok_s_second_half": 155.36
     }
   },
+  "v5_fan_breakthrough_ab": {
+    "same_matched_b2560_fan_vs_passive": {
+      "passive_v4_tag": "cold_p4_v4_same_b2560",
+      "fan_v5_tag": "fan_p4_v5_same_b2560",
+      "passive_tok_s_all": 165.699,
+      "fan_tok_s_all": 170.048,
+      "gain_all_pct": 2.62,
+      "passive_tok_s_second_half": 160.548,
+      "fan_tok_s_second_half": 158.922,
+      "gain_second_half_pct": -1.01,
+      "fan_speedup_over_single_all": 133.9,
+      "fan_speedup_over_single_second_half": 125.14
+    },
+    "same_ultra_b3840_15360seqs": {
+      "tag": "fan_p4_v5_same_b3840",
+      "concurrent_sequences": 15360,
+      "tok_s_all": 159.104,
+      "tok_s_second_half": 155.183,
+      "speedup_all": 125.28,
+      "speedup_second_half": 122.19,
+      "cluster_gb_per_wave_step": 22.554,
+      "max_peak_gb": 22.712
+    },
+    "mixed64_yoco_fan_vs_passive_v4": {
+      "passive_v4_tag": "cold_p4_v4_mixed64_ultra",
+      "fan_v5_yoco_tag": "fan_p4_v5_mixed64_yoco_b3328",
+      "passive_stages": "0-9,10-19,20-29,30-39",
+      "fan_yoco_stages": "0-8,9-17,18-28,29-39",
+      "passive_tok_s_all": 130.683,
+      "fan_yoco_tok_s_all": 139.901,
+      "gain_all_pct": 7.05,
+      "passive_tok_s_second_half": 124.172,
+      "fan_yoco_tok_s_second_half": 132.321,
+      "gain_second_half_pct": 6.56,
+      "fan_yoco_speedup_all": 110.16,
+      "fan_yoco_speedup_second_half": 104.19
+    },
+    "mixed64_deconfounded_fan_only_eq_stages": {
+      "passive_eq_tag": "cold_p4_v4_mixed64_ultra",
+      "fan_eq_tag": "fan_p4_v5_mixed64_eq_b3328",
+      "stages": "0-9,10-19,20-29,30-39",
+      "passive_tok_s_all": 130.683,
+      "fan_eq_tok_s_all": 125.914,
+      "pure_fan_gain_all_pct": -3.65,
+      "passive_tok_s_second_half": 124.172,
+      "fan_eq_tok_s_second_half": 116.024,
+      "pure_fan_gain_second_half_pct": -6.56
+    },
+    "mixed64_deconfounded_yoco_rebal_only_under_fan": {
+      "fan_eq_tag": "fan_p4_v5_mixed64_eq_b3328",
+      "fan_yoco_tag": "fan_p4_v5_mixed64_yoco_b3328",
+      "fan_eq_tok_s_all": 125.914,
+      "fan_yoco_tok_s_all": 139.901,
+      "pure_yoco_gain_all_pct": 11.11,
+      "fan_eq_tok_s_second_half": 116.024,
+      "fan_yoco_tok_s_second_half": 132.321,
+      "pure_yoco_gain_second_half_pct": 14.05
+    },
+    "matched_b3328_64prompt_yoco_vs_exo_ring1": {
+      "exo_matched_tag": "fan_p4_exo_ring1_mixed64_b3328",
+      "wave4_v5_tag": "fan_p4_v5_mixed64_yoco_b3328",
+      "exo_tok_s_all": 45.634,
+      "exo_tok_s_second_half": 43.813,
+      "exo_idle_fraction_pct": 74.9,
+      "wave4_over_exo_matched_all_x": 3.07,
+      "wave4_over_exo_matched_second_half_x": 3.02
+    }
+  },
   "peer_algorithm_showdown": {
     "exo_ring1_tok_s_all": 33.121,
     "exo_ring1_tok_s_second_half": 31.159,
@@ -4519,6 +5601,60 @@
           "active_freq_mhz": 825.8,
           "active_power_w": 5.5,
           "mean_power_w": 5.17
+        },
+        "fan_p4_v5_same_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v5_same_b3840": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v5_mixed64_yoco_b3328": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_exo_ring1_mixed64_b3328": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v5_mixed64_eq_b3328": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p3_v5_same_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
         }
       },
       "M3": {
@@ -4737,6 +5873,60 @@
           "active_freq_mhz": 936.0,
           "active_power_w": 5.37,
           "mean_power_w": 5.2
+        },
+        "fan_p4_v5_same_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v5_same_b3840": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v5_mixed64_yoco_b3328": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_exo_ring1_mixed64_b3328": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v5_mixed64_eq_b3328": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p3_v5_same_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
         }
       }
     },
@@ -4856,54 +6046,54 @@
   "node_telemetry": {
     "overall": {
       "M4-0": {
-        "samples": 6863,
+        "samples": 9002,
+        "nominal_pct": 25.4,
+        "fair_pct": 74.6,
+        "serious_pct": 0.0,
+        "critical_pct": 0.0,
+        "mean_load_1m": 2.68,
+        "max_load_1m": 6.03,
+        "active_gpu_util_pct": 93.2,
+        "chassis_temp_min_c": 23.35,
+        "chassis_temp_mean_c": 28.23,
+        "chassis_temp_max_c": 30.85,
+        "chassis_temp_start_c": 24.65,
+        "chassis_temp_end_c": 29.55
+      },
+      "M3-1": {
+        "samples": 8990,
         "nominal_pct": 29.0,
         "fair_pct": 71.0,
         "serious_pct": 0.0,
         "critical_pct": 0.0,
-        "mean_load_1m": 2.67,
-        "max_load_1m": 4.05,
-        "active_gpu_util_pct": 91.8,
-        "chassis_temp_min_c": 23.35,
-        "chassis_temp_mean_c": 28.13,
-        "chassis_temp_max_c": 29.25,
-        "chassis_temp_start_c": 24.65,
-        "chassis_temp_end_c": 28.65
-      },
-      "M3-1": {
-        "samples": 6855,
-        "nominal_pct": 33.5,
-        "fair_pct": 66.5,
-        "serious_pct": 0.0,
-        "critical_pct": 0.0,
         "mean_load_1m": 1.77,
-        "max_load_1m": 3.21,
-        "active_gpu_util_pct": 91.4
+        "max_load_1m": 4.03,
+        "active_gpu_util_pct": 92.8
       },
       "M4-dev": {
-        "samples": 6884,
-        "nominal_pct": 53.2,
-        "fair_pct": 46.8,
+        "samples": 9031,
+        "nominal_pct": 53.3,
+        "fair_pct": 46.7,
         "serious_pct": 0.0,
         "critical_pct": 0.0,
-        "mean_load_1m": 2.75,
+        "mean_load_1m": 2.55,
         "max_load_1m": 12.78,
-        "active_gpu_util_pct": 89.3
+        "active_gpu_util_pct": 90.9
       },
       "M4-3": {
-        "samples": 6859,
-        "nominal_pct": 84.2,
-        "fair_pct": 15.8,
+        "samples": 8995,
+        "nominal_pct": 87.9,
+        "fair_pct": 12.1,
         "serious_pct": 0.0,
         "critical_pct": 0.0,
-        "mean_load_1m": 1.6,
+        "mean_load_1m": 1.61,
         "max_load_1m": 3.28,
-        "active_gpu_util_pct": 91.5,
+        "active_gpu_util_pct": 92.6,
         "chassis_temp_min_c": 17.45,
-        "chassis_temp_mean_c": 26.28,
+        "chassis_temp_mean_c": 25.5,
         "chassis_temp_max_c": 31.65,
         "chassis_temp_start_c": 18.65,
-        "chassis_temp_end_c": 30.95
+        "chassis_temp_end_c": 20.55
       }
     },
     "per_run": {
@@ -5162,6 +6352,81 @@
           "chassis_temp_max_c": 29.25,
           "chassis_temp_start_c": 28.75,
           "chassis_temp_end_c": 29.15
+        },
+        "fan_p4_v5_same_b2560": {
+          "samples": 298,
+          "nominal_pct": 11.4,
+          "fair_pct": 88.6,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.82,
+          "max_load_1m": 4.06,
+          "active_gpu_util_pct": 97.2,
+          "chassis_temp_min_c": 23.85,
+          "chassis_temp_mean_c": 26.77,
+          "chassis_temp_max_c": 28.25,
+          "chassis_temp_start_c": 24.05,
+          "chassis_temp_end_c": 28.25
+        },
+        "fan_p4_v5_same_b3840": {
+          "samples": 319,
+          "nominal_pct": 6.9,
+          "fair_pct": 93.1,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.92,
+          "max_load_1m": 4.09,
+          "active_gpu_util_pct": 97.5,
+          "chassis_temp_min_c": 27.55,
+          "chassis_temp_mean_c": 27.95,
+          "chassis_temp_max_c": 28.35,
+          "chassis_temp_start_c": 28.25,
+          "chassis_temp_end_c": 28.05
+        },
+        "fan_p4_v5_mixed64_yoco_b3328": {
+          "samples": 478,
+          "nominal_pct": 4.6,
+          "fair_pct": 95.4,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.79,
+          "max_load_1m": 6.03,
+          "active_gpu_util_pct": 97.8,
+          "chassis_temp_min_c": 27.75,
+          "chassis_temp_mean_c": 28.43,
+          "chassis_temp_max_c": 28.65,
+          "chassis_temp_start_c": 27.95,
+          "chassis_temp_end_c": 28.55
+        },
+        "fan_p4_exo_ring1_mixed64_b3328": {
+          "samples": 133,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.27,
+          "max_load_1m": 2.96,
+          "active_gpu_util_pct": 90.0,
+          "chassis_temp_min_c": 23.35,
+          "chassis_temp_mean_c": 24.87,
+          "chassis_temp_max_c": 25.85,
+          "chassis_temp_start_c": 23.35,
+          "chassis_temp_end_c": 25.85
+        },
+        "fan_p4_v5_mixed64_eq_b3328": {
+          "samples": 528,
+          "nominal_pct": 7.0,
+          "fair_pct": 93.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.69,
+          "max_load_1m": 4.01,
+          "active_gpu_util_pct": 97.7,
+          "chassis_temp_min_c": 25.65,
+          "chassis_temp_mean_c": 29.9,
+          "chassis_temp_max_c": 30.85,
+          "chassis_temp_start_c": 25.65,
+          "chassis_temp_end_c": 30.55
         }
       },
       "M3-1": {
@@ -5334,6 +6599,56 @@
           "mean_load_1m": 1.81,
           "max_load_1m": 3.11,
           "active_gpu_util_pct": 97.5
+        },
+        "fan_p4_v5_same_b2560": {
+          "samples": 297,
+          "nominal_pct": 14.1,
+          "fair_pct": 85.9,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.72,
+          "max_load_1m": 2.94,
+          "active_gpu_util_pct": 97.2
+        },
+        "fan_p4_v5_same_b3840": {
+          "samples": 318,
+          "nominal_pct": 6.9,
+          "fair_pct": 93.1,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.82,
+          "max_load_1m": 2.44,
+          "active_gpu_util_pct": 97.8
+        },
+        "fan_p4_v5_mixed64_yoco_b3328": {
+          "samples": 477,
+          "nominal_pct": 3.8,
+          "fair_pct": 96.2,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.7,
+          "max_load_1m": 2.55,
+          "active_gpu_util_pct": 97.6
+        },
+        "fan_p4_exo_ring1_mixed64_b3328": {
+          "samples": 133,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.67,
+          "max_load_1m": 2.12,
+          "active_gpu_util_pct": 92.2
+        },
+        "fan_p4_v5_mixed64_eq_b3328": {
+          "samples": 526,
+          "nominal_pct": 6.7,
+          "fair_pct": 93.3,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.95,
+          "max_load_1m": 3.17,
+          "active_gpu_util_pct": 97.6
         }
       },
       "M4-dev": {
@@ -5506,6 +6821,56 @@
           "mean_load_1m": 2.43,
           "max_load_1m": 4.25,
           "active_gpu_util_pct": 96.1
+        },
+        "fan_p4_v5_same_b2560": {
+          "samples": 299,
+          "nominal_pct": 29.1,
+          "fair_pct": 70.9,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.01,
+          "max_load_1m": 3.53,
+          "active_gpu_util_pct": 96.5
+        },
+        "fan_p4_v5_same_b3840": {
+          "samples": 321,
+          "nominal_pct": 14.3,
+          "fair_pct": 85.7,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.46,
+          "max_load_1m": 5.12,
+          "active_gpu_util_pct": 95.4
+        },
+        "fan_p4_v5_mixed64_yoco_b3328": {
+          "samples": 480,
+          "nominal_pct": 11.2,
+          "fair_pct": 88.8,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.85,
+          "max_load_1m": 2.71,
+          "active_gpu_util_pct": 96.4
+        },
+        "fan_p4_exo_ring1_mixed64_b3328": {
+          "samples": 133,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.54,
+          "max_load_1m": 2.12,
+          "active_gpu_util_pct": 91.4
+        },
+        "fan_p4_v5_mixed64_eq_b3328": {
+          "samples": 529,
+          "nominal_pct": 85.1,
+          "fair_pct": 14.9,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.91,
+          "max_load_1m": 2.77,
+          "active_gpu_util_pct": 94.9
         }
       },
       "M4-3": {
@@ -5763,10 +7128,85 @@
           "chassis_temp_max_c": 31.65,
           "chassis_temp_start_c": 31.15,
           "chassis_temp_end_c": 31.55
+        },
+        "fan_p4_v5_same_b2560": {
+          "samples": 297,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.42,
+          "max_load_1m": 1.82,
+          "active_gpu_util_pct": 97.1,
+          "chassis_temp_min_c": 18.25,
+          "chassis_temp_mean_c": 22.55,
+          "chassis_temp_max_c": 24.65,
+          "chassis_temp_start_c": 18.25,
+          "chassis_temp_end_c": 24.05
+        },
+        "fan_p4_v5_same_b3840": {
+          "samples": 319,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.46,
+          "max_load_1m": 2.22,
+          "active_gpu_util_pct": 97.1,
+          "chassis_temp_min_c": 21.85,
+          "chassis_temp_mean_c": 22.87,
+          "chassis_temp_max_c": 23.95,
+          "chassis_temp_start_c": 23.95,
+          "chassis_temp_end_c": 23.35
+        },
+        "fan_p4_v5_mixed64_yoco_b3328": {
+          "samples": 478,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.91,
+          "max_load_1m": 2.84,
+          "active_gpu_util_pct": 96.8,
+          "chassis_temp_min_c": 22.55,
+          "chassis_temp_mean_c": 23.37,
+          "chassis_temp_max_c": 23.75,
+          "chassis_temp_start_c": 23.35,
+          "chassis_temp_end_c": 23.45
+        },
+        "fan_p4_exo_ring1_mixed64_b3328": {
+          "samples": 132,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.54,
+          "max_load_1m": 2.18,
+          "active_gpu_util_pct": 94.9,
+          "chassis_temp_min_c": 18.25,
+          "chassis_temp_mean_c": 19.11,
+          "chassis_temp_max_c": 19.85,
+          "chassis_temp_start_c": 18.25,
+          "chassis_temp_end_c": 19.85
+        },
+        "fan_p4_v5_mixed64_eq_b3328": {
+          "samples": 527,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.79,
+          "max_load_1m": 2.48,
+          "active_gpu_util_pct": 96.8,
+          "chassis_temp_min_c": 19.85,
+          "chassis_temp_mean_c": 24.05,
+          "chassis_temp_max_c": 27.85,
+          "chassis_temp_start_c": 19.85,
+          "chassis_temp_end_c": 27.85
         }
       }
     },
-    "total_samples": 27461
+    "total_samples": 36018
   },
   "affinity_replay": {
     "W4_P8": {

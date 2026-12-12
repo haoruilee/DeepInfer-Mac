@@ -652,29 +652,50 @@ def prefill_equal_prompts(model, prompt_list: list[list[int]], keep_rings=None, 
 # ------------------------------------------------------------------ multi-machine expert parallelism
 
 
+def parse_direct_links(spec: str | None = None) -> dict[tuple[int, int], str]:
+    """Parse MESH_DIRECT='3-0:10.77.30.1,2-0:10.77.20.1' -> {(hi_rank, lo_rank): target_ip_of_lo_rank}."""
+    raw = os.environ.get("MESH_DIRECT", "") if spec is None else spec
+    out: dict[tuple[int, int], str] = {}
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        pair, host = item.split(":", 1)
+        a, b = (int(x) for x in pair.split("-", 1))
+        if a != b:
+            out[(max(a, b), min(a, b))] = host.strip()
+    return out
+
+
 class Mesh:
     """TCP connections between `world` machines, one per pair. Rank r listens on port + r, accepts
     the higher ranks and connects to the lower ones. `exchange` sends one list of numpy arrays to
     every peer (in threads, so simultaneous large sends cannot deadlock on full socket buffers)
     and returns {peer rank: its list}. Trusted private link only: payloads are pickled."""
 
-    def __init__(self, rank: int, hosts: list[str], port: int = 5600):
+    def __init__(self, rank: int, hosts: list[str], port: int = 5600, direct: dict[tuple[int, int], str] | None = None):
         import socket
         import struct
 
         self.rank, self.world, self.sent, self.recv_s, self.expert_s = rank, len(hosts), 0, 0.0, 0.0
+        self.direct = parse_direct_links() if direct is None else dict(direct)
         self.socks: dict[int, socket.socket] = {}
-        srv = socket.create_server(("", port + rank), reuse_port=True) if rank < self.world - 1 else None
+        srv = (
+            socket.create_server(("", port + rank), family=socket.AF_INET6, dualstack_ipv6=True, reuse_port=True)
+            if rank < self.world - 1
+            else None
+        )
         for r in range(rank):  # lower ranks: connect, then say who we are
+            target = self.direct.get((rank, r), hosts[r])
             for _ in range(600):
                 try:
-                    sk = socket.create_connection((hosts[r], port + r), timeout=3.0)
+                    sk = socket.create_connection((target, port + r), timeout=3.0)
                     sk.settimeout(None)
                     break
                 except OSError:
                     time.sleep(1)
             else:
-                raise ConnectionError(f"rank {r} at {hosts[r]} did not answer")
+                raise ConnectionError(f"rank {r} at {target} did not answer")
             sk.sendall(struct.pack("!I", rank))
             self.socks[r] = sk
         while len(self.socks) < self.world - 1:  # higher ranks connect to us

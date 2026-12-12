@@ -83,10 +83,13 @@ def best_split(speed, base, fixed, bounds, skip=(), duty=None, alpha=None):
 
 
 class Stage:
-    def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None):
+    def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None,
+                 ui_rank: int | None = None, ui_indices: list[int] | None = None):
         """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
         self.rank, self.n = mesh.rank, mesh.world
+        self.ui_rank = ui_rank
+        self.ui_indices = np.asarray(ui_indices, dtype=np.int32) if ui_indices is not None else None
         assert len(stages) == self.n and self.n >= 2
         self.first, self.last = self.rank == 0, self.rank == self.n - 1
         self.a, nl = model.a, len(model.layers)
@@ -318,7 +321,14 @@ class Stage:
             me = {"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}
             self.tokens[(w, k)] = toks
             self.done_at.append((time.perf_counter(), w, k))
-            self.outq.put((0, [("tok", w, k + 1, stats + [me]), toks]))
+            full_stats = stats + [me]
+            self.outq.put((0, [("tok", w, k + 1, full_stats), toks]))
+            if self.ui_rank is not None:
+                sub = toks[self.ui_indices] if self.ui_indices is not None else toks[:64]
+                if self.ui_rank == self.rank:
+                    self.inq.put([("ui_tok", w, k, full_stats), sub])
+                else:
+                    self.outq.put((self.ui_rank, [("ui_tok", w, k, full_stats), sub]))
         else:
             mine = [(L, bs.comp[L].new_kv, bs.comp[L].new_ik) for L in own_src]
             arrays = [BT._np(h), np.array(pre_mix)]
@@ -363,7 +373,7 @@ class Stage:
             return False
         return m[0][0] == "tok" or m[0][3]["ver"] == self.ver[w]
 
-    def run(self, steps: int, first_tokens=None, on_step=None):
+    def run(self, steps: int, first_tokens=None, on_step=None, on_tokens=None):
         """Decode `steps` tokens per row of every wave. first_tokens (first machine): one id list
         per wave. Returns when the pipeline has drained."""
         if self.first:
@@ -373,10 +383,16 @@ class Stage:
         while True:
             t0 = time.perf_counter()
             m = self.inq.get()
-            t_idle += time.perf_counter() - t0
+            dt_wait = time.perf_counter() - t0
             if self._err:
                 raise self._err[0]
             kind = m[0][0]
+            if kind == "ui_tok":
+                if on_tokens is not None:
+                    _, uw, uk, ustats = m[0]
+                    on_tokens(uw, uk, m[1], ustats)
+                continue
+            t_idle += dt_wait
             if kind == "stop":
                 break
             if kind == "pack":

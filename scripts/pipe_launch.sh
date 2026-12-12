@@ -17,6 +17,26 @@ HOSTS=192.168.2.1,192.168.2.2
 [ "$N" -ge 4 ] && HOSTS=$HOSTS,192.168.2.4
 ENVS="${EP_ENV:-}"
 SSH_OPTS=(-o ServerAliveInterval=30 -o ServerAliveCountMax=20)
+if [ "$N" -eq 4 ] && [[ "$ENVS" != *MESH_DIRECT=* ]]; then
+  DIRECT_TARGET=$(
+    r0_st=$(ssh "${SSH_OPTS[@]}" "$M4" "ifconfig en1 2>/dev/null | awk '/status:/{print \$2; exit}'")
+    r3_st=$(ssh "${SSH_OPTS[@]}" "$M4B" "ifconfig en1 2>/dev/null | awk '/status:/{print \$2; exit}'")
+    if [ "$r0_st" = "active" ] && [ "$r3_st" = "active" ]; then
+      if ssh "${SSH_OPTS[@]}" "$M4B" "route -n get 10.77.30.1 2>/dev/null | grep -q 'interface: en1' && ping -b en1 -c 1 -W 200 10.77.30.1 >/dev/null 2>&1"; then
+        echo "10.77.30.1"
+      else
+        ll6=$(ssh "${SSH_OPTS[@]}" "$M4" "ifconfig en1 2>/dev/null | awk '/inet6 fe80:/{sub(/%.*/,\"\",\$2); print \$2; exit}'")
+        if [ -n "$ll6" ] && ssh "${SSH_OPTS[@]}" "$M4B" "ping6 -c 1 -W 200 '${ll6}%en1' >/dev/null 2>&1"; then
+          echo "${ll6}%en1"
+        fi
+      fi
+    fi
+  )
+  if [ -n "$DIRECT_TARGET" ]; then
+    echo "[ring] 1-hop direct Thunderbolt link M4-3 <-> M4-0 ($DIRECT_TARGET) detected and enabled"
+    ENVS="MESH_DIRECT=3-0:${DIRECT_TARGET} $ENVS"
+  fi
+fi
 run() { echo "mkdir -p ~/runs && cd ~/DeepInfer-Mac && env $ENVS .venv/bin/python scripts/batch_pipe.py $1 $HOSTS $STAGES $ROWS $WAVES $STEPS > ~/runs/${TAG}_r$1.log 2>&1"; }
 
 for h in $M4 $M3 $([ "$N" -ge 4 ] && echo $M4B); do

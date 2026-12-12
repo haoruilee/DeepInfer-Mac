@@ -1,0 +1,283 @@
+"""Exactness and soundness tests for FlashIndexer-MLX / DoSA-Metal (`flash_indexer_mlx.py`) and YOCO L20 hoisting."""
+
+from __future__ import annotations
+
+import mlx.core as mx
+import numpy as np
+
+from deepinfer_mac.model.flash_indexer_mlx import (
+    _dosa_slab,
+    _key_l2_norm_kernel,
+    blocks_to_bool_mask,
+    radix_topk_sorted,
+    run_flash_indexer,
+    score_candidate_blocks_topk,
+    select_candidate_block_ids,
+)
+from deepinfer_mac.model.model import (
+    Args,
+    Attention,
+    Shared,
+    Transformer,
+    select_candidate_blocks,
+    topk_positions,
+)
+from deepinfer_mac.model.ops import fp4_act_quant
+
+
+def _tiny_indexer_args() -> Args:
+    return Args(
+        vocab_size=256,
+        dim=64,
+        n_layers=6,
+        n_heads=4,
+        head_dim=32,
+        rope_head_dim=16,
+        q_lora_rank=32,
+        o_lora_rank=32,
+        o_groups=2,
+        moe_inter_dim=32,
+        n_routed_experts=8,
+        n_activated_experts=2,
+        route_scale=1.5,
+        window_size=16,
+        compress_ratios=(0, 2, 2, 1, 1, 1),
+        kv_source_layers=(1, 3),
+        index_source_layers=(1, 3, 5),
+        candidate_source_layer=3,
+        index_n_heads=32,
+        index_head_dim=128,
+        index_topk=64,
+        candidate_topk_blocks=128,
+        candidate_block_size=8,
+        engram_layer_ids=(),
+        dspark_target_layer_ids=(4, 5),
+    )
+
+
+def _make_dummy_attn(a: Args, layer_id: int) -> Attention:
+    rng = np.random.default_rng(100 + layer_id)
+
+    def bf(shape):
+        return mx.array(rng.standard_normal(shape).astype(np.float32) * 0.05).astype(mx.bfloat16)
+
+    H, D, dim = a.n_heads, a.head_dim, a.dim
+    d = {
+        "attn.attn_sink": mx.zeros((H,), dtype=mx.float32),
+        "attn.wq_a.weight": bf((a.q_lora_rank, dim)),
+        "attn.q_norm.weight": mx.ones((a.q_lora_rank,), dtype=mx.bfloat16),
+        "attn.wq_b.weight": bf((H * D, a.q_lora_rank)),
+        "attn.wkv.weight": bf((D, dim)),
+        "attn.kv_norm.weight": mx.ones((D,), dtype=mx.bfloat16),
+        "attn.wo_a.weight": bf((a.o_lora_rank, H * D)),
+        "attn.wo_b.weight": bf((dim, a.o_lora_rank)),
+        "attn.compressor.wkv.weight": bf((D, dim)),
+        "attn.compressor.wgate.weight": bf((1, dim)),
+        "attn.compressor.norm.weight": mx.ones((D,), dtype=mx.bfloat16),
+        "attn.indexer.wq_b.weight": bf((a.index_n_heads * a.index_head_dim, a.q_lora_rank)),
+        "attn.indexer.weights_proj.weight": bf((a.index_n_heads, dim)),
+        "attn.indexer.wk.weight": bf((a.index_head_dim, D)),
+        "attn.indexer.k_norm.weight": mx.ones((a.index_head_dim,), dtype=mx.bfloat16),
+    }
+    return Attention(a, layer_id, d)
+
+
+def test_radix_topk_exact_ties_nans_and_odd_widths():
+    rng = np.random.default_rng(7)
+    for T in (37, 513, 8195):
+        R, K = 24, 64
+        arr = rng.standard_normal((R, T)).astype(np.float32) * 8.0
+        arr[:, 3:19] = arr[:, 3:4]  # exact 16-way tie
+        arr[:, 0] = -0.0
+        arr[:, 1] = +0.0
+        arr[:, 2] = np.nan
+        if T > 25:
+            arr[:, 25] = -np.inf
+        sc_bf = mx.array(arr).astype(mx.bfloat16)
+        vis_np = rng.integers(0, T + 1, size=R, dtype=np.int32)
+        vis_np[0] = 0
+        vis_np[1] = min(12, T)
+        vis = mx.array(vis_np)
+
+        # Reference
+        sc_f = sc_bf.astype(mx.float32)
+        sc_m = mx.where(mx.arange(T)[None, :] < vis[:, None], sc_f, -mx.inf)
+        k_eff = min(K, T)
+        ref = topk_positions(sc_m, k_eff) if k_eff < T else mx.broadcast_to(mx.arange(T), (R, T))
+        ref = mx.sort(ref.astype(mx.int32), axis=-1)
+        ok = mx.take_along_axis(sc_m, ref, axis=-1) > -mx.inf
+        ref = mx.where(ok & (ref < vis[:, None]), ref, -1).astype(mx.int32)
+        if k_eff < K:
+            ref = mx.concatenate([ref, mx.full((R, K - k_eff), -1, dtype=mx.int32)], axis=-1)
+
+        got = radix_topk_sorted(sc_bf, vis, K, pad_to=K)
+        mx.eval(ref, got)
+        assert np.array_equal(np.array(ref), np.array(got)), f"Mismatch at T={T}"
+
+
+def test_candidate_blocks_and_gathered_block_scorer_exact():
+    rng = np.random.default_rng(19)
+    a = _tiny_indexer_args()
+    attn_src = _make_dummy_attn(a, 3)  # candidate source
+    attn_use = _make_dummy_attn(a, 5)  # uses candidates
+
+    R, T = 20, 4100  # non-multiple of 8!
+    q = fp4_act_quant(mx.array(rng.standard_normal((R, 32, 128)).astype(np.float32)).astype(mx.bfloat16)).astype(mx.bfloat16)
+    k = fp4_act_quant(mx.array(rng.standard_normal((T, 128)).astype(np.float32)).astype(mx.bfloat16)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((R, 32)).astype(np.float32) * 0.25).astype(mx.bfloat16)
+    vis = mx.array(np.linspace(1500, T, R, dtype=np.int32))
+    mx.eval(q, k, w, vis)
+
+    # Reference L3 -> L5
+    sh_ref = Shared()
+    idx3_ref, cand_ref = attn_src._index_block(q, w, vis, k, T, sh_ref, 0, R)
+    sh_ref.candidates = cand_ref
+    idx5_ref, _ = attn_use._index_block(q, w, vis, k, T, sh_ref, 0, R)
+    mx.eval(idx3_ref, cand_ref, idx5_ref)
+
+    # Fast compact block IDs + gathered block scorer
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_slc_scores
+
+    sc3 = _dense_slc_scores(q, w, k)
+    cb = select_candidate_block_ids(sc3, vis, a.candidate_topk_blocks, a.candidate_block_size)
+    mask_got = blocks_to_bool_mask(cb, T, a.candidate_block_size)
+    idx5_got = score_candidate_blocks_topk(q, w, k, cb, vis, a.index_topk)
+    mx.eval(mask_got, idx5_got)
+
+    assert np.array_equal(np.array(cand_ref), np.array(mask_got)), "Candidate block mask mismatch!"
+    assert np.array_equal(np.array(idx5_ref), np.array(idx5_got)), "Gathered candidate-block Top-K mismatch!"
+
+    # Regression check: -1 padding in block_ids must never clobber block 0 in blocks_to_bool_mask!
+    padded_ids = mx.array([[0, 2, -1, -1], [0, -1, -1, -1]], dtype=mx.int32)
+    m_pad = np.array(blocks_to_bool_mask(padded_ids, 32, 8))
+    assert m_pad[0, :8].all() and (not m_pad[0, 8:16].any()) and m_pad[0, 16:24].all()
+    assert m_pad[1, :8].all() and (not m_pad[1, 8:].any())
+
+
+def test_dosa_certified_exactness_and_bf16_rounding_counterexample(monkeypatch):
+    """Verify DoSA-Metal matches exhaustive `_index_block` bit-for-bit on 32K+ keys INCLUDING
+    the adversarial 64.75 * 0.31640625 BF16 double-rounding counterexample from Appendix B.2."""
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
+    monkeypatch.setenv("DEEPINFER_DOSA_CAP_FRAC", "0.45")
+    rng = np.random.default_rng(2026)
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    a.candidate_topk_blocks = 2048
+    attn_unmasked = _make_dummy_attn(a, 1)  # unmasked DoSA path
+    attn_l20 = _make_dummy_attn(a, 3)       # candidate source DoSA path
+
+    R, T = 32, 33024  # >= DOSA_MIN_KEYS (32768) and non-power-of-two!
+    q_np = rng.standard_normal((R, 32, 128)).astype(np.float32) * 1.2
+    w_np = (rng.standard_normal((R, 32)).astype(np.float32) + 0.35) * 0.25  # ~22 positive heads per row!
+    k_np = rng.standard_normal((T, 128)).astype(np.float32) * 1.2
+
+    q = fp4_act_quant(mx.array(q_np).astype(mx.bfloat16)).astype(mx.bfloat16)
+    k = fp4_act_quant(mx.array(k_np).astype(mx.bfloat16)).astype(mx.bfloat16)
+    w = mx.array(w_np).astype(mx.bfloat16)
+
+    # Inject the exact Appendix B.2 BF16 counterexample (3 omitted weak positive heads with dot=64.75, w=0.31640625 -> 62.0)
+    # on row 0 and non-HOT key t_adv = 12345 so it sits right at the Top-512 boundary (tau == 62.0) and MUST survive!
+    q_adv = np.array(q.astype(mx.float32))
+    w_adv = np.array(w.astype(mx.float32))
+    k_adv = np.array(k.astype(mx.float32))
+    t_adv = 12345
+    q_adv[0, :, :] = 0.0
+    k_adv[t_adv, :] = 0.0
+    k_adv[t_adv, 0] = 64.75
+    # 19 stronger positive heads (strength = 0.5 > 0.3164) on distinct coordinates 1..19 so heads 19..21 are OMITTED at P=20!
+    for h in range(19):
+        q_adv[0, h, 1 + h] = 1.0
+        w_adv[0, h] = 0.5
+    for h in range(19, 22):
+        q_adv[0, h, 0] = 1.0
+        w_adv[0, h] = 0.31640625
+    for h in range(22, 32):
+        q_adv[0, h, 30] = 1.0
+        w_adv[0, h] = -0.1
+    # Pin 510 HOT keys (indices 10..519) to score > 62.0 so t_adv (score 62.0) is strictly inside Top-512!
+    k_adv[10:520, :] = 0.0
+    k_adv[10:520, 1:17] = 10.0  # 16 * 0.5 * 10.0 = 80.0 > 62.0
+
+    q_mx = mx.array(q_adv).astype(mx.bfloat16)
+    w_mx = mx.array(w_adv).astype(mx.bfloat16)
+    k_mx = mx.array(k_adv).astype(mx.bfloat16)
+    vis = mx.array(np.arange(T - R + 1, T + 1, dtype=np.int32))
+    mx.eval(q_mx, w_mx, k_mx, vis)
+
+    # 1. Check unmasked layer (DoSA active!)
+    sh_ref = Shared()
+    idx_ref, _ = attn_unmasked._index_block(q_mx, w_mx, vis, k_mx, T, sh_ref, 0, R)
+    sh_got = Shared()
+    idx_got = run_flash_indexer(attn_unmasked, q_mx, w_mx, vis, k_mx, T, sh_got)
+    mx.eval(idx_ref, idx_got)
+    assert t_adv in set(np.array(idx_ref[0]).tolist()), "Adversarial key should be in reference Top-512"
+    assert np.array_equal(np.array(idx_ref), np.array(idx_got)), "DoSA-Metal Top-512 mismatch vs exhaustive reference!"
+
+    # 2. Check candidate-source layer L20 (DoSA certifies BOTH Top-512 AND Top-2048 candidate blocks!)
+    sh_ref20 = Shared()
+    idx20_ref, cand20_ref = attn_l20._index_block(q_mx, w_mx, vis, k_mx, T, sh_ref20, 0, R)
+    sh_got20 = Shared()
+    idx20_got = run_flash_indexer(attn_l20, q_mx, w_mx, vis, k_mx, T, sh_got20)
+    mask20_got = blocks_to_bool_mask(sh_got20.candidate_blocks, T, a.candidate_block_size)
+    mx.eval(idx20_ref, cand20_ref, idx20_got, mask20_got)
+    assert np.array_equal(np.array(idx20_ref), np.array(idx20_got)), "DoSA L20 Top-512 mismatch!"
+    assert np.array_equal(np.array(cand20_ref), np.array(mask20_got)), "DoSA L20 Top-2048 candidate blocks mismatch!"
+
+
+def test_yoco_last_source_replay_hoisting_equivalence(tmp_path, monkeypatch):
+    """Verify YOCO last-source replay hoisting produces bit-identical SeqState and logits across chunked prefill + decode."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_parity as T
+    import tiny_ckpt
+    from deepinfer_mac.engine import LLM
+
+    rm, _ = T.build()
+    root = tiny_ckpt.write(rm, T.tiny_args(), tmp_path / "tiny", T.TOKENIZER, bits=(8, 8, 8))
+    llm = LLM(root, expert_cache_gb=0.02, bounded_replay=True, keep_tokens=22, prefill_chunk=32)
+    model = llm.model
+    a = llm.args
+
+    rng = np.random.default_rng(314)
+    ch0 = rng.integers(5, a.vocab_size - 5, size=32).tolist()
+    ch1 = rng.integers(5, a.vocab_size - 5, size=32).tolist()
+    last_tok = [42]
+
+    def run_seq(enable_flash: str):
+        monkeypatch.setenv("DEEPINFER_FLASH_INDEXER", enable_flash)
+        monkeypatch.setenv("DEEPINFER_HOIST_YOCO_MIN_L", "16")
+        st = model.new_state()
+        out0 = model.forward(st, ch0, replay_from=len(ch0))  # non-final chunk
+        assert out0 is None
+        out1 = model.forward(st, ch1, replay_from=len(ch1) - 22)  # final chunk with keep=22
+        out2, hid2 = model.forward(st, last_tok, want_hidden=True)  # decode step reading rings & compressed KV
+        mx.eval(out1, out2, hid2)
+        return st, np.array(out1), np.array(out2), np.array(hid2)
+
+    st_ref, o1_ref, o2_ref, h2_ref = run_seq("0")
+    st_got, o1_got, o2_got, h2_got = run_seq("1")
+
+    def _cos(x, y):
+        xf, yf = x.ravel().astype(np.float64), y.ravel().astype(np.float64)
+        return float((xf @ yf) / (np.linalg.norm(xf) * np.linalg.norm(yf)))
+
+    # Compressed KV and indexer key caches across all source layers are bitwise uint16 identical;
+    # replayed suffix logits match up to MLX M=32 vs M=22 BF16 GEMM tile rounding (cos > 0.9998, as in test_batch.py).
+    for k in st_ref.comp:
+        np.testing.assert_array_equal(
+            np.array(st_ref.comp[k].kv.view().view(mx.uint16)),
+            np.array(st_got.comp[k].kv.view().view(mx.uint16)),
+        )
+        if st_ref.comp[k].index_k is not None:
+            np.testing.assert_array_equal(
+                np.array(st_ref.comp[k].index_k.view().view(mx.uint16)),
+                np.array(st_got.comp[k].index_k.view().view(mx.uint16)),
+            )
+    for lid in range(a.n_layers):
+        np.testing.assert_array_equal(st_ref.rings[lid].pos, st_got.rings[lid].pos)
+    assert _cos(o1_ref, o1_got) > 0.9999 and int(np.argmax(o1_ref)) == int(np.argmax(o1_got))
+    assert _cos(o2_ref, o2_got) > 0.9998 and int(np.argmax(o2_ref)) == int(np.argmax(o2_got))
+    if h2_ref.ndim > 0:
+        assert _cos(h2_ref, h2_got) > 0.9998

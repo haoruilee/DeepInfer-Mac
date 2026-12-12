@@ -65,7 +65,12 @@ def manuscript_files(build):
     return result
 
 
-CLUSTER_MODULES = {"deepinfer_mac/batch.py", "deepinfer_mac/pipeline.py", "deepinfer_mac/scaling.py"}
+CLUSTER_MODULES = {
+    "deepinfer_mac/batch.py",
+    "deepinfer_mac/pipeline.py",
+    "deepinfer_mac/scaling.py",
+    "deepinfer_mac/model/flash_indexer_mlx.py",
+}
 
 
 def fingerprint(files, extra, swap=None, exclude=()):
@@ -117,10 +122,10 @@ def artifact_files():
                 result[str(path.relative_to(ROOT))] = path.read_bytes()
     for name in ["LICENSE", "pyproject.toml", "paper/figures/make_case_study.py", "paper/figures/make_plots.py",
                  "paper/figures/make_replacement.py", "paper/figures/make_progress.py", "paper/figures/make_scaling.py",
-                 "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
+                 "paper/figures/make_indexer.py", "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
         result[name] = (ROOT / name).read_bytes()
     for path in sorted((PAPER / "logs").glob("*")):
-        if path.suffix in {".json", ".log", ".gz"} and path.name != "paper_validation.json":
+        if path.suffix in {".json", ".log", ".gz", ".npz"} and path.name != "paper_validation.json":
             result[str(path.relative_to(ROOT))] = path.read_bytes()
     # The M4 runs predate the replacement rule; keep the three v1 files that differ, so that
     # verify_artifact.py can recompute the v1 fingerprint recorded in those logs.
@@ -164,7 +169,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 28, f"Expected 28 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 29, f"Expected 29 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -176,7 +181,7 @@ def main():
     abstract = (PAPER / "sections/abstract.tex").read_text()
     abstract = abstract.replace(r"\begin{abstract}", "").replace(r"\end{abstract}", "")
     macros = {}
-    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex"]:
+    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex", "results_indexer.tex"]:
         macros.update(re.findall(r"\\newcommand\{\\(\w+)\}\{([^{}\n]+)\}", (PAPER / name).read_text()))
     for name in re.findall(r"\\([A-Z]\w+)\{\}", abstract) + re.findall(r"\\([A-Z]\w+)\\%", abstract):
         abstract = abstract.replace("\\" + name + "{}", macros[name]).replace("\\" + name + "\\%", macros[name] + "\\%")
@@ -190,7 +195,7 @@ def main():
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 7 figures. v4: adds loop-cut anchor-streaming slabs (Proposition 1), single-pass multi-request prefill, deferred state expansion, active-key sparse-window compaction, and 30 multi-laptop runs up to 165.7 tok/s (130.5x) shared-prompt and 130.7 tok/s sustained (102.9x; 174.7 tok/s burst) across 64 distinct prompts on four 24 GB MacBook Airs, with peer comparisons against EP, Exo, FlexGen and LRU+FIFO (Section 7). Code and logs included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 7 figures. v5: adds FlashIndexer-MLX (16K-512K two-level Metal tensor-core sparse indexing & certified BF16 screening floor: 5.52x / 154.6% MFU at 512K, 0 Top-K diffs), YOCO stage rebalancing (+14.0% steady-state de-confounded gain), and 36 multi-laptop runs up to 170.0 tok/s (133.9x; 216.7 tok/s wave peak) shared-prompt and 139.9 tok/s sustained (110.2x; 132.3 tok/s steady) across 64 distinct prompts on four 24 GB MacBook Airs, with peer comparisons against EP, Exo, FlexGen and LRU+FIFO. Code and step-level traces included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

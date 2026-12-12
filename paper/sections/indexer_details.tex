@@ -1,55 +1,81 @@
-\section{Indexer arithmetic and screening}
+\section{Indexer arithmetic, two-level Metal kernels and certified screening}
 \label{app:indexer}
-Long prompts take minutes on a laptop, and part of that time goes to the indexer. For a query with indexer heads $\q_1,\dots,\q_H\in\RR^{d}$ and signed head weights $w_1,\dots,w_H$, the reference scores each visible compressed key $\kv_j$ as
+Long prompts expose the quadratic cost of sparse-attention key selection on a 10-core laptop GPU. For a query with indexer heads $\q_1,\dots,\q_H\in\RR^{d}$ ($H=32, d=128$) and signed head weights $w_1,\dots,w_H$, the reference scores each visible compressed key $\kv_j$ as
 \begin{equation}
 s_j \;=\; \bfround\!\Big(\sum_{h=1}^{H} \bfround\big(\relu{\bfround(\q_h^\top\kv_j)}\, w_h\big)\Big),
 \label{eq:score}
 \end{equation}
-with the outer sum accumulated in FP32, and keeps the best $K$ keys. Before candidate filtering, scoring all visible query--key pairs increases quadratically with the prompt length. We studied two ways to make it cheaper: faster scoring, with equality under the conditions below, and screening keys before fully scoring them.
+with the outer sum accumulated in FP32, and selects the best $K=512$ keys (plus Top-$2048$ blocks of $8$ keys at Layer~20, which define the eligible domain for Layers~24, 28, 32 and~36). We detail the exact BF16 dot-product condition, our Apple Metal kernel hierarchy, the certified BF16 pre-rounding screening floor, and the $16\mathrm{K}$--$512\mathrm{K}$ M4 ablation measurements.
 
-\subsection{Faster scoring with the same results}
-\paragraph{BF16 products.} The reference computes each product $\q_h^\top\kv_j$ in FP32 and then rounds it to BF16. Both inputs are FP4 values with power-of-two scales, which BF16 represents exactly, and the following lemma shows when a BF16 matrix multiplication returns the same rounded result.
+\subsection{Exact BF16 scoring, SLC tiling, radix selection and two-level Metal gathering}
+\paragraph{BF16 products.} The reference computes each product $\q_h^\top\kv_j$ in FP32 and then rounds it to BF16. Both inputs are FP4 E2M1 values with power-of-two scales, which BF16 represents exactly, and the following lemma shows when a BF16 matrix multiplication returns the same rounded result.
 \begin{lemma}
 \label{lem:exact}
 Let $\q,\kv\in\RR^{128}$ hold E2M1 values with one power-of-two scale per block of 32 elements, each exactly representable as a finite BF16 value. Let $\sigma_b$ be the product of the two scales of block $b$. Assume that $\max_b\sigma_b/\min_b\sigma_b\le 2^{9}$, that $\tfrac14\min_b\sigma_b\ge 2^{-126}$, and that no partial sum overflows FP32. Then every partial sum of $\q^\top\kv$, in any order, is exactly representable in FP32, and a BF16 matrix multiplication that accumulates in FP32 and rounds once returns $\bfround(\q^\top\kv)$, the reference result.
 \end{lemma}
-The proof can be found in Appendix~\ref{app:exact}. MLX's BF16 matrix kernels accumulate in FP32, although we checked this empirically rather than for each kernel variant. Where the scale condition fails, both computations are ordinary FP32 sums whose last bit can depend on the order of summation, just as it can between different GPU kernels running the reference. On indexer inputs captured from a real 32K-token prompt, the BF16 version reproduced every one of about a billion scores.
+The proof is in Appendix~\ref{app:exact}. On indexer inputs captured from a real 32K-token prompt, the BF16 version reproduced every one of $1.078$ billion scores.
 
-\paragraph{Fused head reduction.} After the matrix multiplication, Equation~\eqref{eq:score} still requires a ReLU, a weighting and a rounding for each element, followed by a sum over heads. Written as array operations, this reads a large intermediate tensor three times. We replaced it with a single Metal kernel in which each thread handles one pair of query and key and walks over the heads, preserving the per-head roundings. On every input we tested it matches the array version. Both sum the heads in FP32, but a different summation order need not be identical for all possible inputs. Figure~\ref{fig:indexer}a reports the measured block timings and equality checks.
+\paragraph{Causal slab trimming, 16K SLC tiling and 16-bit threadgroup radix Top-$K$.} In baseline MLX execution, evaluating a $Q$-row query block against $T$ keys materializes intermediate score tensors outside M4's System-Level Cache and invokes 64-bit \texttt{argpartition} and \texttt{sort} across all $T$ columns. In \texttt{FlashIndexer-MLX} (\path{deepinfer_mac/model/flash_indexer_mlx.py}), each $256$-query slab first trims its key range to $T_{\mathrm{slab}}=\max_{r}\mathrm{visible}_r$, streams fused BF16 scoring across $16{,}384$-key SLC-resident tiles, and selects sorted ascending \texttt{int32} Top-$K$ indices via a custom 128-thread, two-pass 256-bin threadgroup radix kernel over 16-bit monotone BF16 keys $\kappa(\bfround(s_j))$ with deterministic earlier-position tie breaking.
 
-\paragraph{Fixed tie order.} A partition-based Top-$K$ leaves ties at the boundary to the kernel. We sort by a 64-bit key built from the BF16 score and the position, so that ties go to the earlier position; NaN scores are mapped to negative infinity. Selection thereby becomes a pure function of the scores, which an exact screening method must also reproduce.
+\paragraph{Compact two-level candidate blocks and \texttt{simdgroup\_bfloat8x8} gathered scoring.} Layer~20's candidate-block stage previously materialized a dense $[Q,T]$ boolean mask (\IdxMaskMemBaseMB{}\,MB at $T=512\mathrm{K}$), forcing Layers~24, 28, 32 and~36 to execute full $[Q\times 32, T]$ dense matrix multiplications before masking non-candidate entries to $-\infty$. We replace this boolean mask with a fused Metal 8-key block-max plus 16-bit radix Top-$2048$ selector emitting compact sorted \texttt{int32} $[Q, 2048]$ block IDs (\IdxMaskMemFastMB{}\,MB regardless of $T$, a \IdxMaskMemRedX$\times$ memory reduction at $512\mathrm{K}$). Because every candidate block spans $8$ contiguous keys, Layers~24--36 load each active block directly into an $8\times 8$ Apple Metal \texttt{simdgroup\_bfloat8x8} matrix tile without intra-tile scatter, accumulate $8\times 8$ query-head tiles in FP32 \texttt{simdgroup\_float8x8} registers with exact per-head BF16 ReLU-weight rounding, and feed the resulting $16{,}384$ candidate scores straight into threadgroup radix Top-$512$.
 
-\subsection{Skipping keys: an exploratory screening study}
+\paragraph{YOCO Layer-20 replay-boundary hoisting.} In DeepSeek-V4.1-Flash, Layers~21--39 share compressed KV representations and skip non-final prefill chunks above the bounded replay window, whereas Layer~20 is the final KV/candidate source layer. Because no layer below Layer~20 consumes Layer~20's outputs during non-final chunks (except updating Layer~20's bounded sliding-window ring), \texttt{Attention.forward\_last\_source\_replay} hoists Layer~20's indexer and 384-expert SSD MoE execution to the final replay boundary, eliminating $100\%$ of Layer~20's indexing and routed-expert I/O on all non-final chunks.
+
+\subsection{Certified BF16 screening floor and architectural crossover}
 \label{sec:dosa}
-DoSA \citep{dosa} skips keys while keeping the selection exact. A seed set of keys yields a lower bound $\tau$ on the $K$-th best score, a cheap upper bound $U_j$ is computed for each other key, and keys with $U_j<\tau$ are dropped before full scoring. DoSA reports large speed-ups on GLM-5.2 and DeepSeek-V3.2 at contexts of half a million tokens and more. V4.1-Flash differs in three ways that could matter: it has fewer indexer heads, a smaller $K$, and its own two-level candidate selection. Therefore, we measured how well such a bound works on this model.
-
-\paragraph{Setup.} We captured the indexer inputs of a real 32K-token prompt and studied each index layer except the one that chooses the candidate blocks, which requires all block maxima and cannot skip keys. For each layer we used the last decode query and sixteen queries from the prompt. A key is \emph{eligible} for a query if the query can see it and, in the later layers, if it lies inside the query's candidate blocks. As in DoSA, the bound evaluates the positive heads $P$ and the strongest negative heads $E$ exactly, and merges the remaining negative heads into a single term:
+DoSA \citep{dosa,dosasglang} prunes keys before full scoring using a seed threshold $\tau$ and an upper bound $U_j$ over anchor heads. An earlier exploratory script added heuristic BF16 slack to the real-arithmetic bound
 \begin{equation}
-U_j = \sum_{h\in P} w_h\relu{\q_h^\top\kv_j} - \sum_{h\in E} |w_h|\relu{\q_h^\top\kv_j} - \relu{\textstyle\sum_{h\in N\setminus E}|w_h|\,\q_h^\top\kv_j}.
+U_j = \sum_{h\in P} w_h\relu{\q_h^\top\kv_j} - \sum_{h\in E} |w_h|\relu{\q_h^\top\kv_j} - \relu{\textstyle\sum_{h\in N\setminus E}|w_h|\,\q_h^\top\kv_j},
 \end{equation}
-This is a real-arithmetic bound because $\sum_i \relu{x_i}\ge\relu{\sum_i x_i}$. The historical script added heuristic BF16 slack and found no violation on its captured queries. That slack is not a certificate for Equation~\eqref{eq:score}: three positive heads with dot product 64.75 and weight 0.31640625 produce an exact rounded score of 62, above the heuristic upper value 61.9421. This implementation does not have a general exactness guarantee. The following costs describe the captured data only, and screening remains disabled. The cost of screening counts the fully scored seed keys, the dot products of the bound for each other eligible key, and the remaining heads for every key that survives.
+which fails to certify Equation~\eqref{eq:score}: three omitted positive heads with dot product $64.75$ and weight $0.31640625$ yield $64.75\times 0.31640625 = 20.4873$, which rounds \emph{up} to $20.5$ in BF16 per head and sums to an exact score of $62.0$, exceeding a float32 upper estimate of $61.9421$ and falsely dropping a true Top-$K$ key.
 
-\paragraph{Results.} Figure~\ref{fig:indexer}b and Table~\ref{tab:dosa} show the cost at the best head budget for each layer. A useful bound requires about two thirds of the heads, and even then screening saves only a tenth to a fifth of the indexer's work, before the overhead of compacting the survivors on the GPU. DoSA's joint bound for omitted positive heads did not drop a single additional key on this model, and a low-rank bound built from the leading singular vectors of the query heads failed as well, because those singular values decay slowly. Two properties of the model explain the difference from DoSA's setting. At these context lengths, $K$ is a large fraction of the keys. As a result, the threshold $\tau$ sits low in the score distribution. And the model's own candidate selection already removes many keys before the indexer score matters. Arithmetic savings alone do not establish an end-to-end benefit once bounds, compaction and selection are included. Screening remains disabled in the runtime. The picture may change at contexts of 128K tokens and more, but prefilling such a prompt takes hours on this machine.
+\begin{lemma}[Certified BF16 pre-rounding threshold floor]
+\label{lem:tau-pre}
+Let $\tau\in\mathbb{F}_{\mathrm{bf16}}$ be finite with $\tau > -\infty$, let $\tau^{-}\in\mathbb{F}_{\mathrm{bf16}}$ denote the adjacent smaller representable BF16 value (mapping $-0$ to $+0$ and stepping $0 \mapsto -2^{-133}$), and define $\tau^{\mathrm{pre}} = \operatorname{ulp\_down}_{2}\!\big(\tfrac12(\tau + \tau^{-})\big)$ in FP32. For any pre-outer-rounding FP32 sum $S = \sum_{h=1}^H \bfround(\relu{\bfround(\q_h^\top\kv_j)}w_h)$ and any sound FP32 upper bound $\widehat{U}_j \ge S + \epsilon_{\mathrm{scr}}$ accounting for per-head BF16 multiplicative rounding $\alpha_{\mathrm{pos}}=(1+2^{-8})^2(1+\gamma_{128})$, if $\bfround(S) \ge \tau$ under round-to-nearest-even, then $S \ge \tfrac12(\tau+\tau^{-}) > \tau^{\mathrm{pre}}$, so $\widehat{U}_j \le \tau^{\mathrm{pre}}$ implies $\bfround(S) < \tau$ with zero false drops.
+\end{lemma}
+
+Implementing Lemma~\ref{lem:tau-pre} in Metal (\texttt{\_plan\_dosa\_kernel}, combining Direct-ABS residual centering, 6-iteration coordinate NNLS cone projection onto positive anchors, vote-carried \texttt{HOT} seeding, and \texttt{simd\_ballot} bitmask compaction) passes all adversarial boundary tests including the $64.75\times 0.31640625 = 62.0$ counterexample and produces $0$ mismatches across all $64\mathrm{K}$--$512\mathrm{K}$ benchmarks. However, Table~\ref{tab:flash-indexer} and Figure~\ref{fig:indexer}b expose a decisive architectural crossover on Apple Silicon: because V4.1-Flash has only $H=32$ heads ($2\times$ fewer than V3.2) and $2\times$ key compression on Layers~2--14 (Table~\ref{tab:dosa}), a 20-head anchor screen already consumes $62.5\%$ of dense GEMM FLOPs before counting key norms, \texttt{HOT} seeding and scattered DRAM gathers on surviving keys. Consequently, sequential 16K SLC tiling plus two-level \texttt{simdgroup\_bfloat8x8} block gathering achieves \textbf{\IdxSpdFiveOneTwoK$\times$} across all eight layers at $512\mathrm{K}$ (\IdxFastMsFiveOneTwoK{}\,s, \textbf{\IdxMFUFiveOneTwoK\% effective MFU}) versus \IdxAblDoSASpdFiveOneTwoK$\times$ when forcing 20-head screening at $T\ge 64\mathrm{K}$ keys, so production runtime defaults reserve per-key screening for $T\ge 2^{20}$ compressed keys ($\ge 1\mathrm{M}$--$2\mathrm{M}$ tokens).
 
 \begin{figure}[H]
 \centering
 \includegraphics[width=\linewidth]{figures/indexer.pdf}
-\caption{(a) Indexer time per prefill query block on real inputs, before and after the BF16 matmul and the fused head reduction. Labels give the layer and the block shape as rows times keys. Scores and selected keys are identical on these blocks. The matmul alone runs 1.5 to 1.9 times faster and the head reduction 5 to 6 times faster. (b) Historical cost of the heuristic screening bound relative to fully scoring the eligible keys, per index layer, at the best head budget. The heuristic was checked on captured inputs but is not generally sound under BF16 rounding; the cost includes scoring the seed keys and is averaged over 17 queries of a 32K-token prompt with $K=512$.}
+\caption{\texttt{FlashIndexer-MLX} on a 10-core Apple M4 GPU (\IdxPeakTFLOPS{}\,TFLOP/s physical BF16 ceiling; $Q=1{,}024$ final-chunk queries; $0$ Top-$K$ mismatches across all \IdxTotalConfigs{} layer--context tests). (a) Effective MFU across all eight indexer layers crosses M4's 100\% dense BF16 roof at $64\mathrm{K}$ (\IdxMFUSixtyFourK\%) and reaches \IdxMFUFiveOneTwoK\% at $512\mathrm{K}$ (\IdxYocoMFUFiveOneTwoK\% on YOCO hoisted chunks). (b) Controlled four-stage component ablation from $64\mathrm{K}$ to $512\mathrm{K}$. (c) Per-layer $512\mathrm{K}$ chunk latency (log scale), showing $\sim\!\IdxCandMsFiveOneTwoK{}$\,ms (\IdxCandSpdFiveOneTwoK$\times$) on gathered candidate layers L24--L36.}
 \label{fig:indexer}
 \end{figure}
 
-\subsection{Screening measurements}
+\begin{table}[H]
+\centering\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\caption{Measured Apple M4 8-layer indexer latency ($Q=1{,}024$ queries), component ablation, effective MFU (vs.\ \IdxPeakTFLOPS{}\,TFLOP/s physical BF16 ceiling), candidate state memory, and exactness across $16\mathrm{K}$--$512\mathrm{K}$ contexts.}
+\label{tab:flash-indexer}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Context $N$ & \shortstack{Baseline\\8-layer (ms)} & \shortstack{+SLC \&\\16b Radix} & \shortstack{+2-Level\\Gather (ms)} & \shortstack{8-Layer\\Speedup} & \shortstack{Effective\\TFLOP/s (MFU)} & \shortstack{L36 Cand.\\Speedup (MFU)} & \shortstack{YOCO Chunk /\\Top-$K$ Diffs} \\
+\midrule
+$16{,}384$ & 748.3 & -- & 504.5 & $1.48\times$ & 1.72 (47.9\%) & $1.64\times$ (53.7\%) & $2.12\times$ / 0 \\
+$32{,}768$ & 1{,}533.2 & -- & 660.2 & $\IdxSpdThirtyTwoK\times$ & 2.66 (74.3\%) & $3.08\times$ (98.6\%) & $2.74\times$ / 0 \\
+$65{,}536$ & 3{,}183.2 & 1{,}735.9 & \textbf{983.5} & $\mathbf{\IdxSpdSixtyFourK\times}$ & \textbf{3.61 (\IdxMFUSixtyFourK\%)} & $\mathbf{\IdxCandSpdSixtyFourK\times}$ (197.7\%) & $\IdxYocoSpdSixtyFourK\times$ / 0 \\
+$131{,}072$ & 6{,}612.1 & 3{,}337.8 & \textbf{1{,}583.4} & $\mathbf{\IdxSpdOneTwoEightK\times}$ & \textbf{4.50 (\IdxMFUOneTwoEightK\%)} & $\mathbf{\IdxCandSpdOneTwoEightK\times}$ (395.2\%) & $3.34\times$ / 0 \\
+$262{,}144$ & 13{,}699.5 & 6{,}447.7 & \textbf{2{,}782.6} & $\mathbf{\IdxSpdTwoFiveSixK\times}$ & \textbf{5.13 (\IdxMFUTwoFiveSixK\%)} & $\mathbf{\IdxCandSpdTwoFiveSixK\times}$ (785.6\%) & $\IdxYocoSpdTwoFiveSixK\times$ / 0 \\
+$524{,}288$ & 28{,}456.0 & 12{,}716.5 & \textbf{5{,}155.9} & $\mathbf{\IdxSpdFiveOneTwoK\times}$ & \textbf{\IdxTFLOPSFiveOneTwoK{} (\IdxMFUFiveOneTwoK\%)} & $\mathbf{\IdxCandSpdFiveOneTwoK\times}$ (\IdxCandMFUFiveOneTwoK\%) & $\mathbf{\IdxYocoSpdFiveOneTwoK\times}$ / 0 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Historical 32K screening survival profile}
 \label{app:dosa}
-Table~\ref{tab:dosa} reports, for each index layer, the best configuration of the bound averaged over 17 queries (the last decode query and 16 prefill queries), with up to 4096 of the most recent eligible keys as the seed set. The BF16 allowance is heuristic. Therefore, this table describes observed arithmetic cost rather than certified pruning. $e$ is the number of negative heads evaluated exactly, $m$ the resulting number of dot products per key (positive heads, $e$ negative heads and the merged term; it varies slightly between queries), and the cost includes scoring the seed keys. \path{scripts/dosa_study.py} reproduces the table and checks that no dropped key belongs to the true Top-$K$.
+Table~\ref{tab:dosa} retains the per-layer survival profile on 17 captured 32K-token queries (\path{scripts/dosa_study.py}, 4096-key recent seed), illustrating why $H=32$ requires $m\approx 21$--$26$ dot products per key at moderate contexts.
 
 \begin{table}[H]
 \centering
 \small
-\caption{Best screening configuration per layer (32K-token prompt; layers 2--14 see 16K compressed keys, layers 24--36 see 32K keys, of which about 16K are eligible). Survive is the fraction of the non-seed eligible keys whose bound is not below $\tau$.}
+\caption{Per-layer screening survival profile at $32\mathrm{K}$ tokens (layers 2--14 see 16K compressed keys; layers 24--36 see $\sim\!16\mathrm{K}$ eligible keys).}
 \label{tab:dosa}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
-Layer & $e$ & $m$ (mean) & Survive & Cost vs.\ full scoring \\
+Layer & $e$ & $m$ (mean) & Survive & Arithmetic vs.\ full eligible scoring \\
 \midrule
 2 & 0 & 24 & 18.1\% & 85\% \\
 8 & 0 & 23 & 31.7\% & 87\% \\
@@ -66,10 +92,9 @@ Layer & $e$ & $m$ (mean) & Survive & Cost vs.\ full scoring \\
 \begin{samepage}
 \subsection{Exact accumulation for FP4 inputs}
 \label{app:exact}
-E2M1 magnitudes are $\{0, 0.5, 1, 1.5, 2, 3, 4, 6\}$, i.e., integers in $\{0,\dots,12\}$ times $2^{-1}$. In block $b$ with scales $s_{q,b}$ and $s_{k,b}$, each product $q_ik_i$ is therefore an integer of magnitude at most $144$ times $\tfrac14\sigma_b$, where $\sigma_b=s_{q,b}s_{k,b}$ is a power of two. Let $\sigma_{\min}$ and $\sigma_{\max}$ be the smallest and largest block products. Every product, and hence every partial sum over any subset of the 128 terms, is an integer multiple of $\tfrac14\sigma_{\min}$. Its magnitude is at most $128\cdot144\cdot\tfrac14\sigma_{\max}<2^{15}\cdot\tfrac14\sigma_{\max}$. Expressed in units of $\tfrac14\sigma_{\min}$, a partial sum is an integer below $2^{15}\,\sigma_{\max}/\sigma_{\min}\le2^{24}$, which FP32's 24-bit significand represents exactly. Hence every FP32 addition in any order is exact, the accumulated value equals the real dot product, and the single final rounding to BF16 equals $\bfround(\q^\top\kv)$. This assumes that the block products stay in the normal FP32 range, i.e.\ $\tfrac14\sigma_{\min}\ge2^{-126}$ and no overflow. The quantizer clamps each scale at $2^{-126}$. As a result, the assumption can fail for blocks of near-zero activations; on our captured inputs the scale exponents lie roughly between $-8$ and $4$. \hfill$\square$
+E2M1 magnitudes are $\{0, 0.5, 1, 1.5, 2, 3, 4, 6\}$, i.e., integers in $\{0,\dots,12\}$ times $2^{-1}$. In block $b$ with scales $s_{q,b}$ and $s_{k,b}$, each product $q_ik_i$ is therefore an integer of magnitude at most $144$ times $\tfrac14\sigma_b$, where $\sigma_b=s_{q,b}s_{k,b}$ is a power of two. Let $\sigma_{\min}$ and $\sigma_{\max}$ be the smallest and largest block products. Every product, and hence every partial sum over any subset of the 128 terms, is an integer multiple of $\tfrac14\sigma_b\ge\tfrac14\sigma_{\min}$. Its magnitude is at most $128\cdot144\cdot\tfrac14\sigma_{\max}<2^{15}\cdot\tfrac14\sigma_{\max}$. Expressed in units of $\tfrac14\sigma_{\min}$, a partial sum is an integer below $2^{15}\,\sigma_{\max}/\sigma_{\min}\le2^{24}$, which FP32's 24-bit significand represents exactly. Hence every FP32 addition in any order is exact, the accumulated value equals the real dot product, and the single final rounding to BF16 equals $\bfround(\q^\top\kv)$. This assumes that the block products stay in the normal FP32 range, i.e.\ $\tfrac14\sigma_{\min}\ge2^{-126}$ and no overflow. The quantizer clamps each scale at $2^{-126}$. As a result, the assumption can fail for blocks of near-zero activations; on our captured inputs the scale exponents lie roughly between $-8$ and $4$. \hfill$\square$
 
 \end{samepage}
 \subsection{Top-\texorpdfstring{$K$}{K} order key}
 \label{app:order}
-For a BF16 score with bit pattern $b$ (16 bits), the key $\kappa(b) = 2^{16}-1-b$ if the sign bit is set and $b+2^{15}$ otherwise is monotone in the score value, after mapping $-0$ to $+0$. For position $j<2^{31}$ we select the $K$ largest values of $\kappa(b)\cdot2^{32} + (2^{31}-1-j)$, a 64-bit integer, with a partition. This yields the order ``higher score first, then earlier position'' regardless of the partition kernel. In the candidate-block level the query's own block has score $+\infty$. After NaNs are replaced by $-\infty$, this block ranks ahead of every finite competitor.
-
+For a BF16 score with bit pattern $b$ (16 bits), the key $\kappa(b) = 2^{16}-1-b$ if the sign bit is set and $b+2^{15}$ otherwise is monotone in the score value, after mapping $-0$ to $+0$. For position $j<2^{31}$ we select the $K$ largest values of $\kappa(b)\cdot2^{32} + (2^{31}-1-j)$, or equivalently in our two-pass 256-bin threadgroup radix kernel scan $\kappa(b)$ from high byte to low byte and take ties in ascending position order $j$, yielding ``higher score first, then earlier position'' deterministically. In the candidate-block level the query's own block has score $+\infty$; after NaNs are mapped to $-\infty$, this block ranks ahead of every finite competitor.

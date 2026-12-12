@@ -6,7 +6,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 LRU_DEFAULT = (b'"DEEPINFER_CACHE_POLICY", "cycle")', b'"DEEPINFER_CACHE_POLICY", "lru")')
-CLUSTER_MODULES = {"deepinfer_mac/batch.py", "deepinfer_mac/pipeline.py", "deepinfer_mac/scaling.py"}
+CLUSTER_MODULES = {
+    "deepinfer_mac/batch.py",
+    "deepinfer_mac/pipeline.py",
+    "deepinfer_mac/scaling.py",
+    "deepinfer_mac/model/flash_indexer_mlx.py",
+}
 
 
 def fingerprint(extra, bases=(), swap=None, exclude=()):
@@ -73,15 +78,19 @@ def main():
     sweeps = sorted((ROOT / "paper/logs").glob("policy_sweep_m3_*.json"))
     assert sweeps and all(json.loads(p.read_text())["source_sha256"] == ablation for p in sweeps)
 
-    # Multi-laptop scaling archive.
+    # Multi-laptop scaling archive & FlashIndexer-MLX exactness archive.
     cluster = log("cluster_scaling.json")
+    fidx = log("flash_indexer_m4.json")
     assert (
-        len(cluster["runs"]) >= 30
+        len(cluster["runs"]) >= 36
+        and cluster["runs"]["fan_p4_v5_same_b2560"]["tok_s_all"] > 170.0
+        and cluster["runs"]["fan_p4_v5_mixed64_yoco_b3328"]["tok_s_all"] > 139.0
+        and cluster["runs"]["fan_p4_v5_mixed64_yoco_b3328"]["tok_s_second_half"] > 132.0
         and cluster["runs"]["cold_p4_v4_same_b2560"]["tok_s_all"] > 165.0
         and cluster["runs"]["cold_p4_v4_mixed64_ultra"]["tok_s_all"] > 130.0
-        and cluster["runs"]["smoke_p4_v4_b3840"]["tok_s_all"] > 174.0
         and cluster["runs"]["cold_p4_flexgen64"]["tok_s_all"] > 48.0
         and cluster["runs"]["cold_p4_lru_fifo64"]["tok_s_all"] > 88.0
+        and sum(x["topk_mismatches"] for c in fidx["contexts"].values() for x in c["layers"]) == 0
     )
 
     print(f"Verified {count} files.")

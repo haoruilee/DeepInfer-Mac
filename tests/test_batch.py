@@ -315,3 +315,34 @@ def test_prefill_equal_prompts_and_flexgen_schedule(setup, tmp_path):
     assert np.array_equal(np.load(tmp_path / "fg.npy"), np.array(want_fg))
 
 
+def test_direct_ring_links_and_live_ui_tap(setup, tmp_path):
+    """MESH_DIRECT parses bidirectional rank pairs cleanly, and Stage(ui_rank=1) streams exact
+    sampled token slices from the last stage to a middle orchestrator rank without disturbing decode."""
+    root, _ = setup
+    assert BT.parse_direct_links("3-0:10.77.30.1, 0-2:10.77.20.1") == {
+        (3, 0): "10.77.30.1",
+        (2, 0): "10.77.20.1",
+    }
+    first = [[4, 8, 12], [5, 9, 13], [6, 10, 14]]
+    steps = 4
+    out_path = tmp_path / "ui_ring.npy"
+    job = json.dumps({
+        "prompt": PROMPT,
+        "stages": "0-1,2-3,4-5",
+        "first": first,
+        "steps": steps,
+        "ui_rank": 1,
+        "ui_indices": [0, 2],
+    })
+    worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
+    env = dict(os.environ, MESH_DIRECT="2-0:127.0.0.1")
+    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), "5991", str(out_path), job], env=env) for r in range(3)]
+    assert all(p.wait(timeout=300) == 0 for p in procs)
+    full_toks = np.load(out_path)  # [waves=3, steps=4, rows=3]
+    ui_events = json.loads(Path(str(out_path) + ".ui.json").read_text())
+    assert len(ui_events) == 3 * steps
+    for w, k, sub in ui_events:
+        assert sub == [int(full_toks[w, k, 0]), int(full_toks[w, k, 2])]
+
+
+
