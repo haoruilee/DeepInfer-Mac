@@ -1,18 +1,22 @@
 note: "version 2" Tectonic command-line interface activated
 note: Running TeX ...
 warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
-warning: sections/scaling:110: Underfull \hbox (badness 7362) in paragraph at lines 109--110
+warning: sections/scaling:118: Underfull \hbox (badness 7362) in paragraph at lines 117--118
+warning: sections/scaling:124: Underfull \hbox (badness 1102) in paragraph at lines 123--124
 warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
 warning: sections/measurement_details:54: Underfull \hbox (badness 3758) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 3514) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 3482) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 3333) in paragraph at lines 53--54
+warning: sections/measurement_details:59: Underfull \hbox (badness 2197) in paragraph at lines 58--59
+warning: sections/measurement_details:59: Underfull \hbox (badness 1810) in paragraph at lines 58--59
 warning: main.tex:82: Underfull \hbox (badness 1199) in paragraph at lines 60--82
 note: Running BibTeX on main.aux ...
 note: Rerunning TeX because bibtex was run ...
 warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
-warning: sections/scaling:110: Underfull \hbox (badness 7362) in paragraph at lines 109--110
+warning: sections/scaling:118: Underfull \hbox (badness 7362) in paragraph at lines 117--118
+warning: sections/scaling:124: Underfull \hbox (badness 1102) in paragraph at lines 123--124
 warning: main.bbl:141: Underfull \hbox (badness 10000) in paragraph at lines 138--141
 warning: main.bbl:181: Underfull \hbox (badness 10000) in paragraph at lines 178--181
 warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
@@ -21,10 +25,13 @@ warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in para
 warning: sections/measurement_details:54: Underfull \hbox (badness 3514) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 4543) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 3333) in paragraph at lines 53--54
+warning: sections/measurement_details:59: Underfull \hbox (badness 2197) in paragraph at lines 58--59
+warning: sections/measurement_details:59: Underfull \hbox (badness 1810) in paragraph at lines 58--59
 warning: main.tex:82: Underfull \hbox (badness 1199) in paragraph at lines 60--82
 note: Rerunning TeX because "main.aux" changed ...
 warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
-warning: sections/scaling:110: Underfull \hbox (badness 7362) in paragraph at lines 109--110
+warning: sections/scaling:118: Underfull \hbox (badness 7362) in paragraph at lines 117--118
+warning: sections/scaling:124: Underfull \hbox (badness 1102) in paragraph at lines 123--124
 warning: main.bbl:141: Underfull \hbox (badness 10000) in paragraph at lines 138--141
 warning: main.bbl:181: Underfull \hbox (badness 10000) in paragraph at lines 178--181
 warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
@@ -33,12 +40,29 @@ warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in para
 warning: sections/measurement_details:54: Underfull \hbox (badness 3514) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 4543) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 3333) in paragraph at lines 53--54
+warning: sections/measurement_details:59: Underfull \hbox (badness 2197) in paragraph at lines 58--59
+warning: sections/measurement_details:59: Underfull \hbox (badness 1810) in paragraph at lines 58--59
+warning: main.tex:82: Underfull \hbox (badness 1199) in paragraph at lines 60--82
+note: Rerunning TeX because "main.aux" changed ...
+warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
+warning: sections/scaling:118: Underfull \hbox (badness 7362) in paragraph at lines 117--118
+warning: sections/scaling:124: Underfull \hbox (badness 1102) in paragraph at lines 123--124
+warning: main.bbl:141: Underfull \hbox (badness 10000) in paragraph at lines 138--141
+warning: main.bbl:181: Underfull \hbox (badness 10000) in paragraph at lines 178--181
+warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
+warning: sections/measurement_details:54: Underfull \hbox (badness 3758) in paragraph at lines 53--54
+warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in paragraph at lines 53--54
+warning: sections/measurement_details:54: Underfull \hbox (badness 3514) in paragraph at lines 53--54
+warning: sections/measurement_details:54: Underfull \hbox (badness 4543) in paragraph at lines 53--54
+warning: sections/measurement_details:54: Underfull \hbox (badness 3333) in paragraph at lines 53--54
+warning: sections/measurement_details:59: Underfull \hbox (badness 2197) in paragraph at lines 58--59
+warning: sections/measurement_details:59: Underfull \hbox (badness 1810) in paragraph at lines 58--59
 warning: main.tex:82: Underfull \hbox (badness 1199) in paragraph at lines 60--82
 warning: warnings were issued by the TeX engine; use --print and/or --keep-logs for details.
 note: Running xdvipdfmx ...
-note: Writing `main.log` (26.5693359375 KiB)
-note: Writing `main.blg` (205 B)
-note: Writing `main.aux` (29.9208984375 KiB)
+note: Writing `main.log` (27.130859375 KiB)
+note: Writing `main.pdf` (365.677734375 KiB)
 note: Writing `main.out` (8.7744140625 KiB)
-note: Writing `main.pdf` (360.7236328125 KiB)
+note: Writing `main.blg` (205 B)
 note: Writing `main.bbl` (9.5966796875 KiB)
+note: Writing `main.aux` (29.9375 KiB)
