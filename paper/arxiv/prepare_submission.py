@@ -110,7 +110,7 @@ def check_fingerprints(files):
         assert logs[name]["source_sha256"] == value, name
     for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
         assert logs[name]["completed"], name
-    assert len(logs["cluster_scaling.json"]["runs"]) >= 30
+    assert len(logs["cluster_scaling.json"]["runs"]) >= 46
     return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
 
 
@@ -169,7 +169,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 29, f"Expected 29 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 30, f"Expected 30 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -195,7 +195,7 @@ def main():
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 7 figures. v5: adds FlashIndexer-MLX (16K-512K two-level Metal tensor-core sparse indexing & certified BF16 screening floor: 5.52x / 154.6% MFU at 512K, 0 Top-K diffs), YOCO stage rebalancing (+14.0% steady-state de-confounded gain), and 36 multi-laptop runs up to 170.0 tok/s (133.9x; 216.7 tok/s wave peak) shared-prompt and 139.9 tok/s sustained (110.2x; 132.3 tok/s steady) across 64 distinct prompts on four 24 GB MacBook Airs, with peer comparisons against EP, Exo, FlexGen and LRU+FIFO. Code and step-level traces included as ancillary files. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 7 figures. v5: adds FlashIndexer-MLX (16K-512K two-level Metal tensor-core sparse indexing & certified BF16 screening floor: 5.52x / 154.6% MFU at 512K, 0 Top-K diffs; 32K 748.5B E2E prefill -40.8s TTFT & 8/8 exact greedy tokens), YOCO & SoC stage rebalancing (+14.0% steady-state 4-Mac gain; 3xM4 vs 2M4+1M3 ablation), and 46 multi-laptop runs (50,838 telemetry samples) up to 170.0 tok/s (133.9x; 216.7 tok/s wave peak) shared-prompt and 139.9-148.3 tok/s sustained (144.3 +/- 4.2 tok/s across three 64-prompt suites = 192 prompts, up to 116.8x; 132.3-141.1 tok/s steady) across 64 distinct prompts on four 24 GB MacBook Airs, outperforming EP, Exo, FlexGen and LRU+FIFO. Code and 10,878 wave traces included. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

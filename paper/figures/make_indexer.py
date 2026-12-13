@@ -44,6 +44,8 @@ plt.rcParams.update({
 def main():
     bench = json.loads((LOGS / "flash_indexer_m4.json").read_text())
     abl = json.loads((LOGS / "flash_indexer_ablation_m4.json").read_text())
+    e2e = json.loads((LOGS / "e2e_long_prefill_m4.json").read_text())["contexts"]
+    assert all(v["comparison"]["greedy_all_exact_match"] for v in e2e.values()), "E2E greedy mismatch!"
 
     peak_tf = float(bench["peak_bf16_tflops"])
     ctxs = bench["contexts"]
@@ -107,6 +109,14 @@ def main():
         "IdxMaskMemBaseMB": f"{a512['candidate_state_memory_mb']['baseline_dense_bool_mb']:.0f}",
         "IdxMaskMemFastMB": f"{a512['candidate_state_memory_mb']['compact_block_ids_mb']:.0f}",
         "IdxMaskMemRedX": f"{a512['candidate_state_memory_mb']['memory_reduction_x']:.0f}",
+        # Full 748.5B 338 GiB SSD end-to-end prefill & greedy token exactness (16K, 32K)
+        "IdxETESixteenKSavedS": f"{e2e['16384']['comparison']['cold_ttft_saved_s']:.1f}",
+        "IdxETESixteenKSSDSavedGB": f"{e2e['16384']['comparison']['cold_ssd_saved_gb']:.1f}",
+        "IdxETEThirtyTwoKBaseS": f"{e2e['32768']['baseline_mlx']['cold_prefill_s']:.1f}",
+        "IdxETEThirtyTwoKFastS": f"{e2e['32768']['flash_indexer_mlx']['cold_prefill_s']:.1f}",
+        "IdxETEThirtyTwoKSavedS": f"{e2e['32768']['comparison']['cold_ttft_saved_s']:.1f}",
+        "IdxETEThirtyTwoKSpdPct": f"{100.0 * (e2e['32768']['comparison']['cold_ttft_speedup_x'] - 1.0):.1f}",
+        "IdxETEThirtyTwoKSSDSavedGB": f"{e2e['32768']['comparison']['cold_ssd_saved_gb']:.1f}",
     }
 
     (PAPER / "results_indexer.tex").write_text(

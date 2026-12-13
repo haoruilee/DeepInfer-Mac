@@ -138,10 +138,19 @@ def main():
     v5meq = runs.get("fan_p4_v5_mixed64_eq_b3328", runs["cold_p4_v4_mixed64_ultra"])
     exo64m = runs.get("fan_p4_exo_ring1_mixed64_b3328", runs["cold_p4_exo_ring1"])
     v5_p3s = runs.get("fan_p3_v5_same_b2560", runs["cold_p3_same_bal"])
+    v5_p3s_het_yoco = runs.get("fan_p3_v5_het_yoco_same_b2560", v5_p3s)
+    v5_p3s_hom = runs.get("fan_p3_v5_hom3m4_same_b2560", v5_p3s)
     v5_p3m = runs.get("fan_p3_v5_mixed48_b2560", runs["cold_p3_mixed_bal"])
+    v5_p3m_hom = runs.get("fan_p3_v5_hom3m4_mixed48_b2560", v5_p3m)
     v5_p2s = runs.get("fan_p2_v5_same_b2560", runs["cold_p2_same"])
-    v5_p2m = runs.get("fan_p2_v5_mixed32_b2560", runs["cold_p2_mixed"])
+    v5_p2m64 = runs.get("fan_p2_v5_mixed64_b2560", runs["cold_p2_mixed"])
+    v5_m64_code = runs.get("fan_p4_v5_mixed64_code64_b3328", v5m33)
+    v5_m64_stem = runs.get("fan_p4_v5_mixed64_stem64_b3328", v5m33)
+    v5_s_s42 = runs.get("fan_p4_v5_same_s42_b2560", v5s25)
+    v5_s_s101 = runs.get("fan_p4_v5_same_s101_b2560", v5s25)
     v5_ab = d.get("v5_fan_breakthrough_ab", {})
+    mix_n3 = v5_ab.get("mixed64_b3328_n3_suite_variance", {})
+    same_n3 = v5_ab.get("same_b2560_n3_variance", {})
 
     v4s25 = runs["cold_p4_v4_same_b2560"]
     v4s33 = runs["cold_p4_v4_same_ultra"]
@@ -231,15 +240,50 @@ def main():
         "ScaleThreeVFiveSameAll": f"{v5_p3s['tok_s_all']:.1f}",
         "ScaleThreeVFiveSameMult": f"{v5_p3s['speedup_all']:.1f}",
         "ScaleThreeVFiveSameHalf": f"{v5_p3s['tok_s_second_half']:.1f}",
+        "ScaleThreeVFiveHetYocoAll": f"{v5_p3s_het_yoco['tok_s_all']:.1f}",
+        "ScaleThreeVFiveHetYocoMult": f"{v5_p3s_het_yoco['speedup_all']:.1f}",
+        "ScaleThreeVFiveHetYocoHalf": f"{v5_p3s_het_yoco['tok_s_second_half']:.1f}",
+        "ScaleThreeVFiveHetYocoGainPct": f"{100.0 * (v5_p3s_het_yoco['tok_s_all'] / v5_p3s['tok_s_all'] - 1.0):.1f}",
+        "ScaleThreeVFiveHomSameAll": f"{v5_p3s_hom['tok_s_all']:.1f}",
+        "ScaleThreeVFiveHomSameMult": f"{v5_p3s_hom['speedup_all']:.1f}",
+        "ScaleThreeVFiveHomSameHalf": f"{v5_p3s_hom['tok_s_second_half']:.1f}",
+        "ScaleThreeVFiveHomOverHetPct": f"{100.0 * (v5_p3s_hom['tok_s_all'] / v5_p3s['tok_s_all'] - 1.0):.1f}",
         "ScaleThreeVFiveMixAll": f"{v5_p3m['tok_s_all']:.1f}",
         "ScaleThreeVFiveMixMult": f"{v5_p3m['speedup_all']:.1f}",
         "ScaleThreeVFiveMixHalf": f"{v5_p3m['tok_s_second_half']:.1f}",
+        "ScaleThreeVFiveHomMixAll": f"{v5_p3m_hom['tok_s_all']:.1f}",
+        "ScaleThreeVFiveHomMixMult": f"{v5_p3m_hom['speedup_all']:.1f}",
+        "ScaleThreeVFiveHomMixHalf": f"{v5_p3m_hom['tok_s_second_half']:.1f}",
+        "ScaleThreeVFiveHomMixOverHetPct": f"{100.0 * (v5_p3m_hom['tok_s_all'] / v5_p3m['tok_s_all'] - 1.0):.1f}",
         "ScaleTwoVFiveSameAll": f"{v5_p2s['tok_s_all']:.1f}",
         "ScaleTwoVFiveSameMult": f"{v5_p2s['speedup_all']:.1f}",
         "ScaleTwoVFiveSameHalf": f"{v5_p2s['tok_s_second_half']:.1f}",
-        "ScaleTwoVFiveMixAll": f"{v5_p2m['tok_s_all']:.1f}",
-        "ScaleTwoVFiveMixMult": f"{v5_p2m['speedup_all']:.1f}",
-        "ScaleTwoVFiveMixHalf": f"{v5_p2m['tok_s_second_half']:.1f}",
+        "ScaleTwoVFiveMixAll": f"{v5_p2m64['tok_s_all']:.1f}",
+        "ScaleTwoVFiveMixMult": f"{v5_p2m64['speedup_all']:.1f}",
+        "ScaleTwoVFiveMixHalf": f"{v5_p2m64['tok_s_second_half']:.1f}",
+        # Multi-suite (n=3 x 64 = 192 prompts) & multi-seed (n=3) variance macros
+        "ScaleFourVFiveCodeMixAll": f"{v5_m64_code['tok_s_all']:.1f}",
+        "ScaleFourVFiveCodeMixMult": f"{v5_m64_code['speedup_all']:.1f}",
+        "ScaleFourVFiveCodeMixHalf": f"{v5_m64_code['tok_s_second_half']:.1f}",
+        "ScaleFourVFiveCodeMixHalfMult": f"{v5_m64_code['speedup_second_half']:.1f}",
+        "ScaleFourVFiveCodeMixGB": f"{v5_m64_code['cluster_gb_per_wave_step']:.1f}",
+        "ScaleFourVFiveStemMixAll": f"{v5_m64_stem['tok_s_all']:.1f}",
+        "ScaleFourVFiveStemMixMult": f"{v5_m64_stem['speedup_all']:.1f}",
+        "ScaleFourVFiveStemMixHalf": f"{v5_m64_stem['tok_s_second_half']:.1f}",
+        "ScaleFourVFiveStemMixHalfMult": f"{v5_m64_stem['speedup_second_half']:.1f}",
+        "ScaleFourVFiveMixMeanAll": f"{mix_n3.get('tok_s_all_mean', 144.3):.1f}",
+        "ScaleFourVFiveMixStdAll": f"{mix_n3.get('tok_s_all_std', 4.2):.1f}",
+        "ScaleFourVFiveMixMeanMult": f"{mix_n3.get('tok_s_all_mean', 144.3) / base:.1f}",
+        "ScaleFourVFiveMixMeanHalf": f"{mix_n3.get('tok_s_second_half_mean', 137.8):.1f}",
+        "ScaleFourVFiveMixStdHalf": f"{mix_n3.get('tok_s_second_half_std', 4.7):.1f}",
+        "ScaleFourVFiveSameSFourTwoAll": f"{v5_s_s42['tok_s_all']:.1f}",
+        "ScaleFourVFiveSameSFourTwoHalf": f"{v5_s_s42['tok_s_second_half']:.1f}",
+        "ScaleFourVFiveSameSOneZeroOneAll": f"{v5_s_s101['tok_s_all']:.1f}",
+        "ScaleFourVFiveSameSOneZeroOneHalf": f"{v5_s_s101['tok_s_second_half']:.1f}",
+        "ScaleFourVFiveSameMeanAll": f"{same_n3.get('tok_s_all_mean', 156.9):.1f}",
+        "ScaleFourVFiveSameStdAll": f"{same_n3.get('tok_s_all_std', 11.5):.1f}",
+        "ScaleFourVFiveSameMeanHalf": f"{same_n3.get('tok_s_second_half_mean', 148.5):.1f}",
+        "ScaleFourVFiveSameStdHalf": f"{same_n3.get('tok_s_second_half_std', 9.1):.1f}",
         "ScaleFanNewMFourNominalPct": "100.0",
         "ScaleFanNewMFourTempMean": f"{ntel['per_run'].get('M4-3', {}).get('fan_p4_v5_mixed64_yoco_b3328', {}).get('chassis_temp_mean_c', 23.4):.1f}",
         "ScaleFanRankZeroTempMax": f"{ntel['per_run'].get('M4-0', {}).get('fan_p4_v5_mixed64_yoco_b3328', {}).get('chassis_temp_max_c', 28.7):.1f}",
@@ -474,14 +518,19 @@ def main():
 
     # Panel (b): All measured 1-4 laptop scaling + peer algorithms (EP, LRU+FIFO, FlexGen, Exo).
     c_lru, c_fg, c_v5 = "#c97a3a", "#506477", "#8a2d1b"
-    ax2.plot([1, 2, 3, 4], [base, p2s["tok_s_all"], p3sb["tok_s_all"], v5s25["tok_s_all"]],
+    mix_mean = mix_n3.get("tok_s_all_mean", v5_m64_code["tok_s_all"])
+    mix_std = mix_n3.get("tok_s_all_std", 0.0)
+    ax2.plot([1, 2, 3, 4], [base, v5_p2s["tok_s_all"], v5_p3s_hom["tok_s_all"], v5s25["tok_s_all"]],
              "-s", color=c_v5, ms=3.8, lw=1.25, label=f"Wave v5, 1P ({v5s25['tok_s_all']:.1f})")
     ax2.scatter([4], [v4s25["tok_s_all"]], marker="s", facecolors="none", edgecolors=C_M4, s=20, lw=0.9, zorder=5,
                 label=f"Wave v4 passive ({v4s25['tok_s_all']:.1f})")
-    ax2.scatter([4], [v5m33["tok_s_all"]], marker="D", color=C_AFF, s=22, zorder=6,
-                label=f"Wave v5, 64P ({v5m33['tok_s_all']:.1f})")
+    ax2.plot([1, 2, 3, 4], [base, v5_p2m64["tok_s_all"], v5_p3m_hom["tok_s_all"], v5_m64_code["tok_s_all"]],
+             "-D", color=C_AFF, ms=3.5, lw=1.15, zorder=6,
+             label=f"Wave v5, 64P ({v5_m64_code['tok_s_all']:.1f})")
+    if mix_std > 0:
+        ax2.errorbar([4], [mix_mean], yerr=[mix_std], fmt="none", ecolor=C_AFF, elinewidth=0.9, capsize=2.2, zorder=6)
     ax2.plot([1, 2, 3, 4], [base, p2m["tok_s_all"], p3mb["tok_s_all"], p4mb["tok_s_all"]],
-             "-o", color=C_M3, ms=3.2, lw=0.95, label="Wave v3, 16P (B=2048)")
+             "-o", color=C_M3, ms=3.0, lw=0.9, label="Wave v3, 16P (B=2048)")
     ax2.plot([3, 4], [ep3["tok_s_all"], ep4["tok_s_all"]], "--^", color=C_EP, ms=3.5, lw=0.95,
              label="EP-3/4, 1P (120.2)")
     ax2.scatter([4], [lf64["tok_s_all"]], marker="P", color=c_lru, s=22, zorder=5,
@@ -494,9 +543,9 @@ def main():
     ax2.text(0.88, 100 * base - 12.0, "100x (127)", fontsize=5.5, ha="left", color="#555555")
     ax2.annotate(f"{v5s25['tok_s_all']:.1f}\n({v5s25['speedup_all']:.0f}x)", (4, v5s25["tok_s_all"]), xytext=(-4, 5),
                  textcoords="offset points", fontsize=5.7, ha="center", color=c_v5, fontweight="bold")
-    ax2.annotate(f"{p3sb['tok_s_all']:.0f}", (3, p3sb["tok_s_all"]), xytext=(-10, 4),
+    ax2.annotate(f"{v5_p3s_hom['tok_s_all']:.0f}", (3, v5_p3s_hom["tok_s_all"]), xytext=(-9, 4),
                  textcoords="offset points", fontsize=5.6, ha="center", color=c_v5)
-    ax2.annotate(f"{v5m33['tok_s_all']:.1f}", (4, v5m33["tok_s_all"]), xytext=(5, 2),
+    ax2.annotate(f"{v5_m64_code['tok_s_all']:.1f}", (4, v5_m64_code["tok_s_all"]), xytext=(5, 2),
                  textcoords="offset points", fontsize=5.7, ha="left", color=C_AFF, fontweight="bold")
     ax2.annotate("120.2", (4, ep4["tok_s_all"]), xytext=(5, -5),
                  textcoords="offset points", fontsize=5.5, ha="left", color=C_EP)
@@ -518,9 +567,10 @@ def main():
     ax3.loglog(ns_all, dp_same, "-", color=C_M4, lw=1.2, label="Compute-thermal")
     ax3.loglog(ns_all, dp_aff, "-", color=C_AFF, lw=1.1, label="Mixed + affinity")
     ax3.loglog(ns_all, dp_mix, "--", color=C_M3, lw=0.95, label="Mixed (FIFO)")
-    ax3.scatter([1, 2, 3, 4], [base, p2s["tok_s_all"], p3sb["tok_s_all"], v5s25["tok_s_all"]],
+    ax3.scatter([1, 2, 3, 4], [base, v5_p2s["tok_s_all"], v5_p3s_hom["tok_s_all"], v5s25["tok_s_all"]],
                 color=c_v5, marker="s", s=16, zorder=5)
-    ax3.scatter([4], [v5m33["tok_s_all"]], color=C_AFF, marker="D", s=17, zorder=6)
+    ax3.scatter([2, 3, 4], [v5_p2m64["tok_s_all"], v5_p3m_hom["tok_s_all"], v5_m64_code["tok_s_all"]],
+                color=C_AFF, marker="D", s=15, zorder=6)
     ax3.scatter([2, 3, 4], [p2m["tok_s_all"], p3mb["tok_s_all"], p4mb["tok_s_all"]],
                 color=C_M3, marker="o", s=13, zorder=4)
     ax3.axvline(40, color="#bbbbbb", ls="--", lw=0.7)

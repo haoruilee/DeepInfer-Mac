@@ -321,8 +321,13 @@ def loop_cut_replay() -> dict:
 def main():
     four_mac_tags = [
         ("fan_p4_v5_same_b2560", "pipe_v5_fan", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v5_same_s42_b2560", "pipe_v5_fan", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v5_same_s101_b2560", "pipe_v5_fan", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("fan_p4_v5_same_b3840", "pipe_v5_fan", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("fan_p4_v5_mixed64_yoco_b3328", "pipe_v5_fan", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v5_mixed64_code64_b3328", "pipe_v5_fan", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v5_mixed64_stem64_b3328", "pipe_v5_fan", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v5_marathon100_mixed64_b2560", "pipe_v5_fan_marathon", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
         ("fan_p4_v5_mixed64_eq_b3328", "pipe_v5_fan", "fan_cold", 4, 64, "0-9,10-19,20-29,30-39"),
         ("fan_p4_exo_ring1_mixed64_b3328", "exo_ring1_v5", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
         ("cold_p4_v4_same_b2560", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
@@ -345,9 +350,13 @@ def main():
         ("cold_p4_exo_ring1", "exo_ring1", "cold", 4, 16, "0-9,10-19,20-29,30-39"),
     ]
     cold_tags = [
+        ("fan_p3_v5_hom3m4_same_b2560", "pipe_v5_fan_3m4", "fan_cold", 3, 1, "0-11,12-24,25-39"),
+        ("fan_p3_v5_hom3m4_mixed48_b2560", "pipe_v5_fan_3m4", "fan_cold", 3, 48, "0-11,12-24,25-39"),
+        ("fan_p3_v5_het_yoco_same_b2560", "pipe_v5_fan", "fan_cold", 3, 1, "0-12,13-23,24-39"),
         ("fan_p3_v5_same_b2560", "pipe_v5_fan", "fan_cold", 3, 1, "0-12,13-25,26-39"),
         ("fan_p3_v5_mixed48_b2560", "pipe_v5_fan", "fan_cold", 3, 48, "0-13,14-27,28-39"),
         ("fan_p2_v5_same_b2560", "pipe_v5_fan", "fan_cold", 2, 1, "0-20,21-39"),
+        ("fan_p2_v5_mixed64_b2560", "pipe_v5_fan", "fan_cold", 2, 64, "0-20,21-39"),
         ("fan_p2_v5_mixed32_b2560", "pipe_v5_fan", "fan_cold", 2, 32, "0-20,21-39"),
         ("cold_p3_same_bal", "pipe", "cold", 3, 1, "0-12,13-25,26-39"),
         ("cold_p3_same", "pipe", "cold", 3, 1, "0-11,12-22,23-39"),
@@ -660,6 +669,79 @@ def main():
             "exo_idle_fraction_pct": round(100.0 * mean_idle / (mean_stage + mean_idle), 1),
             "wave4_over_exo_matched_all_x": round(fm["tok_s_all"] / fexo["tok_s_all"], 2),
             "wave4_over_exo_matched_second_half_x": round(fm["tok_s_second_half"] / fexo["tok_s_second_half"], 2),
+        }
+
+    # n=3 workload / seed variance summaries
+    same_n3_tags = [t for t in ("fan_p4_v5_same_b2560", "fan_p4_v5_same_s42_b2560", "fan_p4_v5_same_s101_b2560") if t in runs_out]
+    if len(same_n3_tags) >= 2:
+        alls = [runs_out[t]["tok_s_all"] for t in same_n3_tags]
+        halfs = [runs_out[t]["tok_s_second_half"] for t in same_n3_tags]
+        v5_ab["same_b2560_n3_variance"] = {
+            "tags": same_n3_tags,
+            "n": len(same_n3_tags),
+            "tok_s_all_runs": alls,
+            "tok_s_all_mean": round(float(np.mean(alls)), 2),
+            "tok_s_all_std": round(float(np.std(alls, ddof=1)), 2),
+            "tok_s_second_half_runs": halfs,
+            "tok_s_second_half_mean": round(float(np.mean(halfs)), 2),
+            "tok_s_second_half_std": round(float(np.std(halfs, ddof=1)), 2),
+            "total_tokens_across_runs": sum(runs_out[t]["tokens"] for t in same_n3_tags),
+        }
+
+    mix_n3_tags = [t for t in ("fan_p4_v5_mixed64_yoco_b3328", "fan_p4_v5_mixed64_code64_b3328", "fan_p4_v5_mixed64_stem64_b3328") if t in runs_out]
+    if len(mix_n3_tags) >= 2:
+        alls = [runs_out[t]["tok_s_all"] for t in mix_n3_tags]
+        halfs = [runs_out[t]["tok_s_second_half"] for t in mix_n3_tags]
+        v5_ab["mixed64_b3328_n3_suite_variance"] = {
+            "tags": mix_n3_tags,
+            "suites": ["multilingual64", "code64", "stem64"][: len(mix_n3_tags)],
+            "n": len(mix_n3_tags),
+            "tok_s_all_runs": alls,
+            "tok_s_all_mean": round(float(np.mean(alls)), 2),
+            "tok_s_all_std": round(float(np.std(alls, ddof=1)), 2),
+            "tok_s_second_half_runs": halfs,
+            "tok_s_second_half_mean": round(float(np.mean(halfs)), 2),
+            "tok_s_second_half_std": round(float(np.std(halfs, ddof=1)), 2),
+            "total_tokens_across_runs": sum(runs_out[t]["tokens"] for t in mix_n3_tags),
+        }
+
+    if "fan_p3_v5_hom3m4_same_b2560" in runs_out and "fan_p3_v5_same_b2560" in runs_out:
+        hom = runs_out["fan_p3_v5_hom3m4_same_b2560"]
+        het = runs_out["fan_p3_v5_same_b2560"]
+        het_rebal = runs_out.get("fan_p3_v5_het_yoco_same_b2560")
+        v5_ab["three_mac_homogeneous_3m4_vs_heterogeneous_2m4_1m3"] = {
+            "hom_3m4_same_tag": "fan_p3_v5_hom3m4_same_b2560",
+            "het_2m4_1m3_eq_tag": "fan_p3_v5_same_b2560",
+            "het_2m4_1m3_yoco_tag": "fan_p3_v5_het_yoco_same_b2560" if het_rebal else None,
+            "hom_3m4_tok_s_all": hom["tok_s_all"],
+            "hom_3m4_tok_s_second_half": hom["tok_s_second_half"],
+            "het_eq_tok_s_all": het["tok_s_all"],
+            "het_eq_tok_s_second_half": het["tok_s_second_half"],
+            "het_yoco_tok_s_all": het_rebal["tok_s_all"] if het_rebal else None,
+            "het_yoco_tok_s_second_half": het_rebal["tok_s_second_half"] if het_rebal else None,
+            "hom_over_het_eq_pct": round(100.0 * (hom["tok_s_all"] / het["tok_s_all"] - 1.0), 2),
+        }
+
+    if "fan_p4_v5_marathon100_mixed64_b2560" in runs_out:
+        mar = runs_out["fan_p4_v5_marathon100_mixed64_b2560"]
+        r3_trace = load_step_trace("fan_p4_v5_marathon100_mixed64_b2560", 3)
+        q_size = max(1, len(r3_trace) // 4)
+        q_means = [
+            round(float(np.mean([x["stage_s"] for x in r3_trace[i * q_size : (i + 1) * q_size]])), 3)
+            for i in range(4)
+            if r3_trace[i * q_size : (i + 1) * q_size]
+        ]
+        v5_ab["marathon_100step_1m_tokens"] = {
+            "tag": "fan_p4_v5_marathon100_mixed64_b2560",
+            "steps": mar["steps"],
+            "total_waves": mar["steps"] * mar["waves"],
+            "tokens_generated": mar["tokens"],
+            "tok_s_all": mar["tok_s_all"],
+            "tok_s_second_half": mar["tok_s_second_half"],
+            "cluster_gb_per_wave_step": mar["cluster_gb_per_wave_step"],
+            "total_nvme_tb_read": round(mar["cluster_gb_per_wave_step"] * mar["steps"] * mar["waves"] / 1000.0, 2),
+            "max_peak_gb": mar["max_peak_gb"],
+            "r3_quartile_mean_stage_s": q_means,
         }
 
     idx = load_cold_index()

@@ -1,9 +1,9 @@
 #!/bin/bash
-# Launch a layer-pipeline run from the dev Mac.
-# Ranks: 0 = M4 (.1), 1 = M3 (.2), 2 = this dev Mac (.3, if >=3 stages), 3 = second M4 (.4, if 4 stages).
-# Keeps SSH sessions attached (no nohup detach) so macOS 26 sshd Local Network attribution is preserved
-# and zero ssh-pgrep polling disturbs the machines while decoding.
-#   scripts/pipe_launch.sh TAG STAGES ROWS WAVES STEPS      environment: EP_ENV="CACHE_GB=5"
+# Launch a layer-pipeline run from the dev Mac (192.168.2.3).
+# Default ranks: 0 = M4 (.1), 1 = M3 (.2), 2 = this dev Mac (.3, if >=3 stages), 3 = second M4 (.4, if 4 stages).
+# Optional PIPE_HOSTS override (e.g. PIPE_HOSTS=192.168.2.1,192.168.2.3,192.168.2.4 for homogeneous 3xM4)
+# launches ONLY on the specified hosts without disturbing idle nodes.
+#   scripts/pipe_launch.sh TAG STAGES ROWS WAVES STEPS      environment: EP_ENV="CACHE_GB=4.0"
 set -u
 TAG=$1 STAGES=$2 ROWS=$3 WAVES=$4 STEPS=$5
 M4=test-ds-2@192.168.2.1 M3=deepinfer@192.168.2.2 M4B=deepinfer@192.168.2.4
@@ -12,12 +12,29 @@ if [[ "$STAGES" == auto* ]]; then
 else
   N=$(echo "$STAGES" | tr ',' '\n' | wc -l | tr -d ' ')
 fi
-HOSTS=192.168.2.1,192.168.2.2
-[ "$N" -ge 3 ] && HOSTS=$HOSTS,192.168.2.3
-[ "$N" -ge 4 ] && HOSTS=$HOSTS,192.168.2.4
+if [ -n "${PIPE_HOSTS:-}" ]; then
+  HOSTS="$PIPE_HOSTS"
+else
+  HOSTS=192.168.2.1,192.168.2.2
+  [ "$N" -ge 3 ] && HOSTS=$HOSTS,192.168.2.3
+  [ "$N" -ge 4 ] && HOSTS=$HOSTS,192.168.2.4
+fi
+
+ssh_for_ip() {
+  case "$1" in
+    192.168.2.1) echo "$M4" ;;
+    192.168.2.2) echo "$M3" ;;
+    192.168.2.3) echo "LOCAL" ;;
+    192.168.2.4) echo "$M4B" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+IFS=',' read -r -a HOST_IPS <<< "$HOSTS"
 ENVS="${EP_ENV:-}"
-SSH_OPTS=(-o ServerAliveInterval=30 -o ServerAliveCountMax=20)
-if [ "$N" -eq 4 ] && [[ "$ENVS" != *MESH_DIRECT=* ]]; then
+SSH_OPTS=(-o ServerAliveInterval=30 -o ServerAliveCountMax=30)
+
+if [ "$N" -eq 4 ] && [ "${HOST_IPS[0]}" = "192.168.2.1" ] && [ "${HOST_IPS[3]}" = "192.168.2.4" ] && [[ "$ENVS" != *MESH_DIRECT=* ]]; then
   DIRECT_TARGET=$(
     r0_st=$(ssh "${SSH_OPTS[@]}" "$M4" "ifconfig en1 2>/dev/null | awk '/status:/{print \$2; exit}'")
     r3_st=$(ssh "${SSH_OPTS[@]}" "$M4B" "ifconfig en1 2>/dev/null | awk '/status:/{print \$2; exit}'")
@@ -37,31 +54,49 @@ if [ "$N" -eq 4 ] && [[ "$ENVS" != *MESH_DIRECT=* ]]; then
     ENVS="MESH_DIRECT=3-0:${DIRECT_TARGET} $ENVS"
   fi
 fi
+
 run() { echo "mkdir -p ~/runs && cd ~/DeepInfer-Mac && env $ENVS .venv/bin/python scripts/batch_pipe.py $1 $HOSTS $STAGES $ROWS $WAVES $STEPS > ~/runs/${TAG}_r$1.log 2>&1"; }
 
-for h in $M4 $M3 $([ "$N" -ge 4 ] && echo $M4B); do
-  rsync -a --exclude '__pycache__' ~/DeepInfer-Mac/deepinfer_mac ~/DeepInfer-Mac/scripts "${h}:DeepInfer-Mac/"
-  ssh "${SSH_OPTS[@]}" "$h" "pkill -f 'batch_(ep|pipe).py' || true"
+for ip in "${HOST_IPS[@]}"; do
+  target=$(ssh_for_ip "$ip")
+  if [ "$target" = "LOCAL" ]; then
+    pkill -f 'batch_(ep|pipe).py' || true
+  else
+    rsync -a --exclude '__pycache__' ~/DeepInfer-Mac/deepinfer_mac ~/DeepInfer-Mac/scripts "${target}:DeepInfer-Mac/"
+    ssh "${SSH_OPTS[@]}" "$target" "pkill -f 'batch_(ep|pipe).py' || true"
+  fi
 done
-pkill -f 'batch_(ep|pipe).py' || true
 
-ssh "${SSH_OPTS[@]}" $M4 "$(run 0)" &
-P0=$!
-ssh "${SSH_OPTS[@]}" $M3 "$(run 1)" &
-P1=$!
-if [ "$N" -ge 4 ]; then
-  ssh "${SSH_OPTS[@]}" $M4B "$(run 3)" &
-  P3=$!
-fi
-if [ "$N" -ge 3 ]; then
+PIDS=()
+LOCAL_RANK=""
+for r in "${!HOST_IPS[@]}"; do
+  target=$(ssh_for_ip "${HOST_IPS[$r]}")
+  if [ "$target" = "LOCAL" ]; then
+    LOCAL_RANK="$r"
+  else
+    ssh "${SSH_OPTS[@]}" "$target" "$(run "$r")" &
+    PIDS+=($!)
+  fi
+done
+
+if [ -n "$LOCAL_RANK" ]; then
   mkdir -p ~/runs
-  (cd ~/DeepInfer-Mac && env $ENVS caffeinate -i .venv/bin/python scripts/batch_pipe.py 2 $HOSTS $STAGES $ROWS $WAVES $STEPS > ~/runs/${TAG}_r2.log 2>&1)
+  (cd ~/DeepInfer-Mac && env $ENVS caffeinate -i .venv/bin/python scripts/batch_pipe.py "$LOCAL_RANK" "$HOSTS" "$STAGES" "$ROWS" "$WAVES" "$STEPS" > ~/runs/${TAG}_r${LOCAL_RANK}.log 2>&1)
 fi
-wait $P0 $P1 ${P3:-}
+if [ "${#PIDS[@]}" -gt 0 ]; then
+  wait "${PIDS[@]}"
+fi
 
+mkdir -p ~/runs
 summ() { grep -E '^\{|Error|error|Traceback|^rank [0-9]: layers|^auto stages' | cut -c1-500; }
-echo "== rank 0 (M4)"; ssh "${SSH_OPTS[@]}" $M4 "cat ~/runs/${TAG}_r0.log" | summ
-echo "== rank 1 (M3)"; ssh "${SSH_OPTS[@]}" $M3 "cat ~/runs/${TAG}_r1.log" | summ
-[ "$N" -ge 3 ] && { echo "== rank 2 (dev)"; summ < ~/runs/${TAG}_r2.log; }
-[ "$N" -ge 4 ] && { echo "== rank 3 (M4-2)"; ssh "${SSH_OPTS[@]}" $M4B "cat ~/runs/${TAG}_r3.log" | summ; }
+for r in "${!HOST_IPS[@]}"; do
+  target=$(ssh_for_ip "${HOST_IPS[$r]}")
+  echo "== rank $r (${HOST_IPS[$r]})"
+  if [ "$target" = "LOCAL" ]; then
+    summ < ~/runs/${TAG}_r${r}.log
+  else
+    rsync -a "${target}:runs/${TAG}_r${r}.log" ~/runs/ 2>/dev/null || true
+    [ -f ~/runs/${TAG}_r${r}.log ] && summ < ~/runs/${TAG}_r${r}.log || ssh "${SSH_OPTS[@]}" "$target" "cat ~/runs/${TAG}_r${r}.log" | summ
+  fi
+done
 exit 0

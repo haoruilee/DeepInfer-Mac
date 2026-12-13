@@ -56,7 +56,10 @@ nl = len(llm.model.layers)
 stages = PL.parse_stages(SPEC, nl)
 lo_r, hi_r = stages[RANK]
 keep_rings = range(max(0, lo_r - PL.MARGIN), min(nl, hi_r + PL.MARGIN)) if (PL.DYNAMIC or PL.FORCE) else range(lo_r, hi_r)
-mx.random.seed(7)
+PIPE_SEED = int(os.environ.get("PIPE_SEED", "7"))
+PROMPT_SUITE = os.environ.get("PROMPT_SUITE", "default").strip().lower()
+PROMPT_OFFSET = int(os.environ.get("PROMPT_OFFSET", "0"))
+mx.random.seed(PIPE_SEED)
 mesh = BT.Mesh(RANK, HOSTS)
 print(f"rank {RANK}: mesh connected ({sorted(mesh.socks)}) at {time.perf_counter() - t_boot:.1f}s", flush=True)
 
@@ -251,7 +254,8 @@ if showcase_fp is not None:
     showcase_fp.write(json.dumps({"event": "done", "ts": time.time()}) + "\n")
     showcase_fp.close()
 half = stage.log[len(stage.log) // 2:]
-out = {"rank": RANK, "schedule": SCHEDULE, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS,
+out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "prompt_suite": PROMPT_SUITE,
+       "prompt_offset": PROMPT_OFFSET, "schedule": SCHEDULE, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS,
        "prompts": NP, "waves": WAVES, "steps": STEPS,
        "stage_s": float(np.mean([r["s"] for r in half])), "idle_s": float(np.mean([r["idle_s"] for r in half])),
        "GB_per_stage": float(np.mean([r["GB"] for r in half])), "ssd_wait_s": float(np.mean([r["ssd_wait_s"] for r in half])),

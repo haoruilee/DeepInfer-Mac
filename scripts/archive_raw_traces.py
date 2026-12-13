@@ -137,9 +137,9 @@ def main():
                 total_tel_window_samples += len(sub)
 
     payload = {
-        "created_date": "2026-12-12",
+        "created_date": "2026-12-13",
         "description": (
-            "Raw per-wave / per-step execution logs across all 33 2-to-4 Mac cluster experiments "
+            f"Raw per-wave / per-step execution logs across all {len(runs_traces)} 2-to-4 Mac cluster experiments "
             "and 5-second 4-node hardware telemetry time series (thermal_state, GPU%, load, memory, chassis temp, AC/battery)."
         ),
         "num_runs": len(runs_traces),

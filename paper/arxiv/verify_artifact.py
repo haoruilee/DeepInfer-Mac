@@ -78,19 +78,23 @@ def main():
     sweeps = sorted((ROOT / "paper/logs").glob("policy_sweep_m3_*.json"))
     assert sweeps and all(json.loads(p.read_text())["source_sha256"] == ablation for p in sweeps)
 
-    # Multi-laptop scaling archive & FlashIndexer-MLX exactness archive.
+    # Multi-laptop scaling archive, FlashIndexer-MLX exactness archive & 748.5B E2E long-prefill archive.
     cluster = log("cluster_scaling.json")
     fidx = log("flash_indexer_m4.json")
+    e2e = log("e2e_long_prefill_m4.json")
     assert (
-        len(cluster["runs"]) >= 36
+        len(cluster["runs"]) >= 46
         and cluster["runs"]["fan_p4_v5_same_b2560"]["tok_s_all"] > 170.0
+        and cluster["runs"]["fan_p4_v5_mixed64_code64_b3328"]["tok_s_all"] > 148.0
+        and cluster["runs"]["fan_p4_v5_mixed64_code64_b3328"]["tok_s_second_half"] > 141.0
         and cluster["runs"]["fan_p4_v5_mixed64_yoco_b3328"]["tok_s_all"] > 139.0
-        and cluster["runs"]["fan_p4_v5_mixed64_yoco_b3328"]["tok_s_second_half"] > 132.0
+        and cluster["runs"]["fan_p3_v5_hom3m4_same_b2560"]["tok_s_all"] > 125.0
         and cluster["runs"]["cold_p4_v4_same_b2560"]["tok_s_all"] > 165.0
         and cluster["runs"]["cold_p4_v4_mixed64_ultra"]["tok_s_all"] > 130.0
         and cluster["runs"]["cold_p4_flexgen64"]["tok_s_all"] > 48.0
         and cluster["runs"]["cold_p4_lru_fifo64"]["tok_s_all"] > 88.0
         and sum(x["topk_mismatches"] for c in fidx["contexts"].values() for x in c["layers"]) == 0
+        and all(v["comparison"]["greedy_all_exact_match"] for v in e2e["contexts"].values())
     )
 
     print(f"Verified {count} files.")
