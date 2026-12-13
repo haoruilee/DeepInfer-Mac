@@ -55,7 +55,7 @@ if [ "$N" -eq 4 ] && [ "${HOST_IPS[0]}" = "192.168.2.1" ] && [ "${HOST_IPS[3]}" 
   fi
 fi
 
-run() { echo "mkdir -p ~/runs && cd ~/DeepInfer-Mac && env $ENVS .venv/bin/python scripts/batch_pipe.py $1 $HOSTS $STAGES $ROWS $WAVES $STEPS > ~/runs/${TAG}_r$1.log 2>&1"; }
+run() { echo "mkdir -p ~/runs && cd ~/DeepInfer-Mac && env $ENVS caffeinate -is .venv/bin/python scripts/batch_pipe.py $1 $HOSTS $STAGES $ROWS $WAVES $STEPS > ~/runs/${TAG}_r$1.log 2>&1"; }
 
 for ip in "${HOST_IPS[@]}"; do
   target=$(ssh_for_ip "$ip")

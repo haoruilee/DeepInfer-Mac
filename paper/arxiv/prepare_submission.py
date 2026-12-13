@@ -110,7 +110,7 @@ def check_fingerprints(files):
         assert logs[name]["source_sha256"] == value, name
     for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
         assert logs[name]["completed"], name
-    assert len(logs["cluster_scaling.json"]["runs"]) >= 46
+    assert len(logs["cluster_scaling.json"]["runs"]) >= 58
     return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
 
 
@@ -195,7 +195,7 @@ def main():
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 7 figures. v5: adds FlashIndexer-MLX (16K-512K two-level Metal tensor-core sparse indexing & certified BF16 screening floor: 5.52x / 154.6% MFU at 512K, 0 Top-K diffs; 32K 748.5B E2E prefill -40.8s TTFT & 8/8 exact greedy tokens), YOCO & SoC stage rebalancing (+14.0% steady-state 4-Mac gain; 3xM4 vs 2M4+1M3 ablation), and 46 multi-laptop runs (50,838 telemetry samples) up to 170.0 tok/s (133.9x; 216.7 tok/s wave peak) shared-prompt and 139.9-148.3 tok/s sustained (144.3 +/- 4.2 tok/s across three 64-prompt suites = 192 prompts, up to 116.8x; 132.3-141.1 tok/s steady) across 64 distinct prompts on four 24 GB MacBook Airs, outperforming EP, Exo, FlexGen and LRU+FIFO. Code and 10,878 wave traces included. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 7 figures. v5: adds FlashIndexer-MLX (16K-512K two-level Metal tensor-core sparse indexing & certified BF16 screening floor: 5.52x / 154.6% MFU at 512K, 0 Top-K diffs; 16K-128K 748.5B E2E prefill saving up to 141.9s TTFT & 150.2 GB SSD with 8/8 exact greedy tokens & 20/20 NIAH), YOCO & SoC rebalancing, and 58 multi-laptop runs (64,197 telemetry samples, 15,246 wave traces, including a 1,024,000-token / 75.2 TB NVMe marathon & L=2048 4.2M-KV O(1) decode sweep) up to 170.0 tok/s (133.9x; 168.9 steady at B=512) shared-prompt and 139.9-148.3 tok/s sustained (144.3 +/- 4.2 across 192 prompts) across 64 distinct prompts on four 24 GB MacBook Airs. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

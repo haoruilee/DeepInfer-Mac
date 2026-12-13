@@ -329,6 +329,645 @@
         "max_abs_turn_full40_logit_diff": 0.953125,
         "max_abs_turn_yoco_logit_diff": 1.25
       }
+    },
+    "65536": {
+      "context_tokens": 65536,
+      "baseline_mlx": {
+        "flash_indexer": false,
+        "effective_chunk": 8192,
+        "cold_prefill_s": 1285.671,
+        "cold_prefill_tok_s": 50.97,
+        "cold_expert_gb_read": 1587.957,
+        "cold_peak_gb": 18.808,
+        "last_token_forward_s": 198.2369,
+        "chunks": [
+          {
+            "chunk_idx": 0,
+            "tokens": 8192,
+            "end_pos": 8192,
+            "final": false,
+            "latency_s": 155.6843,
+            "expert_gb": 198.186
+          },
+          {
+            "chunk_idx": 1,
+            "tokens": 8192,
+            "end_pos": 16384,
+            "final": false,
+            "latency_s": 152.2925,
+            "expert_gb": 184.571
+          },
+          {
+            "chunk_idx": 2,
+            "tokens": 8192,
+            "end_pos": 24576,
+            "final": false,
+            "latency_s": 156.0928,
+            "expert_gb": 191.985
+          },
+          {
+            "chunk_idx": 3,
+            "tokens": 8192,
+            "end_pos": 32768,
+            "final": false,
+            "latency_s": 153.3762,
+            "expert_gb": 181.468
+          },
+          {
+            "chunk_idx": 4,
+            "tokens": 8192,
+            "end_pos": 40960,
+            "final": false,
+            "latency_s": 154.7875,
+            "expert_gb": 181.883
+          },
+          {
+            "chunk_idx": 5,
+            "tokens": 8192,
+            "end_pos": 49152,
+            "final": false,
+            "latency_s": 156.4664,
+            "expert_gb": 183.553
+          },
+          {
+            "chunk_idx": 6,
+            "tokens": 8192,
+            "end_pos": 57344,
+            "final": false,
+            "latency_s": 158.7342,
+            "expert_gb": 184.091
+          },
+          {
+            "chunk_idx": 7,
+            "tokens": 8192,
+            "end_pos": 65536,
+            "final": true,
+            "latency_s": 198.2369,
+            "expert_gb": 282.22
+          }
+        ],
+        "turn_tokens": 2048,
+        "turn_full40_s": 167.716,
+        "turn_full40_tok_s": 12.21,
+        "turn_full40_expert_gb": 348.051,
+        "turn_yoco_s": 112.142,
+        "turn_yoco_tok_s": 18.26,
+        "turn_yoco_expert_gb": 249.977,
+        "decode_tokens": 8,
+        "decode_s": 6.585,
+        "greedy_token_ids": [
+          671,
+          2038,
+          8668,
+          32492,
+          121293,
+          294,
+          6934,
+          260
+        ],
+        "greedy_text": "The three core architectural bottlenecks of running a",
+        "first_logit_top5": [
+          [
+            671,
+            23.375
+          ],
+          [
+            5,
+            23.125
+          ],
+          [
+            32111,
+            22.25
+          ],
+          [
+            43606,
+            19.625
+          ],
+          [
+            39111,
+            19.375
+          ]
+        ]
+      },
+      "flash_indexer_mlx": {
+        "flash_indexer": true,
+        "effective_chunk": 8192,
+        "cold_prefill_s": 1220.334,
+        "cold_prefill_tok_s": 53.7,
+        "cold_expert_gb_read": 1514.296,
+        "cold_peak_gb": 23.284,
+        "last_token_forward_s": 202.2437,
+        "chunks": [
+          {
+            "chunk_idx": 0,
+            "tokens": 8192,
+            "end_pos": 8192,
+            "final": false,
+            "latency_s": 147.936,
+            "expert_gb": 187.441
+          },
+          {
+            "chunk_idx": 1,
+            "tokens": 8192,
+            "end_pos": 16384,
+            "final": false,
+            "latency_s": 143.5448,
+            "expert_gb": 174.693
+          },
+          {
+            "chunk_idx": 2,
+            "tokens": 8192,
+            "end_pos": 24576,
+            "final": false,
+            "latency_s": 146.6614,
+            "expert_gb": 181.472
+          },
+          {
+            "chunk_idx": 3,
+            "tokens": 8192,
+            "end_pos": 32768,
+            "final": false,
+            "latency_s": 143.4301,
+            "expert_gb": 172.349
+          },
+          {
+            "chunk_idx": 4,
+            "tokens": 8192,
+            "end_pos": 40960,
+            "final": false,
+            "latency_s": 143.2634,
+            "expert_gb": 171.85
+          },
+          {
+            "chunk_idx": 5,
+            "tokens": 8192,
+            "end_pos": 49152,
+            "final": false,
+            "latency_s": 145.49,
+            "expert_gb": 174.372
+          },
+          {
+            "chunk_idx": 6,
+            "tokens": 8192,
+            "end_pos": 57344,
+            "final": false,
+            "latency_s": 147.7641,
+            "expert_gb": 174.755
+          },
+          {
+            "chunk_idx": 7,
+            "tokens": 8192,
+            "end_pos": 65536,
+            "final": true,
+            "latency_s": 202.2437,
+            "expert_gb": 277.365
+          }
+        ],
+        "turn_tokens": 2048,
+        "turn_full40_s": 162.791,
+        "turn_full40_tok_s": 12.58,
+        "turn_full40_expert_gb": 344.988,
+        "turn_yoco_s": 104.664,
+        "turn_yoco_tok_s": 19.57,
+        "turn_yoco_expert_gb": 241.948,
+        "decode_tokens": 8,
+        "decode_s": 6.933,
+        "greedy_token_ids": [
+          5,
+          13475,
+          17635,
+          90436,
+          62987,
+          6321,
+          101782,
+          294
+        ],
+        "greedy_text": "# Three Core Architectural Bottlenecks of",
+        "first_logit_top5": [
+          [
+            5,
+            23.25
+          ],
+          [
+            671,
+            22.875
+          ],
+          [
+            32111,
+            22.125
+          ],
+          [
+            43606,
+            19.5
+          ],
+          [
+            39111,
+            19.375
+          ]
+        ]
+      },
+      "comparison": {
+        "cold_ttft_speedup_x": 1.0535,
+        "cold_ttft_saved_s": 65.337,
+        "cold_ssd_saved_gb": 73.661,
+        "cold_peak_ram_saved_gb": -4.476,
+        "last_nonfinal_chunk_speedup_x": 1.0742,
+        "turn_full40_speedup_x": 1.0303,
+        "turn_full40_saved_s": 4.925,
+        "turn_yoco_speedup_x": 1.0714,
+        "turn_yoco_saved_s": 7.478,
+        "first_token_exact_match": false,
+        "greedy_exact_match_tokens": 0,
+        "greedy_total_tokens": 8,
+        "greedy_all_exact_match": false,
+        "max_abs_first_logit_diff": 1.611328,
+        "max_abs_turn_full40_logit_diff": 0.93457,
+        "max_abs_turn_yoco_logit_diff": 1.09375
+      }
+    },
+    "131072": {
+      "context_tokens": 131072,
+      "baseline_mlx": {
+        "flash_indexer": false,
+        "effective_chunk": 8192,
+        "cold_prefill_s": 2612.957,
+        "cold_prefill_tok_s": 50.16,
+        "cold_expert_gb_read": 3094.663,
+        "cold_peak_gb": 18.754,
+        "last_token_forward_s": 207.0635,
+        "chunks": [
+          {
+            "chunk_idx": 0,
+            "tokens": 8192,
+            "end_pos": 8192,
+            "final": false,
+            "latency_s": 153.7736,
+            "expert_gb": 198.339
+          },
+          {
+            "chunk_idx": 1,
+            "tokens": 8192,
+            "end_pos": 16384,
+            "final": false,
+            "latency_s": 150.0287,
+            "expert_gb": 184.785
+          },
+          {
+            "chunk_idx": 2,
+            "tokens": 8192,
+            "end_pos": 24576,
+            "final": false,
+            "latency_s": 153.7693,
+            "expert_gb": 192.199
+          },
+          {
+            "chunk_idx": 3,
+            "tokens": 8192,
+            "end_pos": 32768,
+            "final": false,
+            "latency_s": 151.0914,
+            "expert_gb": 181.683
+          },
+          {
+            "chunk_idx": 4,
+            "tokens": 8192,
+            "end_pos": 40960,
+            "final": false,
+            "latency_s": 153.6965,
+            "expert_gb": 182.121
+          },
+          {
+            "chunk_idx": 5,
+            "tokens": 8192,
+            "end_pos": 49152,
+            "final": false,
+            "latency_s": 156.1865,
+            "expert_gb": 183.78
+          },
+          {
+            "chunk_idx": 6,
+            "tokens": 8192,
+            "end_pos": 57344,
+            "final": false,
+            "latency_s": 158.1875,
+            "expert_gb": 184.297
+          },
+          {
+            "chunk_idx": 7,
+            "tokens": 8192,
+            "end_pos": 65536,
+            "final": false,
+            "latency_s": 160.0668,
+            "expert_gb": 185.298
+          },
+          {
+            "chunk_idx": 8,
+            "tokens": 8192,
+            "end_pos": 73728,
+            "final": false,
+            "latency_s": 162.4044,
+            "expert_gb": 186.254
+          },
+          {
+            "chunk_idx": 9,
+            "tokens": 8192,
+            "end_pos": 81920,
+            "final": false,
+            "latency_s": 164.0747,
+            "expert_gb": 188.445
+          },
+          {
+            "chunk_idx": 10,
+            "tokens": 8192,
+            "end_pos": 90112,
+            "final": false,
+            "latency_s": 164.9981,
+            "expert_gb": 186.834
+          },
+          {
+            "chunk_idx": 11,
+            "tokens": 8192,
+            "end_pos": 98304,
+            "final": false,
+            "latency_s": 169.8203,
+            "expert_gb": 194.789
+          },
+          {
+            "chunk_idx": 12,
+            "tokens": 8192,
+            "end_pos": 106496,
+            "final": false,
+            "latency_s": 168.7989,
+            "expert_gb": 190.64
+          },
+          {
+            "chunk_idx": 13,
+            "tokens": 8192,
+            "end_pos": 114688,
+            "final": false,
+            "latency_s": 168.5098,
+            "expert_gb": 186.173
+          },
+          {
+            "chunk_idx": 14,
+            "tokens": 8192,
+            "end_pos": 122880,
+            "final": false,
+            "latency_s": 170.4871,
+            "expert_gb": 188.103
+          },
+          {
+            "chunk_idx": 15,
+            "tokens": 8192,
+            "end_pos": 131072,
+            "final": true,
+            "latency_s": 207.0635,
+            "expert_gb": 280.924
+          }
+        ],
+        "turn_tokens": 2048,
+        "turn_full40_s": 171.164,
+        "turn_full40_tok_s": 11.97,
+        "turn_full40_expert_gb": 343.609,
+        "turn_yoco_s": 111.775,
+        "turn_yoco_tok_s": 18.32,
+        "turn_yoco_expert_gb": 244.694,
+        "decode_tokens": 8,
+        "decode_s": 6.681,
+        "greedy_token_ids": [
+          671,
+          2038,
+          8668,
+          32492,
+          121293,
+          294,
+          6934,
+          260
+        ],
+        "greedy_text": "The three core architectural bottlenecks of running a",
+        "first_logit_top5": [
+          [
+            671,
+            24.25
+          ],
+          [
+            32111,
+            22.625
+          ],
+          [
+            5,
+            22.5
+          ],
+          [
+            39111,
+            20.625
+          ],
+          [
+            6932,
+            20.0
+          ]
+        ]
+      },
+      "flash_indexer_mlx": {
+        "flash_indexer": true,
+        "effective_chunk": 8192,
+        "cold_prefill_s": 2471.078,
+        "cold_prefill_tok_s": 53.04,
+        "cold_expert_gb_read": 2944.495,
+        "cold_peak_gb": 24.188,
+        "last_token_forward_s": 211.5254,
+        "chunks": [
+          {
+            "chunk_idx": 0,
+            "tokens": 8192,
+            "end_pos": 8192,
+            "final": false,
+            "latency_s": 148.0414,
+            "expert_gb": 187.655
+          },
+          {
+            "chunk_idx": 1,
+            "tokens": 8192,
+            "end_pos": 16384,
+            "final": false,
+            "latency_s": 143.5384,
+            "expert_gb": 174.907
+          },
+          {
+            "chunk_idx": 2,
+            "tokens": 8192,
+            "end_pos": 24576,
+            "final": false,
+            "latency_s": 146.662,
+            "expert_gb": 181.686
+          },
+          {
+            "chunk_idx": 3,
+            "tokens": 8192,
+            "end_pos": 32768,
+            "final": false,
+            "latency_s": 143.1648,
+            "expert_gb": 172.563
+          },
+          {
+            "chunk_idx": 4,
+            "tokens": 8192,
+            "end_pos": 40960,
+            "final": false,
+            "latency_s": 142.6384,
+            "expert_gb": 171.996
+          },
+          {
+            "chunk_idx": 5,
+            "tokens": 8192,
+            "end_pos": 49152,
+            "final": false,
+            "latency_s": 144.9016,
+            "expert_gb": 174.397
+          },
+          {
+            "chunk_idx": 6,
+            "tokens": 8192,
+            "end_pos": 57344,
+            "final": false,
+            "latency_s": 147.2446,
+            "expert_gb": 174.945
+          },
+          {
+            "chunk_idx": 7,
+            "tokens": 8192,
+            "end_pos": 65536,
+            "final": false,
+            "latency_s": 151.7516,
+            "expert_gb": 175.636
+          },
+          {
+            "chunk_idx": 8,
+            "tokens": 8192,
+            "end_pos": 73728,
+            "final": false,
+            "latency_s": 153.2092,
+            "expert_gb": 176.5
+          },
+          {
+            "chunk_idx": 9,
+            "tokens": 8192,
+            "end_pos": 81920,
+            "final": false,
+            "latency_s": 154.5793,
+            "expert_gb": 178.087
+          },
+          {
+            "chunk_idx": 10,
+            "tokens": 8192,
+            "end_pos": 90112,
+            "final": false,
+            "latency_s": 154.6215,
+            "expert_gb": 177.25
+          },
+          {
+            "chunk_idx": 11,
+            "tokens": 8192,
+            "end_pos": 98304,
+            "final": false,
+            "latency_s": 158.6003,
+            "expert_gb": 184.586
+          },
+          {
+            "chunk_idx": 12,
+            "tokens": 8192,
+            "end_pos": 106496,
+            "final": false,
+            "latency_s": 157.4477,
+            "expert_gb": 181.536
+          },
+          {
+            "chunk_idx": 13,
+            "tokens": 8192,
+            "end_pos": 114688,
+            "final": false,
+            "latency_s": 156.2584,
+            "expert_gb": 177.131
+          },
+          {
+            "chunk_idx": 14,
+            "tokens": 8192,
+            "end_pos": 122880,
+            "final": false,
+            "latency_s": 156.8928,
+            "expert_gb": 179.045
+          },
+          {
+            "chunk_idx": 15,
+            "tokens": 8192,
+            "end_pos": 131072,
+            "final": true,
+            "latency_s": 211.5254,
+            "expert_gb": 276.573
+          }
+        ],
+        "turn_tokens": 2048,
+        "turn_full40_s": 163.832,
+        "turn_full40_tok_s": 12.5,
+        "turn_full40_expert_gb": 343.651,
+        "turn_yoco_s": 108.476,
+        "turn_yoco_tok_s": 18.88,
+        "turn_yoco_expert_gb": 243.604,
+        "decode_tokens": 8,
+        "decode_s": 7.246,
+        "greedy_token_ids": [
+          671,
+          2038,
+          8668,
+          32492,
+          121293,
+          294,
+          6934,
+          260
+        ],
+        "greedy_text": "The three core architectural bottlenecks of running a",
+        "first_logit_top5": [
+          [
+            671,
+            23.75
+          ],
+          [
+            32111,
+            22.375
+          ],
+          [
+            5,
+            22.125
+          ],
+          [
+            39111,
+            20.375
+          ],
+          [
+            6932,
+            19.75
+          ]
+        ]
+      },
+      "comparison": {
+        "cold_ttft_speedup_x": 1.0574,
+        "cold_ttft_saved_s": 141.879,
+        "cold_ssd_saved_gb": 150.168,
+        "cold_peak_ram_saved_gb": -5.434,
+        "last_nonfinal_chunk_speedup_x": 1.0866,
+        "turn_full40_speedup_x": 1.0448,
+        "turn_full40_saved_s": 7.332,
+        "turn_yoco_speedup_x": 1.0304,
+        "turn_yoco_saved_s": 3.299,
+        "first_token_exact_match": true,
+        "greedy_exact_match_tokens": 8,
+        "greedy_total_tokens": 8,
+        "greedy_all_exact_match": true,
+        "max_abs_first_logit_diff": 1.71875,
+        "max_abs_turn_full40_logit_diff": 1.671875,
+        "max_abs_turn_yoco_logit_diff": 2.09375
+      }
     }
-  }
+  },
+  "last_updated_utc": "2026-12-13T08:30:00Z"
 }

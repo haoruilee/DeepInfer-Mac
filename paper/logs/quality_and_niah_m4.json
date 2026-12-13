@@ -1,0 +1,526 @@
+{
+  "benchmark": "748b_lowbit_quality_yoco_equivalence_and_niah",
+  "model": "DeepSeek-V4.1-Flash (748.5B, 338 GiB mixed 2/3/4-bit SSD checkpoint)",
+  "device": "Apple M4",
+  "os": "macOS-26.6.2-arm64-arm-64bit",
+  "mlx_version": "0.32.4",
+  "timestamp_utc": "2026-12-13T08:26:26Z",
+  "quality_suite": {
+    "math_passed": 11,
+    "math_total": 16,
+    "math_accuracy_pct": 68.8,
+    "code_passed": 8,
+    "code_total": 8,
+    "code_pass_at_1_pct": 100.0,
+    "overall_passed": 19,
+    "overall_total": 24,
+    "overall_accuracy_pct": 79.2,
+    "math_tasks": [
+      {
+        "idx": 0,
+        "question": "A train travels 180 km at 60 km/h and returns the same 180 km at 90 km/h. What is its average speed in km/h for the round trip? Reply with the final integer only.",
+        "expected": "72",
+        "predicted": "72",
+        "raw_output": "72<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 27.37
+      },
+      {
+        "idx": 1,
+        "question": "Find the sum of all positive integers n <= 15 such that n is relatively prime to 15. Reply with the final integer only.",
+        "expected": "60",
+        "predicted": "12",
+        "raw_output": "12<｜end▁of▁sentence｜>",
+        "correct": false,
+        "s": 20.314
+      },
+      {
+        "idx": 2,
+        "question": "A server cluster has 4 nodes, each holding 10 layers. If 4 micro-batch waves of 2560 sequences complete one full 4-wave cycle every 72 seconds, what is the aggregate throughput in tokens/s rounded to the nearest integer? Reply with the integer only.",
+        "expected": "142",
+        "predicted": "569",
+        "raw_output": "2560 × 4 × 4 = 40960 sequences per 72 seconds  \n40960 / 72 ≈ 568.9 tokens/s → **569**<｜end▁of▁sentence｜>",
+        "correct": false,
+        "s": 63.172
+      },
+      {
+        "idx": 3,
+        "question": "Solve for x: 3^(2x - 1) = 243. Reply with the final integer only.",
+        "expected": "3",
+        "predicted": "3",
+        "raw_output": "243 = 3^5, so 2x - 1 = 5 → 2x = 6 → x = 3.\n\n3<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 43.864
+      },
+      {
+        "idx": 4,
+        "question": "How many distinct 4-letter arrangements can be formed from the letters of the word 'DATA'? Reply with the final integer only.",
+        "expected": "12",
+        "predicted": "12",
+        "raw_output": "12<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 22.995
+      },
+      {
+        "idx": 5,
+        "question": "Let A = [[4, 1], [2, 3]]. Compute the determinant of A^3. Reply with the final integer only.",
+        "expected": "1000",
+        "predicted": "64",
+        "raw_output": "64<｜end▁of▁sentence｜>",
+        "correct": false,
+        "s": 21.739
+      },
+      {
+        "idx": 6,
+        "question": "In a geometric series with first term 16 and common ratio 3/4, what is the infinite sum? Reply with the final integer only.",
+        "expected": "64",
+        "predicted": "64",
+        "raw_output": "64<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 22.51
+      },
+      {
+        "idx": 7,
+        "question": "What is the remainder when 7^2026 is divided by 10? Reply with the final integer only.",
+        "expected": "9",
+        "predicted": "3",
+        "raw_output": "3<｜end▁of▁sentence｜>",
+        "correct": false,
+        "s": 19.267
+      },
+      {
+        "idx": 8,
+        "question": "A fair coin is flipped 6 times. How many outcomes contain exactly 4 heads? Reply with the final integer only.",
+        "expected": "15",
+        "predicted": "15",
+        "raw_output": "15<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 20.463
+      },
+      {
+        "idx": 9,
+        "question": "If f(x) = x^3 - 6x^2 + 11x - 6, compute f(5). Reply with the final integer only.",
+        "expected": "24",
+        "predicted": "24",
+        "raw_output": "24<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 21.914
+      },
+      {
+        "idx": 10,
+        "question": "Find the largest prime factor of 2021. Reply with the final integer only.",
+        "expected": "47",
+        "predicted": "43",
+        "raw_output": "43<｜end▁of▁sentence｜>",
+        "correct": false,
+        "s": 15.78
+      },
+      {
+        "idx": 11,
+        "question": "A cache has 270 slots and reserves 120 streaming slots across 10 layers equally. How many anchor slots does each layer get? Reply with the final integer only.",
+        "expected": "15",
+        "predicted": "15",
+        "raw_output": "15<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 26.584
+      },
+      {
+        "idx": 12,
+        "question": "Compute the definite integral of (3x^2 + 2x) dx from x = 0 to x = 4. Reply with the final integer only.",
+        "expected": "80",
+        "predicted": "80",
+        "raw_output": "80<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 22.446
+      },
+      {
+        "idx": 13,
+        "question": "A right triangle has legs of length 9 and 40. What is the length of its hypotenuse? Reply with the final integer only.",
+        "expected": "41",
+        "predicted": "41",
+        "raw_output": "41<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 20.59
+      },
+      {
+        "idx": 14,
+        "question": "How many edges does a complete undirected graph on 12 vertices have? Reply with the final integer only.",
+        "expected": "66",
+        "predicted": "66",
+        "raw_output": "66<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 19.298
+      },
+      {
+        "idx": 15,
+        "question": "What is log_2(4096) + log_2(128)? Reply with the final integer only.",
+        "expected": "19",
+        "predicted": "19",
+        "raw_output": "19<｜end▁of▁sentence｜>",
+        "correct": true,
+        "s": 18.764
+      }
+    ],
+    "code_tasks": [
+      {
+        "name": "gcd_lcm",
+        "passed": true,
+        "error": null,
+        "code": "def lcm_pair(a: int, b: int) -> int:\n    if a <= 0 or b <= 0:\n        raise ValueError(\"a and b must be positive integers\")\n    x, y = a, b\n    while y:\n        x, y = y, x % y\n    return a // x * b",
+        "s": 94.927
+      },
+      {
+        "name": "binary_search_left",
+        "passed": true,
+        "error": null,
+        "code": "def lower_bound(arr: list[int], target: int) -> int:\n    lo, hi = 0, len(arr)\n    while lo < hi:\n        mid = (lo + hi) // 2\n        if arr[mid] < target:\n            lo = mid + 1\n        else:\n            hi = mid\n    return lo",
+        "s": 106.258
+      },
+      {
+        "name": "valid_parens",
+        "passed": true,
+        "error": null,
+        "code": "def valid_brackets(s: str) -> bool:\n    pairs = {')': '(', ']': '[', '}': '{'}\n    stack = []\n    for ch in s:\n        if ch in '([{':\n            stack.append(ch)\n        elif ch in ')]}':\n            if not stack or stack.pop() != pairs[ch]:\n                return False\n    return not stack",
+        "s": 105.15
+      },
+      {
+        "name": "kadane_max_subarray",
+        "passed": true,
+        "error": null,
+        "code": "def max_subarray(nums: list[int]) -> int:\n    best = current = nums[0]\n    for x in nums[1:]:\n        current = x if current < 0 else current + x\n        if current > best:\n            best = current\n    return best",
+        "s": 84.16
+      },
+      {
+        "name": "merge_intervals",
+        "passed": true,
+        "error": null,
+        "code": "def merge_intervals(iv: list[tuple[int,int]]) -> list[tuple[int,int]]:\n    if not iv:\n        return []\n    intervals = sorted(iv, key=lambda x: (x[0], x[1]))\n    merged = [intervals[0]]\n    for start, end in intervals[1:]:\n        last_start, last_end = merged[-1]\n        if start <= last_end:\n            merged[-1] = (last_start, max(last_end, end))\n        else:\n            merged.append((start, end))\n    return merged",
+        "s": 142.09
+      },
+      {
+        "name": "rle_encode",
+        "passed": true,
+        "error": null,
+        "code": "def rle_encode(s: str) -> list[tuple[str, int]]:\n    if not s:\n        return []\n    result = []\n    current = s[0]\n    count = 1\n    for ch in s[1:]:\n        if ch == current:\n            count += 1\n        else:\n            result.append((current, count))\n            current = ch\n            count = 1\n    result.append((current, count))\n    return result",
+        "s": 122.982
+      },
+      {
+        "name": "matrix_transpose",
+        "passed": true,
+        "error": null,
+        "code": "def transpose(mat: list[list[int]]) -> list[list[int]]:\n    return [list(row) for row in zip(*mat)]",
+        "s": 58.189
+      },
+      {
+        "name": "toposort_dag",
+        "passed": true,
+        "error": null,
+        "code": "def is_dag(n: int, edges: list[tuple[int, int]]) -> bool:\n    adj = [[] for _ in range(n)]\n    for u, v in edges:\n        adj[u].append(v)\n    state = [0] * n\n    def dfs(u: int) -> bool:\n        state[u] = 1\n        for v in adj[u]:\n            if state[v] == 1:\n                return False\n            if state[v] == 0 and not dfs(v):\n                return False\n        state[u] = 2\n        return True\n    for i in range(n):\n        if state[i] == 0 and not dfs(i):\n            return False\n    return True",
+        "s": 176.083
+      }
+    ]
+  },
+  "yoco_vs_full40_early_fact_qa": {
+    "total": 4,
+    "yoco_correct": 4,
+    "full40_correct": 4,
+    "agreement": 4,
+    "cases": [
+      {
+        "fact_key": "NORTHERN_BEACON_LATITUDE",
+        "expected": "7841",
+        "yoco_pred": "7841",
+        "full40_pred": "7841",
+        "yoco_raw": "7841<｜end▁of▁sentence｜>",
+        "full40_raw": "7841<｜end▁of▁sentence｜>",
+        "yoco_correct": true,
+        "full40_correct": true,
+        "exact_answer_agreement": true,
+        "yoco_s": 122.716,
+        "full40_s": 179.447
+      },
+      {
+        "fact_key": "COBALT_REACTOR_PRESSURE_KPA",
+        "expected": "4925",
+        "yoco_pred": "4925",
+        "full40_pred": "4925",
+        "yoco_raw": "4925<｜end▁of▁sentence｜>",
+        "full40_raw": "4925<｜end▁of▁sentence｜>",
+        "yoco_correct": true,
+        "full40_correct": true,
+        "exact_answer_agreement": true,
+        "yoco_s": 118.895,
+        "full40_s": 179.027
+      },
+      {
+        "fact_key": "SILK_LEDGER_CARAVAN_COUNT",
+        "expected": "318",
+        "yoco_pred": "318",
+        "full40_pred": "318",
+        "yoco_raw": "318<｜end▁of▁sentence｜>",
+        "full40_raw": "318<｜end▁of▁sentence｜>",
+        "yoco_correct": true,
+        "full40_correct": true,
+        "exact_answer_agreement": true,
+        "yoco_s": 117.553,
+        "full40_s": 177.115
+      },
+      {
+        "fact_key": "MERIDIAN_CLOCK_DRIFT_PPM",
+        "expected": "647",
+        "yoco_pred": "647",
+        "full40_pred": "647",
+        "yoco_raw": "647<｜end▁of▁sentence｜>",
+        "full40_raw": "647<｜end▁of▁sentence｜>",
+        "yoco_correct": true,
+        "full40_correct": true,
+        "exact_answer_agreement": true,
+        "yoco_s": 116.568,
+        "full40_s": 177.852
+      }
+    ]
+  },
+  "niah_long_context": {
+    "total_passed": 20,
+    "total_probes": 20,
+    "overall_accuracy_pct": 100.0,
+    "contexts": {
+      "16384": {
+        "target_context": 16384,
+        "haystack_prefill_s": 302.15,
+        "probes": [
+          {
+            "depth_frac": 0.1,
+            "needle_token_pos": 1616,
+            "total_context_tokens": 16348,
+            "codename": "PROJECT_HELIOS",
+            "expected": "849203",
+            "model_output": "849203",
+            "exact_match": true,
+            "query_and_decode_s": 33.916
+          },
+          {
+            "depth_frac": 0.3,
+            "needle_token_pos": 4879,
+            "total_context_tokens": 16348,
+            "codename": "PROJECT_CHRONOS",
+            "expected": "517648",
+            "model_output": "517648",
+            "exact_match": true,
+            "query_and_decode_s": 24.018
+          },
+          {
+            "depth_frac": 0.5,
+            "needle_token_pos": 8142,
+            "total_context_tokens": 16348,
+            "codename": "PROJECT_AEGIS",
+            "expected": "392814",
+            "model_output": "392814",
+            "exact_match": true,
+            "query_and_decode_s": 23.238
+          },
+          {
+            "depth_frac": 0.7,
+            "needle_token_pos": 11404,
+            "total_context_tokens": 16348,
+            "codename": "PROJECT_ORION",
+            "expected": "764195",
+            "model_output": "764195",
+            "exact_match": true,
+            "query_and_decode_s": 23.187
+          },
+          {
+            "depth_frac": 0.9,
+            "needle_token_pos": 14667,
+            "total_context_tokens": 16349,
+            "codename": "PROJECT_ZEPHYR",
+            "expected": "628451",
+            "model_output": "628451",
+            "exact_match": true,
+            "query_and_decode_s": 23.857
+          }
+        ],
+        "passed": 5,
+        "total": 5,
+        "accuracy_pct": 100.0
+      },
+      "32768": {
+        "target_context": 32768,
+        "haystack_prefill_s": 593.98,
+        "probes": [
+          {
+            "depth_frac": 0.1,
+            "needle_token_pos": 3254,
+            "total_context_tokens": 32732,
+            "codename": "PROJECT_HELIOS",
+            "expected": "849203",
+            "model_output": "849203",
+            "exact_match": true,
+            "query_and_decode_s": 47.608
+          },
+          {
+            "depth_frac": 0.3,
+            "needle_token_pos": 9794,
+            "total_context_tokens": 32732,
+            "codename": "PROJECT_CHRONOS",
+            "expected": "517648",
+            "model_output": "517648",
+            "exact_match": true,
+            "query_and_decode_s": 22.707
+          },
+          {
+            "depth_frac": 0.5,
+            "needle_token_pos": 16334,
+            "total_context_tokens": 32732,
+            "codename": "PROJECT_AEGIS",
+            "expected": "392814",
+            "model_output": "392814",
+            "exact_match": true,
+            "query_and_decode_s": 23.168
+          },
+          {
+            "depth_frac": 0.7,
+            "needle_token_pos": 22873,
+            "total_context_tokens": 32732,
+            "codename": "PROJECT_ORION",
+            "expected": "764195",
+            "model_output": "764195",
+            "exact_match": true,
+            "query_and_decode_s": 22.386
+          },
+          {
+            "depth_frac": 0.9,
+            "needle_token_pos": 29413,
+            "total_context_tokens": 32733,
+            "codename": "PROJECT_ZEPHYR",
+            "expected": "628451",
+            "model_output": "628451",
+            "exact_match": true,
+            "query_and_decode_s": 22.799
+          }
+        ],
+        "passed": 5,
+        "total": 5,
+        "accuracy_pct": 100.0
+      },
+      "65536": {
+        "target_context": 65536,
+        "haystack_prefill_s": 1187.23,
+        "probes": [
+          {
+            "depth_frac": 0.1,
+            "needle_token_pos": 6531,
+            "total_context_tokens": 65500,
+            "codename": "PROJECT_HELIOS",
+            "expected": "849203",
+            "model_output": "849203",
+            "exact_match": true,
+            "query_and_decode_s": 57.952
+          },
+          {
+            "depth_frac": 0.3,
+            "needle_token_pos": 19624,
+            "total_context_tokens": 65500,
+            "codename": "PROJECT_CHRONOS",
+            "expected": "517648",
+            "model_output": "517648",
+            "exact_match": true,
+            "query_and_decode_s": 23.717
+          },
+          {
+            "depth_frac": 0.5,
+            "needle_token_pos": 32718,
+            "total_context_tokens": 65500,
+            "codename": "PROJECT_AEGIS",
+            "expected": "392814",
+            "model_output": "392814",
+            "exact_match": true,
+            "query_and_decode_s": 23.537
+          },
+          {
+            "depth_frac": 0.7,
+            "needle_token_pos": 45811,
+            "total_context_tokens": 65500,
+            "codename": "PROJECT_ORION",
+            "expected": "764195",
+            "model_output": "764195",
+            "exact_match": true,
+            "query_and_decode_s": 22.944
+          },
+          {
+            "depth_frac": 0.9,
+            "needle_token_pos": 58904,
+            "total_context_tokens": 65501,
+            "codename": "PROJECT_ZEPHYR",
+            "expected": "628451",
+            "model_output": "628451",
+            "exact_match": true,
+            "query_and_decode_s": 23.205
+          }
+        ],
+        "passed": 5,
+        "total": 5,
+        "accuracy_pct": 100.0
+      },
+      "131072": {
+        "target_context": 131072,
+        "haystack_prefill_s": 3291.91,
+        "probes": [
+          {
+            "depth_frac": 0.1,
+            "needle_token_pos": 13085,
+            "total_context_tokens": 131036,
+            "codename": "PROJECT_HELIOS",
+            "expected": "849203",
+            "model_output": "849203",
+            "exact_match": true,
+            "query_and_decode_s": 39.33
+          },
+          {
+            "depth_frac": 0.3,
+            "needle_token_pos": 39285,
+            "total_context_tokens": 131036,
+            "codename": "PROJECT_CHRONOS",
+            "expected": "517648",
+            "model_output": "517648",
+            "exact_match": true,
+            "query_and_decode_s": 21.492
+          },
+          {
+            "depth_frac": 0.5,
+            "needle_token_pos": 65486,
+            "total_context_tokens": 131036,
+            "codename": "PROJECT_AEGIS",
+            "expected": "392814",
+            "model_output": "392814",
+            "exact_match": true,
+            "query_and_decode_s": 21.305
+          },
+          {
+            "depth_frac": 0.7,
+            "needle_token_pos": 91686,
+            "total_context_tokens": 131036,
+            "codename": "PROJECT_ORION",
+            "expected": "764195",
+            "model_output": "764195",
+            "exact_match": true,
+            "query_and_decode_s": 21.108
+          },
+          {
+            "depth_frac": 0.9,
+            "needle_token_pos": 117886,
+            "total_context_tokens": 131037,
+            "codename": "PROJECT_ZEPHYR",
+            "expected": "628451",
+            "model_output": "628451",
+            "exact_match": true,
+            "query_and_decode_s": 22.039
+          }
+        ],
+        "passed": 5,
+        "total": 5,
+        "accuracy_pct": 100.0
+      }
+    }
+  }
+}

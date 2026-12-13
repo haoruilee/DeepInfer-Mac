@@ -211,12 +211,36 @@ PROMPT_SUITES = {
 
 def equal_length_ids(llm, n: int, suite: str | None = None, offset: int | None = None) -> list[list[int]]:
     """Chat prompts for n requests from `suite`, their user text cut to the shortest one's token
-    count, so that all n prompts have the same length."""
+    count (or padded/truncated to `PROMPT_TOKENS` natural corpus tokens when `PROMPT_TOKENS > 0`),
+    so that all n prompts have the same length."""
     import os
 
     suite_name = (suite or os.environ.get("PROMPT_SUITE", "default")).strip().lower()
     off = int(os.environ.get("PROMPT_OFFSET", "0")) if offset is None else int(offset)
+    target_toks = int(os.environ.get("PROMPT_TOKENS", "0"))
     pool = PROMPT_SUITES[suite_name]
+    if target_toks > 0:
+        long_corpus = "\n\n".join(PROMPTS + CODE64_PROMPTS + STEM64_PROMPTS)
+        base_body = llm.tokenizer.encode(long_corpus, add_special_tokens=False).ids
+        while len(base_body) < target_toks * (n + 4):
+            base_body = base_body + base_body
+        out_ids = []
+        for i in range(n):
+            q = pool[(off + i) % len(pool)]
+            tpl, _ = llm.chat_prompt([{"role": "user", "content": " placeholder "}])
+            q_ids = llm.tokenizer.encode("\n\nTask: " + q, add_special_tokens=False).ids
+            need = max(16, target_toks - len(tpl) - len(q_ids) + 3)
+            start_idx = (i * 997) % max(1, len(base_body) - need - 1)
+            chunk_text = llm.tokenizer.decode(base_body[start_idx : start_idx + need], skip_special_tokens=True)
+            full_ids, _ = llm.chat_prompt([{"role": "user", "content": chunk_text + "\n\nTask: " + q}])
+            if len(full_ids) < target_toks:
+                pad = base_body[: target_toks - len(full_ids)]
+                full_ids = full_ids[:4] + pad + full_ids[4:]
+            elif len(full_ids) > target_toks:
+                trim = len(full_ids) - target_toks
+                full_ids = full_ids[:4] + full_ids[4 + trim :]
+            out_ids.append(full_ids)
+        return out_ids
     chosen = [pool[(off + i) % len(pool)] for i in range(n)]
     ids = [llm.chat_prompt([{"role": "user", "content": p}])[0] for p in chosen]
     if n == 1:

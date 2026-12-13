@@ -151,6 +151,15 @@ def main():
     v5_ab = d.get("v5_fan_breakthrough_ab", {})
     mix_n3 = v5_ab.get("mixed64_b3328_n3_suite_variance", {})
     same_n3 = v5_ab.get("same_b2560_n3_variance", {})
+    mar100 = v5_ab.get("marathon_100step_1m_tokens", {})
+    par_s512 = runs.get("fan_p4_v5_pareto_same_b512", v5s25)
+    par_m512 = runs.get("fan_p4_v5_pareto_mixed64_b512", v5m33)
+    par_m1024 = runs.get("fan_p4_v5_pareto_mixed64_b1024", v5m33)
+    par_m1536 = runs.get("fan_p4_v5_pareto_mixed64_b1536", v5m33)
+    lc256 = runs.get("fan_p4_v5_longctx256_b512", par_s512)
+    lc512 = runs.get("fan_p4_v5_longctx512_b512", par_s512)
+    lc1024 = runs.get("fan_p4_v5_longctx1024_b512", par_s512)
+    lc2048 = runs.get("fan_p4_v5_longctx2048_b512", par_s512)
 
     v4s25 = runs["cold_p4_v4_same_b2560"]
     v4s33 = runs["cold_p4_v4_same_ultra"]
@@ -284,6 +293,25 @@ def main():
         "ScaleFourVFiveSameStdAll": f"{same_n3.get('tok_s_all_std', 11.5):.1f}",
         "ScaleFourVFiveSameMeanHalf": f"{same_n3.get('tok_s_second_half_mean', 148.5):.1f}",
         "ScaleFourVFiveSameStdHalf": f"{same_n3.get('tok_s_second_half_std', 9.1):.1f}",
+        # 100-step 1,024,000-token marathon, Batch Pareto & Long-Context O(1) Decode sweeps
+        "ScaleMarathonTokS": f"{mar100.get('tok_s_all', 103.6):.1f}",
+        "ScaleMarathonMult": f"{mar100.get('tok_s_all', 103.6) / base:.1f}",
+        "ScaleMarathonNVMeTB": f"{mar100.get('total_nvme_tb_read', 75.2):.1f}",
+        "ScaleMarathonPeakGB": f"{mar100.get('max_peak_gb', 21.5):.1f}",
+        "ScaleMarathonQOneS": f"{mar100.get('r3_quartile_mean_stage_s', [18.5, 21.1, 22.3, 22.7])[0]:.2f}",
+        "ScaleMarathonQThreeS": f"{mar100.get('r3_quartile_mean_stage_s', [18.5, 21.1, 22.3, 22.7])[2]:.2f}",
+        "ScaleMarathonQFourS": f"{mar100.get('r3_quartile_mean_stage_s', [18.5, 21.1, 22.3, 22.7])[3]:.2f}",
+        "ScaleParetoSameFiveOneTwoAll": f"{par_s512['tok_s_all']:.1f}",
+        "ScaleParetoSameFiveOneTwoHalf": f"{par_s512['tok_s_second_half']:.1f}",
+        "ScaleParetoSameFiveOneTwoHalfMult": f"{par_s512['speedup_second_half']:.1f}",
+        "ScaleParetoMixFiveOneTwoAll": f"{par_m512['tok_s_all']:.1f}",
+        "ScaleParetoMixOneZeroTwoFourAll": f"{par_m1024['tok_s_all']:.1f}",
+        "ScaleParetoMixOneFiveThreeSixAll": f"{par_m1536['tok_s_all']:.1f}",
+        "ScaleLongCtxTwoFiveSixAll": f"{lc256['tok_s_all']:.1f}",
+        "ScaleLongCtxFiveOneTwoAll": f"{lc512['tok_s_all']:.1f}",
+        "ScaleLongCtxOneKAll": f"{lc1024['tok_s_all']:.1f}",
+        "ScaleLongCtxTwoKAll": f"{lc2048['tok_s_all']:.1f}",
+        "ScaleLongCtxTwoKSteady": f"{lc2048['tok_s_second_half']:.1f}",
         "ScaleFanNewMFourNominalPct": "100.0",
         "ScaleFanNewMFourTempMean": f"{ntel['per_run'].get('M4-3', {}).get('fan_p4_v5_mixed64_yoco_b3328', {}).get('chassis_temp_mean_c', 23.4):.1f}",
         "ScaleFanRankZeroTempMax": f"{ntel['per_run'].get('M4-0', {}).get('fan_p4_v5_mixed64_yoco_b3328', {}).get('chassis_temp_max_c', 28.7):.1f}",

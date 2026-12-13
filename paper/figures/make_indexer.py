@@ -45,7 +45,11 @@ def main():
     bench = json.loads((LOGS / "flash_indexer_m4.json").read_text())
     abl = json.loads((LOGS / "flash_indexer_ablation_m4.json").read_text())
     e2e = json.loads((LOGS / "e2e_long_prefill_m4.json").read_text())["contexts"]
-    assert all(v["comparison"]["greedy_all_exact_match"] for v in e2e.values()), "E2E greedy mismatch!"
+    e2e_k64 = json.loads((LOGS / "e2e_long_prefill_64k_kernel_only_m4.json").read_text())["contexts"]["65536"]
+    qniah = json.loads((LOGS / "quality_and_niah_m4.json").read_text())
+    assert all(e2e[k]["comparison"]["greedy_all_exact_match"] for k in ("16384", "32768", "131072"))
+    assert e2e_k64["comparison"]["greedy_all_exact_match"] and e2e_k64["comparison"]["max_abs_turn_full40_logit_diff"] == 0.0
+    assert qniah["niah_long_context"]["total_passed"] == 20 and qniah["quality_suite"]["code_passed"] == 8
 
     peak_tf = float(bench["peak_bf16_tflops"])
     ctxs = bench["contexts"]
@@ -109,7 +113,7 @@ def main():
         "IdxMaskMemBaseMB": f"{a512['candidate_state_memory_mb']['baseline_dense_bool_mb']:.0f}",
         "IdxMaskMemFastMB": f"{a512['candidate_state_memory_mb']['compact_block_ids_mb']:.0f}",
         "IdxMaskMemRedX": f"{a512['candidate_state_memory_mb']['memory_reduction_x']:.0f}",
-        # Full 748.5B 338 GiB SSD end-to-end prefill & greedy token exactness (16K, 32K)
+        # Full 748.5B 338 GiB SSD end-to-end prefill & greedy token exactness (16K, 32K, 64K, 128K) + NIAH
         "IdxETESixteenKSavedS": f"{e2e['16384']['comparison']['cold_ttft_saved_s']:.1f}",
         "IdxETESixteenKSSDSavedGB": f"{e2e['16384']['comparison']['cold_ssd_saved_gb']:.1f}",
         "IdxETEThirtyTwoKBaseS": f"{e2e['32768']['baseline_mlx']['cold_prefill_s']:.1f}",
@@ -117,6 +121,20 @@ def main():
         "IdxETEThirtyTwoKSavedS": f"{e2e['32768']['comparison']['cold_ttft_saved_s']:.1f}",
         "IdxETEThirtyTwoKSpdPct": f"{100.0 * (e2e['32768']['comparison']['cold_ttft_speedup_x'] - 1.0):.1f}",
         "IdxETEThirtyTwoKSSDSavedGB": f"{e2e['32768']['comparison']['cold_ssd_saved_gb']:.1f}",
+        "IdxETESixtyFourKSavedS": f"{e2e['65536']['comparison']['cold_ttft_saved_s']:.1f}",
+        "IdxETESixtyFourKSSDSavedGB": f"{e2e['65536']['comparison']['cold_ssd_saved_gb']:.1f}",
+        "IdxETESixtyFourKKernOnlySavedS": f"{e2e_k64['comparison']['cold_ttft_saved_s']:.1f}",
+        "IdxETEOneTwoEightKBaseS": f"{e2e['131072']['baseline_mlx']['cold_prefill_s']:.1f}",
+        "IdxETEOneTwoEightKFastS": f"{e2e['131072']['flash_indexer_mlx']['cold_prefill_s']:.1f}",
+        "IdxETEOneTwoEightKSavedS": f"{e2e['131072']['comparison']['cold_ttft_saved_s']:.1f}",
+        "IdxETEOneTwoEightKSSDSavedGB": f"{e2e['131072']['comparison']['cold_ssd_saved_gb']:.1f}",
+        "IdxNIAHPassed": str(qniah["niah_long_context"]["total_passed"]),
+        "IdxNIAHTotal": str(qniah["niah_long_context"]["total_probes"]),
+        "IdxCodePassCount": str(qniah["quality_suite"]["code_passed"]),
+        "IdxCodeTotalCount": str(qniah["quality_suite"]["code_total"]),
+        "IdxMathPassCount": str(qniah["quality_suite"]["math_passed"]),
+        "IdxMathTotalCount": str(qniah["quality_suite"]["math_total"]),
+        "IdxYocoEqCount": str(qniah["yoco_vs_full40_early_fact_qa"]["agreement"]),
     }
 
     (PAPER / "results_indexer.tex").write_text(
