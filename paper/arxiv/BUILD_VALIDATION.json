@@ -1,18 +1,20 @@
 {
   "checked_date": "2026-12-14",
-  "version": "v6 (Propositions 1-3 + Corollary 1 active-vs-passive DVFS control inversion, 7-rung single-variable 4-Mac ablation waterfall, Thunderbolt multi-hop transport & unified-memory F_NOCACHE/FP8/gather_qmm micro-ablations, FlashIndexer-MLX 16K-512K, and 68 multi-laptop runs)",
-  "compiler": "Tectonic 0.17.0 (XeTeX engine, bundled TeX packages)",
+  "version": "v7 (Propositions 1-4 + Corollary 1, FlashIndexer-MLX + DoSA-Metal 16K-2M [206.6% MFU, 0/4,194,304 Top-K diffs], zero-padding ragged continuous in-flight EOS slot hot-swapping [1.99x TTFT, 2.70x steady goodput], Apple PMU whole-board energy audit [11.22 -> 0.52-0.61 J/tok], cross-wave bitmask anchors, 7-rung ablation waterfall, and 74 multi-laptop runs up to 180.6 tok/s = 142.2x)",
+  "compiler": "Tectonic 0.17.0 (XeTeX engine, bundled TeX packages, offline cached mode -C)",
   "compatibility_scope": "Local XeTeX check with Tectonic, not TeX Live 2025 as for v1 and not the arXiv service. arXiv's XeLaTeX/TeX Live 2025 build must be inspected in the submission preview.",
   "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex (log: build-tectonic.log; supplied main.bbl produced by this build)",
   "exit_code": 0,
-  "pages": 34,
-  "local_pdf_sha256": "cdd4dd32f802e716d3914160edef1247efd90cb14d6de942a6b6fa92cfecfa5e",
+  "pages": 37,
+  "local_pdf_sha256": "0493d0c11c48f53bb56b84708ccfc82cdf650e0107d7a315230f1e09e3552cf4",
   "undefined_references": false,
   "overfull_boxes": false,
   "remaining_log_notices": "Underfull hboxes in bibliography URLs and appendix path lines; visually checked with zero clipping or overlap.",
-  "visual_review": "Pages 13-14, 18-20 and 22-23 rendered at 150 DPI and visually inspected; Table 8, Figure 7 (4-panel ablation), Propositions 1-3, Corollary 1, equations and margins verified with zero clipping or overlap.",
-  "comparison_to_prior_pdf": "v6 (68-run edition) adds Proposition 3 (multi-hop transport insensitivity: 29.2-59.0 ms/wave vs. 1.50 s/step 72-collective MoE EP, 51.6x lower wire cost), Corollary 1 (active-cooled vs. fanless DVFS keep-warm control inversion: 3.07x sub-ms B=1 speedup vs. +7.3% sustained fanless slowdown), a strictly controlled 7-rung single-variable 4-Mac ablation waterfall (23.0 -> 137.9 tok/s steady-state, 5.99x, -48.1% NVMe reads at constant memory), unified-memory out-of-core F_NOCACHE vs. mmap (3.27 vs. 0.55 GB/s, 5.94x) + 1D-sorted gather_qmm (3.83-6.03x over unsorted) + algebraic lossless block-scaled FP8 KV ring (0.0 round-trip diff, -46.9% KV footprint) micro-ablations, and expanded related work contrasting Apple JACCL/mlx.distributed, MiniMesh, Chen et al., Prima.cpp, Helix, and MoE-Lightning across 68 archived multi-laptop runs (17,545 wave traces).",
+  "visual_review": "Pages 1, 21-22, 24-26, and 33-34 rendered at 150 DPI and visually inspected; Abstract, Proposition 4, Table 9 (variable-length ragged EOS hot-swapping + Apple PMU board energy), Related Work, Conclusion, Lemma 2, Figure 8 (16K-2M FlashIndexer-MLX), and Table 14 verified with zero clipping or overlap.",
+  "comparison_to_prior_pdf": "v7 (74-run edition) adds Proposition 4 (MoE SSD energy amortization and zero-swap-write law) verified via direct AppleSmartBattery PMU PowerTelemetryData whole-board measurements (11.22 J/token at 1-Mac B=1 -> 0.52-0.73 J/token on 64 distinct prompts [15.4-21.8x lower energy, 40.4x cluster / 161x per-SSD flash reduction] and 0.61 J/token on shared prefixes [18.3x lower energy, 260x cluster / 1,041x per-SSD flash reduction] at 180.6 tok/s = 142.2x all-AC), scales FlashIndexer-MLX + DoSA-Metal bit-exactly to 1M and 2M tokens on one 24 GB M4 laptop (7.15x / 196.2% MFU at 1M in 5.81 GiB; 7.89x / 7.40 TFLOP/s = 206.6% MFU at 2M in 7.49 GiB with 0/4,194,304 Top-K diffs, confirming the K_tau/T <= 2^-9 DoSA-Metal crossover), introduces zero-padding ragged variable-length prefill/decode with 24-byte cross-stage Thunderbolt EOS slot hot-swapping (1.99x faster TTFT, -5.4 GiB peak memory, 48 live swaps, 2.70x steady-state useful goodput), and upgrades loop-cut anchors with 4-wave bitmask multiplicity tracking (+96.4% trace hits).",
   "arxiv_server_build": "Not performed; the author must inspect the arXiv-generated preview before submission.",
-  "runtime_tests": "101 passed on MacBook Air M4.",
-  "standalone_upload_build": "Pending verification of this newly generated archive."
+  "runtime_tests": "106 passed on MacBook Air M4.",
+  "standalone_upload_build": "Extracted deepinfer-mac-arxiv-upload.zip into an isolated directory and compiled with tectonic -X compile -C main.tex -> 37 pages, 472,826 bytes, zero undefined references, zero overfull boxes.",
+  "standalone_upload_sha256": "dd043bfae31f8b4b1c6bbb79d04b86d0dc33efe3d49c110efb3f05f5c7094bb2",
+  "ancillary_integrity": "anc/verify_artifact.py verified 201 files, frozen v1/v2 SHA-256 provenance fingerprints, 74 multi-Mac runs (up to 180.6 tok/s), 1M-2M FlashIndexer-MLX exactness (0/4,194,304 Top-K diffs, 206.6% MFU), and Apple PMU energy amortization."
 }
