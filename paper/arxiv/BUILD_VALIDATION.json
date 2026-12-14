@@ -1,19 +1,19 @@
 {
-  "checked_date": "2026-12-14",
-  "version": "v8 (Propositions 1-5 + Corollary 1 + Lemmas 1-2 machine-verified across 65,279 BF16 thresholds on Apple Metal FTZ & IEEE RNE, matched-B 1-to-4 Mac batch-vs-scaling decomposition [4.21-8.93x super-linear at B=16-256, 3.25x at B=2560], online stochastic Poisson ragged continuous EOS serving, IOBlockStorageDriver >32.5 TB NAND write-endurance audit, FlashIndexer-MLX 16K-2M [206.6% MFU], Apple PMU board energy [0.52-0.61 J/tok], and 89 multi-laptop runs up to 180.6 tok/s = 142.2x)",
+  "checked_date": "2026-12-15",
+  "version": "v9 (adds 36-run 1-to-4 Mac cross-architecture generality & kernel/PMU/router profiling across Qwen3-30B-A3B-4bit Standard GQA 128-Expert MoE [64/64 parity, 188.5 steady / 207.1 tok/s all-step, 3.72x over mmap under >24 GB KV pressure, 4.36->0.19-0.27 J/tok], Qwen3-14B-4bit 100% Dense GQA [64/64 parity at 0 ULP, 314.0 steady / 314.5 tok/s all-step, 13.63->0.22 J/tok], and 338 GiB Non-YOCO 700B-MoE / 405B-Dense modes, alongside 748.5B DeepSeek-V4.1-Flash scaling [180.6 tok/s] and 2M-token FlashIndexer-MLX/DoSA-Metal [7.89x, 206.6% MFU])",
   "compiler": "Tectonic 0.17.0 (XeTeX engine, bundled TeX packages, offline cached mode -C)",
   "compatibility_scope": "Local XeTeX check with Tectonic, not TeX Live 2025 as for v1 and not the arXiv service. arXiv's XeLaTeX/TeX Live 2025 build must be inspected in the submission preview.",
   "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex (log: build-tectonic.log; supplied main.bbl produced by this build)",
   "exit_code": 0,
-  "pages": 40,
-  "local_pdf_sha256": "abc0e2ce56f36e98e74bc4ef548b6b30e415e82f1ac9699743a86063e12e6add",
+  "pages": 43,
+  "local_pdf_sha256": "d6c89dd3fc3501b298222c3aad1565a45eb48b648738b361bf9ac79af27acb54",
   "undefined_references": false,
   "overfull_boxes": false,
   "remaining_log_notices": "Underfull hboxes in bibliography URLs and appendix path lines; visually checked with zero clipping or overlap.",
-  "visual_review": "Pages 12, 23, and 35 rendered at 150 DPI and visually inspected; Proposition 1 (Belady OPT competitive gap Eq. 1), Table 10 (matched-B 1-to-4 Mac scaling + online Poisson ragged serving + NAND write-endurance), and Lemma 2 (unified IEEE-754 + FTZ proof Eq. 12) verified with zero clipping or overlap.",
-  "comparison_to_prior_pdf": "v8 (89-run edition) adds a strictly controlled 1-to-4 Mac matched-B scaling decomposition (isolating 1-Mac's 54.8 tok/s batched ceiling from 8.93x/5.64x/4.21x super-linear 4-Mac speedups at B=16/64/256 and 3.25x scaling at B=2560), live 4-Mac online stochastic Poisson arrival ragged serving (lambda=0.35 & 0.65 req-groups/s, 75 in-flight swaps, 74.8-75.1 useful tok/s steady, 0.00s median queue wait, 1.06-1.07x p99/p50 TPOT stability), IOBlockStorageDriver hardware NAND write-endurance counters (0.002-0.030% write/read across >32.5 TB of flash reads), Proposition 1(iii)'s non-i.i.d. Belady OPT competitive bound, and Lemma 2's unified IEEE-754 + Apple Metal FTZ proof exhaustively checked across all 65,279 finite non-minimum BF16 thresholds.",
+  "visual_review": "Pages 1, 24, 25, 26, and 27 rendered at 140 DPI and visually inspected; Section 7.6, 6-panel Figure 8 (generality.pdf), and Table 11 verified with zero clipping, zero undefined references, and zero overfull boxes.",
+  "comparison_to_prior_pdf": "v9 (36 cross-architecture runs + 89 748.5B cluster runs) adds Section 7.6, Figure 8, and Table 11 evaluating untouched cross-architecture generality and multi-level kernel/PMU/router profiling across Qwen3-30B-A3B-4bit (Standard GQA 128-Expert Top-8 MoE), Qwen3-14B-4bit (100% Dense Standard GQA, (E,k)=(1,1)), and 338 GiB 700B Non-YOCO / 405B Dense structural modes.",
   "arxiv_server_build": "Not performed; the author must inspect the arXiv-generated preview before submission.",
-  "runtime_tests": "112 passed on MacBook Air M4.",
-  "standalone_upload_build": "Extracted deepinfer-mac-arxiv-upload.zip into an isolated directory and compiled with tectonic -X compile -C main.tex -> 40 pages, zero undefined references, zero overfull boxes.",
-  "standalone_upload_sha256": "db9b12beed2616df848c60ac80b6f518e55fc15099369e451b28de4a2f0764f5"
+  "runtime_tests": "116 passed on MacBook Air M4.",
+  "standalone_upload_build": "Extracted deepinfer-mac-arxiv-upload.zip into /tmp/arxiv-standalone-check, verified 219 files via anc/verify_artifact.py (contains_uncommitted_changes: false), and compiled main.tex offline with tectonic -C -> 43 pages, zero undefined references, zero overfull boxes.",
+  "standalone_upload_sha256": "1be29bdc708efd330a65b6ef5c24f3132bfa12371553c23e70e37142c0e34d8f"
 }
