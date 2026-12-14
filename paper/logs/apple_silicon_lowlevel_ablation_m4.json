@@ -1,0 +1,232 @@
+{
+  "timestamp": "2026-12-13T17:52:13-0800",
+  "device": "Apple M4 MacBook Air (24 GB Unified Memory, fanless)",
+  "checkpoint": "/Users/deepinfer/models/dsv41-mac",
+  "elapsed_s": 326.96,
+  "unified_memory_storage_ablation": {
+    "zero_copy_fnocache_preadv": {
+      "layers_streamed": 80,
+      "experts_per_layer": 64,
+      "total_bytes_gb": 74.554,
+      "wall_s": 22.805,
+      "effective_gbps": 3.269,
+      "mean_layer_ms": 285.05,
+      "p50_layer_ms": 299.62,
+      "p95_layer_ms": 314.27,
+      "p99_layer_ms": 382.31,
+      "vm_before": {
+        "free_gb": 0.342,
+        "active_gb": 7.736,
+        "inactive_gb": 4.411,
+        "wired_gb": 12.181,
+        "file_backed_gb": 7.618,
+        "compressor_occupied_gb": 0.445,
+        "pageins": 62541001,
+        "swapouts": 4275098
+      },
+      "vm_after": {
+        "free_gb": 0.362,
+        "active_gb": 10.588,
+        "inactive_gb": 10.763,
+        "wired_gb": 2.963,
+        "file_backed_gb": 7.594,
+        "compressor_occupied_gb": 0.445,
+        "pageins": 62541192,
+        "swapouts": 4275098
+      },
+      "file_backed_delta_gb": -0.024,
+      "compressor_delta_gb": 0.0,
+      "swapouts_delta": 0,
+      "maxrss_before_gib": 0.047,
+      "maxrss_after_gib": 2.899
+    },
+    "buffered_pagecache_preadv": {
+      "layers_streamed": 80,
+      "experts_per_layer": 64,
+      "total_bytes_gb": 74.554,
+      "wall_s": 23.185,
+      "effective_gbps": 3.216,
+      "mean_layer_ms": 289.79,
+      "p50_layer_ms": 303.26,
+      "p95_layer_ms": 316.24,
+      "p99_layer_ms": 394.28,
+      "vm_before": {
+        "free_gb": 0.358,
+        "active_gb": 10.918,
+        "inactive_gb": 10.762,
+        "wired_gb": 2.633,
+        "file_backed_gb": 7.594,
+        "compressor_occupied_gb": 0.445,
+        "pageins": 62541198,
+        "swapouts": 4275098
+      },
+      "vm_after": {
+        "free_gb": 0.321,
+        "active_gb": 10.731,
+        "inactive_gb": 10.688,
+        "wired_gb": 2.943,
+        "file_backed_gb": 14.942,
+        "compressor_occupied_gb": 0.441,
+        "pageins": 67010020,
+        "swapouts": 4275098
+      },
+      "file_backed_delta_gb": 7.348,
+      "compressor_delta_gb": -0.004,
+      "swapouts_delta": 0,
+      "maxrss_before_gib": 2.9,
+      "maxrss_after_gib": 2.904
+    },
+    "os_mmap_fault_copy": {
+      "layers_streamed": 80,
+      "experts_per_layer": 64,
+      "total_bytes_gb": 74.554,
+      "wall_s": 135.411,
+      "effective_gbps": 0.551,
+      "mean_layer_ms": 1692.61,
+      "p50_layer_ms": 1749.24,
+      "p95_layer_ms": 1932.99,
+      "p99_layer_ms": 2609.53,
+      "vm_before": {
+        "free_gb": 0.328,
+        "active_gb": 11.059,
+        "inactive_gb": 10.69,
+        "wired_gb": 2.612,
+        "file_backed_gb": 14.942,
+        "compressor_occupied_gb": 0.441,
+        "pageins": 67010026,
+        "swapouts": 4275098
+      },
+      "vm_after": {
+        "free_gb": 0.101,
+        "active_gb": 10.217,
+        "inactive_gb": 10.572,
+        "wired_gb": 2.641,
+        "file_backed_gb": 18.753,
+        "compressor_occupied_gb": 1.585,
+        "pageins": 71572142,
+        "swapouts": 4275098
+      },
+      "file_backed_delta_gb": 3.811,
+      "compressor_delta_gb": 1.144,
+      "swapouts_delta": 0,
+      "maxrss_before_gib": 2.904,
+      "maxrss_after_gib": 18.936
+    },
+    "summary": {
+      "fnocache_speedup_over_mmap_x": 5.938,
+      "fnocache_speedup_over_pagecache_x": 1.017
+    }
+  },
+  "batched_moe_kernels": {
+    "L10_mixed_2_3_bit": {
+      "batch_rows": 2560,
+      "active_experts": 120,
+      "slab_slots_after_replan": 126,
+      "token_expert_pairs": 15360,
+      "timings": {
+        "per_expert_unfused": {
+          "mean_ms": 491.91,
+          "std_ms": 1.05
+        },
+        "gather_qmm_unsorted": {
+          "mean_ms": 1843.31,
+          "std_ms": 7.38
+        },
+        "gather_qmm_1d_slot_sorted": {
+          "mean_ms": 481.06,
+          "std_ms": 1.05
+        }
+      },
+      "speedup_sorted_over_unfused_x": 1.023,
+      "speedup_sorted_over_unsorted_x": 3.832,
+      "max_abs_diff_sorted_vs_unsorted": 6e-05,
+      "max_abs_diff_sorted_vs_unfused": 3e-05
+    },
+    "L39_4_bit": {
+      "batch_rows": 2560,
+      "active_experts": 120,
+      "slab_slots_after_replan": 125,
+      "token_expert_pairs": 15360,
+      "timings": {
+        "per_expert_unfused": {
+          "mean_ms": 513.6,
+          "std_ms": 0.6
+        },
+        "gather_qmm_unsorted": {
+          "mean_ms": 2891.46,
+          "std_ms": 6.63
+        },
+        "gather_qmm_1d_slot_sorted": {
+          "mean_ms": 479.87,
+          "std_ms": 1.5
+        }
+      },
+      "speedup_sorted_over_unfused_x": 1.07,
+      "speedup_sorted_over_unsorted_x": 6.026,
+      "max_abs_diff_sorted_vs_unsorted": 0.00399,
+      "max_abs_diff_sorted_vs_unfused": 6e-05
+    }
+  },
+  "attention_and_kv_ring": {
+    "fp8_algebraic_roundtrip_max_abs_diff": 0.0,
+    "kv_ring_40layer_bf16_mb_per_seq": 5.243,
+    "kv_ring_40layer_fp8_mb_per_seq": 2.785,
+    "kv_ring_memory_reduction_pct": 46.88,
+    "stage_4wave_10layer_kv_gib_at_b2560": {
+      "bf16": 12.5,
+      "fp8": 6.641
+    },
+    "stage_4wave_10layer_kv_gib_at_b3328": {
+      "bf16": 16.25,
+      "fp8": 8.633
+    },
+    "layers": {
+      "L04_MLA_full": {
+        "batch_rows": 2560,
+        "active_window_tokens": 65,
+        "window_capacity": 128,
+        "timings": {
+          "bf16_full_window": {
+            "mean_ms": 417.28,
+            "std_ms": 3.85
+          },
+          "fp8_lossless_full_window": {
+            "mean_ms": 450.72,
+            "std_ms": 0.44
+          },
+          "fp8_lossless_active_compacted": {
+            "mean_ms": 427.95,
+            "std_ms": 3.57
+          }
+        },
+        "speedup_active_fp8_over_full_fp8_x": 1.053,
+        "speedup_active_fp8_over_full_bf16_x": 0.975,
+        "max_abs_diff_fp8_vs_bf16": 0.0,
+        "max_abs_diff_active_vs_full": 0.008789
+      },
+      "L24_YOCO_shared_KV": {
+        "batch_rows": 2560,
+        "active_window_tokens": 65,
+        "window_capacity": 128,
+        "timings": {
+          "bf16_full_window": {
+            "mean_ms": 469.26,
+            "std_ms": 1.61
+          },
+          "fp8_lossless_full_window": {
+            "mean_ms": 504.94,
+            "std_ms": 1.8
+          },
+          "fp8_lossless_active_compacted": {
+            "mean_ms": 475.12,
+            "std_ms": 2.99
+          }
+        },
+        "speedup_active_fp8_over_full_fp8_x": 1.063,
+        "speedup_active_fp8_over_full_bf16_x": 0.988,
+        "max_abs_diff_fp8_vs_bf16": 0.0,
+        "max_abs_diff_active_vs_full": 0.019531
+      }
+    }
+  }
+}

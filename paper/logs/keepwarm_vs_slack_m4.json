@@ -1,0 +1,613 @@
+{
+  "timestamp": "2026-12-13T15:21:42-0800",
+  "device": "Apple M4 MacBook Air (24 GB, fanless chassis)",
+  "elapsed_s": 313.14,
+  "regime1_subms_microburst_governor": {
+    "idle_sleep_between_microbursts": {
+      "trials": 60,
+      "gap_ms": 20.0,
+      "mean_ms": 10.769,
+      "p50_ms": 11.208,
+      "p95_ms": 16.143
+    },
+    "gpu_keep_warm_between_microbursts": {
+      "trials": 60,
+      "gap_ms": 20.0,
+      "mean_ms": 3.509,
+      "p50_ms": 3.346,
+      "p95_ms": 4.203
+    },
+    "keep_warm_microburst_speedup_x": 3.069
+  },
+  "regime2_sustained_fanless_stage": {
+    "thermal_slack_rest": {
+      "keep_warm": false,
+      "cycles": 34,
+      "wait_window_s": 1.6,
+      "flops_per_active_burst_tflop": 2.899,
+      "first4_mean_active_s": 1.0129,
+      "steady_second_half_mean_active_s": 1.0309,
+      "last8_mean_active_s": 1.0316,
+      "steady_second_half_tflops": 2.812,
+      "last8_tflops": 2.81,
+      "mean_duty_cycle_u": 0.392,
+      "temp_start_c": 24.65,
+      "temp_end_c": 24.65,
+      "temp_max_c": 24.65,
+      "temp_delta_c": 0.0,
+      "nominal_pct": 100.0,
+      "fair_or_higher_pct": 0.0,
+      "trace": [
+        {
+          "cycle": 0,
+          "active_s": 0.9966,
+          "active_tflops": 2.909,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 1,
+          "active_s": 1.0119,
+          "active_tflops": 2.865,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 2,
+          "active_s": 1.0198,
+          "active_tflops": 2.843,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 3,
+          "active_s": 1.0232,
+          "active_tflops": 2.833,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 4,
+          "active_s": 1.0253,
+          "active_tflops": 2.827,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 5,
+          "active_s": 1.0279,
+          "active_tflops": 2.82,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 6,
+          "active_s": 1.0227,
+          "active_tflops": 2.835,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 7,
+          "active_s": 1.0246,
+          "active_tflops": 2.829,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 8,
+          "active_s": 1.0231,
+          "active_tflops": 2.834,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 9,
+          "active_s": 1.0235,
+          "active_tflops": 2.832,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 10,
+          "active_s": 1.0233,
+          "active_tflops": 2.833,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 11,
+          "active_s": 1.0285,
+          "active_tflops": 2.819,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 12,
+          "active_s": 1.0258,
+          "active_tflops": 2.826,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 13,
+          "active_s": 1.0309,
+          "active_tflops": 2.812,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 14,
+          "active_s": 1.0203,
+          "active_tflops": 2.841,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 15,
+          "active_s": 1.0284,
+          "active_tflops": 2.819,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 16,
+          "active_s": 1.0238,
+          "active_tflops": 2.832,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 17,
+          "active_s": 1.0308,
+          "active_tflops": 2.813,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 18,
+          "active_s": 1.0273,
+          "active_tflops": 2.822,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 19,
+          "active_s": 1.0359,
+          "active_tflops": 2.799,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 20,
+          "active_s": 1.0241,
+          "active_tflops": 2.831,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 21,
+          "active_s": 1.0273,
+          "active_tflops": 2.822,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 22,
+          "active_s": 1.0246,
+          "active_tflops": 2.83,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 23,
+          "active_s": 1.0365,
+          "active_tflops": 2.797,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 24,
+          "active_s": 1.0243,
+          "active_tflops": 2.83,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 25,
+          "active_s": 1.0414,
+          "active_tflops": 2.784,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 26,
+          "active_s": 1.0235,
+          "active_tflops": 2.833,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 27,
+          "active_s": 1.0351,
+          "active_tflops": 2.801,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 28,
+          "active_s": 1.0328,
+          "active_tflops": 2.807,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 29,
+          "active_s": 1.0254,
+          "active_tflops": 2.827,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 30,
+          "active_s": 1.0301,
+          "active_tflops": 2.814,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 31,
+          "active_s": 1.0423,
+          "active_tflops": 2.781,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        },
+        {
+          "cycle": 32,
+          "active_s": 1.0341,
+          "active_tflops": 2.803,
+          "spin_iters": 0,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 33,
+          "active_s": 1.0292,
+          "active_tflops": 2.817,
+          "spin_iters": 0,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.65
+        }
+      ]
+    },
+    "minimesh_gpu_keep_warm": {
+      "keep_warm": true,
+      "cycles": 34,
+      "wait_window_s": 1.6,
+      "flops_per_active_burst_tflop": 2.899,
+      "first4_mean_active_s": 1.0146,
+      "steady_second_half_mean_active_s": 1.1061,
+      "last8_mean_active_s": 1.1176,
+      "steady_second_half_tflops": 2.621,
+      "last8_tflops": 2.594,
+      "mean_duty_cycle_u": 0.409,
+      "temp_start_c": 24.75,
+      "temp_end_c": 24.95,
+      "temp_max_c": 24.95,
+      "temp_delta_c": 0.2,
+      "nominal_pct": 94.4,
+      "fair_or_higher_pct": 5.6,
+      "trace": [
+        {
+          "cycle": 0,
+          "active_s": 0.9989,
+          "active_tflops": 2.902,
+          "spin_iters": 274,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.75
+        },
+        {
+          "cycle": 1,
+          "active_s": 1.0152,
+          "active_tflops": 2.856,
+          "spin_iters": 271,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.75
+        },
+        {
+          "cycle": 2,
+          "active_s": 1.0203,
+          "active_tflops": 2.842,
+          "spin_iters": 269,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 3,
+          "active_s": 1.0241,
+          "active_tflops": 2.831,
+          "spin_iters": 269,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 4,
+          "active_s": 1.0208,
+          "active_tflops": 2.84,
+          "spin_iters": 268,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 5,
+          "active_s": 1.0516,
+          "active_tflops": 2.757,
+          "spin_iters": 266,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 6,
+          "active_s": 1.0605,
+          "active_tflops": 2.734,
+          "spin_iters": 262,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 7,
+          "active_s": 1.0798,
+          "active_tflops": 2.685,
+          "spin_iters": 259,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 8,
+          "active_s": 1.0665,
+          "active_tflops": 2.718,
+          "spin_iters": 258,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 9,
+          "active_s": 1.0785,
+          "active_tflops": 2.688,
+          "spin_iters": 255,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 10,
+          "active_s": 1.0831,
+          "active_tflops": 2.677,
+          "spin_iters": 254,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 11,
+          "active_s": 1.0982,
+          "active_tflops": 2.64,
+          "spin_iters": 254,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 12,
+          "active_s": 1.1047,
+          "active_tflops": 2.624,
+          "spin_iters": 252,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 13,
+          "active_s": 1.1042,
+          "active_tflops": 2.626,
+          "spin_iters": 250,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 14,
+          "active_s": 1.0983,
+          "active_tflops": 2.64,
+          "spin_iters": 250,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 15,
+          "active_s": 1.1063,
+          "active_tflops": 2.62,
+          "spin_iters": 248,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 16,
+          "active_s": 1.1095,
+          "active_tflops": 2.613,
+          "spin_iters": 250,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 17,
+          "active_s": 1.084,
+          "active_tflops": 2.674,
+          "spin_iters": 260,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 18,
+          "active_s": 1.0664,
+          "active_tflops": 2.718,
+          "spin_iters": 257,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 19,
+          "active_s": 1.0717,
+          "active_tflops": 2.705,
+          "spin_iters": 258,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 20,
+          "active_s": 1.0708,
+          "active_tflops": 2.707,
+          "spin_iters": 259,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 21,
+          "active_s": 1.0849,
+          "active_tflops": 2.672,
+          "spin_iters": 258,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 22,
+          "active_s": 1.1016,
+          "active_tflops": 2.632,
+          "spin_iters": 243,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 23,
+          "active_s": 1.1351,
+          "active_tflops": 2.554,
+          "spin_iters": 241,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.85
+        },
+        {
+          "cycle": 24,
+          "active_s": 1.1144,
+          "active_tflops": 2.602,
+          "spin_iters": 242,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 25,
+          "active_s": 1.1344,
+          "active_tflops": 2.556,
+          "spin_iters": 243,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.95
+        },
+        {
+          "cycle": 26,
+          "active_s": 1.1072,
+          "active_tflops": 2.618,
+          "spin_iters": 243,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 27,
+          "active_s": 1.128,
+          "active_tflops": 2.57,
+          "spin_iters": 244,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.95
+        },
+        {
+          "cycle": 28,
+          "active_s": 1.1078,
+          "active_tflops": 2.617,
+          "spin_iters": 243,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 29,
+          "active_s": 1.1284,
+          "active_tflops": 2.569,
+          "spin_iters": 243,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.95
+        },
+        {
+          "cycle": 30,
+          "active_s": 1.1002,
+          "active_tflops": 2.635,
+          "spin_iters": 244,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 31,
+          "active_s": 1.1276,
+          "active_tflops": 2.571,
+          "spin_iters": 243,
+          "thermal_state": "Nominal",
+          "chassis_temp_c": 24.95
+        },
+        {
+          "cycle": 32,
+          "active_s": 1.1069,
+          "active_tflops": 2.619,
+          "spin_iters": 242,
+          "thermal_state": null,
+          "chassis_temp_c": null
+        },
+        {
+          "cycle": 33,
+          "active_s": 1.1344,
+          "active_tflops": 2.556,
+          "spin_iters": 242,
+          "thermal_state": "Fair",
+          "chassis_temp_c": 24.95
+        }
+      ]
+    },
+    "comparison": {
+      "keep_warm_steady_slowdown_pct": 7.29,
+      "keep_warm_last8_slowdown_pct": 8.34,
+      "thermal_slack_speedup_over_keep_warm_x": 1.073
+    }
+  }
+}

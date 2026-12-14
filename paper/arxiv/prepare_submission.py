@@ -122,7 +122,8 @@ def artifact_files():
                 result[str(path.relative_to(ROOT))] = path.read_bytes()
     for name in ["LICENSE", "pyproject.toml", "paper/figures/make_case_study.py", "paper/figures/make_plots.py",
                  "paper/figures/make_replacement.py", "paper/figures/make_progress.py", "paper/figures/make_scaling.py",
-                 "paper/figures/make_indexer.py", "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
+                 "paper/figures/make_indexer.py", "paper/figures/make_ablation.py",
+                 "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
         result[name] = (ROOT / name).read_bytes()
     for path in sorted((PAPER / "logs").glob("*")):
         if path.suffix in {".json", ".log", ".gz", ".npz"} and path.name != "paper_validation.json":
@@ -169,7 +170,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 30, f"Expected 30 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 34, f"Expected 34 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -181,21 +182,21 @@ def main():
     abstract = (PAPER / "sections/abstract.tex").read_text()
     abstract = abstract.replace(r"\begin{abstract}", "").replace(r"\end{abstract}", "")
     macros = {}
-    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex", "results_indexer.tex"]:
+    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex", "results_indexer.tex", "results_ablation.tex"]:
         macros.update(re.findall(r"\\newcommand\{\\(\w+)\}\{([^{}\n]+)\}", (PAPER / name).read_text()))
     for name in re.findall(r"\\([A-Z]\w+)\{\}", abstract) + re.findall(r"\\([A-Z]\w+)\\%", abstract):
         abstract = abstract.replace("\\" + name + "{}", macros[name]).replace("\\" + name + "\\%", macros[name] + "\\%")
     abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%").replace("---", " -- ").replace("--", "-").split())
     assert abstract.isascii() and "\\" not in abstract and len(abstract) <= 1920
     title = "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop"
-    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 7
+    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 8
     metadata = {
         "title": title,
         "authors": "Haorui Li (Southeast University)",
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 7 figures. v5: adds FlashIndexer-MLX (16K-512K two-level Metal tensor-core sparse indexing & certified BF16 screening floor: 5.52x / 154.6% MFU at 512K, 0 Top-K diffs; 16K-128K 748.5B E2E prefill saving up to 141.9s TTFT & 150.2 GB SSD with 8/8 exact greedy tokens & 20/20 NIAH), YOCO & SoC rebalancing, and 58 multi-laptop runs (64,197 telemetry samples, 15,246 wave traces, including a 1,024,000-token / 75.2 TB NVMe marathon & L=2048 4.2M-KV O(1) decode sweep) up to 170.0 tok/s (133.9x; 168.9 steady at B=512) shared-prompt and 139.9-148.3 tok/s sustained (144.3 +/- 4.2 across 192 prompts) across 64 distinct prompts on four 24 GB MacBook Airs. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 8 figures. v6: adds Proposition 3 (multi-hop transport insensitivity, 51.6x lower wire cost than MoE EP), Corollary 1 (active-cooled vs. fanless DVFS keep-warm control inversion), a strictly controlled 7-rung single-variable 4-Mac ablation waterfall (23.0 -> 137.9 tok/s steady, -48.2% NVMe reads at constant memory), unified-memory F_NOCACHE vs. mmap & algebraic lossless FP8 KV micro-ablations, FlashIndexer-MLX (16K-512K: 5.52x / 154.6% MFU, 0 Top-K diffs; 16K-128K 748.5B E2E prefill saving up to 141.9s TTFT & 20/20 NIAH), and 68 multi-laptop runs (17,545 wave traces) up to 170.0 tok/s (133.9x) shared-prompt and 139.9-148.3 tok/s across 64 distinct prompts on four 24 GB MacBook Airs. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

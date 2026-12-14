@@ -1,0 +1,204 @@
+{
+  "timestamp": "2026-12-14T09:44:47+0800",
+  "physical_topology": "192.168.2.1 (M4) <-> 192.168.2.2 (M3) <-> 192.168.2.3 (M4-dev) <-> 192.168.2.4 (M4-new) over Thunderbolt bridge0",
+  "p2p_64mib_activation": {
+    "1_hop_r2_to_r3": {
+      "src": "192.168.2.3",
+      "dst": "192.168.2.4",
+      "payload_bytes": 67108864,
+      "trials": 14,
+      "mean_ms": 28.406,
+      "p50_ms": 28.406,
+      "p95_ms": 28.418,
+      "gbps_decimal": 2.362
+    },
+    "1_hop_r0_to_r1": {
+      "src": "192.168.2.1",
+      "dst": "192.168.2.2",
+      "payload_bytes": 67108864,
+      "trials": 14,
+      "mean_ms": 14.253,
+      "p50_ms": 14.246,
+      "p95_ms": 14.286,
+      "gbps_decimal": 4.708
+    },
+    "2_hop_r3_to_r1": {
+      "src": "192.168.2.4",
+      "dst": "192.168.2.2",
+      "payload_bytes": 67108864,
+      "trials": 14,
+      "mean_ms": 28.57,
+      "p50_ms": 28.556,
+      "p95_ms": 28.662,
+      "gbps_decimal": 2.349
+    },
+    "3_hop_r3_to_r0": {
+      "src": "192.168.2.4",
+      "dst": "192.168.2.1",
+      "payload_bytes": 67108864,
+      "trials": 14,
+      "mean_ms": 28.65,
+      "p50_ms": 28.63,
+      "p95_ms": 28.745,
+      "gbps_decimal": 2.342
+    }
+  },
+  "p2p_10kib_token_return": {
+    "1_hop_r2_to_r3": {
+      "src": "192.168.2.3",
+      "dst": "192.168.2.4",
+      "payload_bytes": 10240,
+      "trials": 30,
+      "mean_ms": 0.197,
+      "p50_ms": 0.196,
+      "p95_ms": 0.215,
+      "gbps_decimal": 0.052
+    },
+    "2_hop_r3_to_r1": {
+      "src": "192.168.2.4",
+      "dst": "192.168.2.2",
+      "payload_bytes": 10240,
+      "trials": 30,
+      "mean_ms": 0.397,
+      "p50_ms": 0.363,
+      "p95_ms": 0.631,
+      "gbps_decimal": 0.026
+    },
+    "3_hop_r3_to_r0": {
+      "src": "192.168.2.4",
+      "dst": "192.168.2.1",
+      "payload_bytes": 10240,
+      "trials": 30,
+      "mean_ms": 0.467,
+      "p50_ms": 0.465,
+      "p95_ms": 0.505,
+      "gbps_decimal": 0.022
+    }
+  },
+  "simultaneous_4rank_patterns": {
+    "wave_pipeline_aligned_1hop": {
+      "mode": "pipeline",
+      "hosts": [
+        "192.168.2.1",
+        "192.168.2.2",
+        "192.168.2.3",
+        "192.168.2.4"
+      ],
+      "payload_bytes_per_edge": 67108864,
+      "rounds": 14,
+      "bottleneck_mean_ms": 29.158,
+      "per_rank": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "mean_ms": 16.547940430297917,
+          "p95_ms": 29.485349566675723
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "mean_ms": 26.098678503850742,
+          "p95_ms": 31.676198155037124
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "mean_ms": 29.157589231285133,
+          "p95_ms": 32.179642078699544
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "mean_ms": 28.80477685331633,
+          "p95_ms": 30.043879052391276
+        }
+      ]
+    },
+    "wave_pipeline_folded_multihop": {
+      "mode": "pipeline",
+      "hosts": [
+        "192.168.2.4",
+        "192.168.2.2",
+        "192.168.2.3",
+        "192.168.2.1"
+      ],
+      "payload_bytes_per_edge": 67108864,
+      "rounds": 14,
+      "bottleneck_mean_ms": 59.029,
+      "per_rank": [
+        {
+          "rank": 0,
+          "host": "192.168.2.4",
+          "mean_ms": 53.858717572958476,
+          "p95_ms": 58.43392336100805
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "mean_ms": 59.02945528422216,
+          "p95_ms": 62.63249198673293
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "mean_ms": 54.70417550532147,
+          "p95_ms": 56.94360798224807
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.1",
+          "mean_ms": 57.33728279093547,
+          "p95_ms": 60.649949999060475
+        }
+      ]
+    },
+    "moe_ep_single_all2all_collective": {
+      "mode": "all2all",
+      "hosts": [
+        "192.168.2.1",
+        "192.168.2.2",
+        "192.168.2.3",
+        "192.168.2.4"
+      ],
+      "payload_bytes_per_edge": 11400000,
+      "rounds": 16,
+      "bottleneck_mean_ms": 20.891,
+      "per_rank": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "mean_ms": 20.690453184215585,
+          "p95_ms": 21.532052240218036
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "mean_ms": 20.439515606994973,
+          "p95_ms": 20.541885765851475
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "mean_ms": 18.394025988527574,
+          "p95_ms": 19.955530995503068
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "mean_ms": 20.890945441351505,
+          "p95_ms": 21.930740011157468
+        }
+      ]
+    }
+  },
+  "derived_step_comm_budget": {
+    "wave_aligned_comm_ms_per_wave": 29.158,
+    "wave_folded_comm_ms_per_wave": 59.029,
+    "wave_folded_extra_ms_per_wave": 29.871,
+    "wave_aligned_pct_of_22s_stage": 0.133,
+    "wave_folded_pct_of_22s_stage": 0.268,
+    "ep_72_collectives_comm_only_s_per_step": 1.504,
+    "tp_80_collectives_comm_only_s_per_step": 1.671,
+    "comm_amplification_ep_over_wave_x": 51.6
+  }
+}

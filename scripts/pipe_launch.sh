@@ -34,7 +34,7 @@ IFS=',' read -r -a HOST_IPS <<< "$HOSTS"
 ENVS="${EP_ENV:-}"
 SSH_OPTS=(-o ServerAliveInterval=30 -o ServerAliveCountMax=30)
 
-if [ "$N" -eq 4 ] && [ "${HOST_IPS[0]}" = "192.168.2.1" ] && [ "${HOST_IPS[3]}" = "192.168.2.4" ] && [[ "$ENVS" != *MESH_DIRECT=* ]]; then
+if [ "$N" -eq 4 ] && [ "${HOST_IPS[0]}" = "192.168.2.1" ] && [ "${HOST_IPS[3]}" = "192.168.2.4" ] && [[ "$ENVS" != *MESH_DIRECT=* ]] && [[ "$ENVS" != *MESH_NO_DIRECT=1* ]]; then
   DIRECT_TARGET=$(
     r0_st=$(ssh "${SSH_OPTS[@]}" "$M4" "ifconfig en1 2>/dev/null | awk '/status:/{print \$2; exit}'")
     r3_st=$(ssh "${SSH_OPTS[@]}" "$M4B" "ifconfig en1 2>/dev/null | awk '/status:/{print \$2; exit}'")

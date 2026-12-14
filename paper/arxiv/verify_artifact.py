@@ -84,9 +84,19 @@ def main():
     e2e = log("e2e_long_prefill_m4.json")
     e2e_k64 = log("e2e_long_prefill_64k_kernel_only_m4.json")
     qniah = log("quality_and_niah_m4.json")
+    tb_abl = log("tb_topology_ablation.json")
+    ll_abl = log("apple_silicon_lowlevel_ablation_m4.json")
+    kw_abl = log("keepwarm_vs_slack_m4.json")
     assert (
-        len(cluster["runs"]) >= 58
+        len(cluster["runs"]) >= 68
         and cluster["runs"]["fan_p4_v5_same_b2560"]["tok_s_all"] > 170.0
+        and cluster["runs"]["fan_p4_abl6_w4_full_v5_yoco_1hop_b2560"]["tok_s_second_half"] > 137.0
+        and cluster["runs"]["fan_p4_abl0_w1_lru_eq_b2560"]["tok_s_second_half"] < 25.0
+        and tb_abl["derived_step_comm_budget"]["comm_amplification_ep_over_wave_x"] > 45.0
+        and ll_abl["unified_memory_storage_ablation"]["summary"]["fnocache_speedup_over_mmap_x"] > 5.0
+        and ll_abl["attention_and_kv_ring"]["fp8_algebraic_roundtrip_max_abs_diff"] == 0.0
+        and kw_abl["regime1_subms_microburst_governor"]["keep_warm_microburst_speedup_x"] > 2.5
+        and kw_abl["regime2_sustained_fanless_stage"]["comparison"]["keep_warm_steady_slowdown_pct"] > 5.0
         and cluster["runs"]["fan_p4_v5_pareto_same_b512"]["tok_s_second_half"] > 168.0
         and cluster["runs"]["fan_p4_v5_mixed64_code64_b3328"]["tok_s_all"] > 148.0
         and cluster["runs"]["fan_p4_v5_mixed64_code64_b3328"]["tok_s_second_half"] > 141.0
