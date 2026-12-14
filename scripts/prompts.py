@@ -249,3 +249,77 @@ def equal_length_ids(llm, n: int, suite: str | None = None, offset: int | None =
     tail = next(i for i in range(1, min(map(len, ids))) if len({x[-i] for x in ids}) > 1) - 1
     m = min(len(x) - head - tail for x in ids)
     return [x[: head + m] + x[len(x) - tail:] for x in ids]
+
+
+def variable_length_ids(
+    llm,
+    n: int,
+    suite: str | None = None,
+    offset: int | None = None,
+    min_len: int | None = None,
+    max_len: int | None = None,
+) -> list[list[int]]:
+    """Deterministic skewed multi-tenant variable-length prompts in [min_len, max_len] tokens,
+    spanning all mod-4 compressor phases (0, 1, 2, 3) with log-uniform request lengths."""
+    import os
+    import numpy as np
+
+    suite_name = (suite or os.environ.get("PROMPT_SUITE", "default")).strip().lower()
+    off = int(os.environ.get("PROMPT_OFFSET", "0")) if offset is None else int(offset)
+    lo_l = int(os.environ.get("RAGGED_MIN_LEN", "20")) if min_len is None else int(min_len)
+    hi_l = int(os.environ.get("RAGGED_MAX_LEN", "192")) if max_len is None else int(max_len)
+    assert 12 <= lo_l <= hi_l
+
+    rng = np.random.default_rng(42)
+    grid = np.geomspace(lo_l, hi_l, num=max(n, 1)).round().astype(int)
+    grid[0], grid[-1] = lo_l, hi_l
+    perm = rng.permutation(len(grid))
+    targets = [int(grid[perm[i]]) for i in range(n)]
+
+    pool = PROMPT_SUITES[suite_name]
+    long_corpus = "\n\n".join(PROMPTS + CODE64_PROMPTS + STEM64_PROMPTS)
+    base_body = llm.tokenizer.encode(long_corpus, add_special_tokens=False).ids
+    while len(base_body) < hi_l * (n + 4):
+        base_body = base_body + base_body
+
+    tpl, _ = llm.chat_prompt([{"role": "user", "content": " placeholder "}])
+    out_ids: list[list[int]] = []
+    for i, tgt in enumerate(targets):
+        q = pool[(off + i) % len(pool)]
+        raw_ids, _ = llm.chat_prompt([{"role": "user", "content": q}])
+        if len(raw_ids) == tgt:
+            out_ids.append(raw_ids)
+        elif len(raw_ids) > tgt:
+            # Preserve 4-token BOS/user header and 4-token assistant footer
+            keep_mid = max(1, tgt - 8)
+            trimmed = raw_ids[:4] + raw_ids[4 : 4 + keep_mid] + raw_ids[-4:]
+            out_ids.append(trimmed[:tgt])
+        else:
+            q_ids = llm.tokenizer.encode("\n\nTask: " + q, add_special_tokens=False).ids
+            need = max(8, tgt - len(tpl) - len(q_ids) + 3)
+            start_idx = (i * 997) % max(1, len(base_body) - need - 1)
+            chunk_text = llm.tokenizer.decode(base_body[start_idx : start_idx + need], skip_special_tokens=True)
+            full_ids, _ = llm.chat_prompt([{"role": "user", "content": chunk_text + "\n\nTask: " + q}])
+            if len(full_ids) < tgt:
+                pad = base_body[: tgt - len(full_ids)]
+                full_ids = full_ids[:4] + pad + full_ids[4:]
+            elif len(full_ids) > tgt:
+                trim = len(full_ids) - tgt
+                full_ids = full_ids[:4] + full_ids[4 + trim :]
+            out_ids.append(full_ids)
+    return out_ids
+
+
+def pad_prompts_to_max(llm, prompt_list: list[list[int]]) -> list[list[int]]:
+    """Pad variable-length chat prompts up to max_len so uniform prefill_equal_prompts + BatchState can run."""
+    max_l = max(len(x) for x in prompt_list)
+    nl_id = llm.tokenizer.encode("\n", add_special_tokens=False).ids[0]
+    out = []
+    for x in prompt_list:
+        if len(x) >= max_l:
+            out.append(list(x[:max_l]))
+        else:
+            pad = [nl_id] * (max_l - len(x))
+            out.append(list(x[:4]) + pad + list(x[4:]))
+    return out
+

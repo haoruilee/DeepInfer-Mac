@@ -1913,7 +1913,10 @@ def _vote_distinct_block_hot_keys_kernel():
         int n_votes = top_ids_shape[0] * top_ids_shape[1];
 
         int total_keys = T_dummy_shape[0];
-        for (int b = (int)tid; b < common_nb; b += 128) votes[b] = 0u;
+        for (int b = (int)tid; b < common_nb; b += 128) {
+            votes[b] = 0u;
+            best_off[b] = (uchar)0;
+        }
         for (int i = (int)tid; i < total_keys; i += 128) is_hot[i] = (uchar)0;
         threadgroup_barrier(mem_flags::mem_device);
 
@@ -1929,6 +1932,7 @@ def _vote_distinct_block_hot_keys_kernel():
                 int b = kid >> 3;
                 if (b < common_nb) {
                     atomic_fetch_add_explicit((device atomic_uint*)&votes[b], 1u, memory_order_relaxed);
+                    best_off[b] = (uchar)(kid & 7);
                 }
             }
         }
@@ -1984,11 +1988,13 @@ def _vote_distinct_block_hot_keys_kernel():
                     for (int t = 0; t < 128; t++) {
                         uchar s_t = take[t];
                         if (s_t == 2 && pos < (uint)S_hot) {
-                            int kid = ((base + t) << 3);
+                            int blk_i = base + t;
+                            int kid = (blk_i << 3) | (int)(best_off[blk_i] & 7);
                             hot_keys[pos++] = kid;
                             is_hot[kid] = (uchar)1;
                         } else if (s_t == 1 && trem > 0u && pos < (uint)S_hot) {
-                            int kid = ((base + t) << 3);
+                            int blk_i = base + t;
+                            int kid = (blk_i << 3) | (int)(best_off[blk_i] & 7);
                             hot_keys[pos++] = kid;
                             is_hot[kid] = (uchar)1;
                             trem--;
@@ -2006,7 +2012,7 @@ def _vote_distinct_block_hot_keys_kernel():
     return mx.fast.metal_kernel(
         name="flash_vote_l20_hot_keys",
         input_names=["top_ids", "params", "T_dummy"],
-        output_names=["hot_keys", "is_hot", "votes"],
+        output_names=["hot_keys", "is_hot", "votes", "best_off"],
         header=_METAL_HEADER,
         source=src,
     )
@@ -2030,9 +2036,11 @@ def _dosa_min_keys(is_candidate_source: bool) -> int:
     env_v = os.environ.get("DEEPINFER_DOSA_MIN_KEYS")
     if env_v is not None:
         return int(env_v)
-    # On Apple M4, 16K SLC-tiled streaming GEMM + 16-bit BF16 threadgroup radix Top-K reaches ~60% end-to-end MFU;
-    # for V4.1-Flash's H=32 heads, 20-head screening + scattered refinement only crosses over past 1M compressed keys.
-    return 1 << 20
+    # Quantile crossover law (K_tau / T <= 2^-9): on Apple M4, 16K SLC-tiled streaming GEMM + 16-bit BF16
+    # threadgroup radix Top-K reaches ~60% MFU, so 20-head Certified DoSA-Metal crosses over when the tail
+    # quantile K_tau / T drops to <= 1/512: T >= 2^18 (262,144 keys, N >= 512K) for K_tau=512 layers (L02/08/14),
+    # and 4x higher T >= 2^22 (4,194,304 keys) for L20's K_tau=2048 candidate-block source.
+    return (1 << 22) if is_candidate_source else (1 << 18)
 
 
 def flash_indexer_enabled() -> bool:
@@ -2122,19 +2130,21 @@ def _dosa_slab(
         vote_ids = carry_vote_ids
 
     if is_candidate_source:
-        S_hot = min(3584, max(2560, common_vis // 40))
+        S_hot = min(6144, max(2560, ((common_vis // 80 + 127) // 128) * 128))
         S_hot = min(S_hot, common_vis // 8)
         K_tau = cand_topk_blocks  # 2048-th distinct-block score certifies BOTH Top-512 & Top-2048 blocks!
         params = mx.array([common_vis, S_hot, 128, 768], dtype=mx.int32)
-        hot_keys, is_hot, _ = _vote_distinct_block_hot_keys_kernel()(
+        nb_common = max(1, common_vis // 8)
+        hot_keys, is_hot, _, _ = _vote_distinct_block_hot_keys_kernel()(
             inputs=[vote_ids, params, k_rho_slab],
             grid=(128, 1, 1),
             threadgroup=(128, 1, 1),
-            output_shapes=[(S_hot,), (T_s,), (max(1, common_vis // 8),)],
-            output_dtypes=[mx.int32, mx.uint8, mx.uint32],
+            output_shapes=[(S_hot,), (T_s,), (nb_common,), (nb_common,)],
+            output_dtypes=[mx.int32, mx.uint8, mx.uint32, mx.uint8],
         )
     else:
-        S_hot = 2048
+        S_hot = min(4096, max(2048, ((common_vis // 128 + 127) // 128) * 128))
+        S_hot = min(S_hot, common_vis)
         K_tau = topk  # 512
         params = mx.array([common_vis, S_hot, 128, 896], dtype=mx.int32)
         hot_keys, is_hot, _ = _vote_hot_keys_kernel()(

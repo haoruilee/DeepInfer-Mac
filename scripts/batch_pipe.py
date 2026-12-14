@@ -33,9 +33,13 @@ SCHEDULE = os.environ.get("PIPE_SCHEDULE", "wave").lower()
 BATCH_PREFILL = os.environ.get("PIPE_BATCH_PREFILL", "1") == "1"
 SHOWCASE_FILE = os.environ.get("PIPE_SHOWCASE_FILE", "").strip()
 UI_RANK = int(os.environ.get("PIPE_UI_RANK", str(min(2, len(HOSTS) - 1)))) if SHOWCASE_FILE else None
+RAGGED = os.environ.get("PIPE_RAGGED", "0") == "1"
+PADDED_MAX = os.environ.get("PIPE_PADDED_MAX", "0") == "1" and not RAGGED
+CONTINUOUS_EOS = RAGGED and os.environ.get("PIPE_CONTINUOUS_EOS", "0") == "1"
+EOS_CYCLE = (4, 6, 8, 10, 12, 14, 18, 22)
 assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen")
 
-from prompts import PROMPTS as PROMPT_TEXTS, equal_length_ids  # noqa: E402
+from prompts import PROMPTS as PROMPT_TEXTS, equal_length_ids, pad_prompts_to_max, variable_length_ids  # noqa: E402
 
 cache_gb = float(os.environ.get("CACHE_GB", "4"))
 t_boot = time.perf_counter()
@@ -64,13 +68,53 @@ mesh = BT.Mesh(RANK, HOSTS)
 print(f"rank {RANK}: mesh connected ({sorted(mesh.socks)}) at {time.perf_counter() - t_boot:.1f}s", flush=True)
 
 n_total_prompts = WAVES * NP if DISTINCT_WAVES else NP
-prompt_list = equal_length_ids(llm, n_total_prompts)
+n_reserve_prompts = (WAVES * sum(1 for b in (EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)) if b < STEPS)) if CONTINUOUS_EOS else 0
+if RAGGED:
+    all_var_prompts = variable_length_ids(llm, n_total_prompts + n_reserve_prompts)
+    prompt_list = all_var_prompts[:n_total_prompts]
+    reserve_prompt_list = all_var_prompts[n_total_prompts:]
+elif PADDED_MAX:
+    raw_var_prompts = variable_length_ids(llm, n_total_prompts)
+    prompt_list = pad_prompts_to_max(llm, raw_var_prompts)
+    reserve_prompt_list = []
+else:
+    prompt_list = equal_length_ids(llm, n_total_prompts)
+    reserve_prompt_list = []
 t0 = time.perf_counter()
 
-if BATCH_PREFILL and n_total_prompts > 1:
+reserve_states = None
+reserve_first_toks: list[int] = []
+if RAGGED:
+    raw_states, logits_all, signatures = BT.prefill_ragged_prompts(
+        llm.model, prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
+    )
+    prefill_init_s = time.perf_counter() - t0
+    prefilled_first = []
+    if RANK == 0:
+        for pi in range(n_total_prompts):
+            lg = logits_all[pi : pi + 1]
+            if DISTINCT_WAVES:
+                prefilled_first.append(np.array(mx.random.categorical(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist())
+            else:
+                if not prefilled_first:
+                    prefilled_first = [[] for _ in range(WAVES)]
+                for w in range(WAVES):
+                    prefilled_first[w] += np.array(mx.random.categorical(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist()
+    del logits_all
+    if CONTINUOUS_EOS and reserve_prompt_list:
+        reserve_states, res_logits, _ = BT.prefill_ragged_prompts(
+            llm.model, reserve_prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
+        )
+        if RANK == 0:
+            for ri in range(len(reserve_prompt_list)):
+                lg_r = res_logits[ri : ri + 1]
+                reserve_first_toks.append(int(mx.random.categorical(lg_r)[0].item()))
+        del res_logits
+elif BATCH_PREFILL and n_total_prompts > 1:
     raw_states, logits_all, signatures = BT.prefill_equal_prompts(
         llm.model, prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
     )
+    prefill_init_s = time.perf_counter() - t0
     prefilled_first = []
     if RANK == 0:
         for pi in range(n_total_prompts):
@@ -116,6 +160,7 @@ else:
                     prefilled_first[w] += np.array(mx.random.categorical(mx.broadcast_to(logits[-1:], (ROWS // NP, logits.shape[-1])))).tolist()
         del logits
     llm.reset()
+    prefill_init_s = time.perf_counter() - t0
 
 groups = None
 if DISTINCT_WAVES:
@@ -136,8 +181,12 @@ else:
     first = prefilled_first if RANK == 0 else None
 
 mode_tag = " (affinity-grouped)" if AFFINITY else (" (distinct-FIFO)" if DISTINCT_WAVES else "")
+rag_tag = " [ragged+continuous-EOS]" if CONTINUOUS_EOS else (" [ragged]" if RAGGED else (" [padded-max]" if PADDED_MAX else ""))
 sched_tag = f" [{SCHEDULE}]" if SCHEDULE != "wave" else ""
-print(f"rank {RANK}: {n_total_prompts} prompts of {len(prompt_list[0])} tokens prefilled in {time.perf_counter() - t0:.1f}s{mode_tag}{sched_tag}", flush=True)
+p_lens = [len(p) for p in prompt_list]
+prefill_total_s = time.perf_counter() - t0
+len_desc = f"{min(p_lens)}..{max(p_lens)} (mean {np.mean(p_lens):.1f}, sum {sum(p_lens)})" if RAGGED else f"{len(prompt_list[0])} (sum {sum(p_lens)})"
+print(f"rank {RANK}: {n_total_prompts} prompts of {len_desc} tokens prefilled in {prefill_init_s:.1f}s (total {prefill_total_s:.1f}s){mode_tag}{rag_tag}{sched_tag}", flush=True)
 gc.collect()
 mx.clear_cache()
 
@@ -155,8 +204,20 @@ if UI_RANK is not None:
         ui_first = mesh.recv(0)[0][1]
 
 
+max_pos_cap = (max(max(len(x) for x in prompt_list), max((len(x) for x in reserve_prompt_list), default=0)) + STEPS + 8) if RAGGED else None
+
+
 def _build_next_wave_state(layers):
     idxs = wave_prompt_idxs.pop(0)
+    if RAGGED:
+        sts_sub = [raw_states[i] for i in idxs]
+        bs_out = BT.RaggedBatchState(
+            llm.model, sts_sub, STEPS + 4, repeats=[ROWS // NP] * len(idxs), layers=layers, max_pos_cap=max_pos_cap
+        )
+        if DISTINCT_WAVES:
+            for i in idxs:
+                raw_states[i] = None
+        return bs_out
     parts = [BT.BatchState(llm.model, raw_states[i], ROWS // NP, STEPS + 2, layers=layers) for i in idxs]
     if DISTINCT_WAVES:
         for i in idxs:
@@ -164,8 +225,35 @@ def _build_next_wave_state(layers):
     return BT.concat_states(parts)
 
 
+swaps_executed = 0
+reserve_cursor = 0
+group_rows = ROWS // NP
+
+
+def _on_wave_step(w, k, toks):
+    global swaps_executed, reserve_cursor
+    if not CONTINUOUS_EOS or not reserve_states:
+        return toks, ()
+    swaps = []
+    out_toks = None
+    for slot_p in range(NP):
+        budget = EOS_CYCLE[slot_p % len(EOS_CYCLE)]
+        if k == budget and reserve_cursor < len(reserve_states):
+            rid = reserve_cursor
+            reserve_cursor += 1
+            r0 = slot_p * group_rows
+            swaps.append((r0, group_rows, rid))
+            if out_toks is None:
+                out_toks = list(toks)
+            ft = reserve_first_toks[rid]
+            out_toks[r0 : r0 + group_rows] = [ft] * group_rows
+            swaps_executed += 1
+    return (toks if out_toks is None else out_toks), tuple(swaps)
+
+
 stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, mx.random.categorical,
-                 make_state=_build_next_wave_state, ui_rank=UI_RANK, ui_indices=ui_indices if UI_RANK is not None else None)
+                 make_state=_build_next_wave_state, ui_rank=UI_RANK, ui_indices=ui_indices if UI_RANK is not None else None,
+                 reserve_states=reserve_states, on_wave_step=_on_wave_step if (CONTINUOUS_EOS and RANK == 0) else None)
 raw_states.clear()
 gc.collect()
 mx.clear_cache()
@@ -257,9 +345,22 @@ half = stage.log[len(stage.log) // 2:]
 out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "prompt_suite": PROMPT_SUITE,
        "prompt_offset": PROMPT_OFFSET, "schedule": SCHEDULE, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS,
        "prompts": NP, "waves": WAVES, "steps": STEPS,
+       "crosswave_anchors": int(BT.CROSSWAVE_ANCHORS),
+       "prefill_s": round(prefill_init_s, 3),
+       "prefill_tokens_total": int(sum(p_lens)),
+       "prompt_len_min": int(min(p_lens)),
+       "prompt_len_max": int(max(p_lens)),
+       "prompt_len_mean": round(float(np.mean(p_lens)), 2),
        "stage_s": float(np.mean([r["s"] for r in half])), "idle_s": float(np.mean([r["idle_s"] for r in half])),
        "GB_per_stage": float(np.mean([r["GB"] for r in half])), "ssd_wait_s": float(np.mean([r["ssd_wait_s"] for r in half])),
        "peak_GB": mx.get_peak_memory() / 2**30}
+if RAGGED or PADDED_MAX:
+    out["ragged_mode"] = "ragged_continuous_eos" if CONTINUOUS_EOS else ("ragged_static" if RAGGED else "padded_max_static")
+    n_swaps_expected = WAVES * sum(1 for p in range(NP) if EOS_CYCLE[p % len(EOS_CYCLE)] < STEPS) if CONTINUOUS_EOS else 0
+    out["swaps_executed"] = int(swaps_executed if RANK == 0 else n_swaps_expected)
+    out["completed_requests_groups"] = int(WAVES * NP + n_swaps_expected)
+if RANK == 0 and CONTINUOUS_EOS:
+    out["swaps_executed_rank0"] = int(swaps_executed)
 out["layers_end"] = [f"{a}-{b-1}" for a, b in stage.rng]
 out["slabs"] = [(round(lay.stride / 1e6, 2), p.slots, p.request_limit) for lay, p in llm.model.w.experts.plan.items()]
 if RANK == 0:
@@ -280,4 +381,17 @@ if stage.last:
         h2 = d[len(d) // 2 :]
         out["tok_s_second_half"] = ROWS * (len(h2) - 1) / (h2[-1][0] - h2[0][0])
         out["tokens"] = ROWS * len(d)
+        if RAGGED or PADDED_MAX:
+            if CONTINUOUS_EOS:
+                occ_all = 1.0
+                occ_h2 = 1.0
+            else:
+                budgets_np = [EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)]
+                occ_all = sum(min(b, STEPS) for b in budgets_np) / float(NP * STEPS)
+                k_mid = STEPS // 2
+                occ_h2 = sum(max(0, min(b, STEPS) - k_mid) for b in budgets_np) / float(NP * (STEPS - k_mid))
+            out["useful_occupancy_all_pct"] = round(occ_all * 100.0, 2)
+            out["useful_occupancy_second_half_pct"] = round(occ_h2 * 100.0, 2)
+            out["useful_tok_s_all"] = round(out["tok_s_all"] * occ_all, 2)
+            out["useful_tok_s_second_half"] = round(out["tok_s_second_half"] * occ_h2, 2)
 print(json.dumps(out), flush=True)

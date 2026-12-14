@@ -84,9 +84,11 @@ def best_split(speed, base, fixed, bounds, skip=(), duty=None, alpha=None):
 
 class Stage:
     def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None,
-                 ui_rank: int | None = None, ui_indices: list[int] | None = None):
+                 ui_rank: int | None = None, ui_indices: list[int] | None = None,
+                 reserve_states=None, on_wave_step=None):
         """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
+        self.reserve_states, self.on_wave_step = reserve_states, on_wave_step
         self.rank, self.n = mesh.rank, mesh.world
         self.ui_rank = ui_rank
         self.ui_indices = np.asarray(ui_indices, dtype=np.int32) if ui_indices is not None else None
@@ -284,17 +286,26 @@ class Stage:
 
     # -- one wave through this machine's layers
 
-    def _run(self, w, k, h, pre_mix, hash_ids, topk, cand, appends, t_wait, stats, t_fixed=0.0):
+    def _run(self, w, k, h, pre_mix, hash_ids, topk, cand, appends, t_wait, stats, t_fixed=0.0, swaps=()):
         bs, st, model = self.states[w], self.model.w.experts.stats, self.model
+        if not self.first and swaps and self.reserve_states is not None:
+            t_sw = time.perf_counter()
+            for row_idx, cnt, res_id in swaps:
+                bs.replace_slot(row_idx, self.reserve_states[res_id], count=cnt)
+            t_fixed += time.perf_counter() - t_sw
         lo, hi = self.rng[w]
         own_src = [L for L in self.a.kv_source_layers if lo <= L < hi]
         src = max((L for L in self.a.kv_source_layers if L < lo), default=None)  # replica in force on entry
         s0, t0 = dict(st), time.perf_counter()
         for L, kv, ik in appends:  # upstream KV sources' new rows -> replicas
             c = bs.comp[L]
-            if kv is not None:
+            if isinstance(kv, tuple):
+                c.append_kv_rows(kv[0], mx.array(kv[1]).view(mx.bfloat16))
+            elif kv is not None:
                 c.append_kv(mx.array(kv).view(mx.bfloat16))
-            if ik is not None:
+            if isinstance(ik, tuple):
+                c.append_ik_rows(ik[0], mx.array(ik[1]).view(mx.bfloat16))
+            elif ik is not None:
                 c.append_ik(mx.array(ik).view(mx.bfloat16))
         for L in own_src:
             bs.comp[L].new_kv = bs.comp[L].new_ik = None
@@ -302,7 +313,8 @@ class Stage:
         if src is not None:
             sh.comp = sh.index_k = bs.comp[src]
         sh.topk, sh.candidates = topk, cand
-        p, layer_s = bs.pos, []
+        p = bs.pos.copy() if isinstance(bs.pos, np.ndarray) else bs.pos
+        layer_s = []
         nw = (w + 1) % len(self.states)
         nlo = self.rng[nw][0]
         next_wave_target = (model.layers[nlo].ffn.key, self.states[nw].last_ids.get(model.layers[nlo].ffn.key))
@@ -311,7 +323,7 @@ class Stage:
             t1 = time.perf_counter()
             nxt = (model.layers[i + 1].ffn.key, bs.last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else next_wave_target
             h, pre_mix = BT.step_layers(model, bs, h, pre_mix, sh, hash_ids, i, i + 1, next_target=nxt)
-            bs.pos = p
+            bs.pos = p.copy() if isinstance(p, np.ndarray) else p
             mx.eval(h, pre_mix)
             layer_s.append(time.perf_counter() - t1)
         bs.pos = p + 1
@@ -334,6 +346,8 @@ class Stage:
             arrays = [BT._np(h), np.array(pre_mix)]
             flags = {"hash": hash_ids is not None, "topk": sh.topk is not None, "cand": sh.candidates is not None, "app": [],
                      "ver": self.ver[w]}
+            if swaps:
+                flags["swaps"] = list(swaps)
             if hash_ids is not None:
                 arrays.append(np.asarray(hash_ids))
             if sh.topk is not None:
@@ -341,10 +355,23 @@ class Stage:
             if sh.candidates is not None:
                 arrays.append(np.array(sh.candidates))
             for L, kv, ik in list(appends) + mine:
-                kv = None if kv is None else (kv if isinstance(kv, np.ndarray) else BT._np(kv))
-                ik = None if ik is None else (ik if isinstance(ik, np.ndarray) else BT._np(ik))
-                flags["app"].append((L, kv is not None, ik is not None))
-                arrays += [v for v in (kv, ik) if v is not None]
+                if isinstance(kv, tuple):
+                    kv_tag = "ragged"
+                    arrays += [np.asarray(kv[0], dtype=np.int32), kv[1] if isinstance(kv[1], np.ndarray) else BT._np(kv[1])]
+                elif kv is not None:
+                    kv_tag = True
+                    arrays.append(kv if isinstance(kv, np.ndarray) else BT._np(kv))
+                else:
+                    kv_tag = False
+                if isinstance(ik, tuple):
+                    ik_tag = "ragged"
+                    arrays += [np.asarray(ik[0], dtype=np.int32), ik[1] if isinstance(ik[1], np.ndarray) else BT._np(ik[1])]
+                elif ik is not None:
+                    ik_tag = True
+                    arrays.append(ik if isinstance(ik, np.ndarray) else BT._np(ik))
+                else:
+                    ik_tag = False
+                flags["app"].append((L, kv_tag, ik_tag))
             flags["stats"] = stats + [{"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}]
             self.outq.put((self.rank + 1, [("h", w, k, flags)] + arrays))
         s = st
@@ -353,9 +380,14 @@ class Stage:
 
     def _begin(self, w, k, toks, t_wait):
         t0 = time.perf_counter()
+        swaps = ()
+        if k > 0 and self.on_wave_step is not None:
+            toks, swaps = self.on_wave_step(w, k, toks)
+            for row_idx, cnt, res_id in swaps:
+                self.states[w].replace_slot(row_idx, self.reserve_states[res_id], count=cnt)
         h, pre_mix, hash_ids = BT.step_begin(self.model, self.states[w], toks)
         mx.eval(h)
-        self._run(w, k, h, pre_mix, hash_ids, None, None, [], t_wait, [], time.perf_counter() - t0)
+        self._run(w, k, h, pre_mix, hash_ids, None, None, [], t_wait, [], time.perf_counter() - t0, swaps=swaps)
 
     def _unpack(self, m):
         (_, w, k, flags), arrays = m[0], list(m[1:])
@@ -364,8 +396,13 @@ class Stage:
         hash_ids = arrays.pop(0) if flags["hash"] else None
         topk = mx.array(arrays.pop(0)) if flags["topk"] else None
         cand = mx.array(arrays.pop(0)) if flags["cand"] else None
-        appends = [(L, arrays.pop(0) if has_kv else None, arrays.pop(0) if has_ik else None) for L, has_kv, has_ik in flags["app"]]
-        return w, k, h, pre_mix, hash_ids, topk, cand, appends
+        appends = []
+        for L, has_kv, has_ik in flags["app"]:
+            kv = (arrays.pop(0), arrays.pop(0)) if has_kv == "ragged" else (arrays.pop(0) if has_kv else None)
+            ik = (arrays.pop(0), arrays.pop(0)) if has_ik == "ragged" else (arrays.pop(0) if has_ik else None)
+            appends.append((L, kv, ik))
+        swaps = tuple(flags.get("swaps", ()))
+        return w, k, h, pre_mix, hash_ids, topk, cand, appends, swaps
 
     def _ready(self, w) -> bool:
         m = self.held.get(w)
@@ -427,8 +464,8 @@ class Stage:
             if m[0][0] == "tok":
                 self._begin(w, m[0][2], m[1].tolist(), t_idle)
             else:
-                (*args,) = self._unpack(m)
-                self._run(*args, t_idle, m[0][3]["stats"])
+                (*up_args, swaps) = self._unpack(m)
+                self._run(*up_args, t_idle, m[0][3]["stats"], swaps=swaps)
             t_idle = 0.0
             if on_step is not None:
                 on_step(self.log[-1])

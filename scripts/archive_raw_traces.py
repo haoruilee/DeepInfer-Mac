@@ -26,7 +26,7 @@ PAT_EP = re.compile(
     r"SSD wait\s+([\d.]+)s\s+peak\s+([\d.]+) GB"
 )
 PAT_BOOT = re.compile(r"rank (\d+): LLM loaded in ([\d.]+)s")
-PAT_PREFILL = re.compile(r"rank (\d+): (\d+) prompts of (\d+) tokens prefilled in ([\d.]+)s(.*)")
+PAT_PREFILL = re.compile(r"rank (\d+): (\d+) prompts of (.+?) tokens prefilled in ([\d.]+)s(.*)")
 
 
 def parse_rank_log(path: Path) -> dict:
@@ -69,9 +69,10 @@ def parse_rank_log(path: Path) -> dict:
             continue
         m_p = PAT_PREFILL.search(ln)
         if m_p:
+            pt_raw = m_p.group(3).strip()
             prefill = {
                 "n_prompts": int(m_p.group(2)),
-                "prompt_tokens": int(m_p.group(3)),
+                "prompt_tokens": int(pt_raw) if pt_raw.isdigit() else pt_raw,
                 "prefill_s": float(m_p.group(4)),
                 "mode": m_p.group(5).strip(),
             }

@@ -110,7 +110,7 @@ def check_fingerprints(files):
         assert logs[name]["source_sha256"] == value, name
     for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
         assert logs[name]["completed"], name
-    assert len(logs["cluster_scaling.json"]["runs"]) >= 58
+    assert len(logs["cluster_scaling.json"]["runs"]) >= 74
     return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
 
 
@@ -144,7 +144,7 @@ def artifact_files():
     result["ARTIFACT_README.txt"] = (OUT / "ARTIFACT_README.txt").read_bytes()
     result["verify_artifact.py"] = (OUT / "verify_artifact.py").read_bytes()
     result["SNAPSHOT.json"] = json_bytes({
-        "created_date": "2026-12-12",
+        "created_date": "2026-12-14",
         "repository": "https://github.com/haoruilee/DeepInfer-Mac",
         "base_git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "contains_uncommitted_changes": bool(subprocess.check_output(
@@ -170,7 +170,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 34, f"Expected 34 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 37, f"Expected 37 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -196,7 +196,7 @@ def main():
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 8 figures. v6: adds Proposition 3 (multi-hop transport insensitivity, 51.6x lower wire cost than MoE EP), Corollary 1 (active-cooled vs. fanless DVFS keep-warm control inversion), a strictly controlled 7-rung single-variable 4-Mac ablation waterfall (23.0 -> 137.9 tok/s steady, -48.2% NVMe reads at constant memory), unified-memory F_NOCACHE vs. mmap & algebraic lossless FP8 KV micro-ablations, FlashIndexer-MLX (16K-512K: 5.52x / 154.6% MFU, 0 Top-K diffs; 16K-128K 748.5B E2E prefill saving up to 141.9s TTFT & 20/20 NIAH), and 68 multi-laptop runs (17,545 wave traces) up to 170.0 tok/s (133.9x) shared-prompt and 139.9-148.3 tok/s across 64 distinct prompts on four 24 GB MacBook Airs. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 8 figures. v7: adds Proposition 4 (MoE SSD energy amortization & zero-swap-write law) with direct Apple PMU whole-board power telemetry (11.22 -> 0.52-0.61 J/token, 15.4-21.8x lower energy & 40.4-260x fewer flash bytes/token than B=1), FlashIndexer-MLX + DoSA-Metal scaling bit-exactly to 1M and 2M tokens on one 24 GB M4 laptop (7.15x / 196.2% MFU at 1M and 7.89x / 206.6% MFU at 2M in 7.49 GiB, 0/4,194,304 Top-K diffs), zero-padding ragged variable-length serving with distributed in-flight EOS slot hot-swapping (1.99x TTFT, 2.70x steady useful goodput), cross-wave bitmask anchor slabs (+96.4% trace hits), Propositions 1-3 + Corollary 1, 7-rung ablation waterfall, and 74 multi-laptop runs up to 180.6 tok/s (142.2x) shared-prompt and 139.9-148.3 tok/s across 64 distinct prompts on four 24 GB MacBook Airs. Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

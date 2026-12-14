@@ -6871,6 +6871,1727 @@
         }
       ]
     },
+    "fan_p4_v7_ab0_singlewave_anchors_b2560": {
+      "kind": "ablation_v7_anchors",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 64,
+      "rows": 2560,
+      "waves": 4,
+      "steps": 16,
+      "affinity": true,
+      "stages": "0-8,9-17,18-28,29-39",
+      "prefill_s": 76.9,
+      "tok_s_all": 153.583,
+      "tok_s_second_half": 144.417,
+      "speedup_all": 120.93,
+      "speedup_second_half": 113.71,
+      "tokens": 163840,
+      "cluster_gb_per_wave_step": 124.921,
+      "max_peak_gb": 17.108,
+      "ranks": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 0,
+          "prefill_s": 76.701,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 16.528305278599873,
+          "idle_s": 1.0103425689703727,
+          "GB_per_stage": 29.2311936,
+          "ssd_wait_s": 1.1993445100451936,
+          "peak_GB": 15.721714563667774,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              162,
+              24
+            ],
+            [
+              12.53,
+              142,
+              24
+            ]
+          ],
+          "plans": [],
+          "wave_groups": [
+            [
+              3,
+              12,
+              17,
+              18,
+              24,
+              31,
+              34,
+              46,
+              47,
+              48,
+              52,
+              53,
+              57,
+              58,
+              61,
+              62
+            ],
+            [
+              1,
+              5,
+              10,
+              13,
+              16,
+              20,
+              25,
+              29,
+              32,
+              36,
+              41,
+              43,
+              45,
+              49,
+              54,
+              59
+            ],
+            [
+              0,
+              2,
+              7,
+              9,
+              11,
+              14,
+              15,
+              23,
+              26,
+              27,
+              33,
+              38,
+              40,
+              42,
+              56,
+              63
+            ],
+            [
+              4,
+              6,
+              8,
+              19,
+              21,
+              22,
+              28,
+              30,
+              35,
+              37,
+              39,
+              44,
+              50,
+              51,
+              55,
+              60
+            ]
+          ]
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "9-17",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 0,
+          "prefill_s": 76.379,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 17.24806163941321,
+          "idle_s": 0.3180851380675449,
+          "GB_per_stage": 20.7879552,
+          "ssd_wait_s": 0.490462522899179,
+          "peak_GB": 15.724464733153582,
+          "layers_end": [
+            "9-17",
+            "9-17",
+            "9-17",
+            "9-17"
+          ],
+          "slabs": [
+            [
+              12.53,
+              237,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "18-28",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 0,
+          "prefill_s": 76.885,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 15.818664404963783,
+          "idle_s": 1.8298712787145632,
+          "GB_per_stage": 34.53481728,
+          "ssd_wait_s": 2.3652025743540435,
+          "peak_GB": 17.059760235249996,
+          "layers_end": [
+            "18-28",
+            "18-28",
+            "18-28",
+            "18-28"
+          ],
+          "slabs": [
+            [
+              12.53,
+              94,
+              23
+            ],
+            [
+              15.48,
+              201,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "29-39",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 0,
+          "prefill_s": 74.332,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 17.344052992094475,
+          "idle_s": 0.33679449474675494,
+          "GB_per_stage": 40.36732416,
+          "ssd_wait_s": 3.153205621656525,
+          "peak_GB": 17.108031559735537,
+          "layers_end": [
+            "29-39",
+            "29-39",
+            "29-39",
+            "29-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              180,
+              24
+            ],
+            [
+              19.91,
+              75,
+              18
+            ]
+          ],
+          "tok_s_all": 153.58341792133473,
+          "tok_s_second_half": 144.41652941516475,
+          "tokens": 163840
+        }
+      ]
+    },
+    "fan_p4_v7_ab1_crosswave_anchors_b2560": {
+      "kind": "ablation_v7_anchors",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 64,
+      "rows": 2560,
+      "waves": 4,
+      "steps": 16,
+      "affinity": true,
+      "stages": "0-8,9-17,18-28,29-39",
+      "prefill_s": 77.5,
+      "tok_s_all": 148.294,
+      "tok_s_second_half": 141.408,
+      "speedup_all": 116.77,
+      "speedup_second_half": 111.34,
+      "tokens": 163840,
+      "cluster_gb_per_wave_step": 124.121,
+      "max_peak_gb": 17.108,
+      "ranks": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 77.529,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 17.492250093640905,
+          "idle_s": 0.4194473541865591,
+          "GB_per_stage": 29.07700992,
+          "ssd_wait_s": 0.9119153919236851,
+          "peak_GB": 15.721714563667774,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              162,
+              24
+            ],
+            [
+              12.53,
+              142,
+              24
+            ]
+          ],
+          "plans": [],
+          "wave_groups": [
+            [
+              3,
+              12,
+              17,
+              18,
+              24,
+              31,
+              34,
+              46,
+              47,
+              48,
+              52,
+              53,
+              57,
+              58,
+              61,
+              62
+            ],
+            [
+              1,
+              5,
+              10,
+              13,
+              16,
+              20,
+              25,
+              29,
+              32,
+              36,
+              41,
+              43,
+              45,
+              49,
+              54,
+              59
+            ],
+            [
+              0,
+              2,
+              7,
+              9,
+              11,
+              14,
+              15,
+              23,
+              26,
+              27,
+              33,
+              38,
+              40,
+              42,
+              56,
+              63
+            ],
+            [
+              4,
+              6,
+              8,
+              19,
+              21,
+              22,
+              28,
+              30,
+              35,
+              37,
+              39,
+              44,
+              50,
+              51,
+              55,
+              60
+            ]
+          ]
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "9-17",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 76.709,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 17.48942669268945,
+          "idle_s": 0.44587692320055794,
+          "GB_per_stage": 20.643448319999997,
+          "ssd_wait_s": 0.47303118870331673,
+          "peak_GB": 15.72446509078145,
+          "layers_end": [
+            "9-17",
+            "9-17",
+            "9-17",
+            "9-17"
+          ],
+          "slabs": [
+            [
+              12.53,
+              237,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "18-28",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 76.741,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 16.41329109628714,
+          "idle_s": 1.5628132681267743,
+          "GB_per_stage": 34.28358912,
+          "ssd_wait_s": 2.1987267977347074,
+          "peak_GB": 17.0598341524601,
+          "layers_end": [
+            "18-28",
+            "18-28",
+            "18-28",
+            "18-28"
+          ],
+          "slabs": [
+            [
+              12.53,
+              94,
+              23
+            ],
+            [
+              15.48,
+              201,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "29-39",
+          "rows": 2560,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 73.769,
+          "prefill_tokens_total": 1408,
+          "prompt_len_min": 22,
+          "prompt_len_max": 22,
+          "prompt_len_mean": 22.0,
+          "stage_s": 17.358474173126524,
+          "idle_s": 0.6930986745001064,
+          "GB_per_stage": 40.11669504,
+          "ssd_wait_s": 3.0986237820234237,
+          "peak_GB": 17.10803209617734,
+          "layers_end": [
+            "29-39",
+            "29-39",
+            "29-39",
+            "29-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              180,
+              24
+            ],
+            [
+              19.91,
+              75,
+              18
+            ]
+          ],
+          "tok_s_all": 148.29403177529727,
+          "tok_s_second_half": 141.40759662599385,
+          "tokens": 163840
+        }
+      ]
+    },
+    "fan_p4_v7_varlen_padded192_static_b1024": {
+      "kind": "ablation_v7_ragged",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 64,
+      "rows": 1024,
+      "waves": 4,
+      "steps": 16,
+      "affinity": true,
+      "stages": "0-8,9-17,18-28,29-39",
+      "prefill_s": 343.0,
+      "tok_s_all": 67.026,
+      "tok_s_second_half": 62.834,
+      "speedup_all": 52.78,
+      "speedup_second_half": 49.48,
+      "tokens": 65536,
+      "cluster_gb_per_wave_step": 155.663,
+      "max_peak_gb": 21.011,
+      "ranks": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 340.519,
+          "prefill_tokens_total": 12288,
+          "prompt_len_min": 192,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 192.0,
+          "stage_s": 12.208866565099015,
+          "idle_s": 3.936022441401292,
+          "GB_per_stage": 35.361492479999995,
+          "ssd_wait_s": 5.854523744244943,
+          "peak_GB": 21.01062440313399,
+          "ragged_mode": "padded_max_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              162,
+              24
+            ],
+            [
+              12.53,
+              142,
+              24
+            ]
+          ],
+          "plans": [],
+          "wave_groups": [
+            [
+              0,
+              7,
+              10,
+              12,
+              14,
+              15,
+              20,
+              22,
+              28,
+              42,
+              45,
+              48,
+              51,
+              54,
+              57,
+              59
+            ],
+            [
+              2,
+              3,
+              9,
+              18,
+              24,
+              27,
+              29,
+              32,
+              33,
+              34,
+              40,
+              53,
+              56,
+              60,
+              61,
+              63
+            ],
+            [
+              4,
+              5,
+              6,
+              8,
+              11,
+              19,
+              23,
+              25,
+              30,
+              35,
+              36,
+              37,
+              38,
+              41,
+              49,
+              58
+            ],
+            [
+              1,
+              13,
+              16,
+              17,
+              21,
+              26,
+              31,
+              39,
+              43,
+              44,
+              46,
+              47,
+              50,
+              52,
+              55,
+              62
+            ]
+          ]
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "9-17",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 342.979,
+          "prefill_tokens_total": 12288,
+          "prompt_len_min": 192,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 192.0,
+          "stage_s": 9.347857944037969,
+          "idle_s": 6.80826061595144,
+          "GB_per_stage": 26.89599744,
+          "ssd_wait_s": 2.977754197851027,
+          "peak_GB": 20.93231629766524,
+          "ragged_mode": "padded_max_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "9-17",
+            "9-17",
+            "9-17",
+            "9-17"
+          ],
+          "slabs": [
+            [
+              12.53,
+              237,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "18-28",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 290.831,
+          "prefill_tokens_total": 12288,
+          "prompt_len_min": 192,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 192.0,
+          "stage_s": 14.685527123754582,
+          "idle_s": 1.5098944154051424,
+          "GB_per_stage": 43.9774848,
+          "ssd_wait_s": 9.14619870039678,
+          "peak_GB": 20.834469312801957,
+          "ragged_mode": "padded_max_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "18-28",
+            "18-28",
+            "18-28",
+            "18-28"
+          ],
+          "slabs": [
+            [
+              12.53,
+              94,
+              23
+            ],
+            [
+              15.48,
+              201,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "29-39",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 266.08,
+          "prefill_tokens_total": 12288,
+          "prompt_len_min": 192,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 192.0,
+          "stage_s": 16.270147308688138,
+          "idle_s": 1.880200215964578e-05,
+          "GB_per_stage": 49.42819584,
+          "ssd_wait_s": 10.451754748671192,
+          "peak_GB": 20.834469312801957,
+          "ragged_mode": "padded_max_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "29-39",
+            "29-39",
+            "29-39",
+            "29-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              180,
+              24
+            ],
+            [
+              19.91,
+              75,
+              18
+            ]
+          ],
+          "tok_s_all": 67.02617342292596,
+          "tok_s_second_half": 62.83373412981341,
+          "tokens": 65536,
+          "useful_occupancy_all_pct": 67.19,
+          "useful_occupancy_second_half_pct": 43.75,
+          "useful_tok_s_all": 45.03,
+          "useful_tok_s_second_half": 27.49
+        }
+      ]
+    },
+    "fan_p4_v7_varlen_ragged_static_b1024": {
+      "kind": "ablation_v7_ragged",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 64,
+      "rows": 1024,
+      "waves": 4,
+      "steps": 16,
+      "affinity": true,
+      "stages": "0-8,9-17,18-28,29-39",
+      "prefill_s": 149.1,
+      "tok_s_all": 73.34,
+      "tok_s_second_half": 68.302,
+      "speedup_all": 57.75,
+      "speedup_second_half": 53.78,
+      "tokens": 65536,
+      "cluster_gb_per_wave_step": 140.861,
+      "max_peak_gb": 15.595,
+      "ranks": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 149.106,
+          "prefill_tokens_total": 4898,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 76.53,
+          "stage_s": 12.789179841316582,
+          "idle_s": 2.045826264318748,
+          "GB_per_stage": 32.60487168,
+          "ssd_wait_s": 2.704357951224665,
+          "peak_GB": 15.59461815841496,
+          "ragged_mode": "ragged_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              162,
+              24
+            ],
+            [
+              12.53,
+              142,
+              24
+            ]
+          ],
+          "plans": [],
+          "wave_groups": [
+            [
+              3,
+              5,
+              10,
+              12,
+              18,
+              20,
+              25,
+              29,
+              36,
+              41,
+              45,
+              48,
+              49,
+              53,
+              54,
+              59
+            ],
+            [
+              0,
+              4,
+              6,
+              8,
+              11,
+              15,
+              19,
+              22,
+              23,
+              30,
+              35,
+              37,
+              39,
+              42,
+              51,
+              58
+            ],
+            [
+              2,
+              9,
+              16,
+              24,
+              27,
+              32,
+              33,
+              34,
+              40,
+              44,
+              47,
+              56,
+              60,
+              61,
+              62,
+              63
+            ],
+            [
+              1,
+              7,
+              13,
+              14,
+              17,
+              21,
+              26,
+              28,
+              31,
+              38,
+              43,
+              46,
+              50,
+              52,
+              55,
+              57
+            ]
+          ]
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "9-17",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 144.334,
+          "prefill_tokens_total": 4898,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 76.53,
+          "stage_s": 8.617138902314764,
+          "idle_s": 6.249865815130761,
+          "GB_per_stage": 23.961346560000003,
+          "ssd_wait_s": 2.0043644451689033,
+          "peak_GB": 15.540810389444232,
+          "ragged_mode": "ragged_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "9-17",
+            "9-17",
+            "9-17",
+            "9-17"
+          ],
+          "slabs": [
+            [
+              12.53,
+              237,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "18-28",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 139.157,
+          "prefill_tokens_total": 4898,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 76.53,
+          "stage_s": 13.272767481717892,
+          "idle_s": 1.6464750754166744,
+          "GB_per_stage": 39.46422528,
+          "ssd_wait_s": 8.125422117005655,
+          "peak_GB": 15.474747316911817,
+          "ragged_mode": "ragged_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "18-28",
+            "18-28",
+            "18-28",
+            "18-28"
+          ],
+          "slabs": [
+            [
+              12.53,
+              94,
+              23
+            ],
+            [
+              15.48,
+              201,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "29-39",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 133.536,
+          "prefill_tokens_total": 4898,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 76.53,
+          "stage_s": 14.935397893313166,
+          "idle_s": 3.3481720493000466e-05,
+          "GB_per_stage": 44.8305408,
+          "ssd_wait_s": 9.237864364306006,
+          "peak_GB": 15.381288027390838,
+          "ragged_mode": "ragged_static",
+          "swaps_executed": 0,
+          "completed_requests_groups": 64,
+          "layers_end": [
+            "29-39",
+            "29-39",
+            "29-39",
+            "29-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              180,
+              24
+            ],
+            [
+              19.91,
+              75,
+              18
+            ]
+          ],
+          "tok_s_all": 73.34026545637623,
+          "tok_s_second_half": 68.30219936193488,
+          "tokens": 65536,
+          "useful_occupancy_all_pct": 67.19,
+          "useful_occupancy_second_half_pct": 43.75,
+          "useful_tok_s_all": 49.28,
+          "useful_tok_s_second_half": 29.88
+        }
+      ]
+    },
+    "fan_p4_v7_varlen_ragged_cont_eos_b1024": {
+      "kind": "ablation_v7_ragged",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 112,
+      "rows": 1024,
+      "waves": 4,
+      "steps": 16,
+      "affinity": true,
+      "stages": "0-8,9-17,18-28,29-39",
+      "prefill_s": 155.3,
+      "tok_s_all": 77.701,
+      "tok_s_second_half": 74.172,
+      "speedup_all": 61.18,
+      "speedup_second_half": 58.4,
+      "tokens": 65536,
+      "cluster_gb_per_wave_step": 126.164,
+      "max_peak_gb": 15.851,
+      "ranks": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 155.312,
+          "prefill_tokens_total": 5246,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 81.97,
+          "stage_s": 10.875501750213516,
+          "idle_s": 2.852876197965088,
+          "GB_per_stage": 28.903104,
+          "ssd_wait_s": 3.204606399878685,
+          "peak_GB": 15.85109183844179,
+          "ragged_mode": "ragged_continuous_eos",
+          "swaps_executed": 48,
+          "completed_requests_groups": 112,
+          "swaps_executed_rank0": 48,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              162,
+              24
+            ],
+            [
+              12.53,
+              142,
+              24
+            ]
+          ],
+          "plans": [],
+          "wave_groups": [
+            [
+              1,
+              5,
+              10,
+              12,
+              14,
+              20,
+              25,
+              29,
+              38,
+              41,
+              45,
+              48,
+              49,
+              54,
+              58,
+              59
+            ],
+            [
+              4,
+              13,
+              15,
+              17,
+              21,
+              22,
+              23,
+              26,
+              31,
+              36,
+              42,
+              43,
+              46,
+              50,
+              51,
+              52
+            ],
+            [
+              0,
+              3,
+              6,
+              7,
+              8,
+              11,
+              18,
+              28,
+              30,
+              34,
+              37,
+              44,
+              47,
+              53,
+              55,
+              57
+            ],
+            [
+              2,
+              9,
+              16,
+              19,
+              24,
+              27,
+              32,
+              33,
+              35,
+              39,
+              40,
+              56,
+              60,
+              61,
+              62,
+              63
+            ]
+          ]
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "9-17",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 151.191,
+          "prefill_tokens_total": 5246,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 81.97,
+          "stage_s": 7.735271380246559,
+          "idle_s": 5.984882649780047,
+          "GB_per_stage": 21.048837119999998,
+          "ssd_wait_s": 1.3990042417826771,
+          "peak_GB": 15.796606434509158,
+          "ragged_mode": "ragged_continuous_eos",
+          "swaps_executed": 48,
+          "completed_requests_groups": 112,
+          "layers_end": [
+            "9-17",
+            "9-17",
+            "9-17",
+            "9-17"
+          ],
+          "slabs": [
+            [
+              12.53,
+              237,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "18-28",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 141.816,
+          "prefill_tokens_total": 5246,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 81.97,
+          "stage_s": 12.236201462095778,
+          "idle_s": 1.476165617143124,
+          "GB_per_stage": 35.61979392,
+          "ssd_wait_s": 7.002726269372943,
+          "peak_GB": 15.234173227101564,
+          "ragged_mode": "ragged_continuous_eos",
+          "swaps_executed": 48,
+          "completed_requests_groups": 112,
+          "layers_end": [
+            "18-28",
+            "18-28",
+            "18-28",
+            "18-28"
+          ],
+          "slabs": [
+            [
+              12.53,
+              94,
+              23
+            ],
+            [
+              15.48,
+              201,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "29-39",
+          "rows": 1024,
+          "prompts": 16,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 138.05,
+          "prefill_tokens_total": 5246,
+          "prompt_len_min": 20,
+          "prompt_len_max": 192,
+          "prompt_len_mean": 81.97,
+          "stage_s": 13.748214904899214,
+          "idle_s": 3.393228143977467e-05,
+          "GB_per_stage": 40.59217152,
+          "ssd_wait_s": 8.159946009900523,
+          "peak_GB": 15.62852225638926,
+          "ragged_mode": "ragged_continuous_eos",
+          "swaps_executed": 48,
+          "completed_requests_groups": 112,
+          "layers_end": [
+            "29-39",
+            "29-39",
+            "29-39",
+            "29-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              180,
+              24
+            ],
+            [
+              19.91,
+              75,
+              18
+            ]
+          ],
+          "tok_s_all": 77.70140012925599,
+          "tok_s_second_half": 74.17176350232961,
+          "tokens": 65536,
+          "useful_occupancy_all_pct": 100.0,
+          "useful_occupancy_second_half_pct": 100.0,
+          "useful_tok_s_all": 77.7,
+          "useful_tok_s_second_half": 74.17
+        }
+      ]
+    },
+    "fan_p4_v7_energy_same_b2560": {
+      "kind": "energy_v7",
+      "ambient": "fan_cold",
+      "n_macs": 4,
+      "prompts": 1,
+      "rows": 2560,
+      "waves": 4,
+      "steps": 16,
+      "affinity": false,
+      "stages": "0-8,9-18,19-29,30-39",
+      "prefill_s": 20.9,
+      "tok_s_all": 180.568,
+      "tok_s_second_half": 178.055,
+      "speedup_all": 142.18,
+      "speedup_second_half": 140.2,
+      "tokens": 163840,
+      "cluster_gb_per_wave_step": 19.271,
+      "max_peak_gb": 17.666,
+      "ranks": [
+        {
+          "rank": 0,
+          "host": "192.168.2.1",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "0-8",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 20.915,
+          "prefill_tokens_total": 27,
+          "prompt_len_min": 27,
+          "prompt_len_max": 27,
+          "prompt_len_mean": 27.0,
+          "stage_s": 13.664813108158341,
+          "idle_s": 0.7130484022509336,
+          "GB_per_stage": 4.3585689599999995,
+          "ssd_wait_s": 0.01019208806246752,
+          "peak_GB": 16.138405919075012,
+          "layers_end": [
+            "0-8",
+            "0-8",
+            "0-8",
+            "0-8"
+          ],
+          "slabs": [
+            [
+              15.48,
+              170,
+              24
+            ],
+            [
+              12.53,
+              149,
+              24
+            ]
+          ],
+          "plans": []
+        },
+        {
+          "rank": 1,
+          "host": "192.168.2.2",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "9-18",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 18.14,
+          "prefill_tokens_total": 27,
+          "prompt_len_min": 27,
+          "prompt_len_max": 27,
+          "prompt_len_mean": 27.0,
+          "stage_s": 14.35726655734834,
+          "idle_s": 5.8096382417716086e-05,
+          "GB_per_stage": 2.6508672,
+          "ssd_wait_s": 0.013939276239398168,
+          "peak_GB": 16.96973206475377,
+          "layers_end": [
+            "9-18",
+            "9-18",
+            "9-18",
+            "9-18"
+          ],
+          "slabs": [
+            [
+              12.53,
+              254,
+              24
+            ],
+            [
+              15.48,
+              85,
+              21
+            ]
+          ]
+        },
+        {
+          "rank": 2,
+          "host": "192.168.2.3",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "19-29",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 19.396,
+          "prefill_tokens_total": 27,
+          "prompt_len_min": 27,
+          "prompt_len_max": 27,
+          "prompt_len_mean": 27.0,
+          "stage_s": 12.618506075505138,
+          "idle_s": 1.72860319402389,
+          "GB_per_stage": 6.0742656,
+          "ssd_wait_s": 0.025289322395110503,
+          "peak_GB": 17.666254680603743,
+          "layers_end": [
+            "19-29",
+            "19-29",
+            "19-29",
+            "19-29"
+          ],
+          "slabs": [
+            [
+              12.53,
+              80,
+              20
+            ],
+            [
+              15.48,
+              226,
+              24
+            ]
+          ]
+        },
+        {
+          "rank": 3,
+          "host": "192.168.2.4",
+          "hosts": [
+            "192.168.2.1",
+            "192.168.2.2",
+            "192.168.2.3",
+            "192.168.2.4"
+          ],
+          "seed": 7,
+          "prompt_suite": "default",
+          "prompt_offset": 0,
+          "schedule": "wave",
+          "layers": "30-39",
+          "rows": 2560,
+          "prompts": 1,
+          "waves": 4,
+          "steps": 16,
+          "crosswave_anchors": 1,
+          "prefill_s": 17.76,
+          "prefill_tokens_total": 27,
+          "prompt_len_min": 27,
+          "prompt_len_max": 27,
+          "prompt_len_mean": 27.0,
+          "stage_s": 12.191231748688551,
+          "idle_s": 2.149573337185757,
+          "GB_per_stage": 6.18686208,
+          "ssd_wait_s": 0.00018749151058727875,
+          "peak_GB": 16.851098135113716,
+          "layers_end": [
+            "30-39",
+            "30-39",
+            "30-39",
+            "30-39"
+          ],
+          "slabs": [
+            [
+              15.48,
+              190,
+              24
+            ],
+            [
+              19.91,
+              78,
+              19
+            ]
+          ],
+          "tok_s_all": 180.56835758869548,
+          "tok_s_second_half": 178.05507615562055,
+          "tokens": 163840
+        }
+      ]
+    },
     "cold_p4_v4_same_b2560": {
       "kind": "pipe_v4",
       "ambient": "cold",
@@ -12329,6 +14050,54 @@
       ]
     }
   },
+  "v7_breakthrough_ab": {
+    "crosswave_anchors_ab": {
+      "singlewave_tag": "fan_p4_v7_ab0_singlewave_anchors_b2560",
+      "crosswave_tag": "fan_p4_v7_ab1_crosswave_anchors_b2560",
+      "singlewave_tok_s_all": 153.583,
+      "crosswave_tok_s_all": 148.294,
+      "singlewave_tok_s_second_half": 144.417,
+      "crosswave_tok_s_second_half": 141.408,
+      "singlewave_gb_per_wave": 124.921,
+      "crosswave_gb_per_wave": 124.121,
+      "nvme_saved_gb_per_wave": 0.8,
+      "nvme_reduction_pct": 0.64,
+      "throughput_gain_second_half_pct": -2.08
+    },
+    "ragged_continuous_serving": {
+      "padded_max192_static": {
+        "prefill_s": 266.08,
+        "prefill_tokens": 12288,
+        "raw_tok_s_all": 67.026,
+        "raw_tok_s_second_half": 62.834,
+        "useful_tok_s_all": 45.03,
+        "useful_tok_s_second_half": 27.49,
+        "max_peak_gb": 21.011
+      },
+      "ragged_zero_pad_static": {
+        "prefill_s": 133.536,
+        "prefill_tokens": 4898,
+        "raw_tok_s_all": 73.34,
+        "raw_tok_s_second_half": 68.302,
+        "useful_tok_s_all": 49.28,
+        "useful_tok_s_second_half": 29.88,
+        "max_peak_gb": 15.595
+      },
+      "ragged_continuous_eos_hotswap": {
+        "init64_prefill_s": 138.05,
+        "swaps_executed": 48,
+        "completed_request_groups": 112,
+        "raw_tok_s_all": 77.701,
+        "raw_tok_s_second_half": 74.172,
+        "useful_tok_s_all": 77.7,
+        "useful_tok_s_second_half": 74.17,
+        "max_peak_gb": 15.851
+      },
+      "prefill_ttft_speedup_x": 1.99,
+      "useful_goodput_gain_all_pct": 72.55,
+      "useful_goodput_gain_second_half_pct": 169.81
+    }
+  },
   "peer_algorithm_showdown": {
     "exo_ring1_tok_s_all": 33.121,
     "exo_ring1_tok_s_second_half": 31.159,
@@ -12362,8 +14131,13 @@
     "unanchored_misses": 18368,
     "unanchored_hit_rate_pct": 0.0,
     "loop_cut_misses": 16914,
+    "loop_cut_hits": 1454,
     "loop_cut_hit_rate_pct": 7.92,
-    "miss_reduction_pct": 7.92
+    "miss_reduction_pct": 7.92,
+    "v7_crosswave_bitmask_misses": 15512,
+    "v7_crosswave_bitmask_hits": 2856,
+    "v7_crosswave_bitmask_hit_rate_pct": 15.55,
+    "v7_crosswave_hit_gain_pct": 96.42
   },
   "thermal_telemetry": {
     "per_run": {
@@ -12918,6 +14692,60 @@
           "mean_power_w": 0.0
         },
         "fan_p4_abl8b_w4_same_multihop_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_ab0_singlewave_anchors_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_ab1_crosswave_anchors_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_varlen_padded192_static_b1024": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_varlen_ragged_static_b1024": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_varlen_ragged_cont_eos_b1024": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_energy_same_b2560": {
           "samples": 0,
           "nominal_pct": 0.0,
           "moderate_pct": 0.0,
@@ -13485,6 +15313,60 @@
           "active_freq_mhz": 0.0,
           "active_power_w": 0.0,
           "mean_power_w": 0.0
+        },
+        "fan_p4_v7_ab0_singlewave_anchors_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_ab1_crosswave_anchors_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_varlen_padded192_static_b1024": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_varlen_ragged_static_b1024": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_varlen_ragged_cont_eos_b1024": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
+        },
+        "fan_p4_v7_energy_same_b2560": {
+          "samples": 0,
+          "nominal_pct": 0.0,
+          "moderate_pct": 0.0,
+          "heavy_pct": 0.0,
+          "active_freq_mhz": 0.0,
+          "active_power_w": 0.0,
+          "mean_power_w": 0.0
         }
       }
     },
@@ -13604,54 +15486,54 @@
   "node_telemetry": {
     "overall": {
       "M4-0": {
-        "samples": 18695,
-        "nominal_pct": 22.9,
-        "fair_pct": 77.1,
+        "samples": 20168,
+        "nominal_pct": 22.3,
+        "fair_pct": 77.7,
         "serious_pct": 0.0,
         "critical_pct": 0.0,
-        "mean_load_1m": 2.65,
+        "mean_load_1m": 2.66,
         "max_load_1m": 6.03,
         "active_gpu_util_pct": 94.7,
-        "chassis_temp_min_c": 23.25,
-        "chassis_temp_mean_c": 28.15,
+        "chassis_temp_min_c": 22.25,
+        "chassis_temp_mean_c": 28.11,
         "chassis_temp_max_c": 30.85,
         "chassis_temp_start_c": 24.65,
-        "chassis_temp_end_c": 24.45
+        "chassis_temp_end_c": 26.35
       },
       "M3-1": {
-        "samples": 18662,
-        "nominal_pct": 30.3,
-        "fair_pct": 69.7,
+        "samples": 20132,
+        "nominal_pct": 29.2,
+        "fair_pct": 70.8,
         "serious_pct": 0.0,
         "critical_pct": 0.0,
-        "mean_load_1m": 1.77,
+        "mean_load_1m": 1.78,
         "max_load_1m": 6.85,
-        "active_gpu_util_pct": 92.7
+        "active_gpu_util_pct": 92.8
       },
       "M4-dev": {
-        "samples": 18736,
-        "nominal_pct": 64.9,
-        "fair_pct": 35.1,
+        "samples": 20213,
+        "nominal_pct": 63.7,
+        "fair_pct": 36.3,
         "serious_pct": 0.0,
         "critical_pct": 0.0,
-        "mean_load_1m": 2.28,
+        "mean_load_1m": 2.25,
         "max_load_1m": 12.78,
-        "active_gpu_util_pct": 92.0
+        "active_gpu_util_pct": 92.2
       },
       "M4-3": {
-        "samples": 21227,
-        "nominal_pct": 81.7,
-        "fair_pct": 18.3,
+        "samples": 22700,
+        "nominal_pct": 81.2,
+        "fair_pct": 18.8,
         "serious_pct": 0.0,
         "critical_pct": 0.0,
-        "mean_load_1m": 1.61,
+        "mean_load_1m": 1.63,
         "max_load_1m": 3.52,
-        "active_gpu_util_pct": 94.0,
+        "active_gpu_util_pct": 93.9,
         "chassis_temp_min_c": 16.65,
-        "chassis_temp_mean_c": 24.76,
+        "chassis_temp_mean_c": 24.67,
         "chassis_temp_max_c": 31.65,
         "chassis_temp_start_c": 18.65,
-        "chassis_temp_end_c": 17.45
+        "chassis_temp_end_c": 17.35
       }
     },
     "per_run": {
@@ -14210,6 +16092,96 @@
           "chassis_temp_max_c": 27.95,
           "chassis_temp_start_c": 27.95,
           "chassis_temp_end_c": 24.45
+        },
+        "fan_p4_v7_ab0_singlewave_anchors_b2560": {
+          "samples": 236,
+          "nominal_pct": 25.8,
+          "fair_pct": 74.2,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.78,
+          "max_load_1m": 3.29,
+          "active_gpu_util_pct": 95.5,
+          "chassis_temp_min_c": 22.25,
+          "chassis_temp_mean_c": 26.26,
+          "chassis_temp_max_c": 28.05,
+          "chassis_temp_start_c": 22.25,
+          "chassis_temp_end_c": 27.85
+        },
+        "fan_p4_v7_ab1_crosswave_anchors_b2560": {
+          "samples": 245,
+          "nominal_pct": 7.8,
+          "fair_pct": 92.2,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.82,
+          "max_load_1m": 3.26,
+          "active_gpu_util_pct": 96.6,
+          "chassis_temp_min_c": 27.85,
+          "chassis_temp_mean_c": 28.39,
+          "chassis_temp_max_c": 28.65,
+          "chassis_temp_start_c": 27.85,
+          "chassis_temp_end_c": 28.25
+        },
+        "fan_p4_v7_varlen_padded192_static_b1024": {
+          "samples": 267,
+          "nominal_pct": 6.4,
+          "fair_pct": 93.6,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.63,
+          "max_load_1m": 3.16,
+          "active_gpu_util_pct": 91.5,
+          "chassis_temp_min_c": 28.15,
+          "chassis_temp_mean_c": 28.48,
+          "chassis_temp_max_c": 28.65,
+          "chassis_temp_start_c": 28.25,
+          "chassis_temp_end_c": 28.45
+        },
+        "fan_p4_v7_varlen_ragged_static_b1024": {
+          "samples": 212,
+          "nominal_pct": 7.1,
+          "fair_pct": 92.9,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.74,
+          "max_load_1m": 3.44,
+          "active_gpu_util_pct": 94.5,
+          "chassis_temp_min_c": 28.15,
+          "chassis_temp_mean_c": 28.68,
+          "chassis_temp_max_c": 29.35,
+          "chassis_temp_start_c": 28.15,
+          "chassis_temp_end_c": 29.15
+        },
+        "fan_p4_v7_varlen_ragged_cont_eos_b1024": {
+          "samples": 233,
+          "nominal_pct": 4.7,
+          "fair_pct": 95.3,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.63,
+          "max_load_1m": 3.43,
+          "active_gpu_util_pct": 93.3,
+          "chassis_temp_min_c": 27.15,
+          "chassis_temp_mean_c": 27.95,
+          "chassis_temp_max_c": 29.15,
+          "chassis_temp_start_c": 29.15,
+          "chassis_temp_end_c": 27.15
+        },
+        "fan_p4_v7_energy_same_b2560": {
+          "samples": 191,
+          "nominal_pct": 8.9,
+          "fair_pct": 91.1,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.79,
+          "max_load_1m": 3.61,
+          "active_gpu_util_pct": 96.7,
+          "chassis_temp_min_c": 26.35,
+          "chassis_temp_mean_c": 26.52,
+          "chassis_temp_max_c": 27.05,
+          "chassis_temp_start_c": 27.05,
+          "chassis_temp_end_c": 26.35
         }
       },
       "M3-1": {
@@ -14582,6 +16554,66 @@
           "mean_load_1m": 1.45,
           "max_load_1m": 2.35,
           "active_gpu_util_pct": 62.5
+        },
+        "fan_p4_v7_ab0_singlewave_anchors_b2560": {
+          "samples": 236,
+          "nominal_pct": 25.0,
+          "fair_pct": 75.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.03,
+          "max_load_1m": 3.19,
+          "active_gpu_util_pct": 96.1
+        },
+        "fan_p4_v7_ab1_crosswave_anchors_b2560": {
+          "samples": 244,
+          "nominal_pct": 6.6,
+          "fair_pct": 93.4,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.85,
+          "max_load_1m": 3.23,
+          "active_gpu_util_pct": 96.5
+        },
+        "fan_p4_v7_varlen_padded192_static_b1024": {
+          "samples": 267,
+          "nominal_pct": 5.6,
+          "fair_pct": 94.4,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.86,
+          "max_load_1m": 2.54,
+          "active_gpu_util_pct": 89.7
+        },
+        "fan_p4_v7_varlen_ragged_static_b1024": {
+          "samples": 212,
+          "nominal_pct": 7.1,
+          "fair_pct": 92.9,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.0,
+          "max_load_1m": 2.74,
+          "active_gpu_util_pct": 88.8
+        },
+        "fan_p4_v7_varlen_ragged_cont_eos_b1024": {
+          "samples": 233,
+          "nominal_pct": 6.9,
+          "fair_pct": 93.1,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.02,
+          "max_load_1m": 2.86,
+          "active_gpu_util_pct": 90.3
+        },
+        "fan_p4_v7_energy_same_b2560": {
+          "samples": 191,
+          "nominal_pct": 12.0,
+          "fair_pct": 88.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.67,
+          "max_load_1m": 3.19,
+          "active_gpu_util_pct": 96.6
         }
       },
       "M4-dev": {
@@ -14954,6 +16986,66 @@
           "mean_load_1m": 1.8,
           "max_load_1m": 2.92,
           "active_gpu_util_pct": 91.1
+        },
+        "fan_p4_v7_ab0_singlewave_anchors_b2560": {
+          "samples": 238,
+          "nominal_pct": 50.4,
+          "fair_pct": 49.6,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.96,
+          "max_load_1m": 2.78,
+          "active_gpu_util_pct": 95.6
+        },
+        "fan_p4_v7_ab1_crosswave_anchors_b2560": {
+          "samples": 245,
+          "nominal_pct": 22.9,
+          "fair_pct": 77.1,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.96,
+          "max_load_1m": 2.64,
+          "active_gpu_util_pct": 95.5
+        },
+        "fan_p4_v7_varlen_padded192_static_b1024": {
+          "samples": 268,
+          "nominal_pct": 33.2,
+          "fair_pct": 66.8,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.93,
+          "max_load_1m": 2.45,
+          "active_gpu_util_pct": 93.0
+        },
+        "fan_p4_v7_varlen_ragged_static_b1024": {
+          "samples": 213,
+          "nominal_pct": 29.1,
+          "fair_pct": 70.9,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.88,
+          "max_load_1m": 2.78,
+          "active_gpu_util_pct": 92.9
+        },
+        "fan_p4_v7_varlen_ragged_cont_eos_b1024": {
+          "samples": 234,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.91,
+          "max_load_1m": 2.66,
+          "active_gpu_util_pct": 92.4
+        },
+        "fan_p4_v7_energy_same_b2560": {
+          "samples": 192,
+          "nominal_pct": 38.0,
+          "fair_pct": 62.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.82,
+          "max_load_1m": 2.74,
+          "active_gpu_util_pct": 96.5
         }
       },
       "M4-3": {
@@ -15511,10 +17603,100 @@
           "chassis_temp_max_c": 26.85,
           "chassis_temp_start_c": 26.65,
           "chassis_temp_end_c": 17.45
+        },
+        "fan_p4_v7_ab0_singlewave_anchors_b2560": {
+          "samples": 236,
+          "nominal_pct": 34.3,
+          "fair_pct": 65.7,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.88,
+          "max_load_1m": 2.35,
+          "active_gpu_util_pct": 96.8,
+          "chassis_temp_min_c": 23.15,
+          "chassis_temp_mean_c": 25.09,
+          "chassis_temp_max_c": 26.85,
+          "chassis_temp_start_c": 23.45,
+          "chassis_temp_end_c": 26.65
+        },
+        "fan_p4_v7_ab1_crosswave_anchors_b2560": {
+          "samples": 245,
+          "nominal_pct": 24.9,
+          "fair_pct": 75.1,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.91,
+          "max_load_1m": 3.23,
+          "active_gpu_util_pct": 96.9,
+          "chassis_temp_min_c": 26.35,
+          "chassis_temp_mean_c": 26.95,
+          "chassis_temp_max_c": 27.55,
+          "chassis_temp_start_c": 26.65,
+          "chassis_temp_end_c": 27.45
+        },
+        "fan_p4_v7_varlen_padded192_static_b1024": {
+          "samples": 267,
+          "nominal_pct": 84.3,
+          "fair_pct": 15.7,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.96,
+          "max_load_1m": 2.67,
+          "active_gpu_util_pct": 93.8,
+          "chassis_temp_min_c": 26.05,
+          "chassis_temp_mean_c": 26.61,
+          "chassis_temp_max_c": 27.45,
+          "chassis_temp_start_c": 27.45,
+          "chassis_temp_end_c": 26.45
+        },
+        "fan_p4_v7_varlen_ragged_static_b1024": {
+          "samples": 212,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.11,
+          "max_load_1m": 2.67,
+          "active_gpu_util_pct": 93.3,
+          "chassis_temp_min_c": 21.35,
+          "chassis_temp_mean_c": 24.97,
+          "chassis_temp_max_c": 26.45,
+          "chassis_temp_start_c": 26.45,
+          "chassis_temp_end_c": 21.75
+        },
+        "fan_p4_v7_varlen_ragged_cont_eos_b1024": {
+          "samples": 233,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 2.0,
+          "max_load_1m": 2.54,
+          "active_gpu_util_pct": 93.6,
+          "chassis_temp_min_c": 17.65,
+          "chassis_temp_mean_c": 19.39,
+          "chassis_temp_max_c": 22.55,
+          "chassis_temp_start_c": 21.75,
+          "chassis_temp_end_c": 17.65
+        },
+        "fan_p4_v7_energy_same_b2560": {
+          "samples": 191,
+          "nominal_pct": 100.0,
+          "fair_pct": 0.0,
+          "serious_pct": 0.0,
+          "critical_pct": 0.0,
+          "mean_load_1m": 1.52,
+          "max_load_1m": 1.96,
+          "active_gpu_util_pct": 96.9,
+          "chassis_temp_min_c": 17.15,
+          "chassis_temp_mean_c": 17.32,
+          "chassis_temp_max_c": 17.65,
+          "chassis_temp_start_c": 17.65,
+          "chassis_temp_end_c": 17.35
         }
       }
     },
-    "total_samples": 77320
+    "total_samples": 83213
   },
   "affinity_replay": {
     "W4_P8": {

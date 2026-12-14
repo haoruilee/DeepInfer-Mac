@@ -268,10 +268,13 @@ def loop_cut_replay() -> dict:
     l0, l1, slots, ring = 20, 30, 270, 120
     anc_per_layer = (slots - ring) // (l1 - l0)
 
-    def _sim(use_anchors: bool) -> int:
+    def _sim(mode: str) -> int:
         res: set[tuple[int, int]] = set()
         order: list[tuple[int, int]] = []
         anchors: dict[int, set[int]] = {l: set() for l in range(l0, l1)}
+        cw_mask: dict[int, np.ndarray] = {l: np.zeros(384, dtype=np.uint8) for l in range(l0, l1)}
+        cw_ema: dict[int, np.ndarray] = {l: np.zeros(384, dtype=np.float32) for l in range(l0, l1)}
+        pop4 = np.array([bin(i).count("1") for i in range(16)], dtype=np.int32)
         misses = 0
         for t in range(len(pool[0][1])):
             for g in groups:
@@ -280,13 +283,14 @@ def loop_cut_replay() -> dict:
                     for idx in g:
                         for e in pool[idx][1][t][l]:
                             cnt[e] += 1
-                    for e in sorted(cnt):
+                    active_ids = sorted(cnt)
+                    for e in active_ids:
                         k = (l, e)
                         if k not in res:
                             misses += 1
                             if len(res) >= slots:
                                 victim = next(
-                                    (c for c in order if c[0] != l and not (use_anchors and c[1] in anchors[c[0]])),
+                                    (c for c in order if c[0] != l and not (mode != "none" and c[1] in anchors[c[0]])),
                                     None,
                                 )
                                 if victim is None:
@@ -298,12 +302,27 @@ def loop_cut_replay() -> dict:
                         else:
                             order.remove(k)
                             order.append(k)
-                    if use_anchors:
+                    if mode == "single_wave":
                         anchors[l] = {e for e, _ in cnt.most_common(anc_per_layer)}
+                    elif mode == "crosswave_bitmask":
+                        m = (cw_mask[l] << 1) & 0x0F
+                        for e in active_ids:
+                            m[e] |= 1
+                        cw_mask[l] = m
+                        ema = cw_ema[l] * 0.75
+                        for e, c_val in cnt.items():
+                            ema[e] += float(c_val)
+                        cw_ema[l] = ema
+                        cand = sorted({e for sl_l, e in res if sl_l == l} | set(active_ids))
+                        cand.sort(key=lambda e: (int(pop4[m[e]]), float(ema[e])), reverse=True)
+                        anchors[l] = set(cand[:anc_per_layer])
         return misses
 
-    m_base = _sim(False)
-    m_lc = _sim(True)
+    m_base = _sim("none")
+    m_lc = _sim("single_wave")
+    m_cw = _sim("crosswave_bitmask")
+    hits_lc = m_base - m_lc
+    hits_cw = m_base - m_cw
     return {
         "stage_layers": "20-29",
         "slab_slots": slots,
@@ -313,8 +332,13 @@ def loop_cut_replay() -> dict:
         "unanchored_misses": m_base,
         "unanchored_hit_rate_pct": 0.0,
         "loop_cut_misses": m_lc,
+        "loop_cut_hits": hits_lc,
         "loop_cut_hit_rate_pct": round(100.0 * (1.0 - m_lc / m_base), 2),
         "miss_reduction_pct": round(100.0 * (1.0 - m_lc / m_base), 2),
+        "v7_crosswave_bitmask_misses": m_cw,
+        "v7_crosswave_bitmask_hits": hits_cw,
+        "v7_crosswave_bitmask_hit_rate_pct": round(100.0 * (1.0 - m_cw / m_base), 2),
+        "v7_crosswave_hit_gain_pct": round(100.0 * (hits_cw / max(hits_lc, 1) - 1.0), 2),
     }
 
 
@@ -351,6 +375,12 @@ def main():
         ("fan_p4_abl7_w4_full_v5_yoco_multihop_b2560", "ablation_v6_multihop", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
         ("fan_p4_abl8a_w4_same_1hop_b2560", "ablation_v6_1hop", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("fan_p4_abl8b_w4_same_multihop_b2560", "ablation_v6_multihop", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v7_ab0_singlewave_anchors_b2560", "ablation_v7_anchors", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v7_ab1_crosswave_anchors_b2560", "ablation_v7_anchors", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v7_varlen_padded192_static_b1024", "ablation_v7_ragged", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v7_varlen_ragged_static_b1024", "ablation_v7_ragged", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v7_varlen_ragged_cont_eos_b1024", "ablation_v7_ragged", "fan_cold", 4, 112, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v7_energy_same_b2560", "energy_v7", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_v4_same_b2560", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_v4_same_ultra", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_same_rebal", "pipe", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
@@ -765,6 +795,72 @@ def main():
             "r3_quartile_mean_stage_s": q_means,
         }
 
+    v7_summary: dict = {}
+    if {"fan_p4_v7_ab0_singlewave_anchors_b2560", "fan_p4_v7_ab1_crosswave_anchors_b2560"} <= set(runs_out):
+        r0 = runs_out["fan_p4_v7_ab0_singlewave_anchors_b2560"]
+        r1 = runs_out["fan_p4_v7_ab1_crosswave_anchors_b2560"]
+        v7_summary["crosswave_anchors_ab"] = {
+            "singlewave_tag": "fan_p4_v7_ab0_singlewave_anchors_b2560",
+            "crosswave_tag": "fan_p4_v7_ab1_crosswave_anchors_b2560",
+            "singlewave_tok_s_all": r0["tok_s_all"],
+            "crosswave_tok_s_all": r1["tok_s_all"],
+            "singlewave_tok_s_second_half": r0["tok_s_second_half"],
+            "crosswave_tok_s_second_half": r1["tok_s_second_half"],
+            "singlewave_gb_per_wave": r0["cluster_gb_per_wave_step"],
+            "crosswave_gb_per_wave": r1["cluster_gb_per_wave_step"],
+            "nvme_saved_gb_per_wave": round(r0["cluster_gb_per_wave_step"] - r1["cluster_gb_per_wave_step"], 3),
+            "nvme_reduction_pct": round(100.0 * (1.0 - r1["cluster_gb_per_wave_step"] / max(r0["cluster_gb_per_wave_step"], 1e-6)), 2),
+            "throughput_gain_second_half_pct": round(100.0 * (r1["tok_s_second_half"] / r0["tok_s_second_half"] - 1.0), 2),
+        }
+    if {
+        "fan_p4_v7_varlen_padded192_static_b1024",
+        "fan_p4_v7_varlen_ragged_static_b1024",
+        "fan_p4_v7_varlen_ragged_cont_eos_b1024",
+    } <= set(runs_out):
+        vp = runs_out["fan_p4_v7_varlen_padded192_static_b1024"]
+        vr = runs_out["fan_p4_v7_varlen_ragged_static_b1024"]
+        vc = runs_out["fan_p4_v7_varlen_ragged_cont_eos_b1024"]
+        vp_last, vr_last, vc_last = vp["ranks"][-1], vr["ranks"][-1], vc["ranks"][-1]
+        v7_summary["ragged_continuous_serving"] = {
+            "padded_max192_static": {
+                "prefill_s": vp_last.get("prefill_s", vp["prefill_s"]),
+                "prefill_tokens": vp_last.get("prefill_tokens_total"),
+                "raw_tok_s_all": vp["tok_s_all"],
+                "raw_tok_s_second_half": vp["tok_s_second_half"],
+                "useful_tok_s_all": vp_last.get("useful_tok_s_all"),
+                "useful_tok_s_second_half": vp_last.get("useful_tok_s_second_half"),
+                "max_peak_gb": vp["max_peak_gb"],
+            },
+            "ragged_zero_pad_static": {
+                "prefill_s": vr_last.get("prefill_s", vr["prefill_s"]),
+                "prefill_tokens": vr_last.get("prefill_tokens_total"),
+                "raw_tok_s_all": vr["tok_s_all"],
+                "raw_tok_s_second_half": vr["tok_s_second_half"],
+                "useful_tok_s_all": vr_last.get("useful_tok_s_all"),
+                "useful_tok_s_second_half": vr_last.get("useful_tok_s_second_half"),
+                "max_peak_gb": vr["max_peak_gb"],
+            },
+            "ragged_continuous_eos_hotswap": {
+                "init64_prefill_s": vc_last.get("prefill_s", vc["prefill_s"]),
+                "swaps_executed": vc_last.get("swaps_executed"),
+                "completed_request_groups": vc_last.get("completed_requests_groups"),
+                "raw_tok_s_all": vc["tok_s_all"],
+                "raw_tok_s_second_half": vc["tok_s_second_half"],
+                "useful_tok_s_all": vc_last.get("useful_tok_s_all"),
+                "useful_tok_s_second_half": vc_last.get("useful_tok_s_second_half"),
+                "max_peak_gb": vc["max_peak_gb"],
+            },
+            "prefill_ttft_speedup_x": round(
+                vp_last.get("prefill_s", vp["prefill_s"]) / max(vr_last.get("prefill_s", vr["prefill_s"]), 1e-6), 2
+            ),
+            "useful_goodput_gain_all_pct": round(
+                100.0 * (vc_last.get("useful_tok_s_all", 0.0) / max(vp_last.get("useful_tok_s_all", 1e-6), 1e-6) - 1.0), 2
+            ),
+            "useful_goodput_gain_second_half_pct": round(
+                100.0 * (vc_last.get("useful_tok_s_second_half", 0.0) / max(vp_last.get("useful_tok_s_second_half", 1e-6), 1e-6) - 1.0), 2
+            ),
+        }
+
     idx = load_cold_index()
     payload = {
         "created_date": "2026-12-12",
@@ -782,6 +878,7 @@ def main():
         "exo_ring_comparison": exo_cmp,
         "v4_breakthrough_ab": v4_ab,
         "v5_fan_breakthrough_ab": v5_ab,
+        "v7_breakthrough_ab": v7_summary,
         "peer_algorithm_showdown": peer_cmp,
         "loop_cut_replay": loop_cut_replay(),
         "thermal_telemetry": summarize_therm(idx),

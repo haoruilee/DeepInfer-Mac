@@ -78,9 +78,11 @@ def main():
     sweeps = sorted((ROOT / "paper/logs").glob("policy_sweep_m3_*.json"))
     assert sweeps and all(json.loads(p.read_text())["source_sha256"] == ablation for p in sweeps)
 
-    # Multi-laptop scaling archive, FlashIndexer-MLX exactness archive, 748.5B E2E long-prefill & NIAH/quality archives.
+    # Multi-laptop scaling archive, FlashIndexer-MLX exactness archive (16K-2M), 748.5B E2E long-prefill, NIAH/quality & Apple PMU energy archives.
     cluster = log("cluster_scaling.json")
     fidx = log("flash_indexer_m4.json")
+    fidx_ext = log("flash_indexer_extreme_1m_2m_m4.json")
+    energy = log("energy_efficiency_cluster.json")
     e2e = log("e2e_long_prefill_m4.json")
     e2e_k64 = log("e2e_long_prefill_64k_kernel_only_m4.json")
     qniah = log("quality_and_niah_m4.json")
@@ -88,7 +90,19 @@ def main():
     ll_abl = log("apple_silicon_lowlevel_ablation_m4.json")
     kw_abl = log("keepwarm_vs_slack_m4.json")
     assert (
-        len(cluster["runs"]) >= 68
+        len(cluster["runs"]) >= 74
+        and cluster["runs"]["fan_p4_v7_energy_same_b2560"]["tok_s_all"] > 180.0
+        and cluster["runs"]["fan_p4_v7_energy_same_b2560"]["tok_s_second_half"] > 178.0
+        and cluster["runs"]["fan_p4_v7_varlen_ragged_cont_eos_b1024"]["tok_s_second_half"] > 74.0
+        and cluster["runs"]["fan_p4_v7_varlen_ragged_cont_eos_b1024"]["prompts"] == 112
+        and cluster["loop_cut_replay"]["v7_crosswave_bitmask_hits"] == 2856
+        and sum(v for c in fidx_ext["contexts"].values() for v in c["topk_mismatches_across_all_8_layers"].values()) == 0
+        and fidx_ext["contexts"]["1048576"]["speedup_over_baseline"]["3b_production_quantile_dosa"] > 7.1
+        and fidx_ext["contexts"]["2097152"]["speedup_over_baseline"]["3b_production_quantile_dosa"] > 7.8
+        and fidx_ext["contexts"]["2097152"]["effective_mfu_pct_8layer"]["3b_production_quantile_dosa"] > 206.0
+        and energy["amortization_comparisons"]["mixed64_vs_single_B1"]["energy_reduction_x"] > 21.0
+        and energy["amortization_comparisons"]["mixed64_vs_single_B1"]["energy_reduction_at_p95_watts_x"] > 15.0
+        and energy["amortization_comparisons"]["shared_prefix_vs_single_B1"]["energy_reduction_x"] > 18.0
         and cluster["runs"]["fan_p4_v5_same_b2560"]["tok_s_all"] > 170.0
         and cluster["runs"]["fan_p4_abl6_w4_full_v5_yoco_1hop_b2560"]["tok_s_second_half"] > 137.0
         and cluster["runs"]["fan_p4_abl0_w1_lru_eq_b2560"]["tok_s_second_half"] < 25.0

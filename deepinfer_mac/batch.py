@@ -57,6 +57,86 @@ class BatchComp:
         self.ik_n += 1
 
 
+class RaggedComp:
+    """Per-sequence ragged compressor state for B sequences at unequal token positions/phases."""
+
+    def __init__(self, sts: list[SeqState], repeats: list[int], layer_id: int, cap: int):
+        B = sum(repeats)
+        c0 = sts[0].comp[layer_id]
+        self.ratio = c0.ratio
+        kv_dim = c0.kv.buf.shape[1]
+        self.kv = mx.zeros((B, cap, kv_dim), dtype=mx.bfloat16)
+        self.n_vec = np.zeros(B, dtype=np.int32)
+        self.ik = None
+        self.ik_n_vec = None
+        if c0.index_k is not None:
+            ik_dim = c0.index_k.buf.shape[1]
+            self.ik = mx.zeros((B, cap, ik_dim), dtype=mx.bfloat16)
+            self.ik_n_vec = np.zeros(B, dtype=np.int32)
+        sc_dim = next((s.comp[layer_id].tail_score.shape[-1] for s in sts if s.comp[layer_id].tail_score is not None), 1)
+        self.tail_kv = mx.zeros((B, self.ratio, kv_dim), dtype=mx.float32) if self.ratio > 1 else None
+        self.tail_score = mx.zeros((B, self.ratio, sc_dim), dtype=mx.float32) if self.ratio > 1 else None
+        self.tail_len = np.zeros(B, dtype=np.int32)
+        r0 = 0
+        for st, rep in zip(sts, repeats):
+            r1 = r0 + rep
+            self.load_range(r0, r1, st.comp[layer_id])
+            r0 = r1
+
+    new_kv = new_ik = None
+
+    def load_range(self, r0: int, r1: int, cm) -> None:
+        rep = r1 - r0
+        kv_dim = self.kv.shape[2]
+        self.n_vec[r0:r1] = cm.kv.n
+        if cm.kv.n:
+            self.kv[r0:r1, : cm.kv.n] = mx.broadcast_to(cm.kv.view()[None].astype(mx.bfloat16), (rep, cm.kv.n, kv_dim))
+        if self.ik is not None and cm.index_k is not None:
+            self.ik_n_vec[r0:r1] = cm.index_k.n
+            if cm.index_k.n:
+                ik_dim = self.ik.shape[2]
+                self.ik[r0:r1, : cm.index_k.n] = mx.broadcast_to(
+                    cm.index_k.view()[None].astype(mx.bfloat16), (rep, cm.index_k.n, ik_dim)
+                )
+        if self.ratio > 1:
+            if cm.tail_kv is not None and cm.tail_kv.shape[0] > 0:
+                tl = cm.tail_kv.shape[0]
+                if cm.tail_score.shape[-1] != self.tail_score.shape[-1]:
+                    new_ts = mx.zeros((self.kv.shape[0], self.ratio, cm.tail_score.shape[-1]), dtype=mx.float32)
+                    self.tail_score = new_ts
+                self.tail_kv[r0:r1, :tl] = mx.broadcast_to(cm.tail_kv[None].astype(mx.float32), (rep, tl, kv_dim))
+                self.tail_score[r0:r1, :tl] = mx.broadcast_to(
+                    cm.tail_score[None].astype(mx.float32), (rep, tl, self.tail_score.shape[-1])
+                )
+                self.tail_len[r0:r1] = tl
+            else:
+                self.tail_len[r0:r1] = 0
+
+    def append_kv_rows(self, rows_np: np.ndarray, x: mx.array) -> None:
+        rows_np = np.asarray(rows_np, dtype=np.int32)
+        if rows_np.size == 0:
+            self.new_kv = None
+            return
+        xb = x.astype(mx.bfloat16)
+        self.new_kv = (rows_np, xb)
+        r_mx = mx.array(rows_np, dtype=mx.int32)
+        c_mx = mx.array(self.n_vec[rows_np], dtype=mx.int32)
+        self.kv[r_mx, c_mx] = xb
+        self.n_vec[rows_np] += 1
+
+    def append_ik_rows(self, rows_np: np.ndarray, x: mx.array) -> None:
+        rows_np = np.asarray(rows_np, dtype=np.int32)
+        if rows_np.size == 0:
+            self.new_ik = None
+            return
+        xb = x.astype(mx.bfloat16)
+        self.new_ik = (rows_np, xb)
+        r_mx = mx.array(rows_np, dtype=mx.int32)
+        c_mx = mx.array(self.ik_n_vec[rows_np], dtype=mx.int32)
+        self.ik[r_mx, c_mx] = xb
+        self.ik_n_vec[rows_np] += 1
+
+
 FP8_RINGS = os.environ.get("BT_FP8_RINGS", "1") == "1"
 
 
@@ -147,6 +227,117 @@ def concat_states(parts: list) -> BatchState:
     return a
 
 
+class RaggedBatchState:
+    """True ragged-position batched decode state across M sequences of arbitrary prompt lengths,
+    supporting O(1) in-flight slot recycling (`replace_slot`) when individual sequences hit EOS."""
+
+    ragged = True
+
+    def __init__(
+        self,
+        model,
+        sts: list[SeqState],
+        max_new: int,
+        repeats: list[int] | None = None,
+        fp8: bool | None = None,
+        layers=None,
+        max_pos_cap: int | None = None,
+    ):
+        a = model.a
+        assert len(sts) >= 1
+        if repeats is None:
+            repeats = [1] * len(sts)
+        assert len(repeats) == len(sts) and all(r >= 1 for r in repeats)
+        B = sum(repeats)
+        self.B = B
+        self.fp8 = FP8_RINGS if fp8 is None else fp8
+        nl = len(sts[0].rings)
+        win = a.window_size
+        own = set(range(nl) if layers is None else layers)
+        self.own = own
+        self.pos = np.concatenate([np.full(rep, st.pos, dtype=np.int32) for st, rep in zip(sts, repeats)])
+        max_p = max(int(self.pos.max()) + max_new + 2, max_pos_cap or 0)
+        self.max_pos_cap = max_p
+
+        head_dim = a.head_dim
+        self.ring_kv = []
+        self.ring_scale = [] if not self.fp8 else [None] * nl
+        self.ring_pos = [np.full((B, win), -1, dtype=np.int64) if i in own else None for i in range(nl)]
+        for i in range(nl):
+            if i not in own:
+                self.ring_kv.append(None)
+                continue
+            if self.fp8:
+                self.ring_kv.append(mx.zeros((B, win, head_dim), dtype=mx.uint8))
+                self.ring_scale[i] = mx.zeros((B, win, head_dim // 32), dtype=mx.bfloat16)
+            else:
+                self.ring_kv.append(mx.zeros((B, win, head_dim), dtype=mx.bfloat16))
+
+        r0 = 0
+        for st, rep in zip(sts, repeats):
+            r1 = r0 + rep
+            for i in own:
+                self.ring_pos[i][r0:r1] = st.rings[i].pos[None, :]
+                if self.fp8:
+                    c_e, s_e = _fp8_encode(st.rings[i].kv)
+                    self.ring_kv[i][r0:r1] = mx.broadcast_to(c_e[None], (rep, win, head_dim))
+                    self.ring_scale[i][r0:r1] = mx.broadcast_to(s_e[None], (rep, win, head_dim // 32))
+                else:
+                    self.ring_kv[i][r0:r1] = mx.broadcast_to(st.rings[i].kv[None], (rep, win, head_dim))
+            r0 = r1
+
+        self.comp = {L: RaggedComp(sts, repeats, L, max_p // sts[0].comp[L].ratio + 4) for L in sts[0].comp}
+        self.ngram = [SimpleNamespace(compressed_ids=list(st.compressed_ids)) for st, rep in zip(sts, repeats) for _ in range(rep)]
+        self.last_ids: dict[str, list[int]] = {}
+        mx.eval(
+            *[r for r in self.ring_kv if r is not None],
+            *[s for s in self.ring_scale if s is not None],
+            *[c.kv for c in self.comp.values()],
+            *[c.ik for c in self.comp.values() if c.ik is not None],
+        )
+        self.a = a
+
+    def replace_slot(self, row_idx: int, st: SeqState, count: int = 1) -> None:
+        """Hot-swap row(s) [row_idx : row_idx + count] in-place with a newly prefilled request `st`."""
+        r0, r1 = int(row_idx), int(row_idx + count)
+        assert 0 <= r0 < r1 <= self.B
+        win = self.a.window_size
+        self.pos[r0:r1] = st.pos
+        for i, rk in enumerate(self.ring_kv):
+            if rk is None:
+                continue
+            head_dim = rk.shape[2]
+            self.ring_pos[i][r0:r1] = st.rings[i].pos[None, :]
+            if self.fp8:
+                c_e, s_e = _fp8_encode(st.rings[i].kv)
+                self.ring_kv[i][r0:r1] = mx.broadcast_to(c_e[None], (count, win, head_dim))
+                self.ring_scale[i][r0:r1] = mx.broadcast_to(s_e[None], (count, win, head_dim // 32))
+            else:
+                self.ring_kv[i][r0:r1] = mx.broadcast_to(st.rings[i].kv[None], (count, win, head_dim))
+        for L, c in self.comp.items():
+            need_cap = (st.pos + 4) // c.ratio + 2
+            if need_cap > c.kv.shape[1]:
+                extra = max(64, need_cap - c.kv.shape[1])
+                c.kv = mx.concatenate([c.kv, mx.zeros((self.B, extra, c.kv.shape[2]), dtype=mx.bfloat16)], axis=1)
+                if c.ik is not None:
+                    c.ik = mx.concatenate([c.ik, mx.zeros((self.B, extra, c.ik.shape[2]), dtype=mx.bfloat16)], axis=1)
+            c.load_range(r0, r1, st.comp[L])
+        for b in range(r0, r1):
+            self.ngram[b] = SimpleNamespace(compressed_ids=list(st.compressed_ids))
+        mx.eval(
+            *[r for r in self.ring_kv if r is not None],
+            *[s for s in self.ring_scale if s is not None],
+            *[c.kv for c in self.comp.values()],
+            *[c.ik for c in self.comp.values() if c.ik is not None],
+        )
+
+    def nbytes(self) -> int:
+        n = sum(r.nbytes for r in self.ring_kv if r is not None) + sum(r.nbytes for r in self.ring_scale if r is not None)
+        for c in self.comp.values():
+            n += c.kv.nbytes + (0 if c.ik is None else c.ik.nbytes)
+        return n
+
+
 def _compress(at, x, c: BatchComp):
     """Attention._compress for one new row per sequence: the pooled latent [B, D] or None."""
     eps = at.a.norm_eps
@@ -201,6 +392,68 @@ def _indexer(at, x, qr, latent, first_group, p, sh, c: BatchComp, cs):
     return idx
 
 
+def _compress_ragged(at, x, c: RaggedComp) -> tuple[np.ndarray, mx.array | None]:
+    eps = at.a.norm_eps
+    B = x.shape[0]
+    if at.ratio == 1:
+        return np.arange(B, dtype=np.int32), rms_norm(at.c_wkv(x), at.c_norm, eps)
+    xf = x.astype(mx.float32)
+    kv_step, sc_step = at.c_wkv(xf), at.c_wgate(xf)
+    if sc_step.shape[-1] != c.tail_score.shape[-1]:
+        c.tail_score = mx.zeros((B, c.ratio, sc_step.shape[-1]), dtype=mx.float32)
+    rows_all = mx.arange(B, dtype=mx.int32)
+    t_cols = mx.array(c.tail_len, dtype=mx.int32)
+    c.tail_kv[rows_all, t_cols] = kv_step
+    c.tail_score[rows_all, t_cols] = sc_step
+    c.tail_len = c.tail_len + 1
+    done_rows = np.flatnonzero(c.tail_len == at.ratio).astype(np.int32)
+    if done_rows.size == 0:
+        return done_rows, None
+    dr_mx = mx.array(done_rows, dtype=mx.int32)
+    pooled = (c.tail_kv[dr_mx] * mx.softmax(c.tail_score[dr_mx], axis=1, precise=True)).sum(axis=1)
+    c.tail_len[done_rows] = 0
+    return done_rows, rms_norm(pooled.astype(x.dtype), at.c_norm, eps)
+
+
+def _indexer_ragged(at, x, qr, done_rows: np.ndarray, latent_done, first_group_vec: np.ndarray, p_vec: np.ndarray, sh, c: RaggedComp, cs):
+    a, r, rd = at.a, at.ratio, at.a.rope_head_dim
+    B = x.shape[0]
+    if at.owns_index_k:
+        if latent_done is not None and done_rows.size > 0:
+            gpos = mx.array(first_group_vec[done_rows] * r, dtype=mx.int32)
+            k_new = rms_norm(at.i_wk(latent_done), at.i_k_norm, a.norm_eps)
+            c.append_ik_rows(done_rows, fp4_act_quant(rope_tail(k_new, at.rope.cos_sin(gpos), rd)))
+        else:
+            c.new_ik = None
+        sh.index_k = c
+    vis_np = ((p_vec + 1) // r).astype(np.int32)
+    T_max = int(vis_np.max())
+    if T_max <= 0:
+        return mx.full((B, KEY_BUCKET), -1, dtype=mx.int32)
+    q = at.i_wq_b(qr).reshape(B, a.index_n_heads, a.index_head_dim)
+    q = fp4_act_quant(rope_tail(q, cs, rd))
+    index_k = sh.index_k.ik[:, :T_max]
+    w = (at.i_weights_proj(x).astype(mx.float32) * (a.index_head_dim**-0.5 * a.index_n_heads**-0.5)).astype(mx.bfloat16)
+    score = mx.einsum("bhd,btd->bht", q.astype(mx.bfloat16), index_k)
+    score = index_head_sum(score, w).astype(mx.float32)
+    visible = mx.array(vis_np, dtype=mx.int32)
+    reach = mx.arange(T_max, dtype=mx.int32)[None, :] < visible[:, None]
+    score = mx.where(reach, score, -mx.inf)
+    if at.is_candidate_source:
+        sh.candidates = select_candidate_blocks(score, visible, a.candidate_topk_blocks, a.candidate_block_size)
+    elif at.uses_candidates:
+        score = mx.where(sh.candidates, score, -mx.inf)
+    k = min(a.index_topk, T_max)
+    idx = topk_positions(score, k) if k < T_max else mx.broadcast_to(mx.arange(T_max, dtype=mx.int32), (B, T_max))
+    idx = mx.sort(idx.astype(mx.int32), axis=-1)
+    ok = mx.take_along_axis(score, idx, axis=-1) > -mx.inf
+    idx = mx.where(ok, idx, -1).astype(mx.int32)
+    width = min(a.index_topk, -(-k // KEY_BUCKET) * KEY_BUCKET)
+    if k < width:
+        idx = mx.concatenate([idx, mx.full((B, width - k), -1, dtype=mx.int32)], axis=-1)
+    return idx
+
+
 ROWWISE_MOE = os.environ.get("BT_ROWWISE_MOE") == "1"
 PROFILE = os.environ.get("BT_PROFILE") == "1"  # sync after each component and accumulate TIMES
 TIMES: dict = {}
@@ -241,68 +494,117 @@ def _compiled_core_woa(at):
     return fn
 
 
-def _attention(at, x, p: int, bs: BatchState, layer: int, sh: Shared):
+def _attention(at, x, p, bs, layer: int, sh: Shared):
     a, rd = at.a, at.a.rope_head_dim
     B = x.shape[0]
     proj, core = at._compiled()
     use_active = ACTIVE_ATTN
     core_fn = _compiled_core_woa(at) if use_active else core
+    is_ragged = getattr(bs, "ragged", False)
     t = time.perf_counter()
-    positions = mx.full((B,), p, dtype=mx.int32)
+    if is_ragged:
+        p_vec = np.asarray(p, dtype=np.int64)
+        positions = mx.array(p_vec.astype(np.int32))
+    else:
+        positions = mx.full((B,), int(p), dtype=mx.int32)
     cos, sin = at.rope.cos_sin(positions)
     qr, q, kv = proj(x, cos, sin)
     t = _timed("attn.proj", t, qr, q, kv)
 
-    # sliding window, keys oldest first as in Attention.__call__ (the new token last)
     win = a.window_size
-    wpos = p - win + 1 + np.arange(win)
-    slots = wpos % win
-    ring_pos = bs.ring_pos[layer]
-    present = (wpos >= 0) & (wpos < p) & (ring_pos[slots] == wpos)
-    present[-1] = True  # position p: this step's kv, written below
     rk = bs.ring_kv[layer]
-    if use_active:
-        act_slots = slots[present]
-        nw = len(act_slots)
-        wb = -(-nw // WIN_BUCKET) * WIN_BUCKET
-        if nw < wb:
-            pad_slots = np.pad(act_slots, (0, wb - nw), constant_values=act_slots[0])
-            w_mask = np.concatenate([np.ones(nw, dtype=bool), np.zeros(wb - nw, dtype=bool)])
+    ring_pos = bs.ring_pos[layer]
+    if is_ragged:
+        max_nw = min(win, int(p_vec.max()) + 1)
+        wb = min(win, -(-max(1, max_nw) // WIN_BUCKET) * WIN_BUCKET) if use_active else win
+        w_sub = p_vec[:, None] - wb + 1 + np.arange(wb, dtype=np.int64)[None, :]
+        sl_sub = (w_sub % win).astype(np.int32)
+        present = (w_sub >= 0) & (w_sub < p_vec[:, None]) & (np.take_along_axis(ring_pos, sl_sub, axis=1) == w_sub)
+        present[:, -1] = True
+        valid = mx.array(present)
+        rows_all = mx.arange(B, dtype=mx.int32)
+        w_slots = mx.array((p_vec % win).astype(np.int32))
+        sl_mx = mx.array(sl_sub)
+        if bs.fp8:
+            rs = bs.ring_scale[layer]
+            c_enc, s_enc = _fp8_encode(kv)
+            rk[rows_all, w_slots] = c_enc
+            rs[rows_all, w_slots] = s_enc
+            window = lambda b0, b1: _fp8_decode(  # noqa: E731
+                rk[mx.arange(b0, b1, dtype=mx.int32)[:, None], sl_mx[b0:b1]],
+                rs[mx.arange(b0, b1, dtype=mx.int32)[:, None], sl_mx[b0:b1]],
+            )
+            t = _timed("attn.window", t, rk, rs)
         else:
-            pad_slots = act_slots
-            w_mask = np.ones(nw, dtype=bool)
-        sl = mx.array(pad_slots.astype(np.int32))
-        valid = mx.broadcast_to(mx.array(w_mask)[None], (B, wb))
+            rk[rows_all, w_slots] = kv
+            window = lambda b0, b1: rk[mx.arange(b0, b1, dtype=mx.int32)[:, None], sl_mx[b0:b1]]  # noqa: E731
+            t = _timed("attn.window", t, rk)
+        ring_pos[np.arange(B), p_vec % win] = p_vec
     else:
-        sl = mx.array(slots.astype(np.int32))
-        valid = mx.broadcast_to(mx.array(present)[None], (B, win))
-    if bs.fp8:
-        rs = bs.ring_scale[layer]
-        rk[:, p % win], rs[:, p % win] = _fp8_encode(kv)
-        window = lambda b0, b1: _fp8_decode(rk[b0:b1][:, sl], rs[b0:b1][:, sl])  # noqa: E731
-        t = _timed("attn.window", t, rk, rs)
-    else:
-        rk[:, p % win] = kv
-        window = lambda b0, b1: rk[b0:b1][:, sl]  # noqa: E731
-        t = _timed("attn.window", t, rk)
-    ring_pos[p % win] = p
+        # sliding window, keys oldest first as in Attention.__call__ (the new token last)
+        wpos = p - win + 1 + np.arange(win)
+        slots = wpos % win
+        present = (wpos >= 0) & (wpos < p) & (ring_pos[slots] == wpos)
+        present[-1] = True  # position p: this step's kv, written below
+        if use_active:
+            act_slots = slots[present]
+            nw = len(act_slots)
+            wb = -(-nw // WIN_BUCKET) * WIN_BUCKET
+            if nw < wb:
+                pad_slots = np.pad(act_slots, (0, wb - nw), constant_values=act_slots[0])
+                w_mask = np.concatenate([np.ones(nw, dtype=bool), np.zeros(wb - nw, dtype=bool)])
+            else:
+                pad_slots = act_slots
+                w_mask = np.ones(nw, dtype=bool)
+            sl = mx.array(pad_slots.astype(np.int32))
+            valid = mx.broadcast_to(mx.array(w_mask)[None], (B, wb))
+        else:
+            sl = mx.array(slots.astype(np.int32))
+            valid = mx.broadcast_to(mx.array(present)[None], (B, win))
+        if bs.fp8:
+            rs = bs.ring_scale[layer]
+            rk[:, p % win], rs[:, p % win] = _fp8_encode(kv)
+            window = lambda b0, b1: _fp8_decode(rk[b0:b1][:, sl], rs[b0:b1][:, sl])  # noqa: E731
+            t = _timed("attn.window", t, rk, rs)
+        else:
+            rk[:, p % win] = kv
+            window = lambda b0, b1: rk[b0:b1][:, sl]  # noqa: E731
+            t = _timed("attn.window", t, rk)
+        ring_pos[p % win] = p
     gc = None
 
     if at.ratio:
         c = bs.comp[layer] if at.is_kv_source else sh.comp
-        first_group = c.n
-        latent = _compress(at, x, c) if at.is_kv_source else None
-        if at.is_kv_source:
-            sh.comp = c
-        if at.is_index_source:
-            if (p + 1) // at.ratio == 0:
-                sh.topk = mx.full((B, KEY_BUCKET), -1, dtype=mx.int32)
+        if is_ragged:
+            first_group_vec = c.n_vec.copy()
+            if at.is_kv_source:
+                done_rows, latent_done = _compress_ragged(at, x, c)
+                sh.comp = c
             else:
-                sh.topk = _indexer(at, x, qr, latent, first_group, p, sh, c, (cos, sin))
-        t = _timed("attn.compress+indexer", t, *([sh.topk] if sh.topk is not None else []), *([latent] if latent is not None else []))
-        if latent is not None:
-            gpos = mx.full((B,), first_group * at.ratio, dtype=mx.int32)
-            c.append_kv(fp4_act_quant(rope_tail(latent, at.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True))
+                done_rows, latent_done = np.empty(0, dtype=np.int32), None
+            if at.is_index_source:
+                sh.topk = _indexer_ragged(at, x, qr, done_rows, latent_done, first_group_vec, p_vec, sh, c, (cos, sin))
+            t = _timed("attn.compress+indexer", t, *([sh.topk] if sh.topk is not None else []), *([latent_done] if latent_done is not None else []))
+            if at.is_kv_source:
+                if latent_done is not None and done_rows.size > 0:
+                    gpos = mx.array(first_group_vec[done_rows] * at.ratio, dtype=mx.int32)
+                    c.append_kv_rows(done_rows, fp4_act_quant(rope_tail(latent_done, at.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True))
+                else:
+                    c.new_kv = None
+        else:
+            first_group = c.n
+            latent = _compress(at, x, c) if at.is_kv_source else None
+            if at.is_kv_source:
+                sh.comp = c
+            if at.is_index_source:
+                if (p + 1) // at.ratio == 0:
+                    sh.topk = mx.full((B, KEY_BUCKET), -1, dtype=mx.int32)
+                else:
+                    sh.topk = _indexer(at, x, qr, latent, first_group, p, sh, c, (cos, sin))
+            t = _timed("attn.compress+indexer", t, *([sh.topk] if sh.topk is not None else []), *([latent] if latent is not None else []))
+            if latent is not None:
+                gpos = mx.full((B,), first_group * at.ratio, dtype=mx.int32)
+                c.append_kv(fp4_act_quant(rope_tail(latent, at.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True))
         ci = sh.topk
         gc = mx.take_along_axis(sh.comp.kv, mx.maximum(ci, 0)[..., None], axis=1)  # [B, topk, D]
         valid = mx.concatenate([valid, ci >= 0], axis=1)
@@ -328,6 +630,8 @@ BATCH_EXPERT_GROUP = int(os.environ.get("BT_EXPERT_GROUP", "24"))
 FUSED_GATHER_QMM = os.environ.get("BT_GATHER_QMM", "1") == "1"
 HIT_FIRST = os.environ.get("BT_HIT_FIRST", "1") == "1"
 ASYNC_DB = os.environ.get("BT_ASYNC_DB", "1") == "1"
+CROSSWAVE_ANCHORS = os.environ.get("BT_CROSSWAVE_ANCHORS", "1") == "1"
+_POP4 = np.array([bin(i).count("1") for i in range(16)], dtype=np.float32)
 
 
 def _fast_batch_ffn(xr, rhs, wk, limit, p1, p3, p2):
@@ -386,12 +690,42 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     e_start[uniq_e] = bounds[:-1]
     e_end[uniq_e] = bounds[1:]
 
-    # Loop-cut per-layer hot anchor admission: keep top-count experts anchored outside the streaming ring.
+    # Loop-cut per-layer hot anchor admission: rank by cross-wave rolling presence multiplicity + EMA
+    # (preventing cross-topic anchor churn across affinity-packed waves), or single-wave count fallback.
     if hasattr(st, "anchor_cap") and st.anchor_cap(ffn.key) > 0:
         prev_anc = {e for _, e in st._anchors.get(ffn.key, ())}
-        bonus = np.array([64 if int(e) in prev_anc else 0 for e in uniq_e], dtype=np.int64)
-        anc_ord = np.argsort(-(counts_arr + bonus), kind="stable")
-        st.update_anchors(ffn.key, uniq_e[anc_ord].tolist())
+        if CROSSWAVE_ANCHORS:
+            cw_m = getattr(st, "_cw_mask", None)
+            if cw_m is None:
+                cw_m = st._cw_mask = {}
+                st._cw_ema = {}
+            wm = cw_m.get(ffn.key)
+            if wm is None or wm.size < max_eid:
+                wm = cw_m[ffn.key] = np.zeros(max_eid, dtype=np.uint8)
+                em = st._cw_ema[ffn.key] = np.zeros(max_eid, dtype=np.float32)
+            else:
+                em = st._cw_ema[ffn.key]
+            wm <<= 1
+            wm &= 0x0F
+            wm[uniq_e] |= 1
+            em *= 0.85
+            em[uniq_e] += 0.15
+            elig = np.zeros(max_eid, dtype=bool)
+            elig[uniq_e] = True
+            if hasattr(st, "slabs") and ffn.key in st.slabs:
+                for lk, ee in list(st.slabs[ffn.key].lru.keys()):
+                    if lk == ffn.key and ee < max_eid:
+                        elig[ee] = True
+            cand_e = np.flatnonzero(elig)
+            cnt_full = np.zeros(max_eid, dtype=np.float32)
+            cnt_full[uniq_e] = counts_arr.astype(np.float32)
+            p_bon = np.array([0.5 if int(e) in prev_anc else 0.0 for e in cand_e], dtype=np.float32)
+            sc = _POP4[wm[cand_e]] * 10.0 + em[cand_e] * 5.0 + p_bon + cnt_full[cand_e] * 1e-4
+            st.update_anchors(ffn.key, cand_e[np.argsort(-sc, kind="stable")].tolist())
+        else:
+            bonus = np.array([64 if int(e) in prev_anc else 0 for e in uniq_e], dtype=np.int64)
+            anc_ord = np.argsort(-(counts_arr + bonus), kind="stable")
+            st.update_anchors(ffn.key, uniq_e[anc_ord].tolist())
 
     # Hit-first group scheduling: execute already-resident experts on the GPU immediately while NVMe reads misses.
     if HIT_FIRST and FUSED_GATHER_QMM and hasattr(st, "resident") and len(ids_sorted) > 1:
@@ -643,6 +977,83 @@ def prefill_equal_prompts(model, prompt_list: list[list[int]], keep_rings=None, 
     logits = None
     if want_logits and model.head is not None:
         last_idx = mx.array([(m + 1) * seq_len - 1 for m in range(m_cnt)], dtype=mx.int32)
+        h_last = Block.hc_pre(x_cat[last_idx], pm_cat[last_idx])
+        logits = model.head(rms_norm(h_last, model.norm, eps)).astype(mx.float32)
+        mx.eval(logits)
+    return sts, logits, signatures
+
+
+def prefill_ragged_prompts(model, prompt_list: list[list[int]], keep_rings=None, want_logits: bool = True):
+    """Prefill M variable-length prompts in ONE 40-layer SSD sweep with ZERO padding tokens.
+
+    Concatenates only the true unpadded tokens (sum_m L_m) across Engram, mHC, RMSNorm and MoE so
+    each layer's routed experts stream from NVMe once without wasting compute or KV space on pad tokens,
+    while executing per-sequence causal MLA/YOCO Attention into each prompt's unpadded SeqState.
+    -> (states [SeqState], last_logits [M, vocab] or None, signatures [M][n_layers])
+    """
+    m_cnt = len(prompt_list)
+    assert m_cnt >= 1 and all(len(p) >= 1 for p in prompt_list), "prompts must be non-empty"
+    a = model.a
+    eps = a.norm_eps
+    keep_set = None if keep_rings is None else set(keep_rings)
+    hc_post = _hc_post_rows if HC_FAST else Block.hc_post
+
+    lens = [len(p) for p in prompt_list]
+    offs = np.cumsum([0] + lens).tolist()
+    sts = [model.new_state() for _ in range(m_cnt)]
+    shs = [Shared() for _ in range(m_cnt)]
+    hashes = []
+    for st, toks in zip(sts, prompt_list):
+        toks = [int(t) for t in toks]
+        hashes.append(model.ngram(st, toks, None) if model.ngram is not None else None)
+        st.tokens.extend(toks)
+    flat_toks = [int(t) for toks in prompt_list for t in toks]
+    x_cat = mx.repeat(model.embed_tokens(flat_toks)[:, None, :], a.hc_mult, axis=1)
+    pm_cat = mx.zeros((len(flat_toks), a.hc_mult), dtype=mx.float32)
+    pm_cat[:, 0] = 1.0
+    pos_per_m = [mx.arange(0, L_m) for L_m in lens]
+    signatures: list[list[list[int]]] = [[[] for _ in range(len(model.layers))] for _ in range(m_cnt)]
+
+    for i, layer in enumerate(model.layers):
+        if layer.engram is not None:
+            hid_cat = np.concatenate([hm[:, a.engram_layer_ids.index(i)] for hm in hashes], axis=0)
+            x_cat = layer.engram(x_cat, hid_cat, None)
+        attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn")
+        h_in = rms_norm(layer.hc_pre(x_cat, pm_cat), layer.attn_norm, eps)
+        attn_outs = [
+            layer.attn(h_in[offs[m] : offs[m + 1]], pos_per_m[m], sts[m], sts[m].rings[i], shs[m], 0, 0)
+            for m in range(m_cnt)
+        ]
+        if keep_set is not None and i not in keep_set:
+            for st in sts:
+                st.rings[i].kv = None
+        h_attn = attn_outs[0] if m_cnt == 1 else mx.concatenate(attn_outs, axis=0)
+        x_cat = hc_post(h_attn, x_cat, attn_post, attn_comb)
+
+        ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn")
+        h_ffn = rms_norm(layer.hc_pre(x_cat, attn_pre), layer.ffn_norm, eps)
+        ffn = layer.ffn
+        if not hasattr(ffn, "_rs_c"):
+            ffn._rs_c = mx.compile(ffn._route_shared)
+        if h_ffn.shape[0] == 1 or not hasattr(ffn.experts, "get_slots"):
+            w_rt, idx_rt = ffn.route(h_ffn)
+            idx_np = np.array(idx_rt).astype(np.int64)
+            h_moe = ffn(h_ffn)
+        else:
+            w_rt, idx_rt, xq, y = ffn._rs_c(h_ffn, ffn._bias(h_ffn, None))
+            idx_np = np.array(idx_rt).astype(np.int64)
+            h_moe = _moe_rows(ffn, h_ffn, xq, w_rt, idx_np, y).astype(h_ffn.dtype)
+        for m in range(m_cnt):
+            signatures[m][i] = idx_np[offs[m + 1] - 1].tolist()
+        x_cat = hc_post(h_moe, x_cat, ffn_post, ffn_comb)
+        pm_cat = ffn_pre
+        mx.eval(x_cat, pm_cat)
+
+    for st, L_m in zip(sts, lens):
+        st.pos = L_m
+    logits = None
+    if want_logits and model.head is not None:
+        last_idx = mx.array([offs[m + 1] - 1 for m in range(m_cnt)], dtype=mx.int32)
         h_last = Block.hc_pre(x_cat[last_idx], pm_cat[last_idx])
         logits = model.head(rms_norm(h_last, model.norm, eps)).astype(mx.float32)
         mx.eval(logits)
