@@ -14,6 +14,5 @@
   "comparison_to_prior_pdf": "v6 (68-run edition) adds Proposition 3 (multi-hop transport insensitivity: 29.2-59.0 ms/wave vs. 1.50 s/step 72-collective MoE EP, 51.6x lower wire cost), Corollary 1 (active-cooled vs. fanless DVFS keep-warm control inversion: 3.07x sub-ms B=1 speedup vs. +7.3% sustained fanless slowdown), a strictly controlled 7-rung single-variable 4-Mac ablation waterfall (23.0 -> 137.9 tok/s steady-state, 5.99x, -48.1% NVMe reads at constant memory), unified-memory out-of-core F_NOCACHE vs. mmap (3.27 vs. 0.55 GB/s, 5.94x) + 1D-sorted gather_qmm (3.83-6.03x over unsorted) + algebraic lossless block-scaled FP8 KV ring (0.0 round-trip diff, -46.9% KV footprint) micro-ablations, and expanded related work contrasting Apple JACCL/mlx.distributed, MiniMesh, Chen et al., Prima.cpp, Helix, and MoE-Lightning across 68 archived multi-laptop runs (17,545 wave traces).",
   "arxiv_server_build": "Not performed; the author must inspect the arXiv-generated preview before submission.",
   "runtime_tests": "101 passed on MacBook Air M4.",
-  "standalone_upload_build": "Pending final packaging pass.",
-  "standalone_upload_sha256": ""
+  "standalone_upload_build": "Pending verification of this newly generated archive."
 }
