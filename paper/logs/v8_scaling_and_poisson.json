@@ -1,0 +1,848 @@
+{
+  "single_mac_batched_summary": {
+    "device": "Headless 24 GB Apple M4 MacBook Air (Rank 3 / .4)",
+    "cache_gb": 3.9,
+    "shared_prefix_sweep": [
+      {
+        "nodes": 1,
+        "rows_B": 16,
+        "prompts_P": 1,
+        "steps": 8,
+        "prefill_s": 17.968,
+        "wall_s": 38.244,
+        "mean_step_s_all": 4.78,
+        "mean_step_s_steady": 5.944,
+        "tpot_ms_steady": 5943.6,
+        "tok_s_all": 3.347,
+        "tok_s_steady": 2.692,
+        "speedup_vs_1stream_all": 2.64,
+        "speedup_vs_1stream_steady": 2.12,
+        "nvme_gb_per_step_steady": 15.717,
+        "nvme_mb_per_token_steady": 982.287,
+        "ssd_wait_s_total": 29.185,
+        "peak_metal_gib": 11.75,
+        "vm_compressor_gb": 0.449,
+        "board_watts_mean": 7.47,
+        "board_watts_p95": 8.5,
+        "pmu_accumulator_ticks": 59,
+        "joules_per_token_steady": 2.775,
+        "iokit_block_read_gb": 98.004,
+        "iokit_block_write_mb": 4.583,
+        "nand_write_to_read_ratio": 4.7e-05
+      },
+      {
+        "nodes": 1,
+        "rows_B": 64,
+        "prompts_P": 1,
+        "steps": 8,
+        "prefill_s": 17.53,
+        "wall_s": 47.098,
+        "mean_step_s_all": 5.887,
+        "mean_step_s_steady": 7.172,
+        "tpot_ms_steady": 7171.8,
+        "tok_s_all": 10.871,
+        "tok_s_steady": 8.924,
+        "speedup_vs_1stream_all": 8.56,
+        "speedup_vs_1stream_steady": 7.03,
+        "nvme_gb_per_step_steady": 14.699,
+        "nvme_mb_per_token_steady": 229.677,
+        "ssd_wait_s_total": 25.494,
+        "peak_metal_gib": 12.079,
+        "vm_compressor_gb": 0.448,
+        "board_watts_mean": 10.62,
+        "board_watts_p95": 11.57,
+        "pmu_accumulator_ticks": 59,
+        "joules_per_token_steady": 1.1897,
+        "iokit_block_read_gb": 86.715,
+        "iokit_block_write_mb": 6.513,
+        "nand_write_to_read_ratio": 7.5e-05
+      },
+      {
+        "nodes": 1,
+        "rows_B": 256,
+        "prompts_P": 1,
+        "steps": 8,
+        "prefill_s": 17.067,
+        "wall_s": 68.499,
+        "mean_step_s_all": 8.562,
+        "mean_step_s_steady": 8.897,
+        "tpot_ms_steady": 8896.6,
+        "tok_s_all": 29.898,
+        "tok_s_steady": 28.775,
+        "speedup_vs_1stream_all": 23.54,
+        "speedup_vs_1stream_steady": 22.66,
+        "nvme_gb_per_step_steady": 22.209,
+        "nvme_mb_per_token_steady": 86.753,
+        "ssd_wait_s_total": 29.063,
+        "peak_metal_gib": 13.101,
+        "vm_compressor_gb": 0.448,
+        "board_watts_mean": 12.11,
+        "board_watts_p95": 17.42,
+        "pmu_accumulator_ticks": 60,
+        "joules_per_token_steady": 0.4209,
+        "iokit_block_read_gb": 133.077,
+        "iokit_block_write_mb": 8.319,
+        "nand_write_to_read_ratio": 6.3e-05
+      },
+      {
+        "nodes": 1,
+        "rows_B": 1024,
+        "prompts_P": 1,
+        "steps": 8,
+        "prefill_s": 16.911,
+        "wall_s": 156.613,
+        "mean_step_s_all": 19.576,
+        "mean_step_s_steady": 18.648,
+        "tpot_ms_steady": 18647.9,
+        "tok_s_all": 52.307,
+        "tok_s_steady": 54.912,
+        "speedup_vs_1stream_all": 41.19,
+        "speedup_vs_1stream_steady": 43.24,
+        "nvme_gb_per_step_steady": 25.308,
+        "nvme_mb_per_token_steady": 24.715,
+        "ssd_wait_s_total": 19.454,
+        "peak_metal_gib": 15.612,
+        "vm_compressor_gb": 0.447,
+        "board_watts_mean": 21.59,
+        "board_watts_p95": 26.71,
+        "pmu_accumulator_ticks": 119,
+        "joules_per_token_steady": 0.3931,
+        "iokit_block_read_gb": 147.556,
+        "iokit_block_write_mb": 14.09,
+        "nand_write_to_read_ratio": 9.5e-05
+      },
+      {
+        "nodes": 1,
+        "rows_B": 2560,
+        "prompts_P": 1,
+        "steps": 8,
+        "prefill_s": 16.991,
+        "wall_s": 374.154,
+        "mean_step_s_all": 46.768,
+        "mean_step_s_steady": 46.726,
+        "tpot_ms_steady": 46726.3,
+        "tok_s_all": 54.737,
+        "tok_s_steady": 54.787,
+        "speedup_vs_1stream_all": 43.1,
+        "speedup_vs_1stream_steady": 43.14,
+        "nvme_gb_per_step_steady": 30.895,
+        "nvme_mb_per_token_steady": 12.068,
+        "ssd_wait_s_total": 8.847,
+        "peak_metal_gib": 20.489,
+        "vm_compressor_gb": 5.122,
+        "board_watts_mean": 25.48,
+        "board_watts_p95": 27.29,
+        "pmu_accumulator_ticks": 357,
+        "joules_per_token_steady": 0.4651,
+        "iokit_block_read_gb": 183.57,
+        "iokit_block_write_mb": 92.058,
+        "nand_write_to_read_ratio": 0.000501
+      }
+    ],
+    "multiprompt16_sweep": [
+      {
+        "nodes": 1,
+        "rows_B": 16,
+        "prompts_P": 16,
+        "steps": 6,
+        "prefill_s": 47.658,
+        "wall_s": 87.654,
+        "mean_step_s_all": 14.609,
+        "mean_step_s_steady": 17.017,
+        "tpot_ms_steady": 17016.7,
+        "tok_s_all": 1.095,
+        "tok_s_steady": 0.94,
+        "speedup_vs_1stream_all": 0.86,
+        "speedup_vs_1stream_steady": 0.74,
+        "nvme_gb_per_step_steady": 53.98,
+        "nvme_mb_per_token_steady": 3373.778,
+        "ssd_wait_s_total": 78.983,
+        "peak_metal_gib": 11.751,
+        "vm_compressor_gb": 0.528,
+        "board_watts_mean": 10.37,
+        "board_watts_p95": 13.09,
+        "pmu_accumulator_ticks": 60,
+        "joules_per_token_steady": 11.0342,
+        "iokit_block_read_gb": 276.716,
+        "iokit_block_write_mb": 9.011,
+        "nand_write_to_read_ratio": 3.3e-05
+      },
+      {
+        "nodes": 1,
+        "rows_B": 64,
+        "prompts_P": 16,
+        "steps": 6,
+        "prefill_s": 47.048,
+        "wall_s": 120.083,
+        "mean_step_s_all": 20.014,
+        "mean_step_s_steady": 23.477,
+        "tpot_ms_steady": 23477.5,
+        "tok_s_all": 3.198,
+        "tok_s_steady": 2.726,
+        "speedup_vs_1stream_all": 2.52,
+        "speedup_vs_1stream_steady": 2.15,
+        "nvme_gb_per_step_steady": 76.777,
+        "nvme_mb_per_token_steady": 1199.647,
+        "ssd_wait_s_total": 103.109,
+        "peak_metal_gib": 12.054,
+        "vm_compressor_gb": 0.524,
+        "board_watts_mean": 11.57,
+        "board_watts_p95": 14.43,
+        "pmu_accumulator_ticks": 119,
+        "joules_per_token_steady": 4.2455,
+        "iokit_block_read_gb": 382.488,
+        "iokit_block_write_mb": 8.368,
+        "nand_write_to_read_ratio": 2.2e-05
+      },
+      {
+        "nodes": 1,
+        "rows_B": 256,
+        "prompts_P": 16,
+        "steps": 6,
+        "prefill_s": 46.676,
+        "wall_s": 147.569,
+        "mean_step_s_all": 24.595,
+        "mean_step_s_steady": 28.372,
+        "tpot_ms_steady": 28371.7,
+        "tok_s_all": 10.409,
+        "tok_s_steady": 9.023,
+        "speedup_vs_1stream_all": 8.2,
+        "speedup_vs_1stream_steady": 7.1,
+        "nvme_gb_per_step_steady": 92.603,
+        "nvme_mb_per_token_steady": 361.731,
+        "ssd_wait_s_total": 101.381,
+        "peak_metal_gib": 13.079,
+        "vm_compressor_gb": 0.521,
+        "board_watts_mean": 15.45,
+        "board_watts_p95": 17.45,
+        "pmu_accumulator_ticks": 119,
+        "joules_per_token_steady": 1.7121,
+        "iokit_block_read_gb": 452.517,
+        "iokit_block_write_mb": 10.846,
+        "nand_write_to_read_ratio": 2.4e-05
+      },
+      {
+        "nodes": 1,
+        "rows_B": 2560,
+        "prompts_P": 16,
+        "steps": 6,
+        "prefill_s": 47.621,
+        "wall_s": 311.368,
+        "mean_step_s_all": 51.894,
+        "mean_step_s_steady": 53.213,
+        "tpot_ms_steady": 53212.7,
+        "tok_s_all": 49.331,
+        "tok_s_steady": 48.109,
+        "speedup_vs_1stream_all": 38.84,
+        "speedup_vs_1stream_steady": 37.88,
+        "nvme_gb_per_step_steady": 111.177,
+        "nvme_mb_per_token_steady": 43.429,
+        "ssd_wait_s_total": 28.282,
+        "peak_metal_gib": 20.399,
+        "vm_compressor_gb": 4.78,
+        "board_watts_mean": 24.71,
+        "board_watts_p95": 28.15,
+        "pmu_accumulator_ticks": 357,
+        "joules_per_token_steady": 0.5137,
+        "iokit_block_read_gb": 534.702,
+        "iokit_block_write_mb": 32.838,
+        "nand_write_to_read_ratio": 6.1e-05
+      }
+    ]
+  },
+  "matched_B_scaling_matrix_shared_prefix": {
+    "16": {
+      "1": {
+        "tok_s_all": 3.347,
+        "tok_s_steady": 2.692,
+        "wave_step_s_steady": 5.944,
+        "board_watts": 7.47,
+        "joules_per_tok_steady": 2.775,
+        "nvme_mb_per_tok": 982.287,
+        "peak_gib": 11.75,
+        "multi_node_speedup_vs_1mac_same_B": 1.0
+      },
+      "2": {
+        "run_tag": "fan_p2_v8_same_b16",
+        "tok_s_all": 7.731,
+        "tok_s_steady": 7.125,
+        "wave_step_s_steady": 2.246,
+        "board_watts": 38.55,
+        "joules_per_tok_steady": 5.4105,
+        "nvme_mb_per_tok": 575.062,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 2.65,
+        "sampled_cluster_watts_mean": 38.55,
+        "sampled_cluster_watts_p95": 38.55,
+        "iokit_cluster_read_gb": 273.244,
+        "iokit_cluster_write_mb": 9.077,
+        "nand_write_to_read_ratio": 3.3e-05,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 126.318,
+            "write_mb": 3.535
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 146.925,
+            "write_mb": 5.542
+          }
+        },
+        "hw_accum_cluster_watts": 24.64
+      },
+      "3": {
+        "run_tag": "fan_p3_v8_same_b16",
+        "tok_s_all": 10.339,
+        "tok_s_steady": 9.49,
+        "wave_step_s_steady": 1.686,
+        "board_watts": 58.94,
+        "joules_per_tok_steady": 6.2107,
+        "nvme_mb_per_tok": 406.5,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 3.53,
+        "sampled_cluster_watts_mean": 58.94,
+        "sampled_cluster_watts_p95": 64.31,
+        "iokit_cluster_read_gb": 381.036,
+        "iokit_cluster_write_mb": 20.242,
+        "nand_write_to_read_ratio": 5.3e-05,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 100.303,
+            "write_mb": 4.1
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 88.736,
+            "write_mb": 7.221
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 191.997,
+            "write_mb": 8.921
+          }
+        },
+        "hw_accum_cluster_watts": 37.94
+      },
+      "4": {
+        "run_tag": "fan_p4_v8_same_b16",
+        "tok_s_all": 22.964,
+        "tok_s_steady": 24.035,
+        "wave_step_s_steady": 0.666,
+        "board_watts": 43.85,
+        "joules_per_tok_steady": 1.8244,
+        "nvme_mb_per_tok": 199.375,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 8.93,
+        "sampled_cluster_watts_mean": 43.85,
+        "sampled_cluster_watts_p95": 63.74,
+        "iokit_cluster_read_gb": 379.557,
+        "iokit_cluster_write_mb": 39.031,
+        "nand_write_to_read_ratio": 0.000103,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 81.226,
+            "write_mb": 15.368
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 75.596,
+            "write_mb": 4.133
+          },
+          "local": {
+            "read_gb": 110.073,
+            "write_mb": 13.107
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 112.663,
+            "write_mb": 6.423
+          }
+        },
+        "hw_accum_cluster_watts": 59.41
+      }
+    },
+    "64": {
+      "1": {
+        "tok_s_all": 10.871,
+        "tok_s_steady": 8.924,
+        "wave_step_s_steady": 7.172,
+        "board_watts": 10.62,
+        "joules_per_tok_steady": 1.1897,
+        "nvme_mb_per_tok": 229.677,
+        "peak_gib": 12.079,
+        "multi_node_speedup_vs_1mac_same_B": 1.0
+      },
+      "2": {
+        "run_tag": "fan_p2_v8_same_b64",
+        "tok_s_all": 19.17,
+        "tok_s_steady": 18.368,
+        "wave_step_s_steady": 3.484,
+        "board_watts": 26.97,
+        "joules_per_tok_steady": 1.4683,
+        "nvme_mb_per_tok": 202.125,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 2.06,
+        "sampled_cluster_watts_mean": 26.97,
+        "sampled_cluster_watts_p95": 27.59,
+        "iokit_cluster_read_gb": 319.887,
+        "iokit_cluster_write_mb": 10.281,
+        "nand_write_to_read_ratio": 3.2e-05,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 149.419,
+            "write_mb": 4.28
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 170.468,
+            "write_mb": 6.001
+          }
+        },
+        "hw_accum_cluster_watts": 31.73
+      },
+      "3": {
+        "run_tag": "fan_p3_v8_same_b64",
+        "tok_s_all": 25.106,
+        "tok_s_steady": 23.26,
+        "wave_step_s_steady": 2.752,
+        "board_watts": 21.25,
+        "joules_per_tok_steady": 0.9136,
+        "nvme_mb_per_tok": 137.562,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 2.61,
+        "sampled_cluster_watts_mean": 21.25,
+        "sampled_cluster_watts_p95": 21.25,
+        "iokit_cluster_read_gb": 436.142,
+        "iokit_cluster_write_mb": 47.325,
+        "nand_write_to_read_ratio": 0.000109,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 115.458,
+            "write_mb": 5.476
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 95.915,
+            "write_mb": 8.155
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 224.769,
+            "write_mb": 33.694
+          }
+        },
+        "hw_accum_cluster_watts": 44.03
+      },
+      "4": {
+        "run_tag": "fan_p4_v8_same_b64",
+        "tok_s_all": 49.801,
+        "tok_s_steady": 50.369,
+        "wave_step_s_steady": 1.271,
+        "board_watts": 47.07,
+        "joules_per_tok_steady": 0.9345,
+        "nvme_mb_per_tok": 84.312,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 5.64,
+        "sampled_cluster_watts_mean": 47.07,
+        "sampled_cluster_watts_p95": 47.07,
+        "iokit_cluster_read_gb": 441.322,
+        "iokit_cluster_write_mb": 42.34,
+        "nand_write_to_read_ratio": 9.6e-05,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 85.919,
+            "write_mb": 6.406
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 75.403,
+            "write_mb": 7.59
+          },
+          "local": {
+            "read_gb": 139.224,
+            "write_mb": 20.673
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 140.776,
+            "write_mb": 7.672
+          }
+        },
+        "hw_accum_cluster_watts": 61.69
+      }
+    },
+    "256": {
+      "1": {
+        "tok_s_all": 29.898,
+        "tok_s_steady": 28.775,
+        "wave_step_s_steady": 8.897,
+        "board_watts": 12.11,
+        "joules_per_tok_steady": 0.4209,
+        "nvme_mb_per_tok": 86.753,
+        "peak_gib": 13.101,
+        "multi_node_speedup_vs_1mac_same_B": 1.0
+      },
+      "2": {
+        "run_tag": "fan_p2_v8_same_b256",
+        "tok_s_all": 53.766,
+        "tok_s_steady": 52.616,
+        "wave_step_s_steady": 4.865,
+        "board_watts": 41.68,
+        "joules_per_tok_steady": 0.7922,
+        "nvme_mb_per_tok": 68.895,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 1.83,
+        "sampled_cluster_watts_mean": 41.68,
+        "sampled_cluster_watts_p95": 41.68,
+        "iokit_cluster_read_gb": 394.99,
+        "iokit_cluster_write_mb": 23.904,
+        "nand_write_to_read_ratio": 6.1e-05,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 188.869,
+            "write_mb": 7.549
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 206.121,
+            "write_mb": 16.355
+          }
+        },
+        "hw_accum_cluster_watts": 37.23
+      },
+      "3": {
+        "run_tag": "fan_p3_v8_same_b256",
+        "tok_s_all": 70.518,
+        "tok_s_steady": 70.642,
+        "wave_step_s_steady": 3.624,
+        "board_watts": 48.75,
+        "joules_per_tok_steady": 0.6901,
+        "nvme_mb_per_tok": 54.102,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 2.45,
+        "sampled_cluster_watts_mean": 48.75,
+        "sampled_cluster_watts_p95": 48.75,
+        "iokit_cluster_read_gb": 571.142,
+        "iokit_cluster_write_mb": 112.935,
+        "nand_write_to_read_ratio": 0.000198,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 162.183,
+            "write_mb": 18.833
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 132.211,
+            "write_mb": 10.224
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 276.749,
+            "write_mb": 83.878
+          }
+        },
+        "hw_accum_cluster_watts": 49.1
+      },
+      "4": {
+        "run_tag": "fan_p4_v8_same_b256",
+        "tok_s_all": 121.788,
+        "tok_s_steady": 121.21,
+        "wave_step_s_steady": 2.112,
+        "board_watts": 59.92,
+        "joules_per_tok_steady": 0.4943,
+        "nvme_mb_per_tok": 38.406,
+        "peak_gib": 12.178,
+        "multi_node_speedup_vs_1mac_same_B": 4.21,
+        "sampled_cluster_watts_mean": 59.92,
+        "sampled_cluster_watts_p95": 66.22,
+        "iokit_cluster_read_gb": 586.82,
+        "iokit_cluster_write_mb": 85.692,
+        "nand_write_to_read_ratio": 0.000146,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 117.964,
+            "write_mb": 4.854
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 96.954,
+            "write_mb": 26.96
+          },
+          "local": {
+            "read_gb": 186.962,
+            "write_mb": 45.138
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 184.94,
+            "write_mb": 8.741
+          }
+        },
+        "hw_accum_cluster_watts": 79.62
+      }
+    },
+    "2560": {
+      "1": {
+        "tok_s_all": 54.737,
+        "tok_s_steady": 54.787,
+        "wave_step_s_steady": 46.726,
+        "board_watts": 25.48,
+        "joules_per_tok_steady": 0.4651,
+        "nvme_mb_per_tok": 12.068,
+        "peak_gib": 20.489,
+        "multi_node_speedup_vs_1mac_same_B": 1.0
+      },
+      "2": {
+        "run_tag": "fan_p2_v8_same_b2560",
+        "tok_s_all": 86.264,
+        "tok_s_steady": 82.49,
+        "wave_step_s_steady": 31.034,
+        "board_watts": 40.2,
+        "joules_per_tok_steady": 0.4873,
+        "nvme_mb_per_tok": 9.787,
+        "peak_gib": 18.433,
+        "multi_node_speedup_vs_1mac_same_B": 1.51,
+        "sampled_cluster_watts_mean": 40.2,
+        "sampled_cluster_watts_p95": 48.12,
+        "iokit_cluster_read_gb": 619.005,
+        "iokit_cluster_write_mb": 114.07,
+        "nand_write_to_read_ratio": 0.000184,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 303.58,
+            "write_mb": 42.058
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 315.426,
+            "write_mb": 72.012
+          }
+        },
+        "hw_accum_cluster_watts": 43.23
+      },
+      "3": {
+        "run_tag": "fan_p3_v8_same_b2560",
+        "tok_s_all": 128.907,
+        "tok_s_steady": 130.254,
+        "wave_step_s_steady": 19.654,
+        "board_watts": 34.76,
+        "joules_per_tok_steady": 0.2669,
+        "nvme_mb_per_tok": 8.381,
+        "peak_gib": 18.66,
+        "multi_node_speedup_vs_1mac_same_B": 2.38,
+        "sampled_cluster_watts_mean": 34.76,
+        "sampled_cluster_watts_p95": 64.48,
+        "iokit_cluster_read_gb": 834.991,
+        "iokit_cluster_write_mb": 221.946,
+        "nand_write_to_read_ratio": 0.000266,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 254.259,
+            "write_mb": 92.803
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 209.951,
+            "write_mb": 56.463
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 370.782,
+            "write_mb": 72.679
+          }
+        },
+        "hw_accum_cluster_watts": 66.86
+      },
+      "4": {
+        "run_tag": "fan_p4_v7_energy_same_b2560",
+        "tok_s_all": 180.568,
+        "tok_s_steady": 178.055,
+        "wave_step_s_steady": 14.378,
+        "board_watts": 109.34,
+        "joules_per_tok_steady": 0.6141,
+        "nvme_mb_per_tok": 7.528,
+        "peak_gib": 17.666,
+        "multi_node_speedup_vs_1mac_same_B": 3.25
+      }
+    }
+  },
+  "matched_B2560_scaling_matrix_multiprompt": {
+    "1": {
+      "concurrent_prompts": 16,
+      "tok_s_all": 49.331,
+      "tok_s_steady": 48.109,
+      "board_watts": 24.71,
+      "joules_per_tok_steady": 0.5137,
+      "nvme_gb_per_wave": 111.177,
+      "nvme_mb_per_tok": 43.429,
+      "peak_gib": 20.399,
+      "multi_node_speedup_vs_1mac_same_B": 1.0
+    },
+    "2": {
+      "run_tag": "fan_p2_v8_mixed32_b2560",
+      "concurrent_prompts": 32,
+      "tok_s_all": 72.644,
+      "tok_s_steady": 70.434,
+      "board_watts": 27.79,
+      "joules_per_tok_steady": 0.3946,
+      "nvme_gb_per_wave": 94.239,
+      "nvme_mb_per_tok": 36.812,
+      "peak_gib": 18.196,
+      "multi_node_speedup_vs_1mac_same_B": 1.46,
+      "sampled_cluster_watts_mean": 27.79,
+      "sampled_cluster_watts_p95": 30.72,
+      "iokit_cluster_read_gb": 2125.818,
+      "iokit_cluster_write_mb": 153.645,
+      "nand_write_to_read_ratio": 7.2e-05,
+      "per_host_iokit": {
+        "test-ds-2@192.168.2.1": {
+          "read_gb": 1007.494,
+          "write_mb": 56.144
+        },
+        "deepinfer@192.168.2.4": {
+          "read_gb": 1118.324,
+          "write_mb": 97.501
+        }
+      },
+      "hw_accum_cluster_watts": 42.0
+    },
+    "3": {
+      "run_tag": "fan_p3_v8_mixed48_b2560",
+      "concurrent_prompts": 48,
+      "tok_s_all": 115.894,
+      "tok_s_steady": 111.512,
+      "board_watts": 55.57,
+      "joules_per_tok_steady": 0.4983,
+      "nvme_gb_per_wave": 90.964,
+      "nvme_mb_per_tok": 35.533,
+      "peak_gib": 18.275,
+      "multi_node_speedup_vs_1mac_same_B": 2.32,
+      "sampled_cluster_watts_mean": 55.57,
+      "sampled_cluster_watts_p95": 72.68,
+      "iokit_cluster_read_gb": 3116.888,
+      "iokit_cluster_write_mb": 191.832,
+      "nand_write_to_read_ratio": 6.2e-05,
+      "per_host_iokit": {
+        "test-ds-2@192.168.2.1": {
+          "read_gb": 963.736,
+          "write_mb": 36.717
+        },
+        "deepinfer@192.168.2.2": {
+          "read_gb": 781.876,
+          "write_mb": 68.915
+        },
+        "deepinfer@192.168.2.4": {
+          "read_gb": 1371.276,
+          "write_mb": 86.2
+        }
+      },
+      "hw_accum_cluster_watts": 67.07
+    },
+    "4": {
+      "run_tag": "fan_p4_v7_ab1_crosswave_anchors_b2560",
+      "concurrent_prompts": 64,
+      "tok_s_all": 148.294,
+      "tok_s_steady": 141.408,
+      "board_watts": 102.86,
+      "joules_per_tok_steady": 0.7274,
+      "nvme_gb_per_wave": 124.121,
+      "nvme_mb_per_tok": 48.485,
+      "peak_gib": 17.108,
+      "multi_node_speedup_vs_1mac_same_B": 2.94
+    }
+  },
+  "online_poisson_ragged_serving_4mac": {
+    "fan_p4_v8_poisson_lam035_ragged_b1024": {
+      "stages": "0-8,9-17,18-28,29-39",
+      "rows_per_wave": 1024,
+      "waves": 4,
+      "steps": 20,
+      "raw_tok_s_all": 78.23,
+      "raw_tok_s_steady": 74.77,
+      "useful_tok_s_all": 78.23,
+      "useful_tok_s_steady": 74.77,
+      "useful_occupancy_all_pct": 100.0,
+      "useful_occupancy_steady_pct": 100.0,
+      "peak_gib": 19.931,
+      "poisson_tail_latency": {
+        "lambda_req_groups_per_s": 0.35,
+        "completed_groups": 75,
+        "completed_sequences": 4800,
+        "swaps_admitted": 75,
+        "mean_active_slot_occupancy_pct": 100.0,
+        "queue_wait_p50_s": 0.0,
+        "queue_wait_p95_s": 342.827,
+        "queue_wait_p99_s": 498.137,
+        "tpot_p50_s": 51.141,
+        "tpot_p95_s": 53.918,
+        "tpot_p99_s": 54.384,
+        "e2e_p50_s": 557.08,
+        "e2e_p95_s": 936.606,
+        "e2e_p99_s": 954.781
+      },
+      "nand_endurance_and_pmu": {
+        "sampled_cluster_watts_mean": 101.23,
+        "sampled_cluster_watts_p95": 107.72,
+        "iokit_cluster_read_gb": 10827.981,
+        "iokit_cluster_write_mb": 11157.848,
+        "nand_write_to_read_ratio": 0.00103,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 2486.916,
+            "write_mb": 1261.941
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 1906.688,
+            "write_mb": 1662.534
+          },
+          "local": {
+            "read_gb": 3014.277,
+            "write_mb": 7966.544
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 3420.1,
+            "write_mb": 266.83
+          }
+        },
+        "hw_accum_cluster_watts": 94.55
+      }
+    },
+    "fan_p4_v8_poisson_lam065_ragged_b1024": {
+      "stages": "0-8,9-17,18-28,29-39",
+      "rows_per_wave": 1024,
+      "waves": 4,
+      "steps": 20,
+      "raw_tok_s_all": 78.55,
+      "raw_tok_s_steady": 75.1,
+      "useful_tok_s_all": 78.55,
+      "useful_tok_s_steady": 75.1,
+      "useful_occupancy_all_pct": 100.0,
+      "useful_occupancy_steady_pct": 100.0,
+      "peak_gib": 19.931,
+      "poisson_tail_latency": {
+        "lambda_req_groups_per_s": 0.65,
+        "completed_groups": 75,
+        "completed_sequences": 4800,
+        "swaps_admitted": 75,
+        "mean_active_slot_occupancy_pct": 100.0,
+        "queue_wait_p50_s": 0.0,
+        "queue_wait_p95_s": 365.247,
+        "queue_wait_p99_s": 545.557,
+        "tpot_p50_s": 50.882,
+        "tpot_p95_s": 53.659,
+        "tpot_p99_s": 54.456,
+        "e2e_p50_s": 568.23,
+        "e2e_p95_s": 938.389,
+        "e2e_p99_s": 952.185
+      },
+      "nand_endurance_and_pmu": {
+        "sampled_cluster_watts_mean": 104.09,
+        "sampled_cluster_watts_p95": 114.89,
+        "iokit_cluster_read_gb": 10819.716,
+        "iokit_cluster_write_mb": 13736.358,
+        "nand_write_to_read_ratio": 0.00127,
+        "per_host_iokit": {
+          "test-ds-2@192.168.2.1": {
+            "read_gb": 2485.166,
+            "write_mb": 2126.582
+          },
+          "deepinfer@192.168.2.2": {
+            "read_gb": 1908.171,
+            "write_mb": 1183.977
+          },
+          "local": {
+            "read_gb": 3010.978,
+            "write_mb": 9415.93
+          },
+          "deepinfer@192.168.2.4": {
+            "read_gb": 3415.4,
+            "write_mb": 1009.869
+          }
+        },
+        "hw_accum_cluster_watts": 93.24
+      }
+    }
+  }
+}

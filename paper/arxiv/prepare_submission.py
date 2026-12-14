@@ -110,7 +110,7 @@ def check_fingerprints(files):
         assert logs[name]["source_sha256"] == value, name
     for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
         assert logs[name]["completed"], name
-    assert len(logs["cluster_scaling.json"]["runs"]) >= 74
+    assert len(logs["cluster_scaling.json"]["runs"]) >= 89
     return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
 
 
@@ -170,7 +170,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 37, f"Expected 37 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 40, f"Expected 40 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -196,7 +196,7 @@ def main():
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 8 figures. v7: adds Proposition 4 (MoE SSD energy amortization & zero-swap-write law) with direct Apple PMU whole-board power telemetry (11.22 -> 0.52-0.61 J/token, 15.4-21.8x lower energy & 40.4-260x fewer flash bytes/token than B=1), FlashIndexer-MLX + DoSA-Metal scaling bit-exactly to 1M and 2M tokens on one 24 GB M4 laptop (7.15x / 196.2% MFU at 1M and 7.89x / 206.6% MFU at 2M in 7.49 GiB, 0/4,194,304 Top-K diffs), zero-padding ragged variable-length serving with distributed in-flight EOS slot hot-swapping (1.99x TTFT, 2.70x steady useful goodput), cross-wave bitmask anchor slabs (+96.4% trace hits), Propositions 1-3 + Corollary 1, 7-rung ablation waterfall, and 74 multi-laptop runs up to 180.6 tok/s (142.2x) shared-prompt and 139.9-148.3 tok/s across 64 distinct prompts on four 24 GB MacBook Airs. Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 8 figures. v8: adds matched-B 1-to-4 Mac batch-vs-scaling decomposition (4.21-8.93x super-linear 4-Mac speedups at B=16-256; 3.25x over 1-Mac's 54.8 tok/s batched ceiling at B=2560), online stochastic Poisson ragged serving (75 live swaps, 1.06-1.07x p99/p50 TPOT stability), IOBlockStorageDriver hardware NAND write-endurance audit (0.002-0.030% write/read across >32.5 TB flash reads), Belady OPT competitive bound & unified IEEE-754/Metal-FTZ Lemma 2 proof (65,279 thresholds machine-verified), Proposition 4 Apple PMU board energy (11.22 -> 0.52-0.61 J/tok), FlashIndexer-MLX + DoSA-Metal at 1M-2M tokens (7.89x / 206.6% MFU in 7.49 GiB, 0/4.19M Top-K diffs), and 89 multi-laptop runs up to 180.6 tok/s (142.2x). Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

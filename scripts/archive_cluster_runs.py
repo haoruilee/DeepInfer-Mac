@@ -35,13 +35,29 @@ def load_rank_json(tag: str) -> tuple[list[dict], float | None]:
         if not p.exists():
             continue
         lines = p.read_text().splitlines()
+        rank_pre = None
         for ln in lines:
             m = pat_pre.search(ln)
             if m:
-                prefills.append(float(m.group(1)))
+                rank_pre = float(m.group(1))
+                prefills.append(rank_pre)
         js = [json.loads(ln) for ln in lines if ln.startswith("{")]
         if js:
             out.append(js[-1])
+        else:
+            tr = load_step_trace(tag, r)
+            if tr:
+                h2 = tr[len(tr) // 2 :]
+                out.append({
+                    "rank": r,
+                    "layers": h2[-1]["layers"],
+                    "prefill_s": rank_pre,
+                    "stage_s": float(np.mean([x["stage_s"] for x in h2])),
+                    "idle_s": float(np.mean([x["idle_s"] for x in h2])),
+                    "GB_per_stage": float(np.mean([x["experts_gb"] for x in h2])),
+                    "ssd_wait_s": float(np.mean([x["ssd_wait_s"] for x in h2])),
+                    "peak_GB": max(x["peak_gb"] for x in tr),
+                })
     return out, (round(max(prefills), 2) if prefills else None)
 
 
@@ -381,6 +397,11 @@ def main():
         ("fan_p4_v7_varlen_ragged_static_b1024", "ablation_v7_ragged", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
         ("fan_p4_v7_varlen_ragged_cont_eos_b1024", "ablation_v7_ragged", "fan_cold", 4, 112, "0-8,9-17,18-28,29-39"),
         ("fan_p4_v7_energy_same_b2560", "energy_v7", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v8_same_b16", "scaling_v8", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v8_same_b64", "scaling_v8", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v8_same_b256", "scaling_v8", "fan_cold", 4, 1, "0-8,9-18,19-29,30-39"),
+        ("fan_p4_v8_poisson_lam035_ragged_b1024", "poisson_v8_ragged", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
+        ("fan_p4_v8_poisson_lam065_ragged_b1024", "poisson_v8_ragged", "fan_cold", 4, 64, "0-8,9-17,18-28,29-39"),
         ("cold_p4_v4_same_b2560", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_v4_same_ultra", "pipe_v4", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
         ("cold_p4_same_rebal", "pipe", "cold", 4, 1, "0-8,9-18,19-29,30-39"),
@@ -401,6 +422,16 @@ def main():
         ("cold_p4_exo_ring1", "exo_ring1", "cold", 4, 16, "0-9,10-19,20-29,30-39"),
     ]
     cold_tags = [
+        ("fan_p3_v8_same_b16", "scaling_v8", "fan_cold", 3, 1, "0-12,13-23,24-39"),
+        ("fan_p3_v8_same_b64", "scaling_v8", "fan_cold", 3, 1, "0-12,13-23,24-39"),
+        ("fan_p3_v8_same_b256", "scaling_v8", "fan_cold", 3, 1, "0-12,13-23,24-39"),
+        ("fan_p3_v8_same_b2560", "scaling_v8", "fan_cold", 3, 1, "0-12,13-23,24-39"),
+        ("fan_p3_v8_mixed48_b2560", "scaling_v8", "fan_cold", 3, 48, "0-12,13-23,24-39"),
+        ("fan_p2_v8_same_b16", "scaling_v8", "fan_cold", 2, 1, "0-20,21-39"),
+        ("fan_p2_v8_same_b64", "scaling_v8", "fan_cold", 2, 1, "0-20,21-39"),
+        ("fan_p2_v8_same_b256", "scaling_v8", "fan_cold", 2, 1, "0-20,21-39"),
+        ("fan_p2_v8_same_b2560", "scaling_v8", "fan_cold", 2, 1, "0-20,21-39"),
+        ("fan_p2_v8_mixed32_b2560", "scaling_v8", "fan_cold", 2, 32, "0-20,21-39"),
         ("fan_p3_v5_hom3m4_same_b2560", "pipe_v5_fan_3m4", "fan_cold", 3, 1, "0-11,12-24,25-39"),
         ("fan_p3_v5_hom3m4_mixed48_b2560", "pipe_v5_fan_3m4", "fan_cold", 3, 48, "0-11,12-24,25-39"),
         ("fan_p3_v5_het_yoco_same_b2560", "pipe_v5_fan", "fan_cold", 3, 1, "0-12,13-23,24-39"),

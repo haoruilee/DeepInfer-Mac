@@ -83,6 +83,8 @@ def main():
     fidx = log("flash_indexer_m4.json")
     fidx_ext = log("flash_indexer_extreme_1m_2m_m4.json")
     energy = log("energy_efficiency_cluster.json")
+    v8_rep = log("v8_scaling_and_poisson.json")
+    s1_bat = log("single_mac_batched_m4.json")
     e2e = log("e2e_long_prefill_m4.json")
     e2e_k64 = log("e2e_long_prefill_64k_kernel_only_m4.json")
     qniah = log("quality_and_niah_m4.json")
@@ -90,7 +92,13 @@ def main():
     ll_abl = log("apple_silicon_lowlevel_ablation_m4.json")
     kw_abl = log("keepwarm_vs_slack_m4.json")
     assert (
-        len(cluster["runs"]) >= 74
+        len(cluster["runs"]) >= 89
+        and len(s1_bat["shared_prefix_sweep"]) == 5
+        and v8_rep["matched_B_scaling_matrix_shared_prefix"]["16"]["4"]["multi_node_speedup_vs_1mac_same_B"] > 8.5
+        and v8_rep["matched_B_scaling_matrix_shared_prefix"]["64"]["4"]["multi_node_speedup_vs_1mac_same_B"] > 5.5
+        and v8_rep["matched_B_scaling_matrix_shared_prefix"]["256"]["4"]["multi_node_speedup_vs_1mac_same_B"] > 4.1
+        and v8_rep["matched_B_scaling_matrix_shared_prefix"]["2560"]["4"]["multi_node_speedup_vs_1mac_same_B"] > 3.2
+        and v8_rep["online_poisson_ragged_serving_4mac"]["fan_p4_v8_poisson_lam035_ragged_b1024"]["poisson_tail_latency"]["swaps_admitted"] == 75
         and cluster["runs"]["fan_p4_v7_energy_same_b2560"]["tok_s_all"] > 180.0
         and cluster["runs"]["fan_p4_v7_energy_same_b2560"]["tok_s_second_half"] > 178.0
         and cluster["runs"]["fan_p4_v7_varlen_ragged_cont_eos_b1024"]["tok_s_second_half"] > 74.0

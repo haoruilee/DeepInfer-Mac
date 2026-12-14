@@ -10,7 +10,7 @@ Build the existing project with `tectonic -X compile main.tex` from this directo
 
 ## arXiv submission
 
-The prepared upload and field-by-field instructions are in [arxiv/README.md](arxiv/README.md). The upload archive includes the exact local code, tests and saved measurements as ancillary material, independently of the public repository's current revision. `deepinfer-mac-arxiv-kit.zip` is the complete handoff package; upload only the `deepinfer-mac-arxiv-upload.zip` inside it. The paper is prepared for XeLaTeX with TeX Live 2025. The author still needs to review the arXiv-generated PDF, choose a license and complete any required account endorsement.
+The prepared upload and field-by-field instructions are in [arxiv/README.md](arxiv/README.md). For conference target selection (USENIX ATC '27, ICML '27, SOSP '27, ASPLOS '28), historical systems paper storytelling analysis, zero-weakness proof verification, and our four-persona red-team review matrix, see [../docs/CONFERENCE_STRATEGY_AND_REVIEW_AUDIT.md](../docs/CONFERENCE_STRATEGY_AND_REVIEW_AUDIT.md). The upload archive includes the exact local code, tests and saved measurements as ancillary material, independently of the public repository's current revision. `deepinfer-mac-arxiv-kit.zip` is the complete handoff package; upload only the `deepinfer-mac-arxiv-upload.zip` inside it. The paper is prepared for XeLaTeX with TeX Live 2025. The author still needs to review the arXiv-generated PDF, choose a license and complete any required account endorsement.
 
 ## Fresh measurements
 

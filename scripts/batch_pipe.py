@@ -36,6 +36,7 @@ UI_RANK = int(os.environ.get("PIPE_UI_RANK", str(min(2, len(HOSTS) - 1)))) if SH
 RAGGED = os.environ.get("PIPE_RAGGED", "0") == "1"
 PADDED_MAX = os.environ.get("PIPE_PADDED_MAX", "0") == "1" and not RAGGED
 CONTINUOUS_EOS = RAGGED and os.environ.get("PIPE_CONTINUOUS_EOS", "0") == "1"
+POISSON_LAMBDA = float(os.environ.get("PIPE_POISSON_LAMBDA", "0.0")) if CONTINUOUS_EOS else 0.0
 EOS_CYCLE = (4, 6, 8, 10, 12, 14, 18, 22)
 assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen")
 
@@ -68,7 +69,11 @@ mesh = BT.Mesh(RANK, HOSTS)
 print(f"rank {RANK}: mesh connected ({sorted(mesh.socks)}) at {time.perf_counter() - t_boot:.1f}s", flush=True)
 
 n_total_prompts = WAVES * NP if DISTINCT_WAVES else NP
-n_reserve_prompts = (WAVES * sum(1 for b in (EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)) if b < STEPS)) if CONTINUOUS_EOS else 0
+n_reserve_prompts = (
+    (WAVES * NP * 2)
+    if (CONTINUOUS_EOS and POISSON_LAMBDA > 0.0)
+    else ((WAVES * sum(1 for b in (EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)) if b < STEPS)) if CONTINUOUS_EOS else 0)
+)
 if RAGGED:
     all_var_prompts = variable_length_ids(llm, n_total_prompts + n_reserve_prompts)
     prompt_list = all_var_prompts[:n_total_prompts]
@@ -81,6 +86,7 @@ else:
     prompt_list = equal_length_ids(llm, n_total_prompts)
     reserve_prompt_list = []
 t0 = time.perf_counter()
+t0_decode_wall = t0
 
 reserve_states = None
 reserve_first_toks: list[int] = []
@@ -228,26 +234,82 @@ def _build_next_wave_state(layers):
 swaps_executed = 0
 reserve_cursor = 0
 group_rows = ROWS // NP
+t0_decode_wall = 0.0
+poisson_rng = np.random.default_rng(PIPE_SEED + 2026)
+n_res_total = len(reserve_prompt_list)
+poisson_arrivals = (
+    np.cumsum(poisson_rng.exponential(1.0 / POISSON_LAMBDA, size=max(1, n_res_total))).tolist()
+    if POISSON_LAMBDA > 0.0 and n_res_total > 0
+    else [0.0] * n_res_total
+)
+# Per-(wave, slot) live tracking for Poisson / continuous serving tail-latency audit
+slot_active = [[True] * NP for _ in range(WAVES)]
+slot_budget = [[EOS_CYCLE[(w * 3 + p) % len(EOS_CYCLE)] if POISSON_LAMBDA > 0.0 else EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)] for w in range(WAVES)]
+slot_steps_done = [[0] * NP for _ in range(WAVES)]
+slot_arrival_rel = [[0.0] * NP for _ in range(WAVES)]
+slot_admit_rel = [[0.0] * NP for _ in range(WAVES)]
+completed_req_records: list[dict] = []
+active_slot_samples: list[float] = []
 
 
 def _on_wave_step(w, k, toks):
     global swaps_executed, reserve_cursor
     if not CONTINUOUS_EOS or not reserve_states:
         return toks, ()
+    now_rel = max(0.0, time.perf_counter() - t0_decode_wall)
     swaps = []
     out_toks = None
+    if POISSON_LAMBDA <= 0.0:
+        for slot_p in range(NP):
+            budget = EOS_CYCLE[slot_p % len(EOS_CYCLE)]
+            if k == budget and reserve_cursor < len(reserve_states):
+                rid = reserve_cursor
+                reserve_cursor += 1
+                r0 = slot_p * group_rows
+                swaps.append((r0, group_rows, rid))
+                if out_toks is None:
+                    out_toks = list(toks)
+                ft = reserve_first_toks[rid]
+                out_toks[r0 : r0 + group_rows] = [ft] * group_rows
+                swaps_executed += 1
+        return (toks if out_toks is None else out_toks), tuple(swaps)
+
+    # Stochastic Poisson arrival serving: track active step budgets, retire finished requests, and admit arrived queue
     for slot_p in range(NP):
-        budget = EOS_CYCLE[slot_p % len(EOS_CYCLE)]
-        if k == budget and reserve_cursor < len(reserve_states):
-            rid = reserve_cursor
-            reserve_cursor += 1
-            r0 = slot_p * group_rows
-            swaps.append((r0, group_rows, rid))
-            if out_toks is None:
-                out_toks = list(toks)
-            ft = reserve_first_toks[rid]
-            out_toks[r0 : r0 + group_rows] = [ft] * group_rows
-            swaps_executed += 1
+        if slot_active[w][slot_p]:
+            slot_steps_done[w][slot_p] += 1
+            if slot_steps_done[w][slot_p] >= slot_budget[w][slot_p]:
+                gen_toks = slot_steps_done[w][slot_p]
+                admit_t = slot_admit_rel[w][slot_p]
+                arr_t = slot_arrival_rel[w][slot_p]
+                exec_s = max(1e-3, now_rel - admit_t)
+                completed_req_records.append({
+                    "wave": int(w),
+                    "slot": int(slot_p),
+                    "output_tokens": int(gen_toks),
+                    "queue_wait_s": round(max(0.0, admit_t - arr_t), 3),
+                    "decode_s": round(exec_s, 3),
+                    "e2e_s": round(max(1e-3, now_rel - arr_t), 3),
+                    "tpot_s": round(exec_s / max(1, gen_toks), 3),
+                })
+                slot_active[w][slot_p] = False
+        if not slot_active[w][slot_p] and reserve_cursor < len(reserve_states):
+            if poisson_arrivals[reserve_cursor] <= now_rel:
+                rid = reserve_cursor
+                reserve_cursor += 1
+                r0 = slot_p * group_rows
+                swaps.append((r0, group_rows, rid))
+                if out_toks is None:
+                    out_toks = list(toks)
+                ft = reserve_first_toks[rid]
+                out_toks[r0 : r0 + group_rows] = [ft] * group_rows
+                swaps_executed += 1
+                slot_active[w][slot_p] = True
+                slot_steps_done[w][slot_p] = 0
+                slot_budget[w][slot_p] = EOS_CYCLE[(rid + slot_p) % len(EOS_CYCLE)]
+                slot_arrival_rel[w][slot_p] = poisson_arrivals[rid]
+                slot_admit_rel[w][slot_p] = now_rel
+    active_slot_samples.append(sum(1 for flag in slot_active[w] if flag) / float(NP))
     return (toks if out_toks is None else out_toks), tuple(swaps)
 
 
@@ -273,6 +335,7 @@ def on_step(r):
 
 
 t0 = time.perf_counter()
+t0_decode_wall = t0
 showcase_fp = None
 ui_ts: list[float] = []
 if UI_RANK is not None and RANK == UI_RANK:
@@ -341,6 +404,17 @@ else:
 if showcase_fp is not None:
     showcase_fp.write(json.dumps({"event": "done", "ts": time.time()}) + "\n")
     showcase_fp.close()
+occ_all_emp, occ_h2_emp, poisson_done_cnt = 1.0, 1.0, 0
+if CONTINUOUS_EOS and POISSON_LAMBDA > 0.0:
+    if RANK == 0:
+        occ_all_emp = float(np.mean(active_slot_samples)) if active_slot_samples else 1.0
+        h2_samp = active_slot_samples[len(active_slot_samples) // 2 :]
+        occ_h2_emp = float(np.mean(h2_samp)) if h2_samp else occ_all_emp
+        if not stage.last:
+            mesh.send(mesh.world - 1, [("poisson_occ", (occ_all_emp, occ_h2_emp, int(swaps_executed), len(completed_req_records)))])
+    elif stage.last:
+        occ_all_emp, occ_h2_emp, swaps_executed, poisson_done_cnt = mesh.recv(0)[0][1]
+
 half = stage.log[len(stage.log) // 2:]
 out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "prompt_suite": PROMPT_SUITE,
        "prompt_offset": PROMPT_OFFSET, "schedule": SCHEDULE, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS,
@@ -357,10 +431,35 @@ out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "pr
 if RAGGED or PADDED_MAX:
     out["ragged_mode"] = "ragged_continuous_eos" if CONTINUOUS_EOS else ("ragged_static" if RAGGED else "padded_max_static")
     n_swaps_expected = WAVES * sum(1 for p in range(NP) if EOS_CYCLE[p % len(EOS_CYCLE)] < STEPS) if CONTINUOUS_EOS else 0
-    out["swaps_executed"] = int(swaps_executed if RANK == 0 else n_swaps_expected)
-    out["completed_requests_groups"] = int(WAVES * NP + n_swaps_expected)
+    out["swaps_executed"] = int(swaps_executed if (RANK == 0 or POISSON_LAMBDA > 0.0) else n_swaps_expected)
+    out["completed_requests_groups"] = int(
+        (len(completed_req_records) if RANK == 0 else poisson_done_cnt)
+        if POISSON_LAMBDA > 0.0
+        else (WAVES * NP + n_swaps_expected)
+    )
 if RANK == 0 and CONTINUOUS_EOS:
     out["swaps_executed_rank0"] = int(swaps_executed)
+    if POISSON_LAMBDA > 0.0 and completed_req_records:
+        qw = np.array([r["queue_wait_s"] for r in completed_req_records], dtype=np.float64)
+        tp = np.array([r["tpot_s"] for r in completed_req_records], dtype=np.float64)
+        e2 = np.array([r["e2e_s"] for r in completed_req_records], dtype=np.float64)
+        occ_emp = float(np.mean(active_slot_samples)) if active_slot_samples else 1.0
+        out["poisson_serving"] = {
+            "lambda_req_groups_per_s": POISSON_LAMBDA,
+            "completed_groups": len(completed_req_records),
+            "completed_sequences": int(len(completed_req_records) * group_rows),
+            "swaps_admitted": int(swaps_executed),
+            "mean_active_slot_occupancy_pct": round(occ_emp * 100.0, 2),
+            "queue_wait_p50_s": round(float(np.percentile(qw, 50)), 3),
+            "queue_wait_p95_s": round(float(np.percentile(qw, 95)), 3),
+            "queue_wait_p99_s": round(float(np.percentile(qw, 99)), 3),
+            "tpot_p50_s": round(float(np.percentile(tp, 50)), 3),
+            "tpot_p95_s": round(float(np.percentile(tp, 95)), 3),
+            "tpot_p99_s": round(float(np.percentile(tp, 99)), 3),
+            "e2e_p50_s": round(float(np.percentile(e2, 50)), 3),
+            "e2e_p95_s": round(float(np.percentile(e2, 95)), 3),
+            "e2e_p99_s": round(float(np.percentile(e2, 99)), 3),
+        }
 out["layers_end"] = [f"{a}-{b-1}" for a, b in stage.rng]
 out["slabs"] = [(round(lay.stride / 1e6, 2), p.slots, p.request_limit) for lay, p in llm.model.w.experts.plan.items()]
 if RANK == 0:
@@ -383,8 +482,8 @@ if stage.last:
         out["tokens"] = ROWS * len(d)
         if RAGGED or PADDED_MAX:
             if CONTINUOUS_EOS:
-                occ_all = 1.0
-                occ_h2 = 1.0
+                occ_all = occ_all_emp if POISSON_LAMBDA > 0.0 else 1.0
+                occ_h2 = occ_h2_emp if POISSON_LAMBDA > 0.0 else 1.0
             else:
                 budgets_np = [EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)]
                 occ_all = sum(min(b, STEPS) for b in budgets_np) / float(NP * STEPS)

@@ -56,18 +56,16 @@ inline float prev_bf16_pre_threshold_metal(ushort u) {
     // Exact FP32 pre-rounding floor tau_pre such that bf16_rne(S_fp32) >= tau  ==>  S_fp32 > tau_pre.
     if ((u & 0x7FFF) >= 0x7F80 || u == 0xFF7F) return -INFINITY;
     ushort b_clean = (u == 0x8000) ? (ushort)0x0000 : u;
-    ushort prev_b;
-    if (b_clean == 0x0000) prev_b = 0x8001; // -min_subnormal_bf16
-    else if ((b_clean & 0x8000) == 0) prev_b = b_clean - 1;
-    else prev_b = b_clean + 1;
+    // Cover both IEEE-754 subnormals and Metal FTZ BF16/FP32 rounding without FP32 subnormal flush:
+    if ((b_clean & 0x7F80) == 0) return as_type<float>(0x80800002u); // ulp_down_2(-2^-126), normal FP32
+    if (b_clean == 0x0080) return 0.0f;                              // tau = +2^-126 -> 0.0f < (1-2^-8)*2^-126
+    ushort prev_b = ((b_clean & 0x8000) == 0) ? (ushort)(b_clean - 1) : (ushort)(b_clean + 1);
     float tau_f = bf16_bits_to_float(b_clean);
     float prev_f = bf16_bits_to_float(prev_b);
-    float mid = 0.5f * tau_f + 0.5f * prev_f;
+    float mid = ((b_clean & 0x7F80) < 0x7F00) ? (0.5f * (tau_f + prev_f)) : (0.5f * tau_f + 0.5f * prev_f);
     // Step down 2 FP32 ULPs so FP32 screen rounding at the boundary can never false-drop.
     uint bits = as_type<uint>(mid);
-    if (mid > 0.0f) bits -= 2u;
-    else if (mid < 0.0f) bits += 2u;
-    else return -as_type<float>(2u);
+    bits = (mid > 0.0f) ? (bits - 2u) : (bits + 2u);
     return as_type<float>(bits);
 }
 """
