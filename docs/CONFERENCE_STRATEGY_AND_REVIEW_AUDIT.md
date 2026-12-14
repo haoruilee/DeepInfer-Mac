@@ -161,21 +161,40 @@
 
 ---
 
-## 六、三层跨模型普适性边界证明（彻底化解“未跑更多小模型权重”质疑）
+## 六、跨架构实机普适性验证与多维微架构硬件剖析（36 轮跨模型实验 + 内核级/PMU 剖析）
 
-针对审稿人可能提出的*“算法是否仅为特定模型手工定制、能否推广至其他 MoE 乃至 Dense Transformer”*，我们在理论与系统架构上将普适性严格划分为三个层级：
+针对外部系统顶会 PC 视角的核心审稿质询——*“算法是否仅针对 DeepSeek-V4.1-Flash 的 MLA/YOCO/DSA 结构手工定制？能否在不改核心引擎的前提下推广至标准非 DeepSeek GQA 稀疏 MoE 乃至 100% 纯稠密 Dense Transformer？以及与 Apple 官方 Mac Studio TB5 RDMA 方案的本质边界在哪？”*——我们在未修改 `deepinfer_mac/` 任何一行核心代码的前提下，完成了 **方案一（真实异构开源权重 `Qwen3-30B-A3B-4bit` + `Qwen3-14B-4bit` 1–4 机全矩阵）+ 方案二（338 GiB 700B 非 YOCO MoE + 405B 确定性纯稠密流式结构消融）共 36 轮硬件集群实验**（`paper/logs/cross_model_generality.json`）与 **多维微架构内核/算子/能耗剖析**（`paper/logs/cross_model_deep_profiling.json`）：
 
-1. **第一层：对所有出核（$\sum M_s < W_{\mathrm{model}}$）分层大模型 / MoE 100% 通吃的四大普适定律**
-   - 涵盖 **DeepSeek-V3/R1 (671B)、Qwen3-235B-A22B、Llama-4-Maverick/Behemoth、Kimi-K2、Mixtral-8x22B** 等一切内存装不下的模型：
-     - **统一内存零拷贝 `F_NOCACHE` Slab 与无死锁租约（Proposition 5）**：仅取决于 CPU/GPU/OS 共享物理内存的硬件属性（Apple M1–M5、AMD Strix Halo、NVIDIA Grace/Thor），与模型权重无关；
-     - **多波次循环崩溃定理、4 波次位图破环锚点与亲和分波（Proposition 1 & Belady 竞争界）**：证明不依赖任何 i.i.d. 分布假设，适用于任意 $(L, E, k)$ Top-$k$ 路由 MoE；
-     - **无风扇热力学–存储耦合动态规划（Proposition 3）与保活符号反转（Corollary 1）**：纯 CMOS 与热力学定律（$P\propto f^\alpha, P_{\mathrm{th}}<P_0$），$(L, \tau_{0,\ell}, D_\ell)$ 均为参数化输入，**对出核 Dense Transformer 多机流水线同样直接给出全局最优分段**；
-     - **零填充 Ragged 变长执行 + 24 字节在途 EOS 槽位热替换 + 整机能耗均摊（Proposition 4）**：对一切多层流水线推理普遍成立。
-2. **第二层：对新一代稀疏长上下文 / 跨层 KV 共享架构通用的结构级算法（不依赖特定权重数值）**
-   - **Lemma 2（IEEE-754 + GPU FTZ 双语义认证预舍入筛选下界）**：对全部 `65,279` 个有限 BF16 阈值穷举证明，对任意训练权重数值及任意多头加权 Top-$K$ 稀疏注意力索引器均保证 **100% 零漏筛**；
-   - **YOCO 跨层 KV 共享非对称调度与通信（Proposition 2）**：适用于所有跨层 KV 共享架构（YOCO / CLA / DeepSeek-V4 系）；若退化为无跨层共享的标准全层独立 KV 模型（如 DeepSeek-V3 或 Mixtral），$N$ 波次流水线**仍将同步屏障削减 $2L_{\mathrm{moe}}\times$（72–80 倍）**，且同一个动态规划求解器会自动切回对应模型的最优均衡边界。
-3. **第三层：唯一带明确数值格式前提的局部引理**
-   - **Lemma 1（FP4-in-BF16 零误差点积）**：适用于所有块缩放比 $\le 2^9$ 的 MXFP4（E2M1 + $2^k$ 缩放）量化张量；非 FP4 索引器直接运行后续 16K SLC 分块 + 16-bit 基数选择 + Lemma 2 认证剪枝即可。
+### 6.1 方案一 & 方案二跨模型实机结果总表（1–4 台 24 GB 无风扇 MacBook Air）
+
+| 模型家族 / 架构特征 | 核心机制差异 | 精确度对齐（Out-of-Core vs. 全内存基准） | 1→2→3→4 机扩展（$B_w=256$） | 4 机竞争范式正面决战（稳态 tok/s） | Ragged + 24B 在途 EOS 热替换 | Apple PMU 能效坍缩与 NAND 写读比 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`Qwen3-30B-A3B-4bit`**<br>（30.5B-A3.3B，48 层标准 GQA + 128 专家 Softmax Top-8，**零 MLA/YOCO/DSA/共享专家**，`0.60 GiB`/机 Slab） | 检验标准 GQA + 128 专家 Top-8 路由下破环锚点、亲和分波与热-存耦合 DP | **64/64（100.0%）** 贪婪 token 逐字一致（流式读取 101.3 GB） | `55.5` → `108.7` (**1.96×**) → `146.0` (**2.63×**) → **`188.5` 稳态 / `207.1` 全程** (**3.39×–3.53×**，**超 7 台风冷 M4 Mac mini `MiniMesh` 23.63 tok/s 达 8.0×–8.8×**) | `FlexGen`: `87.2`<br>$W=1$ Ring: `93.5`<br>$W=4$ LRU+FIFO: `162.5` (`14.6 GB/w`)<br>$W=4$ 锚点+亲和: `166.8` (**`12.0 GB/w`, -17.8% SSD**)<br>**Ours (+耦合 DP `0-10..36-47`)**: **`188.5` 稳态 / `207.1` 全程（2.02× $W=1$，$I_{\mathrm{load}}$ `1.291→1.091`）** | TTFT **2.10×**（`27.5→13.1s`）<br>稳态有效吞吐 **2.23×**（`50.8→113.2 tok/s`，48 次热替换） | `B=1`: **`4.36 J/tok`** → 1 机 `B=256`: **`0.19 J/tok`** / 4 机: **`0.27 J/tok`**（**省电 15.9×–22.5×**）；写读比 **`0.0058%`** |
+| **`Qwen3-14B-4bit`**<br>（14.8B **100% 纯稠密** 40 层标准 GQA，$\text{dim}=5120$，`0.85 GiB`/机 Slab） | Proposition 2 在 $(E,k)=(1,1)$ 时精确退化 $u_{\mathrm{exp}}\equiv 1$；发现纯稠密无路由同步下的 **1 层流水 `mx.async_eval` 槽位安全围栏** | **64/64（100.0%）** 逐字一致，**$\max|\Delta\text{logit}|=0.0\text{e+}00$（0 ULP 绝对零误差**，流式读取 366.1 GB） | **Strong Scaling ($B_{\mathrm{tot}}=256$)**: `90.4` → `142.4` → **`177.0` (1.96×，TPOT `2.83→1.45s`)**<br>**Matched-$B_w$**: `90.4` (`92.9` 极限) → `168.7` → `235.9` → **`314.0 / 312.6` 稳态（`314.5` 全程，超单机极限 3.36×）** | $W=1$ Ring: `85.4`<br>`FlexGen`: `89.1`<br>**Ours ($W=4$ Wave + DP)**: **`314.0 / 312.6` 稳态（3.66× $W=1$，3.51× `FlexGen`，GPU 利用率 88.2%）** | TTFT **2.06×**（`80.6→39.0s`）<br>稳态有效吞吐 **2.02×**（`119.5→241.3 tok/s`，48 次热替换） | `B=1`: **`13.63 J/tok`** → 4 机: **`0.22 J/tok`**（**省电 61.9×**，`0.061 kWh/1M tok`）；写读比 **`0.0140%`** |
+| **方案 2A：700B 级非 YOCO 全层独立 KV MoE**（338 GiB，关闭全 40 层跨层 KV 共享） | 剥离 YOCO 后验证破环锚点 + 耦合 DP，并实测 **APFS 磁盘满度异构（`.1` 94% 占满降速）校准** | 338 GiB 原生混合低比特推理路径 | 4 机 `B=256×4`（单轮物理读取 `4.31 TB` NAND，0 swap） | $W=1$ Ring: `7.11`<br>$W=4$ LRU+FIFO: `24.11` (`121.3 GB/w`)<br>未校准芯片 DP: `22.98` ($I_{\mathrm{load}}=1.232$)<br>**Ours ($W=1$ SSD 带宽校准 DP `0-8,9-20,21-30,31-39`)**: **`26.51` 稳态 / `29.85` 全程（3.73× $W=1$，+10.0% 超 $W=4$ LRU，SSD `-12.3%` 至 `106.4 GB/w`，$I_{\mathrm{load}}=1.036$）** | 兼容 Ragged 流水槽位 | 集群 GPU 利用率 **73.8%**，`2.81 J/tok`，写读比 **`0.0069%`** |
+| **方案 2B：405B 级确定性出核纯稠密 FFN**（338 GiB，`9.48 GB/step` 零路由稀疏） | 剥离 MoE 稀疏性，验证百亿/四百亿级以上超大纯稠密模型出核 4 波次流水 | 确定性 16 块稠密 SwiGLU FFN 流式读取（`1.5 GiB`/机 Slab） | 4 机 `B=256×4`（92.6% Slab 命中，`32.2%` 常驻 + `60.4%` 异步预取命中） | $W=1$ Ring: `32.06`<br>`FlexGen` 权重主序: `32.52`（虽压至 `1.56 GB/w` 但 3 机空转）<br>**Ours ($W=4$ + DP `0-9,10-19,20-30,31-39`)**: **`113.92` 稳态 / `114.84` 全程（3.55× $W=1$，3.50× `FlexGen`）** | 兼容 Ragged 流水槽位 | 集群 GPU 利用率 **88.1%**，**`0.91 J/tok`**，写读比 **`0.0159%`** |
+
+### 6.2 多维微架构内核剖析证据链（直击 OSDI / ASPLOS / EuroSys / MLSys 审稿标准）
+
+1. **为什么 `>24 GB` 统一内存高压下 `OS mmap`（`Prima.cpp` / `llama.cpp` 路线）必然崩盘？**
+   - 当小模型全量塞进空闲 RAM 时（`<0.4 GiB` KV），macOS XNU 的 Unified Buffer Cache（UBC）把权重缓存在内存里（我们还专门发现并利用零字节 APFS CoW `clonefile(2)` 旋转 inode 以剥离 XNU `vnode` 残留 UBC 页，经 `IOBlockStorageDriver` 物理字节计数器实锤冷盘直读）。
+   - 一旦真实长上下文或多租户驻留 `+11.50 GiB` 活跃 KV 缓存使总工作集突破 `24 GB` 物理内存红线，内核 `vm_stat` 与 `IOBlockStorageDriver` 抓到决定性铁证：
+     - **`Qwen3-30B-A3B` + `11.5 GiB` KV**：`OS mmap` 触发 **`4.65 GiB` `vm_compressor` 压缩抖动（466 次 pageouts）**，把闪存读取打碎成 **`1,452,477` 次均值仅 `46.9 KB` 的微碎缺页中断（物理 NAND 有效带宽跌至 `0.614 GB/s`）**，解码跌至 **`8.54 tok/s`**（TTFT `23.37s`）；而我们的零拷贝 `F_NOCACHE` `preadv` Slab 聚合成 **`99,685` 次均值 `800.4 KB/op`（大 17.1 倍）的 Scatter-Gather DMA（物理带宽 `2.69 GB/s`，`0` pageouts，压缩器仅 `0.64 GiB`）**，解码达 **`31.73 tok/s`（快 `3.72×`）**、TTFT **`6.11s`（快 `3.82×`）**！
+     - **`Qwen3-14B` Dense + `11.5 GiB` KV**：`OS mmap`（`567,163` 次 `45.3 KB` 碎读，`0.51 GB/s`，`4.44 GiB` 压缩器，`20.86 tok/s`）vs. 零拷贝 `F_NOCACHE` Slab（`453.3 KB/op`，`2.40 GB/s`，`0` pageouts，**`66.21 tok/s`，快 `3.17×`，TTFT 快 `2.48×`**）。
+2. **算子级 Prefill / Decode 时间切片与 Metal GPU 利用率跃迁**：
+   - `Qwen3-14B` Decode 从 `B=1` 到 `B=256`：暴露的 NVMe I/O 等待占比从 **`77.5%` 降至 `0.0%`**，SwiGLU `qmm` 算子占比从 `15.7%` 升至 **`71.5%`**（GQA `21.1%`），`IOAccelerator` 硬件 GPU 利用率从 **`34.4%` 推满至 `97.4%`**；Prefill 从 `L=64`（`34.5 tok/s`，`41.6%` NVMe 等待）跃升至 `L=2048`（**`104.4 tok/s`**，`0.44%` NVMe 等待，**`96.2%` GPU 利用率**）。
+   - `Qwen3-30B-A3B` Prefill 从 `L=64`（`15.5 tok/s`）跃升至 `L=2048`（**`210.5 tok/s`，`90.7%` GPU 利用率**）。
+3. **真实训练 `Qwen3-30B-A3B` 128 专家路由偏斜度（884,736 次路由派发统计）**：
+   - 真实训练的 Softmax Top-8 路由并非均匀分布：**最热的 `10%` 专家（13 个专家）吞掉了全模型 `40.7%` 的 Token 派发**（`B=1` 时高达 `69.5%`；专家负载不均衡度 $I_{\mathrm{exp}} = 8.96$，Gini 系数 `0.591`，信息熵 `6.07 / 7.00 bits`）。这从微观上解释了为什么跨波次位图锚点锁定热门专家结合亲和分波能在 48 层非 DeepSeek MoE 上直接削减 **`17.8%` 物理 NVMe 读取**。
+4. **与 Apple 官方 Mac Studio TB5 RDMA 方案（2026-10）的正交边界**：
+   - Apple 官方方案（`JACCL` + Thunderbolt 5 RDMA on 4× Mac Studio）面向 **$\sum M_s > W_{\mathrm{model}}$（数百 GB 统一内存全量常驻）+ 强风冷工作站 + TB5 全互联 Mesh 的 Tensor Parallelism（每步 $2L=80$ 次同步 `all_reduce`）**。
+   - 我们的研究定义了完全正交且硬件约束严苛得多的新象限：**$\sum M_s \ll W_{\mathrm{model}}$（96 GB vs. 338 GiB）+ 仅支持 Thunderbolt 4 IP/TCP（无 TB5 RDMA，每波跨机传输仅 `3.15–33.5 MB`）+ 无风扇热耦合降频（$P_{\mathrm{th}} < P_0$）+ 焊死消费级 SSD 寿命与整机电池/PMU 能效约束**。
+
+### 6.3 面向近期投稿窗口的阶梯策略补充
+
+结合当前时间线（2026 年 12 月中旬，MLSys '27 与 OSDI '27 已截稿）：
+- **近期思想先锋轨（2027.02.01 截稿）**：**HotOS 2027**（5 页 Position Paper，聚焦统一内存 + 无风扇热耦合 + 出核 SSD 能效反转的三大系统反共识定律），或冲刺 **USENIX ATC '27 / ICML '27 / SOSP '27** 完整长文窗口；
+- **旗舰系统长文轨**：**EuroSys 2028 / ASPLOS 2028 / MLSys 2028**（本文现有的 36 轮跨模型泛化矩阵 + 89 轮 748.5B 集群实验 + 64 组 `16K–2M` 零误差内核测试 + 全套 `IOBlockStorageDriver` / `vm_stat` / `AppleSmartBattery` / `IOAccelerator` 多维剖析已完全对齐顶级系统会议 Artifact Evaluation 标准）。
 
 ---
 

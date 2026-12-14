@@ -1,0 +1,252 @@
+"""Unit tests for cross-model generality (`qwen3` Dense and `qwen3_moe` Sparse MoE):
+verifies exact 4-bit slab conversion, zero-copy `F_NOCACHE` `ExpertStore` bit parity,
+OS `mmap` reader parity, ragged variable-length GQA KV hot-swapping, and Proposition 2
+`(E, k) = (1, 1)` dense-to-MoE unification in `plan_thermal_io_stages`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+
+import mlx.core as mx
+import numpy as np
+
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT))
+sys.path.insert(0, str(_ROOT / "scripts"))
+
+from deepinfer_mac import scaling as SC  # noqa: E402
+from convert_qwen_slabs import convert_checkpoint  # noqa: E402
+from qwen_slab_engine import (  # noqa: E402
+    QwenRawReference,
+    QwenSlabModel,
+    WaveKVState,
+    prefill_stage_batch,
+    slab_greedy_generate,
+    step_stage_wave,
+)
+
+
+def _quant_4bit(rows: int, cols: int, seed: int) -> tuple[mx.array, mx.array, mx.array]:
+    mx.random.seed(seed)
+    w_fp = mx.random.normal((rows, cols)).astype(mx.bfloat16) * 0.04
+    q, s, b = mx.quantize(w_fp, group_size=64, bits=4)
+    mx.eval(q, s, b)
+    return q, s, b
+
+
+def _make_synthetic_qwen_checkpoint(tmp_path: Path, is_moe: bool, n_layers: int = 7) -> Path:
+    raw = tmp_path / ("raw_moe" if is_moe else "raw_dense")
+    raw.mkdir(parents=True, exist_ok=True)
+    dim = 128
+    inter = 64 if is_moe else 192
+    n_heads = 4
+    n_kv_heads = 2
+    head_dim = 32
+    vocab = 256
+    n_experts = 16 if is_moe else None
+    top_k = 4 if is_moe else None
+
+    cfg = {
+        "model_type": "qwen3_moe" if is_moe else "qwen3",
+        "vocab_size": vocab,
+        "hidden_size": dim,
+        "intermediate_size": inter,
+        "moe_intermediate_size": inter if is_moe else None,
+        "num_hidden_layers": n_layers,
+        "num_attention_heads": n_heads,
+        "num_key_value_heads": n_kv_heads,
+        "head_dim": head_dim,
+        "rms_norm_eps": 1e-6,
+        "rope_theta": 1000000.0,
+        "num_experts": n_experts,
+        "num_experts_per_tok": top_k,
+        "norm_topk_prob": True,
+        "tie_word_embeddings": False,
+        "quantization": {"group_size": 64, "bits": 4},
+    }
+    (raw / "config.json").write_text(json.dumps(cfg))
+
+    tensors: dict[str, mx.array] = {}
+    eq, es, eb = _quant_4bit(vocab, dim, 1)
+    tensors["model.embed_tokens.weight"] = eq
+    tensors["model.embed_tokens.scales"] = es
+    tensors["model.embed_tokens.biases"] = eb
+    hq, hs, hb = _quant_4bit(vocab, dim, 2)
+    tensors["lm_head.weight"] = hq
+    tensors["lm_head.scales"] = hs
+    tensors["lm_head.biases"] = hb
+    tensors["model.norm.weight"] = mx.ones((dim,), dtype=mx.bfloat16)
+
+    for l_idx in range(n_layers):
+        p = f"model.layers.{l_idx}"
+        tensors[f"{p}.input_layernorm.weight"] = mx.ones((dim,), dtype=mx.bfloat16)
+        tensors[f"{p}.post_attention_layernorm.weight"] = mx.ones((dim,), dtype=mx.bfloat16)
+        tensors[f"{p}.self_attn.q_norm.weight"] = mx.ones((head_dim,), dtype=mx.bfloat16)
+        tensors[f"{p}.self_attn.k_norm.weight"] = mx.ones((head_dim,), dtype=mx.bfloat16)
+
+        for proj_idx, (pname, out_d) in enumerate(
+            [
+                ("q_proj", n_heads * head_dim),
+                ("k_proj", n_kv_heads * head_dim),
+                ("v_proj", n_kv_heads * head_dim),
+                ("o_proj", dim),
+            ]
+        ):
+            q, s, b = _quant_4bit(out_d, dim, 100 + l_idx * 10 + proj_idx)
+            tensors[f"{p}.self_attn.{pname}.weight"] = q
+            tensors[f"{p}.self_attn.{pname}.scales"] = s
+            tensors[f"{p}.self_attn.{pname}.biases"] = b
+
+        if is_moe:
+            assert n_experts is not None
+            gq, gs, gb = _quant_4bit(n_experts, dim, 300 + l_idx)
+            tensors[f"{p}.mlp.gate.weight"] = gq
+            tensors[f"{p}.mlp.gate.scales"] = gs
+            tensors[f"{p}.mlp.gate.biases"] = gb
+            for sw_idx, (sname, r_d, c_d) in enumerate(
+                [("gate_proj", inter, dim), ("up_proj", inter, dim), ("down_proj", dim, inter)]
+            ):
+                qs, ss, bs = [], [], []
+                for e in range(n_experts):
+                    qe, se, be = _quant_4bit(r_d, c_d, 1000 + l_idx * 200 + sw_idx * 50 + e)
+                    qs.append(qe)
+                    ss.append(se)
+                    bs.append(be)
+                tensors[f"{p}.mlp.switch_mlp.{sname}.weight"] = mx.stack(qs, axis=0)
+                tensors[f"{p}.mlp.switch_mlp.{sname}.scales"] = mx.stack(ss, axis=0)
+                tensors[f"{p}.mlp.switch_mlp.{sname}.biases"] = mx.stack(bs, axis=0)
+        else:
+            for sw_idx, (sname, r_d, c_d) in enumerate(
+                [("gate_proj", inter, dim), ("up_proj", inter, dim), ("down_proj", dim, inter)]
+            ):
+                q, s, b = _quant_4bit(r_d, c_d, 500 + l_idx * 20 + sw_idx)
+                tensors[f"{p}.mlp.{sname}.weight"] = q
+                tensors[f"{p}.mlp.{sname}.scales"] = s
+                tensors[f"{p}.mlp.{sname}.biases"] = b
+
+    mx.save_safetensors(str(raw / "model.safetensors"), tensors)
+    return raw
+
+
+def test_qwen3_dense_slab_and_mmap_exact_parity(tmp_path: Path):
+    raw = _make_synthetic_qwen_checkpoint(tmp_path, is_moe=False)
+    slab = tmp_path / "slab_dense"
+    convert_checkpoint(raw, slab)
+
+    ref = QwenRawReference(raw)
+    prompt = [5, 19, 42, 7, 88, 13]
+    ref_logits, ref_toks = ref.greedy_generate(prompt, max_new=8)
+
+    for io_mode in ("fnocache", "mmap"):
+        # Budget 4 * 49152 = 196608 bytes forces exactly 4 slab slots across 7 layers (evictions every decode step!)
+        m = QwenSlabModel(slab, cache_gb=196608 / (2**30), io_mode=io_mode)
+        sl_logits, sl_toks = slab_greedy_generate(m, prompt, max_new=8)
+        m.close()
+        diff = float(mx.max(mx.abs(sl_logits - ref_logits)).item())
+        assert diff == 0.0, f"dense {io_mode} logit diff {diff}"
+        assert sl_toks == ref_toks, f"dense {io_mode} tokens {sl_toks} != {ref_toks}"
+
+
+def test_qwen3_moe_slab_and_mmap_exact_parity_plus_ragged_swap(tmp_path: Path):
+    raw = _make_synthetic_qwen_checkpoint(tmp_path, is_moe=True)
+    slab = tmp_path / "slab_moe"
+    convert_checkpoint(raw, slab)
+
+    ref = QwenRawReference(raw)
+    prompt_a = [3, 14, 15, 92, 65]
+    prompt_b = [2, 71, 82, 81, 82, 84, 59, 4]
+    ref_logits_a, ref_toks_a = ref.greedy_generate(prompt_a, max_new=6)
+    ref_logits_b, ref_toks_b = ref.greedy_generate(prompt_b, max_new=6)
+
+    for io_mode in ("fnocache", "mmap"):
+        # Budget 16 * 16384 = 262144 bytes forces 16 slab slots across 7 * 16 = 112 experts
+        m = QwenSlabModel(slab, cache_gb=262144 / (2**30), io_mode=io_mode)
+        sl_logits_a, sl_toks_a = slab_greedy_generate(m, prompt_a, max_new=6)
+        m.close()
+        diff = float(mx.max(mx.abs(sl_logits_a - ref_logits_a)).item())
+        assert diff <= 1e-4, f"moe {io_mode} logit diff {diff}"
+        assert sl_toks_a == ref_toks_a, f"moe {io_mode} tokens {sl_toks_a} != {ref_toks_a}"
+
+    # Verify zero-padding ragged decode + in-flight EOS slot hot-swapping matches single-sequence reference!
+    m = QwenSlabModel(slab, cache_gb=0.01, io_mode="fnocache")
+    flat = prompt_a + prompt_b
+    h_out, kvs, _ = prefill_stage_batch(m, m.embed(flat), [len(prompt_a), len(prompt_b)])
+    ws = WaveKVState(m.a, [kvs[0], kvs[1]], [1, 1], 0, m.a.n_layers, max_new=10, ragged=True)
+    hd = m.embed([ref_toks_a[0], ref_toks_b[0]])
+    hd = step_stage_wave(m, ws, hd)
+    lg = m.head(mx.fast.rms_norm(hd, m.norm, m.a.rms_norm_eps)).astype(mx.float32)
+    mx.eval(lg)
+    assert int(mx.argmax(lg[0]).item()) == ref_toks_a[1]
+    assert int(mx.argmax(lg[1]).item()) == ref_toks_b[1]
+
+    # Hot-swap slot 0 with prompt_b's fresh KV state mid-flight without draining slot 1
+    ws.swap_slot(0, 1, kvs[1], m.a)
+    hd2 = m.embed([ref_toks_b[0], ref_toks_b[1]])
+    hd2 = step_stage_wave(m, ws, hd2)
+    lg2 = m.head(mx.fast.rms_norm(hd2, m.norm, m.a.rms_norm_eps)).astype(mx.float32)
+    mx.eval(lg2)
+    assert int(mx.argmax(lg2[0]).item()) == ref_toks_b[1]
+    assert int(mx.argmax(lg2[1]).item()) == ref_toks_b[2]
+    m.close()
+
+
+def test_proposition2_dense_and_non_deepseek_moe_dp_unification():
+    nodes = [
+        SC.preset_node("m4", "cold", "r0-m4"),
+        SC.preset_node("m3", "cold", "r1-m3"),
+        SC.preset_node("m4_dev", "cold", "r2-m4dev"),
+        SC.preset_node("m4", "cold", "r3-m4"),
+    ]
+    # 1. Dense (E, k) = (1, 1) 40-layer Qwen3-14B profile: u_exp == 1.0 identically, M3 gets fewer layers
+    assert SC.expected_expert_fraction(1.0, n_experts=1, top_k=1) == 1.0
+    assert SC.expected_expert_fraction(512.0, n_experts=1, top_k=1) == 1.0
+    dense_layers = [SC.LayerSpec(i, expert_bytes=150_405_120, n_experts=1, top_k=1) for i in range(40)]
+    plan_dense = SC.plan_thermal_io_stages(nodes, dense_layers, rows=256, eff_streams=32.0, cache_gb=0.85)
+    cnts_dense = [b - a for a, b in plan_dense["stages"]]
+    assert sum(cnts_dense) == 40 and cnts_dense[1] < max(cnts_dense)
+
+    # 2. Non-DeepSeek 48-layer 128-expert Top-8 Qwen3-30B-A3B MoE profile: M3 straggler shifted down
+    moe_layers = [SC.LayerSpec(i, expert_bytes=2_654_208, n_experts=128, top_k=8) for i in range(48)]
+    plan_moe = SC.plan_thermal_io_stages(nodes, moe_layers, rows=256, eff_streams=48.0, cache_gb=0.60, affinity_reduction=0.15)
+    cnts_moe = [b - a for a, b in plan_moe["stages"]]
+    assert sum(cnts_moe) == 48 and cnts_moe[1] < max(cnts_moe)
+
+
+def test_scheme2_non_yoco_and_large_dense_modes(tmp_path: Path):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_parity as T
+    import tiny_ckpt
+    from deepinfer_mac import batch as BT
+    from deepinfer_mac.engine import LLM
+    from scheme2_pipe import apply_large_dense_ffn_mode, apply_non_yoco_independent_kv
+
+    rm, _ = T.build()
+    root = tiny_ckpt.write(rm, T.tiny_args(), tmp_path / "tiny_s2", T.TOKENIZER, bits=(4, 4, 4))
+
+    # 1. Non-YOCO independent-KV mode across all layers >= first source
+    llm_ny = LLM(root, expert_cache_gb=0.01, bounded_replay=False, prefill_chunk=16)
+    first_src = min(llm_ny.model.a.kv_source_layers)
+    apply_non_yoco_independent_kv(llm_ny.model)
+    sts, lg, _ = BT.prefill_equal_prompts(llm_ny.model, [[5, 9, 3, 7, 11, 4, 8, 6]])
+    assert set(sts[0].comp.keys()) == set(range(first_src, len(llm_ny.model.layers)))
+    llm_ny.model.a.kv_source_layers = ()
+    bs = BT.BatchState(llm_ny.model, sts[0], 4, 4)
+    out_tok = BT.step(llm_ny.model, bs, [5, 6, 7, 8], sampler=mx.random.categorical)
+    mx.eval(out_tok)
+    assert out_tok.shape == (4,)
+    llm_ny.close()
+
+    # 2. Deterministic fixed-slab Dense-FFN streaming mode
+    llm_dn = LLM(root, expert_cache_gb=0.01, bounded_replay=False, prefill_chunk=16)
+    k_d = min(4, llm_dn.model.a.n_routed_experts)
+    apply_large_dense_ffn_mode(llm_dn.model, k_dense=k_d)
+    sts2, _, sigs2 = BT.prefill_equal_prompts(llm_dn.model, [[5, 9, 3, 7, 11, 4, 8, 6]])
+    assert all(sorted(s) == list(range(k_d)) for s in sigs2[0])
+    bs2 = BT.BatchState(llm_dn.model, sts2[0], 4, 4)
+    out_tok2 = BT.step(llm_dn.model, bs2, [5, 6, 7, 8], sampler=mx.random.categorical)
+    mx.eval(out_tok2)
+    assert out_tok2.shape == (4,)
+    llm_dn.close()
+

@@ -73,6 +73,10 @@ Regenerate the current paper's result macros and new figures from saved logs:
   python paper/figures/make_case_study.py
   python paper/figures/make_replacement.py
   python paper/figures/make_progress.py
+  python paper/figures/make_scaling.py
+  python paper/figures/make_indexer.py
+  python paper/figures/make_ablation.py
+  python paper/figures/make_generality.py
 
 This writes paper/results.tex, paper/results_replacement.tex, paper/results_progress.tex and figure files locally; no TeX file is shipped
 inside this ancillary directory. The manuscript sources are in the submission

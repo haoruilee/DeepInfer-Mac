@@ -1,0 +1,1783 @@
+"""Out-of-core 1-to-4 Mac unified-memory slab inference engine for non-DeepSeek architectures:
+- Standard GQA + 128-Expert Softmax Top-8 Sparse MoE (`Qwen3-30B-A3B-4bit`, `qwen3_moe`)
+- Standard GQA + 100% Dense SwiGLU Transformer (`Qwen3-14B-4bit`, `qwen3`)
+
+Directly exercises DeepInfer-Mac's unmodified core systems stack without modifying `deepinfer_mac/`:
+  1. `deepinfer_mac.store.ExpertStore` (`F_NOCACHE` `preadv` scatter into preallocated unified-memory
+     `Slab` buffers, `cycle` ENU replacement, and per-layer Loop-Cut Hot Anchors)
+  2. `deepinfer_mac.batch.Mesh` (Thunderbolt 4 TCP ring + dedicated `10.77.30.0/30` 1-hop return link)
+  3. `deepinfer_mac.scaling.plan_thermal_io_stages` (Proposition 2 Coupled Passive-Thermal & Storage
+     Minimax DP across heterogeneous M3/M4 nodes, unifying Sparse MoE `(E, k)` and Dense `(1, 1)`)
+  4. `deepinfer_mac.scaling.group_waves_by_affinity` (2-opt Weighted-Jaccard prefill-signature wave packing)
+  5. Zero-padding ragged variable-length prefill/decode + 24-byte in-flight EOS slot hot-swapping.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import mmap
+import os
+import queue
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from deepinfer_mac import batch as BT  # noqa: E402
+from deepinfer_mac import format as F  # noqa: E402
+from deepinfer_mac import pipeline as PL  # noqa: E402
+from deepinfer_mac import scaling as SC  # noqa: E402
+from deepinfer_mac.store import ExpertStore  # noqa: E402
+from hw_profiler import HardwareProfiler, analyze_moe_routing_histogram, flush_apfs_vnode_ubc  # noqa: E402
+
+_POP4 = np.array([bin(i).count("1") for i in range(16)], dtype=np.float32)
+
+
+@dataclass
+class QwenArgs:
+    model_type: str
+    vocab_size: int
+    dim: int
+    inter: int
+    n_layers: int
+    n_heads: int
+    n_kv_heads: int
+    head_dim: int
+    rms_norm_eps: float
+    rope_theta: float
+    n_experts: int = 1
+    top_k: int = 1
+    norm_topk_prob: bool = True
+    eos_token_id: int = 151645
+
+    @property
+    def is_moe(self) -> bool:
+        return self.model_type == "qwen3_moe"
+
+    @classmethod
+    def from_config(cls, cfg: dict) -> "QwenArgs":
+        mtype = cfg["model_type"]
+        is_moe = mtype == "qwen3_moe"
+        n_heads = int(cfg["num_attention_heads"])
+        dim = int(cfg["hidden_size"])
+        head_dim = int(cfg.get("head_dim", dim // n_heads))
+        eos = cfg.get("eos_token_id", 151645)
+        if isinstance(eos, list):
+            eos = int(eos[0])
+        return cls(
+            model_type=mtype,
+            vocab_size=int(cfg["vocab_size"]),
+            dim=dim,
+            inter=int(cfg["moe_intermediate_size"] if is_moe else cfg["intermediate_size"]),
+            n_layers=int(cfg["num_hidden_layers"]),
+            n_heads=n_heads,
+            n_kv_heads=int(cfg["num_key_value_heads"]),
+            head_dim=head_dim,
+            rms_norm_eps=float(cfg.get("rms_norm_eps", 1e-6)),
+            rope_theta=float(cfg.get("rope_theta", 1000000.0)),
+            n_experts=int(cfg["num_experts"]) if is_moe else 1,
+            top_k=int(cfg["num_experts_per_tok"]) if is_moe else 1,
+            norm_topk_prob=bool(cfg.get("norm_topk_prob", True)),
+            eos_token_id=int(eos),
+        )
+
+
+class QwenQuantEmbedding:
+    def __init__(self, d: dict, prefix: str = "embed_tokens"):
+        self.w = d[f"{prefix}.weight"]
+        self.s = d.get(f"{prefix}.scales")
+        self.b = d.get(f"{prefix}.biases")
+
+    def __call__(self, ids) -> mx.array:
+        idx = ids if isinstance(ids, mx.array) else mx.array(ids, dtype=mx.int32)
+        if self.s is None:
+            return self.w[idx]
+        return mx.dequantize(
+            self.w[idx],
+            scales=self.s[idx],
+            biases=self.b[idx],
+            group_size=F.GROUP,
+            bits=4,
+            mode="affine",
+        )
+
+
+class QwenLinear:
+    def __init__(self, d: dict, prefix: str):
+        self.w = d[f"{prefix}.weight"]
+        self.s = d.get(f"{prefix}.scales")
+        self.b = d.get(f"{prefix}.biases")
+
+    def __call__(self, x: mx.array) -> mx.array:
+        if self.s is None:
+            return x.astype(self.w.dtype) @ self.w.T
+        return mx.quantized_matmul(
+            x,
+            self.w,
+            self.s,
+            self.b,
+            transpose=True,
+            group_size=F.GROUP,
+            bits=4,
+            mode="affine",
+        )
+
+
+class MmapExpertReader:
+    """OS `mmap` baseline (`Prima.cpp` / `llama.cpp` paradigm): maps `.bin` files directly into
+    macOS unified-memory virtual address space without `F_NOCACHE` or preallocated Metal slabs."""
+
+    def __init__(self, root: Path, keys: list[str] | None = None):
+        meta = json.loads((root / "layout.json").read_text())["experts"]
+        sel = sorted(meta) if keys is None else [k for k in keys if k in meta]
+        self.layouts = {
+            k: F.ExpertLayout(v["bits_w1"], v["bits_w3"], v["bits_w2"], v["dim"], v["inter"])
+            for k, v in meta.items()
+            if k in sel
+        }
+        self._fds: dict[str, int] = {}
+        self._mms: dict[str, mmap.mmap] = {}
+        self.stats = {"hits": 0, "misses": 0, "prefetch_hits": 0, "bytes": 0, "wait_s": 0.0}
+        for k in sel:
+            p = root / "experts" / f"{k}.bin"
+            fd = os.open(p, os.O_RDONLY)
+            self._fds[k] = fd
+            self._mms[k] = mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
+
+    def anchor_cap(self, key: str) -> int:
+        return 0
+
+    def batch_size(self, key: str, wanted: int = 16) -> int:
+        return wanted
+
+    def hit_rate(self) -> float:
+        return 0.0
+
+    def load_group(self, key: str, group: list[int]):
+        t0 = time.perf_counter()
+        mm = self._mms[key]
+        lay = self.layouts[key]
+        parts_spec = lay.parts()
+        out_arrays: dict[str, list[mx.array]] = {name: [] for name, *_ in parts_spec}
+        for e in group:
+            base = int(e) * lay.stride
+            for name, shape, dt, off, nb in parts_spec:
+                np_dt = np.uint32 if dt == "uint32" else np.uint16
+                arr_np = np.frombuffer(mm, dtype=np_dt, count=nb // np.dtype(np_dt).itemsize, offset=base + off).reshape(shape)
+                a = mx.array(arr_np)
+                if dt == "bfloat16":
+                    a = a.view(mx.bfloat16)
+                out_arrays[name].append(a)
+            self.stats["misses"] += 1
+            self.stats["bytes"] += lay.nbytes
+        stacked = {name: mx.stack(vals, axis=0) for name, vals in out_arrays.items()}
+        mx.eval(*stacked.values())
+        self.stats["wait_s"] += time.perf_counter() - t0
+        p1 = (stacked["w1.q"], stacked["w1.s"], stacked["w1.b"], lay.bits_w1)
+        p3 = (stacked["w3.q"], stacked["w3.s"], stacked["w3.b"], lay.bits_w3)
+        p2 = (stacked["w2.q"], stacked["w2.s"], stacked["w2.b"], lay.bits_w2)
+        return p1, p3, p2
+
+    def close(self) -> None:
+        for mm in self._mms.values():
+            mm.close()
+        for fd in self._fds.values():
+            os.close(fd)
+        self._mms.clear()
+        self._fds.clear()
+
+
+class QwenGQA:
+    """Standard Grouped-Query Attention with Qwen3 per-head RMSNorm (`q_norm`, `k_norm`) and RoPE."""
+
+    def __init__(self, a: QwenArgs, d: dict, prefix: str = "self_attn"):
+        self.a = a
+        self.q_proj = QwenLinear(d, f"{prefix}.q_proj")
+        self.k_proj = QwenLinear(d, f"{prefix}.k_proj")
+        self.v_proj = QwenLinear(d, f"{prefix}.v_proj")
+        self.o_proj = QwenLinear(d, f"{prefix}.o_proj")
+        self.q_norm = d[f"{prefix}.q_norm.weight"]
+        self.k_norm = d[f"{prefix}.k_norm.weight"]
+        self.scale = a.head_dim**-0.5
+
+    def prefill_seq(self, x: mx.array) -> tuple[mx.array, mx.array, mx.array]:
+        """Single-sequence causal prefill: x [L, dim] -> (out [L, dim], k [1, Hkv, L, D], v [1, Hkv, L, D])."""
+        a = self.a
+        L = x.shape[0]
+        q = self.q_proj(x).reshape(1, L, a.n_heads, a.head_dim)
+        q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
+        k = self.k_proj(x).reshape(1, L, a.n_kv_heads, a.head_dim)
+        k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
+        v = self.v_proj(x).reshape(1, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+        q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
+        k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
+        mask = "causal" if L > 1 else None
+        o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
+        o = o.transpose(0, 2, 1, 3).reshape(L, a.n_heads * a.head_dim)
+        return self.o_proj(o), k, v
+
+    def decode_step(
+        self,
+        x: mx.array,
+        k_cache: mx.array,
+        v_cache: mx.array,
+        pos: int | np.ndarray,
+    ) -> mx.array:
+        """Batched 1-token decode across B rows: supports both uniform `int` pos and ragged `pos_vec [B]`."""
+        a = self.a
+        B = x.shape[0]
+        q = self.q_proj(x).reshape(B, 1, a.n_heads, a.head_dim)
+        q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
+        k = self.k_proj(x).reshape(B, 1, a.n_kv_heads, a.head_dim)
+        k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
+        v = self.v_proj(x).reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+
+        if isinstance(pos, (int, np.integer)):
+            p = int(pos)
+            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
+            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
+            k_cache[:, :, p : p + 1, :] = k.astype(mx.bfloat16)
+            v_cache[:, :, p : p + 1, :] = v.astype(mx.bfloat16)
+            o = mx.fast.scaled_dot_product_attention(
+                q, k_cache[:, :, : p + 1, :], v_cache[:, :, : p + 1, :], scale=self.scale
+            )
+        else:
+            pos_np = np.asarray(pos, dtype=np.int32)
+            pos_mx = mx.array(pos_np, dtype=mx.int32)
+            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos_mx)
+            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos_mx)
+            b_mx = mx.arange(B, dtype=mx.int32)[:, None]
+            h_mx = mx.arange(a.n_kv_heads, dtype=mx.int32)[None, :]
+            p_mx = pos_mx[:, None]
+            k_cache[b_mx, h_mx, p_mx, :] = k.squeeze(2).astype(mx.bfloat16)
+            v_cache[b_mx, h_mx, p_mx, :] = v.squeeze(2).astype(mx.bfloat16)
+            max_len = int(pos_np.max()) + 1
+            mask = mx.arange(max_len, dtype=mx.int32)[None, None, None, :] <= pos_mx[:, None, None, None]
+            o = mx.fast.scaled_dot_product_attention(
+                q, k_cache[:, :, :max_len, :], v_cache[:, :, :max_len, :], scale=self.scale, mask=mask
+            )
+        o = o.transpose(0, 2, 1, 3).reshape(B, a.n_heads * a.head_dim)
+        return self.o_proj(o)
+
+
+def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2) -> mx.array:
+    """1D-sorted `gather_qmm` for standard Qwen3 unclamped SwiGLU routed experts."""
+    g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=True)
+    u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=True)
+    act = (nn.silu(g) * u).astype(xr.dtype)
+    o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=True)
+    return wk * o.reshape(-1, o.shape[-1]).astype(mx.float32)
+
+
+class QwenSlabLayer:
+    def __init__(
+        self,
+        a: QwenArgs,
+        layer_id: int,
+        d: dict,
+        store: ExpertStore | MmapExpertReader,
+        crosswave_anchors: bool = True,
+        hit_first: bool = True,
+        readahead: int = 16,
+    ):
+        self.a = a
+        self.layer_id = layer_id
+        self.key = f"L{layer_id:02d}"
+        self.in_norm = d["input_layernorm.weight"]
+        self.post_norm = d["post_attention_layernorm.weight"]
+        self.attn = QwenGQA(a, d, "self_attn")
+        self.gate = QwenLinear(d, "mlp.gate") if a.is_moe else None
+        self.store = store
+        self.crosswave_anchors = crosswave_anchors
+        self.hit_first = hit_first
+        self.readahead = readahead
+        self.routing_counts = np.zeros(a.n_experts, dtype=np.int64) if a.is_moe else None
+
+    def route(self, h: mx.array) -> tuple[mx.array, mx.array]:
+        assert self.gate is not None
+        logits = self.gate(h)
+        probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+        k = self.a.top_k
+        idx = mx.argpartition(-probs, kth=k - 1, axis=-1)[:, :k]
+        w = mx.take_along_axis(probs, idx, axis=-1)
+        if self.a.norm_topk_prob:
+            w = w / mx.sum(w, axis=-1, keepdims=True)
+        return w, idx
+
+    def issue_readahead(self, ids: list[int] | None) -> None:
+        if self.readahead <= 0 or not ids or not hasattr(self.store, "prefetch"):
+            return
+        sub = ids[: self.readahead]
+        if hasattr(self.store, "reserve_add"):
+            self.store.reserve_add(self.key, sub)
+        elif hasattr(self.store, "reserve"):
+            self.store.reserve(self.key, sub)
+        self.store.prefetch(self.key, sub, optional=True)
+
+    def ffn_forward(
+        self,
+        h: mx.array,
+        last_ids: dict[str, list[int]] | None = None,
+        next_layer: "QwenSlabLayer | None" = None,
+        next_ids: list[int] | None = None,
+    ) -> tuple[mx.array, np.ndarray | None]:
+        if not self.a.is_moe:
+            # 100% Dense SwiGLU FFN: `(E, k) = (1, 1)` record `e = 0` streamed through ExpertStore or mmap.
+            if last_ids is not None:
+                last_ids[self.key] = [0]
+            if hasattr(self.store, "reserve"):
+                self.store.reserve(self.key, [0])
+            if next_layer is not None:
+                next_layer.issue_readahead([0])
+            if isinstance(self.store, MmapExpertReader):
+                p1, p3, p2 = self.store.load_group(self.key, [0])
+                s = 0
+            else:
+                slab, slots = self.store.get_slots(self.key, [0])
+                p1, p3, p2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+                s = slots[0]
+            g = mx.quantized_matmul(h, p1[0][s], p1[1][s], p1[2][s], transpose=True, group_size=F.GROUP, bits=p1[3])
+            u = mx.quantized_matmul(h, p3[0][s], p3[1][s], p3[2][s], transpose=True, group_size=F.GROUP, bits=p3[3])
+            act = (nn.silu(g) * u).astype(h.dtype)
+            out = mx.quantized_matmul(act, p2[0][s], p2[1][s], p2[2][s], transpose=True, group_size=F.GROUP, bits=p2[3])
+            return out.astype(h.dtype), None
+
+        # Sparse MoE (e.g. Qwen3-30B-A3B 128-expert softmax Top-8)
+        w, idx = self.route(h)
+        idx_np = np.array(idx).astype(np.int64)
+        flat_e = idx_np.reshape(-1)
+        order_all = np.argsort(flat_e, kind="stable")
+        fe_sorted = flat_e[order_all]
+        if fe_sorted.size == 0:
+            return mx.zeros_like(h), idx_np
+
+        diff_idx = np.flatnonzero(np.diff(fe_sorted)) + 1
+        bounds = np.empty(diff_idx.size + 2, dtype=np.int64)
+        bounds[0] = 0
+        bounds[1:-1] = diff_idx
+        bounds[-1] = fe_sorted.size
+        uniq_e = fe_sorted[bounds[:-1]]
+        counts_arr = bounds[1:] - bounds[:-1]
+        if self.routing_counts is not None:
+            self.routing_counts[uniq_e] += counts_arr
+        ids_sorted = uniq_e.tolist()
+        max_eid = max(self.a.n_experts, int(fe_sorted[-1]) + 1)
+        e_start = np.zeros(max_eid, dtype=np.int64)
+        e_end = np.zeros(max_eid, dtype=np.int64)
+        e_start[uniq_e] = bounds[:-1]
+        e_end[uniq_e] = bounds[1:]
+
+        st = self.store
+        if hasattr(st, "anchor_cap") and st.anchor_cap(self.key) > 0:
+            prev_anc = {e for _, e in st._anchors.get(self.key, ())}
+            if self.crosswave_anchors:
+                cw_m = getattr(st, "_cw_mask", None)
+                if cw_m is None:
+                    cw_m = st._cw_mask = {}
+                    st._cw_ema = {}
+                wm = cw_m.get(self.key)
+                if wm is None or wm.size < max_eid:
+                    wm = cw_m[self.key] = np.zeros(max_eid, dtype=np.uint8)
+                    em = st._cw_ema[self.key] = np.zeros(max_eid, dtype=np.float32)
+                else:
+                    em = st._cw_ema[self.key]
+                wm <<= 1
+                wm &= 0x0F
+                wm[uniq_e] |= 1
+                em *= 0.85
+                em[uniq_e] += 0.15
+                elig = np.zeros(max_eid, dtype=bool)
+                elig[uniq_e] = True
+                if hasattr(st, "slabs") and self.key in st.slabs:
+                    for lk, ee in list(st.slabs[self.key].lru.keys()):
+                        if lk == self.key and ee < max_eid:
+                            elig[ee] = True
+                cand_e = np.flatnonzero(elig)
+                cnt_full = np.zeros(max_eid, dtype=np.float32)
+                cnt_full[uniq_e] = counts_arr.astype(np.float32)
+                p_bon = np.array([0.5 if int(e) in prev_anc else 0.0 for e in cand_e], dtype=np.float32)
+                sc = _POP4[wm[cand_e]] * 10.0 + em[cand_e] * 5.0 + p_bon + cnt_full[cand_e] * 1e-4
+                st.update_anchors(self.key, cand_e[np.argsort(-sc, kind="stable")].tolist())
+            else:
+                bonus = np.array([64 if int(e) in prev_anc else 0 for e in uniq_e], dtype=np.int64)
+                anc_ord = np.argsort(-(counts_arr + bonus), kind="stable")
+                st.update_anchors(self.key, uniq_e[anc_ord].tolist())
+
+        if self.hit_first and hasattr(st, "resident") and len(ids_sorted) > 1:
+            hits, misses = [], []
+            for e in ids_sorted:
+                (hits if st.resident(self.key, e) else misses).append(e)
+            ids = hits + misses if (hits and misses) else ids_sorted
+        else:
+            ids = ids_sorted
+
+        if last_ids is not None:
+            last_ids[self.key] = ids
+        if hasattr(st, "reserve"):
+            st.reserve(self.key, ids)
+
+        grp_sz = st.batch_size(self.key, 16)
+        groups = [ids[i : i + grp_sz] for i in range(0, len(ids), grp_sz)]
+        topk = idx_np.shape[1]
+        slot_lut = np.empty(max_eid, dtype=np.uint32)
+        reordered = ids is not ids_sorted
+        y = mx.zeros((h.shape[0], h.shape[1]), dtype=mx.float32)
+        next_queued = False
+        prev_y = None
+
+        for gi, group in enumerate(groups):
+            if hasattr(st, "prefetch"):
+                for g_ahead in groups[gi + 1 : gi + 3]:
+                    st.prefetch(self.key, g_ahead, optional=True)
+            if not next_queued and next_layer is not None and gi + 3 >= len(groups):
+                next_layer.issue_readahead(next_ids)
+                next_queued = True
+
+            if isinstance(st, MmapExpertReader):
+                p1, p3, p2 = st.load_group(self.key, group)
+                slots = list(range(len(group)))
+            else:
+                slab, slots = st.get_slots(self.key, group)
+                p1, p3, p2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+
+            slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
+            if not reordered:
+                e0 = gi * grp_sz
+                e1 = min(e0 + grp_sz, len(ids))
+                p0, p1_idx = int(bounds[e0]), int(bounds[e1])
+                pair_pos = order_all[p0:p1_idx]
+                pair_slots = slot_lut[fe_sorted[p0:p1_idx]]
+            else:
+                pair_pos = np.concatenate([order_all[e_start[e] : e_end[e]] for e in group])
+                pair_slots = slot_lut[flat_e[pair_pos]]
+
+            s_ord = np.argsort(pair_slots, kind="stable")
+            pair_pos = pair_pos[s_ord]
+            pair_slots = pair_slots[s_ord]
+            rows_np = (pair_pos // topk).astype(np.int32)
+            cols_np = (pair_pos % topk).astype(np.int32)
+            r = mx.array(rows_np)
+            rhs = mx.array(pair_slots)
+            xr = h[r][:, None, :]
+            wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None]
+            o = _qwen_moe_group_ffn(xr, rhs, wk, p1, p3, p2)
+            y = y.at[r].add(o)
+            if gi + 1 < len(groups):
+                if prev_y is not None:
+                    mx.eval(prev_y)
+                mx.async_eval(y)
+                prev_y = y
+        if prev_y is not None:
+            mx.eval(y)
+        return y.astype(h.dtype), idx_np
+
+
+class QwenSlabModel:
+    """Out-of-core stage-shardable Qwen3 / Qwen3-MoE model backed by `ExpertStore` or `MmapExpertReader`."""
+
+    def __init__(
+        self,
+        root: Path,
+        cache_gb: float = 1.0,
+        stage_range: tuple[int, int] | None = None,
+        need_embed: bool = True,
+        need_head: bool = True,
+        io_mode: str = "fnocache",
+        crosswave_anchors: bool = True,
+        hit_first: bool = True,
+        readahead: int = 16,
+    ):
+        self.root = Path(root)
+        cfg = json.loads((self.root / "config.json").read_text())
+        self.a = QwenArgs.from_config(cfg)
+        lo, hi = (0, self.a.n_layers) if stage_range is None else stage_range
+        self.lo, self.hi = lo, hi
+        keys = [f"L{i:02d}" for i in range(lo, hi)]
+        # Guarantee cold XNU vnode UBC before opening descriptors (eliminates rsync/mmap RAM residue)
+        flush_apfs_vnode_ubc(self.root / "experts", keys)
+
+        g = mx.load(str(self.root / "dense" / "globals.safetensors"))
+        self.embed = QwenQuantEmbedding(g, "embed_tokens") if need_embed else None
+        self.norm = g["norm.weight"] if need_head else None
+        self.head = QwenLinear(g, "lm_head") if need_head else None
+        del g
+
+        if io_mode == "mmap":
+            self.store: ExpertStore | MmapExpertReader = MmapExpertReader(self.root, keys)
+        else:
+            # If only stage keys exist on disk (e.g. Rank 0/1 partial shards), build temporary filtered layout view
+            lay_doc = json.loads((self.root / "layout.json").read_text())
+            if set(lay_doc["experts"].keys()) != set(keys) and not all(
+                (self.root / "experts" / f"{k}.bin").exists() for k in lay_doc["experts"]
+            ):
+                # Rewrite layout.json in-place for this stage-only directory if not already filtered
+                sub_doc = dict(lay_doc)
+                sub_doc["experts"] = {k: lay_doc["experts"][k] for k in keys}
+                (self.root / "layout.json").write_text(json.dumps(sub_doc, indent=2))
+            max_req = self.a.top_k if self.a.is_moe else 1
+            budget_bytes = int(cache_gb * (2**30))
+            st = ExpertStore(self.root, budget_bytes=budget_bytes, threads=8, max_request=max_req)
+            if len(keys) < len(st.layouts):
+                st.replan_for_keys(keys, max_batch=16 if self.a.is_moe else 2)
+            self.store = st
+
+        self.layers: dict[int, QwenSlabLayer] = {}
+        for i in range(lo, hi):
+            d = mx.load(str(self.root / "dense" / f"L{i:02d}.safetensors"))
+            self.layers[i] = QwenSlabLayer(
+                self.a,
+                i,
+                d,
+                self.store,
+                crosswave_anchors=crosswave_anchors,
+                hit_first=hit_first,
+                readahead=readahead,
+            )
+            mx.eval(
+                self.layers[i].in_norm,
+                self.layers[i].post_norm,
+                self.layers[i].attn.q_norm,
+                self.layers[i].attn.k_norm,
+            )
+
+    def close(self) -> None:
+        self.store.close()
+
+
+class QwenRawReference:
+    """100% direct in-memory safetensors reference model for exact logit/token parity verification."""
+
+    def __init__(self, raw_dir: Path):
+        self.raw_dir = Path(raw_dir)
+        cfg = json.loads((self.raw_dir / "config.json").read_text())
+        self.a = QwenArgs.from_config(cfg)
+        idx_path = self.raw_dir / "model.safetensors.index.json"
+        if idx_path.exists():
+            shards = sorted(set(json.loads(idx_path.read_text())["weight_map"].values()))
+        else:
+            shards = ["model.safetensors"]
+        tensors: dict[str, mx.array] = {}
+        for sh in shards:
+            tensors.update(mx.load(str(self.raw_dir / sh)))
+        if cfg.get("tie_word_embeddings", False) and "lm_head.weight" not in tensors:
+            for suf in ("weight", "scales", "biases"):
+                if f"model.embed_tokens.{suf}" in tensors:
+                    tensors[f"lm_head.{suf}"] = tensors[f"model.embed_tokens.{suf}"]
+
+        self.embed = QwenQuantEmbedding(tensors, "model.embed_tokens")
+        self.norm = tensors["model.norm.weight"]
+        self.head = QwenLinear(tensors, "lm_head")
+        self.layers = []
+        for i in range(self.a.n_layers):
+            p = f"model.layers.{i}"
+            sub = {k[len(p) + 1 :]: v for k, v in tensors.items() if k.startswith(p + ".")}
+            attn = QwenGQA(self.a, sub, "self_attn")
+            in_n = sub["input_layernorm.weight"]
+            post_n = sub["post_attention_layernorm.weight"]
+            if self.a.is_moe:
+                gate = QwenLinear(sub, "mlp.gate")
+                p1 = (
+                    sub["mlp.switch_mlp.gate_proj.weight"],
+                    sub["mlp.switch_mlp.gate_proj.scales"],
+                    sub["mlp.switch_mlp.gate_proj.biases"],
+                    4,
+                )
+                p3 = (
+                    sub["mlp.switch_mlp.up_proj.weight"],
+                    sub["mlp.switch_mlp.up_proj.scales"],
+                    sub["mlp.switch_mlp.up_proj.biases"],
+                    4,
+                )
+                p2 = (
+                    sub["mlp.switch_mlp.down_proj.weight"],
+                    sub["mlp.switch_mlp.down_proj.scales"],
+                    sub["mlp.switch_mlp.down_proj.biases"],
+                    4,
+                )
+                self.layers.append((in_n, attn, post_n, ("moe", gate, p1, p3, p2)))
+            else:
+                g_lin = QwenLinear(sub, "mlp.gate_proj")
+                u_lin = QwenLinear(sub, "mlp.up_proj")
+                d_lin = QwenLinear(sub, "mlp.down_proj")
+                self.layers.append((in_n, attn, post_n, ("dense", g_lin, u_lin, d_lin)))
+        del tensors
+        gc.collect()
+        mx.clear_cache()
+
+    def _run_ffn(self, ffn_spec, h: mx.array) -> mx.array:
+        if ffn_spec[0] == "dense":
+            _, g_lin, u_lin, d_lin = ffn_spec
+            return d_lin((nn.silu(g_lin(h)) * u_lin(h)).astype(h.dtype))
+        _, gate, p1, p3, p2 = ffn_spec
+        logits = gate(h)
+        probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+        k = self.a.top_k
+        idx = mx.argpartition(-probs, kth=k - 1, axis=-1)[:, :k]
+        w = mx.take_along_axis(probs, idx, axis=-1)
+        if self.a.norm_topk_prob:
+            w = w / mx.sum(w, axis=-1, keepdims=True)
+        idx_np = np.array(idx).astype(np.int64)
+        flat_e = idx_np.reshape(-1)
+        order = np.argsort(flat_e, kind="stable")
+        rows_np = (order // k).astype(np.int32)
+        cols_np = (order % k).astype(np.int32)
+        r = mx.array(rows_np)
+        rhs = mx.array(flat_e[order].astype(np.uint32))
+        xr = h[r][:, None, :]
+        wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None]
+        o = _qwen_moe_group_ffn(xr, rhs, wk, p1, p3, p2)
+        y = mx.zeros((h.shape[0], h.shape[1]), dtype=mx.float32).at[r].add(o)
+        return y.astype(h.dtype)
+
+    def greedy_generate(self, prompt_ids: list[int], max_new: int) -> tuple[mx.array, list[int]]:
+        a = self.a
+        L = len(prompt_ids)
+        max_cap = L + max_new + 4
+        k_caches = [mx.zeros((1, a.n_kv_heads, max_cap, a.head_dim), dtype=mx.bfloat16) for _ in range(a.n_layers)]
+        v_caches = [mx.zeros((1, a.n_kv_heads, max_cap, a.head_dim), dtype=mx.bfloat16) for _ in range(a.n_layers)]
+        h = self.embed(prompt_ids)
+        for i, (in_n, attn, post_n, ffn_spec) in enumerate(self.layers):
+            ao, k_p, v_p = attn.prefill_seq(mx.fast.rms_norm(h, in_n, a.rms_norm_eps))
+            k_caches[i][:, :, :L, :] = k_p.astype(mx.bfloat16)
+            v_caches[i][:, :, :L, :] = v_p.astype(mx.bfloat16)
+            h = h + ao
+            h = h + self._run_ffn(ffn_spec, mx.fast.rms_norm(h, post_n, a.rms_norm_eps))
+        prefill_logits = self.head(mx.fast.rms_norm(h[-1:], self.norm, a.rms_norm_eps)).astype(mx.float32)
+        mx.eval(prefill_logits)
+        tok = int(mx.argmax(prefill_logits[0]).item())
+        out_ids = [tok]
+        pos = L
+        for _ in range(max_new - 1):
+            hd = self.embed([tok])
+            for i, (in_n, attn, post_n, ffn_spec) in enumerate(self.layers):
+                hd = hd + attn.decode_step(mx.fast.rms_norm(hd, in_n, a.rms_norm_eps), k_caches[i], v_caches[i], pos)
+                hd = hd + self._run_ffn(ffn_spec, mx.fast.rms_norm(hd, post_n, a.rms_norm_eps))
+            lg = self.head(mx.fast.rms_norm(hd, self.norm, a.rms_norm_eps)).astype(mx.float32)
+            mx.eval(lg)
+            tok = int(mx.argmax(lg[0]).item())
+            out_ids.append(tok)
+            pos += 1
+        return prefill_logits[0], out_ids
+
+
+@dataclass
+class SeqKV:
+    length: int
+    k: dict[int, mx.array]  # layer_id -> [1, Hkv, L, D] bf16
+    v: dict[int, mx.array]
+
+
+class WaveKVState:
+    """Batched GQA KV state for one wave of B rows across layers `[lo, hi)`, supporting both
+    uniform-length lockstep decode and zero-padding ragged decode + in-flight EOS hot-swapping."""
+
+    def __init__(
+        self,
+        a: QwenArgs,
+        seq_kvs: list[SeqKV],
+        repeats: list[int],
+        lo: int,
+        hi: int,
+        max_new: int,
+        ragged: bool = False,
+        max_cap_override: int | None = None,
+    ):
+        B = sum(repeats)
+        self.B = B
+        self.lo, self.hi = lo, hi
+        self.ragged = ragged
+        max_l = max(sk.length for sk in seq_kvs)
+        max_cap = max_cap_override if max_cap_override is not None else (max_l + max_new + 4)
+        self.max_cap = max_cap
+        self.k_cache: dict[int, mx.array] = {}
+        self.v_cache: dict[int, mx.array] = {}
+        for i in range(lo, hi):
+            kc = mx.zeros((B, a.n_kv_heads, max_cap, a.head_dim), dtype=mx.bfloat16)
+            vc = mx.zeros((B, a.n_kv_heads, max_cap, a.head_dim), dtype=mx.bfloat16)
+            r0 = 0
+            for sk, rep in zip(seq_kvs, repeats):
+                r1 = r0 + rep
+                L = sk.length
+                kc[r0:r1, :, :L, :] = mx.broadcast_to(sk.k[i], (rep, a.n_kv_heads, L, a.head_dim))
+                vc[r0:r1, :, :L, :] = mx.broadcast_to(sk.v[i], (rep, a.n_kv_heads, L, a.head_dim))
+                r0 = r1
+            self.k_cache[i] = kc
+            self.v_cache[i] = vc
+        if ragged:
+            p_vec = np.zeros(B, dtype=np.int32)
+            r0 = 0
+            for sk, rep in zip(seq_kvs, repeats):
+                p_vec[r0 : r0 + rep] = sk.length
+                r0 += rep
+            self.pos: int | np.ndarray = p_vec
+        else:
+            assert all(sk.length == seq_kvs[0].length for sk in seq_kvs)
+            self.pos = int(seq_kvs[0].length)
+        self.last_ids: dict[str, list[int]] = {}
+        mx.eval(*self.k_cache.values(), *self.v_cache.values())
+
+    def swap_slot(self, r0: int, count: int, sk: SeqKV, a: QwenArgs) -> None:
+        assert self.ragged and isinstance(self.pos, np.ndarray)
+        L = sk.length
+        r1 = r0 + count
+        for i in range(self.lo, self.hi):
+            self.k_cache[i][r0:r1, :, :L, :] = mx.broadcast_to(sk.k[i], (count, a.n_kv_heads, L, a.head_dim))
+            self.v_cache[i][r0:r1, :, :L, :] = mx.broadcast_to(sk.v[i], (count, a.n_kv_heads, L, a.head_dim))
+        self.pos[r0:r1] = L
+        mx.eval(*(self.k_cache[i] for i in range(self.lo, self.hi)), *(self.v_cache[i] for i in range(self.lo, self.hi)))
+
+    def advance(self) -> None:
+        if isinstance(self.pos, np.ndarray):
+            self.pos = self.pos + 1
+        else:
+            self.pos = int(self.pos) + 1
+
+    def nbytes(self) -> int:
+        return sum(x.nbytes for x in self.k_cache.values()) + sum(x.nbytes for x in self.v_cache.values())
+
+
+def prefill_stage_batch(
+    model: QwenSlabModel,
+    h_cat: mx.array,
+    lens: list[int],
+) -> tuple[mx.array, list[SeqKV], list[dict[int, list[int]]]]:
+    """Zero-padding batched stage prefill across M variable- or equal-length prompts in ONE SSD sweep."""
+    a = model.a
+    m_cnt = len(lens)
+    offs = np.cumsum([0] + lens).tolist()
+    seq_kvs = [SeqKV(length=lens[m], k={}, v={}) for m in range(m_cnt)]
+    sigs: list[dict[int, list[int]]] = [{} for _ in range(m_cnt)]
+
+    for i in range(model.lo, model.hi):
+        lay = model.layers[i]
+        nxt_lay = model.layers.get(i + 1)
+        h_norm = mx.fast.rms_norm(h_cat, lay.in_norm, a.rms_norm_eps)
+        attn_parts = []
+        for m in range(m_cnt):
+            ao, kp, vp = lay.attn.prefill_seq(h_norm[offs[m] : offs[m + 1]])
+            seq_kvs[m].k[i] = kp.astype(mx.bfloat16)
+            seq_kvs[m].v[i] = vp.astype(mx.bfloat16)
+            attn_parts.append(ao)
+        h_cat = h_cat + (attn_parts[0] if m_cnt == 1 else mx.concatenate(attn_parts, axis=0))
+        h_ffn = mx.fast.rms_norm(h_cat, lay.post_norm, a.rms_norm_eps)
+        ffn_out, idx_np = lay.ffn_forward(h_ffn, next_layer=nxt_lay, next_ids=[0] if not a.is_moe else None)
+        if idx_np is not None:
+            for m in range(m_cnt):
+                sigs[m][i] = idx_np[offs[m + 1] - 1].tolist()
+        h_cat = h_cat + ffn_out
+        mx.eval(h_cat, *(seq_kvs[m].k[i] for m in range(m_cnt)), *(seq_kvs[m].v[i] for m in range(m_cnt)))
+    return h_cat, seq_kvs, sigs
+
+
+def step_stage_wave(
+    model: QwenSlabModel,
+    ws: WaveKVState,
+    h: mx.array,
+    next_wave_first_ids: list[int] | None = None,
+) -> mx.array:
+    """Advance one wave of B rows across layers `[model.lo, model.hi)`.
+
+    For 100% Dense Transformers (`not a.is_moe`), there is no per-layer router host sync
+    (`np.array(idx)`), so we maintain a 1-layer pipelined `async_eval` fence (`prev_h`) ensuring
+    every layer's Metal kernel finishes reading its unified-memory slab slot before `slab.pins`
+    rotates that slot back into the `F_NOCACHE` `preadv` eviction pool two layers later.
+    """
+    a = model.a
+    prev_h = None
+    for i in range(model.lo, model.hi):
+        lay = model.layers[i]
+        lay.issue_readahead(ws.last_ids.get(lay.key, [0] if not a.is_moe else None))
+        if i + 1 < model.hi:
+            nxt_lay = model.layers[i + 1]
+            nxt_ids = ws.last_ids.get(nxt_lay.key, [0] if not a.is_moe else None)
+        else:
+            nxt_lay = model.layers[model.lo]
+            nxt_ids = next_wave_first_ids
+        ao = lay.attn.decode_step(
+            mx.fast.rms_norm(h, lay.in_norm, a.rms_norm_eps),
+            ws.k_cache[i],
+            ws.v_cache[i],
+            ws.pos,
+        )
+        h = h + ao
+        fo, _ = lay.ffn_forward(
+            mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps),
+            last_ids=ws.last_ids,
+            next_layer=nxt_lay,
+            next_ids=nxt_ids,
+        )
+        h = h + fo
+        if not a.is_moe:
+            if prev_h is not None:
+                mx.eval(prev_h)
+            mx.async_eval(h)
+            prev_h = h
+    if prev_h is not None:
+        mx.eval(h)
+    ws.advance()
+    return h
+
+
+def slab_greedy_generate(model: QwenSlabModel, prompt_ids: list[int], max_new: int) -> tuple[mx.array, list[int]]:
+    """Single-sequence greedy generation through `QwenSlabModel` for exact parity verification."""
+    assert model.embed is not None and model.norm is not None and model.head is not None
+    h0 = model.embed(prompt_ids)
+    h_out, seq_kvs, _ = prefill_stage_batch(model, h0, [len(prompt_ids)])
+    prefill_logits = model.head(mx.fast.rms_norm(h_out[-1:], model.norm, model.a.rms_norm_eps)).astype(mx.float32)
+    mx.eval(prefill_logits)
+    tok = int(mx.argmax(prefill_logits[0]).item())
+    out_ids = [tok]
+    ws = WaveKVState(model.a, seq_kvs, [1], model.lo, model.hi, max_new=max_new + 2, ragged=False)
+    for _ in range(max_new - 1):
+        hd = model.embed([tok])
+        hd = step_stage_wave(model, ws, hd)
+        lg = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
+        mx.eval(lg)
+        tok = int(mx.argmax(lg[0]).item())
+        out_ids.append(tok)
+    return prefill_logits[0], out_ids
+
+
+def load_tokenizer(model_dir: Path):
+    from tokenizers import Tokenizer
+
+    return Tokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))
+
+
+PARITY_PROMPTS = [
+    "Explain why unified memory and F_NOCACHE preadv eliminate page-cache double buffering on Apple Silicon:",
+    "Write a Python function `binary_search_left(arr, target)` and prove its loop invariant:",
+    "请用严谨的计算机体系结构语言解释为什么无风扇 MacBook Air 在持续推理时会触发被动热节流：",
+    "Derive the closed-form geometric series sum for sum_{k=0}^{n-1} r^k when r != 1:",
+    "SELECT department, AVG(salary) FROM employees GROUP BY department HAVING COUNT(*) > 5; Explain execution:",
+    "In distributed systems, compare Chandy-Lamport consistent global snapshots against synchronous stop-the-world barriers:",
+]
+
+
+def build_qwen_prompts(
+    tok,
+    count: int,
+    target_len: int = 32,
+    variable_len: bool = False,
+    pad_to_max: bool = False,
+) -> list[list[int]]:
+    from prompts import PROMPTS as SUITE_PROMPTS
+
+    pad_id = tok.token_to_id("<|endoftext|>") or 151643
+    out: list[list[int]] = []
+    rng = np.random.default_rng(42)
+    grid = np.geomspace(16, 128, num=max(count, 1)).round().astype(int)
+    grid[0], grid[-1] = 16, 128
+    perm = rng.permutation(len(grid))
+    raw_targets = [int(grid[perm[i]]) for i in range(count)]
+    max_t = max(raw_targets) if raw_targets else target_len
+    for i in range(count):
+        base = SUITE_PROMPTS[i % len(SUITE_PROMPTS)]
+        text = f"<|im_start|>user\n[Request #{i + 1}] {base} Provide a detailed step-by-step technical derivation and implementation notes.<|im_end|>\n<|im_start|>assistant\n"
+        ids = tok.encode(text).ids
+        want = raw_targets[i] if (variable_len or pad_to_max) else target_len
+        while len(ids) < want:
+            ids = ids + tok.encode(" Continue analyzing latency, memory bandwidth, and correctness.").ids
+        ids = ids[:want]
+        if pad_to_max and len(ids) < max_t:
+            ids = [pad_id] * (max_t - len(ids)) + ids
+        out.append([int(x) for x in ids])
+    return out
+
+
+def cmd_parity(args) -> dict:
+    raw_dir = Path(args.raw_dir)
+    slab_dir = Path(args.slab_dir)
+    tok = load_tokenizer(slab_dir)
+
+    os.environ["DEEPINFER_CACHE_POLICY"] = "cycle"
+    os.environ["STORE_LOOP_CUT"] = "1"
+    ExpertStore.POLICY = "cycle"
+    ExpertStore.LOOP_CUT = True
+
+    print(f"[parity] Loading raw in-memory reference from {raw_dir} ...", flush=True)
+    t0 = time.perf_counter()
+    ref = QwenRawReference(raw_dir)
+    print(f"[parity] Raw reference loaded in {time.perf_counter() - t0:.1f}s", flush=True)
+
+    prompt_records = []
+    for p_txt in PARITY_PROMPTS[: args.num_prompts]:
+        formatted = f"<|im_start|>user\n{p_txt}<|im_end|>\n<|im_start|>assistant\n"
+        p_ids = [int(x) for x in tok.encode(formatted).ids]
+        ref_logits, ref_toks = ref.greedy_generate(p_ids, args.max_new)
+        prompt_records.append(
+            {
+                "prompt": p_txt,
+                "prompt_ids": p_ids,
+                "ref_logits_np": np.array(ref_logits, dtype=np.float32),
+                "ref_tokens": ref_toks,
+            }
+        )
+
+    del ref
+    gc.collect()
+    mx.clear_cache()
+
+    print(f"[parity] Loading out-of-core QwenSlabModel ({args.cache_gb:.2f} GiB slab) from {slab_dir} ...", flush=True)
+    slab_model = QwenSlabModel(slab_dir, cache_gb=args.cache_gb, io_mode="fnocache")
+    results = []
+    total_toks = 0
+    matched_toks = 0
+    max_logit_diff = 0.0
+
+    for rec in prompt_records:
+        sl_logits, sl_toks = slab_greedy_generate(slab_model, rec["prompt_ids"], args.max_new)
+        sl_np = np.array(sl_logits, dtype=np.float32)
+        ldiff = float(np.max(np.abs(sl_np - rec["ref_logits_np"])))
+        max_logit_diff = max(max_logit_diff, ldiff)
+        matches = sum(int(a == b) for a, b in zip(rec["ref_tokens"], sl_toks))
+        total_toks += len(sl_toks)
+        matched_toks += matches
+        gen_text = tok.decode(sl_toks)
+        results.append(
+            {
+                "prompt": rec["prompt"],
+                "prompt_len": len(rec["prompt_ids"]),
+                "max_abs_prefill_logit_diff": round(ldiff, 7),
+                "exact_greedy_match": sl_toks == rec["ref_tokens"],
+                "matched_tokens": matches,
+                "total_tokens": len(sl_toks),
+                "ref_tokens": rec["ref_tokens"],
+                "slab_tokens": sl_toks,
+                "generated_text": gen_text,
+            }
+        )
+        print(
+            f"  prompt ({len(rec['prompt_ids'])} tok): logit_diff={ldiff:.2e} match={matches}/{len(sl_toks)} "
+            f"| text={gen_text[:72]!r}",
+            flush=True,
+        )
+
+    st_stats = dict(slab_model.store.stats)
+    hit_rate = slab_model.store.hit_rate()
+    slab_model.close()
+    summary = {
+        "model_type": slab_model.a.model_type,
+        "n_layers": slab_model.a.n_layers,
+        "n_experts": slab_model.a.n_experts,
+        "top_k": slab_model.a.top_k,
+        "cache_gb": args.cache_gb,
+        "num_prompts": len(results),
+        "max_new_tokens": args.max_new,
+        "total_generated_tokens": total_toks,
+        "matched_greedy_tokens": matched_toks,
+        "all_greedy_exact_match": matched_toks == total_toks,
+        "max_abs_prefill_logit_diff": round(max_logit_diff, 7),
+        "store_stats": st_stats,
+        "store_hit_rate": round(hit_rate, 4),
+        "samples": results,
+    }
+    if args.out:
+        Path(args.out).write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    print(
+        f"[parity DONE] exact_match={summary['all_greedy_exact_match']} "
+        f"({matched_toks}/{total_toks}), max_logit_diff={max_logit_diff:.2e}, "
+        f"bytes_streamed={st_stats['bytes'] / 1e9:.2f} GB",
+        flush=True,
+    )
+    return summary
+
+
+def cmd_single(args) -> dict:
+    slab_dir = Path(args.slab_dir)
+    os.environ["DEEPINFER_CACHE_POLICY"] = args.policy
+    os.environ["DEEPINFER_PAGE_CACHE"] = "1" if args.page_cache else "0"
+    os.environ["STORE_LOOP_CUT"] = "1" if args.anchors else "0"
+    ExpertStore.POLICY = args.policy
+    ExpertStore.PAGE_CACHE = bool(args.page_cache)
+    ExpertStore.LOOP_CUT = bool(args.anchors)
+
+    mx.random.seed(args.seed)
+    tok = load_tokenizer(slab_dir)
+    prompts = build_qwen_prompts(
+        tok,
+        args.prompts,
+        target_len=args.prompt_len,
+        variable_len=args.ragged,
+        pad_to_max=args.padded_max,
+    )
+    model = QwenSlabModel(
+        slab_dir,
+        cache_gb=args.cache_gb,
+        io_mode=args.io_mode,
+        crosswave_anchors=bool(args.anchors),
+        hit_first=bool(args.hit_first),
+        readahead=args.readahead,
+    )
+
+    t0 = time.perf_counter()
+    flat_ids = [tid for p in prompts for tid in p]
+    lens = [len(p) for p in prompts]
+    h0 = model.embed(flat_ids)
+    h_out, seq_kvs, _ = prefill_stage_batch(model, h0, lens)
+    offs = np.cumsum([0] + lens).tolist()
+    last_idx = mx.array([offs[m + 1] - 1 for m in range(len(lens))], dtype=mx.int32)
+    lg0 = model.head(mx.fast.rms_norm(h_out[last_idx], model.norm, model.a.rms_norm_eps)).astype(mx.float32)
+    mx.eval(lg0)
+    ttft_s = time.perf_counter() - t0
+
+    rep = args.rows // args.prompts
+    cur_toks = []
+    for m in range(args.prompts):
+        sampled = mx.random.categorical(mx.broadcast_to(lg0[m : m + 1], (rep, lg0.shape[-1])))
+        cur_toks.extend(np.array(sampled, dtype=np.int32).tolist())
+    del h0, h_out, lg0
+
+    ws = WaveKVState(
+        model.a,
+        seq_kvs,
+        [rep] * args.prompts,
+        0,
+        model.a.n_layers,
+        max_new=args.steps + 4,
+        ragged=bool(args.ragged),
+    )
+    seq_kvs.clear()
+    gc.collect()
+    mx.clear_cache()
+    if model.a.is_moe:
+        for lay in model.layers.values():
+            if lay.routing_counts is not None:
+                lay.routing_counts.fill(0)
+
+    hw_prof = HardwareProfiler(interval_s=0.4).start()
+    st0 = dict(model.store.stats)
+    step_times: list[float] = []
+    step_gb: list[float] = []
+    step_wait: list[float] = []
+    for k in range(args.steps):
+        b0 = model.store.stats["bytes"]
+        w0 = model.store.stats["wait_s"]
+        ts = time.perf_counter()
+        hd = model.embed(cur_toks)
+        first_key = "L00"
+        hd = step_stage_wave(model, ws, hd, next_wave_first_ids=ws.last_ids.get(first_key))
+        # Block-wise head sampling to keep logit peak tiny at B >= 256
+        parts = []
+        hn = mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)
+        for r0 in range(0, args.rows, 128):
+            parts.append(mx.random.categorical(model.head(hn[r0 : r0 + 128]).astype(mx.float32)))
+            mx.eval(parts[-1])
+        nxt = mx.concatenate(parts)
+        mx.eval(nxt)
+        cur_toks = np.array(nxt, dtype=np.int32).tolist()
+        dt = time.perf_counter() - ts
+        gb = (model.store.stats["bytes"] - b0) / 1e9
+        wt = model.store.stats["wait_s"] - w0
+        step_times.append(dt)
+        step_gb.append(gb)
+        step_wait.append(wt)
+        print(
+            f"[single] step {k:2d}/{args.steps}: {dt:5.2f}s ({args.rows / dt:6.1f} tok/s) | "
+            f"SSD {gb:4.2f} GB (wait {wt:4.2f}s) | peak {mx.get_peak_memory() / 2**30:4.2f} GiB",
+            flush=True,
+        )
+
+    hw_summary = hw_prof.stop()
+    st1 = dict(model.store.stats)
+    r_hits = st1.get("hits", 0) - st0.get("hits", 0)
+    p_hits = st1.get("prefetch_hits", 0) - st0.get("prefetch_hits", 0)
+    d_miss = st1.get("misses", 0) - st0.get("misses", 0)
+    tot_req = max(1, r_hits + p_hits + d_miss)
+    moe_prof = {}
+    if model.a.is_moe:
+        hist = np.stack([model.layers[i].routing_counts for i in sorted(model.layers)], axis=0)
+        moe_prof = analyze_moe_routing_histogram(hist, model.a.top_k)
+
+    h2 = step_times[len(step_times) // 2 :]
+    h2_gb = step_gb[len(step_gb) // 2 :]
+    h2_wt = step_wait[len(step_wait) // 2 :]
+    hit_rate = (r_hits + p_hits) / float(tot_req)
+    comp_gb = BT.compressor_gb()
+    peak_gb = mx.get_peak_memory() / (2**30)
+    tok_s_h2 = float(args.rows * len(h2) / sum(h2))
+    bw_mean = hw_summary["power_and_thermal"]["board_watts_mean"]
+    model.close()
+
+    res = {
+        "mode": "single_mac",
+        "model_type": model.a.model_type,
+        "n_layers": model.a.n_layers,
+        "io_mode": args.io_mode,
+        "policy": args.policy,
+        "page_cache": bool(args.page_cache),
+        "anchors": bool(args.anchors),
+        "cache_gb": args.cache_gb,
+        "rows": args.rows,
+        "prompts": args.prompts,
+        "prompt_len": args.prompt_len,
+        "steps": args.steps,
+        "ttft_s": round(ttft_s, 3),
+        "tok_s_all": round(float(args.rows * len(step_times) / sum(step_times)), 2),
+        "tok_s_second_half": round(tok_s_h2, 2),
+        "tpot_p50_s": round(float(np.percentile(h2, 50)), 3),
+        "tpot_p95_s": round(float(np.percentile(h2, 95)), 3),
+        "tpot_p99_s": round(float(np.percentile(h2, 99)), 3),
+        "ssd_gb_per_step": round(float(np.mean(h2_gb)), 3),
+        "ssd_wait_s": round(float(np.mean(h2_wt)), 3),
+        "slab_hit_rate": round(hit_rate, 4),
+        "store_breakdown": {
+            "resident_hits": int(r_hits),
+            "async_prefetch_hits": int(p_hits),
+            "blocking_misses": int(d_miss),
+            "resident_hit_pct": round(100.0 * r_hits / tot_req, 2),
+            "async_prefetch_hit_pct": round(100.0 * p_hits / tot_req, 2),
+            "blocking_miss_pct": round(100.0 * d_miss / tot_req, 2),
+        },
+        "joules_per_token": round(bw_mean / tok_s_h2, 4) if bw_mean > 0 and tok_s_h2 > 0 else None,
+        "peak_gb": round(peak_gb, 3),
+        "compressor_gb": round(comp_gb, 3),
+        "hw_profile": hw_summary,
+        "moe_routing_profile": moe_prof,
+    }
+    print(json.dumps(res), flush=True)
+    if args.out:
+        Path(args.out).write_text(json.dumps(res, indent=2))
+    return res
+
+
+def plan_qwen_stages(
+    slab_dir: Path,
+    hosts: list[str],
+    spec: str,
+    rows: int,
+    prompts: int,
+    steps: int,
+    cache_gb: float,
+    affinity: bool,
+) -> list[tuple[int, int]]:
+    lay_doc = json.loads((slab_dir / "layout.json").read_text())
+    n_layers = int(lay_doc["n_layers"])
+    if not spec.startswith("auto"):
+        return PL.parse_stages(spec, n_layers)
+    amb = spec.split(":", 1)[1] if ":" in spec else "cold"
+    kinds = ["m3" if h.endswith(".2") else ("m4_dev" if h.endswith(".3") else "m4") for h in hosts]
+    nodes = [SC.preset_node(k, amb, f"r{i}-{k}") for i, k in enumerate(kinds)]
+    n_exp = int(lay_doc["n_experts"])
+    top_k = int(lay_doc["top_k"])
+    first_v = next(iter(lay_doc["experts"].values()))
+    stride = int(first_v["stride"])
+    lay_specs = [SC.LayerSpec(i, expert_bytes=stride, n_experts=n_exp, top_k=top_k) for i in range(n_layers)]
+    eff = SC.effective_streams(prompts, rows, steps * 0.7)
+    aff_red = 0.15 if (affinity and n_exp > 1) else 0.0
+    planned = SC.plan_thermal_io_stages(nodes, lay_specs, rows, eff, cache_gb, aff_red)
+    return planned["stages"]
+
+
+def cmd_pipe(args) -> dict:
+    slab_dir = Path(args.slab_dir)
+    rank = int(args.rank)
+    hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
+    world = len(hosts)
+    rows, waves, steps = int(args.rows), int(args.waves), int(args.steps)
+    np_wave = int(args.prompts)
+    assert rows % np_wave == 0
+
+    os.environ["DEEPINFER_CACHE_POLICY"] = args.policy
+    os.environ["DEEPINFER_PAGE_CACHE"] = "1" if args.page_cache else "0"
+    os.environ["STORE_LOOP_CUT"] = "1" if args.anchors else "0"
+    ExpertStore.POLICY = args.policy
+    ExpertStore.PAGE_CACHE = bool(args.page_cache)
+    ExpertStore.LOOP_CUT = bool(args.anchors)
+
+    stages = plan_qwen_stages(
+        slab_dir,
+        hosts,
+        args.stages,
+        rows,
+        np_wave,
+        steps,
+        args.cache_gb,
+        bool(args.affinity),
+    )
+    lo_r, hi_r = stages[rank]
+    is_first = rank == 0
+    is_last = rank == world - 1
+    spec_str = ",".join(f"{a}-{b - 1}" for a, b in stages)
+    if is_first:
+        print(f"[pipe] stages={spec_str} hosts={hosts} rows={rows} waves={waves} steps={steps}", flush=True)
+
+    mx.random.seed(args.seed)
+    model = QwenSlabModel(
+        slab_dir,
+        cache_gb=args.cache_gb,
+        stage_range=(lo_r, hi_r),
+        need_embed=is_first,
+        need_head=is_last,
+        io_mode=args.io_mode,
+        crosswave_anchors=bool(args.anchors),
+        hit_first=bool(args.hit_first),
+        readahead=args.readahead,
+    )
+    a = model.a
+    mesh = BT.Mesh(rank, hosts, port=args.port)
+
+    distinct_waves = waves > 1 and np_wave > 1 and (args.distinct_waves or args.affinity or args.ragged or args.padded_max)
+    n_init_prompts = waves * np_wave if distinct_waves else np_wave
+    eos_cycle = (4, 6, 8, 10, 12, 14, 18, 22)
+    n_res_prompts = (
+        waves * sum(1 for p in range(np_wave) if eos_cycle[p % len(eos_cycle)] < steps)
+        if (args.ragged and args.continuous_eos)
+        else 0
+    )
+
+    tok = load_tokenizer(slab_dir)
+    all_prompts = build_qwen_prompts(
+        tok,
+        n_init_prompts + n_res_prompts,
+        target_len=args.prompt_len,
+        variable_len=bool(args.ragged),
+        pad_to_max=bool(args.padded_max),
+    )
+    init_prompts = all_prompts[:n_init_prompts]
+    res_prompts = all_prompts[n_init_prompts:]
+
+    # 1. Pipeline-sharded zero-padding batched prefill over Thunderbolt 4
+    t_pf0 = time.perf_counter()
+    init_lens = [len(p) for p in init_prompts]
+    if is_first:
+        flat_ids = [tid for p in init_prompts for tid in p]
+        h_in = model.embed(flat_ids)
+        mx.eval(h_in)
+        prev_sigs: list[dict[int, list[int]]] = [{} for _ in range(n_init_prompts)]
+    else:
+        msg_pf = mesh.recv(rank - 1)
+        prev_sigs = msg_pf[0]
+        h_in = BT._mx(msg_pf[1], True)
+
+    h_out, init_kvs, part_sigs = prefill_stage_batch(model, h_in, init_lens)
+    for m in range(n_init_prompts):
+        prev_sigs[m].update(part_sigs[m])
+    del h_in
+
+    if not is_last:
+        mesh.send(rank + 1, [prev_sigs, BT._np(h_out.astype(mx.bfloat16))])
+        del h_out
+        if is_first:
+            ret = mesh.recv(world - 1)
+            full_sigs, prefilled_first_raw = ret[0], ret[1]
+        else:
+            full_sigs, prefilled_first_raw = None, None
+    else:
+        offs = np.cumsum([0] + init_lens).tolist()
+        last_idx = mx.array([offs[m + 1] - 1 for m in range(n_init_prompts)], dtype=mx.int32)
+        lg_all = model.head(mx.fast.rms_norm(h_out[last_idx], model.norm, a.rms_norm_eps)).astype(mx.float32)
+        mx.eval(lg_all)
+        del h_out
+        rep = rows // np_wave
+        prefilled_first_raw = []
+        if distinct_waves:
+            for m in range(n_init_prompts):
+                s_ids = mx.random.categorical(mx.broadcast_to(lg_all[m : m + 1], (rep, lg_all.shape[-1])))
+                prefilled_first_raw.append(np.array(s_ids, dtype=np.int32).tolist())
+        else:
+            prefilled_first_raw = [[] for _ in range(waves)]
+            for m in range(np_wave):
+                for w in range(waves):
+                    s_ids = mx.random.categorical(mx.broadcast_to(lg_all[m : m + 1], (rep, lg_all.shape[-1])))
+                    prefilled_first_raw[w].extend(np.array(s_ids, dtype=np.int32).tolist())
+        del lg_all
+        full_sigs = prev_sigs
+        if not is_first:
+            mesh.send(0, [full_sigs, prefilled_first_raw])
+
+    ttft_s = time.perf_counter() - t_pf0
+
+    # Optional reserve prompts for continuous EOS slot hot-swapping
+    res_kvs: list[SeqKV] = []
+    res_first_toks: list[int] = []
+    if n_res_prompts > 0:
+        res_lens = [len(p) for p in res_prompts]
+        if is_first:
+            r_in = model.embed([tid for p in res_prompts for tid in p])
+            mx.eval(r_in)
+        else:
+            r_in = BT._mx(mesh.recv(rank - 1)[0], True)
+        r_out, res_kvs, _ = prefill_stage_batch(model, r_in, res_lens)
+        del r_in
+        if not is_last:
+            mesh.send(rank + 1, [BT._np(r_out.astype(mx.bfloat16))])
+            del r_out
+            if is_first:
+                res_first_toks = mesh.recv(world - 1)[0]
+        else:
+            r_offs = np.cumsum([0] + res_lens).tolist()
+            r_last = mx.array([r_offs[m + 1] - 1 for m in range(n_res_prompts)], dtype=mx.int32)
+            r_lg = model.head(mx.fast.rms_norm(r_out[r_last], model.norm, a.rms_norm_eps)).astype(mx.float32)
+            mx.eval(r_lg)
+            del r_out
+            res_first_toks = [int(mx.random.categorical(r_lg[m : m + 1])[0].item()) for m in range(n_res_prompts)]
+            del r_lg
+            if not is_first:
+                mesh.send(0, [res_first_toks])
+
+    # 2. Affinity wave grouping (Proposition 1 + 2-opt Weighted-Jaccard packing)
+    groups = None
+    if distinct_waves:
+        if args.affinity and a.is_moe:
+            if is_first:
+                sig_matrix = [[full_sigs[m][l] for l in range(a.n_layers)] for m in range(n_init_prompts)]
+                groups = SC.group_waves_by_affinity(sig_matrix, waves, n_experts=a.n_experts)
+                for peer in mesh.peers:
+                    mesh.send(peer, [groups])
+            else:
+                groups = mesh.recv(0)[0]
+        else:
+            groups = [list(range(w * np_wave, (w + 1) * np_wave)) for w in range(waves)]
+        wave_idxs = groups
+        first_tokens = (
+            [[t for m in grp for t in prefilled_first_raw[m]] for grp in groups] if is_first else None
+        )
+    else:
+        wave_idxs = [list(range(np_wave)) for _ in range(waves)]
+        first_tokens = prefilled_first_raw if is_first else None
+
+    rep = rows // np_wave
+    max_cap_all = (
+        max(max(len(p) for p in init_prompts), max((len(p) for p in res_prompts), default=0)) + steps + 6
+    )
+    wave_states = [
+        WaveKVState(
+            a,
+            [init_kvs[m] for m in wave_idxs[w]],
+            [rep] * np_wave,
+            lo_r,
+            hi_r,
+            max_new=steps + 4,
+            ragged=bool(args.ragged),
+            max_cap_override=max_cap_all,
+        )
+        for w in range(waves)
+    ]
+    init_kvs.clear()
+    gc.collect()
+    mx.clear_cache()
+    if a.is_moe:
+        for lay in model.layers.values():
+            if lay.routing_counts is not None:
+                lay.routing_counts.fill(0)
+    st_decode0 = dict(model.store.stats)
+    sent_decode0 = mesh.sent
+    hw_prof = HardwareProfiler(interval_s=0.4).start()
+
+    # 3. Asynchronous background socket threads so Metal compute never blocks on TCP I/O
+    inq: queue.Queue = queue.Queue()
+    outq: queue.Queue = queue.Queue(maxsize=16)
+    stopping = False
+    errs: list[BaseException] = []
+
+    def _recv_loop(peer_r: int):
+        try:
+            while True:
+                m = mesh.recv(peer_r)
+                if m[0] == "stop":
+                    inq.put(m)
+                    return
+                inq.put(m)
+        except BaseException as exc:  # noqa: BLE001
+            if not stopping:
+                errs.append(exc)
+                inq.put(["stop"])
+
+    def _send_loop():
+        try:
+            while True:
+                item = outq.get()
+                if item is None:
+                    return
+                dst_r, payload = item
+                mesh.send(dst_r, payload)
+        except BaseException as exc:  # noqa: BLE001
+            errs.append(exc)
+
+    prev_peer = (world - 1) if is_first else (rank - 1)
+    next_peer = 0 if is_last else (rank + 1)
+    threading.Thread(target=_recv_loop, args=(prev_peer,), daemon=True).start()
+    threading.Thread(target=_send_loop, daemon=True).start()
+
+    done_at: list[tuple[float, int, int]] = []
+    step_logs: list[dict] = []
+    swaps_executed = 0
+    res_cursor = 0
+
+    def maybe_eos_swap(w: int, k: int, toks: list[int]) -> tuple[list[int], tuple]:
+        nonlocal swaps_executed, res_cursor
+        if not (args.ragged and args.continuous_eos and res_kvs):
+            return toks, ()
+        swaps = []
+        out_t = None
+        for sp in range(np_wave):
+            if k == eos_cycle[sp % len(eos_cycle)] and res_cursor < len(res_kvs):
+                rid = res_cursor
+                res_cursor += 1
+                r0 = sp * rep
+                swaps.append((r0, rep, rid))
+                if out_t is None:
+                    out_t = list(toks)
+                out_t[r0 : r0 + rep] = [res_first_toks[rid]] * rep
+                swaps_executed += 1
+        return (toks if out_t is None else out_t), tuple(swaps)
+
+    if args.schedule == "flexgen":
+        # FlexGen weight-major multi-wave sweep: sweeps all `waves` sequentially per layer, barriers per step
+        cur_w_toks = [list(first_tokens[w]) for w in range(waves)] if is_first else None
+        t_wait0 = time.perf_counter()
+        for k in range(steps):
+            idle_s = 0.0
+            if not is_first:
+                t_i0 = time.perf_counter()
+                msg = inq.get()
+                idle_s = time.perf_counter() - t_i0
+                if msg[0] == "stop":
+                    break
+                hs = [BT._mx(arr, True) for arr in msg[1:]]
+            else:
+                if k > 0:
+                    t_i0 = time.perf_counter()
+                    msg = inq.get()
+                    idle_s = time.perf_counter() - t_i0
+                    if msg[0] == "stop":
+                        break
+                    cur_w_toks = msg[1]
+                hs = [model.embed(cur_w_toks[w]) for w in range(waves)]
+                mx.eval(*hs)
+
+            b0 = model.store.stats["bytes"]
+            w0 = model.store.stats["wait_s"]
+            t_s0 = time.perf_counter()
+            # Weight-major: load layer `i` once, run all `waves` through layer `i` before advancing to `i + 1`
+            for i in range(lo_r, hi_r):
+                lay = model.layers[i]
+                nxt_lay = model.layers.get(i + 1)
+                for w in range(waves):
+                    ws = wave_states[w]
+                    ao = lay.attn.decode_step(
+                        mx.fast.rms_norm(hs[w], lay.in_norm, a.rms_norm_eps),
+                        ws.k_cache[i],
+                        ws.v_cache[i],
+                        ws.pos,
+                    )
+                    hs[w] = hs[w] + ao
+                    fo, _ = lay.ffn_forward(
+                        mx.fast.rms_norm(hs[w], lay.post_norm, a.rms_norm_eps),
+                        last_ids=ws.last_ids,
+                        next_layer=nxt_lay if w == waves - 1 else None,
+                        next_ids=[0] if (nxt_lay is not None and not a.is_moe) else None,
+                    )
+                    hs[w] = hs[w] + fo
+                    mx.eval(hs[w])
+            for w in range(waves):
+                wave_states[w].advance()
+
+            if is_last:
+                sampled_all = []
+                for w in range(waves):
+                    hn = mx.fast.rms_norm(hs[w], model.norm, a.rms_norm_eps)
+                    parts = []
+                    for r0 in range(0, rows, 128):
+                        parts.append(mx.random.categorical(model.head(hn[r0 : r0 + 128]).astype(mx.float32)))
+                        mx.eval(parts[-1])
+                    sampled_all.append(np.array(mx.concatenate(parts), dtype=np.int32).tolist())
+                done_at.append((time.perf_counter(), waves - 1, k))
+                if k + 1 < steps:
+                    outq.put((0, ["toks", sampled_all]))
+                else:
+                    outq.put((0, ["stop"]))
+            else:
+                outq.put((next_peer, ["hs", *[BT._np(x.astype(mx.bfloat16)) for x in hs]]))
+
+            st_dt = time.perf_counter() - t_s0
+            step_logs.append(
+                {
+                    "wave": 0,
+                    "k": k,
+                    "s": st_dt / waves,
+                    "idle_s": idle_s / waves,
+                    "GB": (model.store.stats["bytes"] - b0) / 1e9 / waves,
+                    "ssd_wait_s": (model.store.stats["wait_s"] - w0) / waves,
+                }
+            )
+        if is_first:
+            # Wait for final stop from last rank, then propagate stop around ring
+            if steps > 1:
+                _ = inq.get()
+        if not is_last:
+            outq.put((next_peer, ["stop"]))
+    else:
+        # Circulating multi-wave pipeline (`waves` waves in flight simultaneously across `world` Macs)
+        if is_first:
+            for w in range(waves):
+                inq.put(["seed", w, 0, first_tokens[w]])
+
+        total_wave_steps = waves * steps
+        processed = 0
+        t_idle_start = time.perf_counter()
+        while processed < total_wave_steps:
+            msg = inq.get()
+            idle_s = time.perf_counter() - t_idle_start
+            if msg[0] == "stop":
+                break
+
+            if is_first:
+                _, w, k, toks_in = msg
+                toks_use, swaps = maybe_eos_swap(w, k, toks_in)
+                for r0, cnt, rid in swaps:
+                    wave_states[w].swap_slot(r0, cnt, res_kvs[rid], a)
+                h = model.embed(toks_use)
+                mx.eval(h)
+            else:
+                _, w, k, swaps, h_np = msg
+                for r0, cnt, rid in swaps:
+                    wave_states[w].swap_slot(r0, cnt, res_kvs[rid], a)
+                h = BT._mx(h_np, True)
+
+            b0 = model.store.stats["bytes"]
+            w0 = model.store.stats["wait_s"]
+            t_s0 = time.perf_counter()
+
+            nxt_w = (w + 1) % waves
+            first_l_key = f"L{lo_r:02d}"
+            nxt_w_ids = wave_states[nxt_w].last_ids.get(first_l_key, [0] if not a.is_moe else None)
+            h = step_stage_wave(model, wave_states[w], h, next_wave_first_ids=nxt_w_ids)
+
+            if is_last:
+                hn = mx.fast.rms_norm(h, model.norm, a.rms_norm_eps)
+                parts = []
+                for r0 in range(0, rows, 128):
+                    parts.append(mx.random.categorical(model.head(hn[r0 : r0 + 128]).astype(mx.float32)))
+                    mx.eval(parts[-1])
+                sampled = np.array(mx.concatenate(parts), dtype=np.int32).tolist()
+                now_done = time.perf_counter()
+                done_at.append((now_done, w, k))
+                if k + 1 < steps:
+                    outq.put((0, ["seed", w, k + 1, sampled]))
+            else:
+                mx.eval(h)
+                outq.put((next_peer, ["wave", w, k, swaps, BT._np(h.astype(mx.bfloat16))]))
+
+            st_dt = time.perf_counter() - t_s0
+            gb = (model.store.stats["bytes"] - b0) / 1e9
+            wt = model.store.stats["wait_s"] - w0
+            step_logs.append({"wave": w, "k": k, "s": st_dt, "idle_s": idle_s, "GB": gb, "ssd_wait_s": wt})
+            processed += 1
+            if processed % waves == 0 or k == steps - 1:
+                print(
+                    f"[rank {rank}] wave {w} step {k:2d}: stage {st_dt:5.2f}s idle {idle_s:5.2f}s "
+                    f"SSD {gb:4.2f} GB (wait {wt:4.2f}s) peak {mx.get_peak_memory() / 2**30:4.2f} GiB",
+                    flush=True,
+                )
+            t_idle_start = time.perf_counter()
+
+        stopping = True
+        outq.put((next_peer, ["stop"]))
+
+    outq.put(None)
+    time.sleep(0.15)
+    if errs:
+        raise errs[0]
+
+    hw_summary = hw_prof.stop()
+    st_decode1 = dict(model.store.stats)
+    r_hits = st_decode1.get("hits", 0) - st_decode0.get("hits", 0)
+    p_hits = st_decode1.get("prefetch_hits", 0) - st_decode0.get("prefetch_hits", 0)
+    d_miss = st_decode1.get("misses", 0) - st_decode0.get("misses", 0)
+    tot_req = max(1, r_hits + p_hits + d_miss)
+    decode_wire_bytes = max(0, mesh.sent - sent_decode0)
+    moe_prof = {}
+    if a.is_moe:
+        hist = np.stack([model.layers[i].routing_counts for i in sorted(model.layers)], axis=0)
+        moe_prof = analyze_moe_routing_histogram(hist, a.top_k)
+
+    half = step_logs[len(step_logs) // 2 :] if step_logs else step_logs
+    anchor_cap = model.store.anchor_cap(f"L{lo_r:02d}") if hasattr(model.store, "anchor_cap") else 0
+    hit_rate = (r_hits + p_hits) / float(tot_req)
+    peak_gb = mx.get_peak_memory() / (2**30)
+    comp_gb = BT.compressor_gb()
+
+    out = {
+        "rank": rank,
+        "host": hosts[rank],
+        "hosts": hosts,
+        "model_type": a.model_type,
+        "n_layers_total": a.n_layers,
+        "stage_layers": f"{lo_r}-{hi_r - 1}",
+        "stages_spec": spec_str,
+        "schedule": args.schedule,
+        "io_mode": args.io_mode,
+        "policy": args.policy,
+        "page_cache": bool(args.page_cache),
+        "anchors": bool(args.anchors),
+        "anchor_cap_per_layer": int(anchor_cap),
+        "affinity": bool(args.affinity),
+        "cache_gb": args.cache_gb,
+        "rows": rows,
+        "waves": waves,
+        "prompts_per_wave": np_wave,
+        "steps": steps,
+        "ttft_s": round(ttft_s, 3),
+        "stage_s": round(float(np.mean([r["s"] for r in half])), 4),
+        "idle_s": round(float(np.mean([r["idle_s"] for r in half])), 4),
+        "ssd_gb_per_wave": round(float(np.mean([r["GB"] for r in half])), 4),
+        "ssd_wait_s": round(float(np.mean([r["ssd_wait_s"] for r in half])), 4),
+        "slab_hit_rate": round(hit_rate, 4),
+        "store_breakdown": {
+            "resident_hits": int(r_hits),
+            "async_prefetch_hits": int(p_hits),
+            "blocking_misses": int(d_miss),
+            "resident_hit_pct": round(100.0 * r_hits / tot_req, 2),
+            "async_prefetch_hit_pct": round(100.0 * p_hits / tot_req, 2),
+            "blocking_miss_pct": round(100.0 * d_miss / tot_req, 2),
+        },
+        "tb4_network": {
+            "decode_sent_mb": round(decode_wire_bytes / 1e6, 3),
+            "wire_mb_per_wave": round((decode_wire_bytes / 1e6) / max(1, len(step_logs)), 3),
+        },
+        "peak_gb": round(peak_gb, 3),
+        "compressor_gb": round(comp_gb, 3),
+        "hw_profile": hw_summary,
+        "moe_routing_profile": moe_prof,
+    }
+    if groups is not None and is_first:
+        out["wave_groups"] = groups
+    if args.ragged or args.padded_max:
+        out["ragged_mode"] = (
+            "ragged_continuous_eos"
+            if (args.ragged and args.continuous_eos)
+            else ("ragged_static" if args.ragged else "padded_max_static")
+        )
+        n_swaps_exp = waves * sum(1 for p in range(np_wave) if eos_cycle[p % len(eos_cycle)] < steps)
+        out["swaps_executed"] = int(swaps_executed if is_first else (n_swaps_exp if args.continuous_eos else 0))
+
+    if is_last and len(done_at) >= 2:
+        if args.schedule == "flexgen":
+            ts_list = [ts for ts, _, _ in done_at]
+            tok_s_all = (rows * waves) * (len(ts_list) - 1) / max(1e-6, ts_list[-1] - ts_list[0])
+            h2_ts = ts_list[len(ts_list) // 2 :]
+            tok_s_h2 = (rows * waves) * (len(h2_ts) - 1) / max(1e-6, h2_ts[-1] - h2_ts[0])
+            itls = np.diff(ts_list)
+            tpots = itls
+        else:
+            ts_all = [ts for ts, _, _ in done_at]
+            tok_s_all = rows * (len(ts_all) - 1) / max(1e-6, ts_all[-1] - ts_all[0])
+            h2_d = done_at[len(done_at) // 2 :]
+            tok_s_h2 = rows * (len(h2_d) - 1) / max(1e-6, h2_d[-1][0] - h2_d[0][0])
+            itls = np.diff([ts for ts, _, _ in h2_d])
+            by_w: dict[int, list[float]] = {}
+            for ts, w_id, _ in h2_d:
+                by_w.setdefault(w_id, []).append(ts)
+            tpot_list = [dt for w_ts in by_w.values() for dt in np.diff(w_ts)]
+            tpots = np.array(tpot_list if tpot_list else itls, dtype=np.float64)
+
+        out["tok_s_all"] = round(float(tok_s_all), 2)
+        out["tok_s_second_half"] = round(float(tok_s_h2), 2)
+        out["itl_p50_s"] = round(float(np.percentile(itls, 50)), 3)
+        out["itl_p95_s"] = round(float(np.percentile(itls, 95)), 3)
+        out["itl_p99_s"] = round(float(np.percentile(itls, 99)), 3)
+        out["tpot_p50_s"] = round(float(np.percentile(tpots, 50)), 3)
+        out["tpot_p95_s"] = round(float(np.percentile(tpots, 95)), 3)
+        out["tpot_p99_s"] = round(float(np.percentile(tpots, 99)), 3)
+
+        if args.ragged or args.padded_max:
+            if args.ragged and args.continuous_eos:
+                occ_all, occ_h2 = 1.0, 1.0
+            else:
+                b_np = [eos_cycle[p % len(eos_cycle)] for p in range(np_wave)]
+                occ_all = sum(min(b, steps) for b in b_np) / float(np_wave * steps)
+                k_mid = steps // 2
+                occ_h2 = sum(max(0, min(b, steps) - k_mid) for b in b_np) / float(np_wave * (steps - k_mid))
+            out["useful_occupancy_second_half_pct"] = round(occ_h2 * 100.0, 2)
+            out["useful_tok_s_all"] = round(float(tok_s_all * occ_all), 2)
+            out["useful_tok_s_second_half"] = round(float(tok_s_h2 * occ_h2), 2)
+
+    model.close()
+    print(json.dumps(out), flush=True)
+    if args.out:
+        Path(args.out).write_text(json.dumps(out, indent=2))
+    return out
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="Qwen3 MoE & Dense out-of-core unified-memory slab engine")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_par = sub.add_parser("parity")
+    p_par.add_argument("raw_dir")
+    p_par.add_argument("slab_dir")
+    p_par.add_argument("--cache-gb", type=float, default=0.85)
+    p_par.add_argument("--num-prompts", type=int, default=6)
+    p_par.add_argument("--max-new", type=int, default=24)
+    p_par.add_argument("--out", default="")
+
+    p_sng = sub.add_parser("single")
+    p_sng.add_argument("slab_dir")
+    p_sng.add_argument("--rows", type=int, default=256)
+    p_sng.add_argument("--prompts", type=int, default=16)
+    p_sng.add_argument("--prompt-len", type=int, default=32)
+    p_sng.add_argument("--steps", type=int, default=16)
+    p_sng.add_argument("--cache-gb", type=float, default=1.0)
+    p_sng.add_argument("--io-mode", choices=["fnocache", "mmap"], default="fnocache")
+    p_sng.add_argument("--policy", choices=["cycle", "lru"], default="cycle")
+    p_sng.add_argument("--page-cache", type=int, default=0)
+    p_sng.add_argument("--anchors", type=int, default=1)
+    p_sng.add_argument("--hit-first", type=int, default=1)
+    p_sng.add_argument("--readahead", type=int, default=16)
+    p_sng.add_argument("--ragged", type=int, default=0)
+    p_sng.add_argument("--padded-max", type=int, default=0)
+    p_sng.add_argument("--seed", type=int, default=7)
+    p_sng.add_argument("--out", default="")
+
+    p_pip = sub.add_parser("pipe")
+    p_pip.add_argument("slab_dir")
+    p_pip.add_argument("rank", type=int)
+    p_pip.add_argument("hosts")
+    p_pip.add_argument("stages")
+    p_pip.add_argument("rows", type=int)
+    p_pip.add_argument("waves", type=int)
+    p_pip.add_argument("steps", type=int)
+    p_pip.add_argument("--prompts", type=int, default=16)
+    p_pip.add_argument("--prompt-len", type=int, default=32)
+    p_pip.add_argument("--cache-gb", type=float, default=0.60)
+    p_pip.add_argument("--schedule", choices=["wave", "flexgen"], default="wave")
+    p_pip.add_argument("--io-mode", choices=["fnocache", "mmap"], default="fnocache")
+    p_pip.add_argument("--policy", choices=["cycle", "lru"], default="cycle")
+    p_pip.add_argument("--page-cache", type=int, default=0)
+    p_pip.add_argument("--anchors", type=int, default=1)
+    p_pip.add_argument("--hit-first", type=int, default=1)
+    p_pip.add_argument("--readahead", type=int, default=16)
+    p_pip.add_argument("--affinity", type=int, default=0)
+    p_pip.add_argument("--distinct-waves", type=int, default=0)
+    p_pip.add_argument("--ragged", type=int, default=0)
+    p_pip.add_argument("--padded-max", type=int, default=0)
+    p_pip.add_argument("--continuous-eos", type=int, default=0)
+    p_pip.add_argument("--port", type=int, default=5640)
+    p_pip.add_argument("--seed", type=int, default=7)
+    p_pip.add_argument("--out", default="")
+    return ap
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    if args.cmd == "parity":
+        cmd_parity(args)
+    elif args.cmd == "single":
+        cmd_single(args)
+    elif args.cmd == "pipe":
+        cmd_pipe(args)
+
+
+if __name__ == "__main__":
+    main()

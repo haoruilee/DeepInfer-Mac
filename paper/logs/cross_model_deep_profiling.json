@@ -1,0 +1,1471 @@
+{
+  "generated_at_utc": "2026-12-14T16:02:19Z",
+  "node": "deepinfer@192.168.2.4 (clean headless 24 GB M4 MacBook Air, AC power)",
+  "methodology_note": "Cold APFS vnode UBC isolation enforced via clonefile(2) inode rotation before opening descriptors; physical NAND transfers cross-checked against IOBlockStorageDriver 64-bit hardware counters.",
+  "Qwen3-14B-4bit": {
+    "slab_dir": "/Users/deepinfer/models/qwen3-14b-slab",
+    "cache_gb": 0.85,
+    "prefill_operator_breakdown": {
+      "64": {
+        "context_tokens": 64,
+        "wall_s": 1.857,
+        "prefill_tok_s": 34.47,
+        "operators_ms": {
+          "embed_ms": 23.22,
+          "rmsnorm_ms": 30.81,
+          "gqa_qkv_qknorm_rope_ms": 144.11,
+          "gqa_sdpa_oproj_ms": 121.6,
+          "moe_router_topk_ms": 0.0,
+          "nvme_io_wait_ms": 770.46,
+          "ffn_qmm_ms": 737.19,
+          "lm_head_ms": 24.66
+        },
+        "operators_pct": {
+          "embed_pct": 1.25,
+          "rmsnorm_pct": 1.66,
+          "gqa_qkv_qknorm_rope_pct": 7.78,
+          "gqa_sdpa_oproj_pct": 6.57,
+          "moe_router_topk_pct": 0.0,
+          "nvme_io_wait_pct": 41.6,
+          "ffn_qmm_pct": 39.8,
+          "lm_head_pct": 1.33
+        },
+        "peak_gib": 2.986,
+        "hw_profile": {
+          "duration_s": 1.899,
+          "num_hw_samples": 8,
+          "gpu": {
+            "util_mean_pct": 69.6,
+            "util_p50_pct": 75.0,
+            "util_p95_pct": 78.3,
+            "util_max_pct": 79.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 2.288
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 2.14,
+            "board_watts_p50": 2.14,
+            "board_watts_p95": 2.14,
+            "board_watts_max": 2.14,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 17.79,
+            "temp_end_c": 17.79,
+            "temp_peak_c": 17.79,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 6.023,
+            "physical_write_mb": 0.016,
+            "read_ops": 12475,
+            "write_ops": 1,
+            "mean_read_kb_per_op": 471.5,
+            "sustained_physical_read_gbs": 3.172,
+            "write_to_read_ratio_pct": 0.00027
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 3.003,
+            "wired_after_gib": 4.378,
+            "file_backed_ubc_before_gib": 5.074,
+            "file_backed_ubc_after_gib": 5.152,
+            "file_backed_ubc_delta_gib": 0.078,
+            "compressor_before_gib": 0.204,
+            "compressor_after_gib": 0.204,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "512": {
+        "context_tokens": 512,
+        "wall_s": 4.988,
+        "prefill_tok_s": 102.65,
+        "operators_ms": {
+          "embed_ms": 4.27,
+          "rmsnorm_ms": 29.73,
+          "gqa_qkv_qknorm_rope_ms": 546.3,
+          "gqa_sdpa_oproj_ms": 433.57,
+          "moe_router_topk_ms": 0.0,
+          "nvme_io_wait_ms": 85.65,
+          "ffn_qmm_ms": 3876.81,
+          "lm_head_ms": 7.84
+        },
+        "operators_pct": {
+          "embed_pct": 0.09,
+          "rmsnorm_pct": 0.6,
+          "gqa_qkv_qknorm_rope_pct": 10.96,
+          "gqa_sdpa_oproj_pct": 8.7,
+          "moe_router_topk_pct": 0.0,
+          "nvme_io_wait_pct": 1.72,
+          "ffn_qmm_pct": 77.78,
+          "lm_head_pct": 0.16
+        },
+        "peak_gib": 3.196,
+        "hw_profile": {
+          "duration_s": 5.029,
+          "num_hw_samples": 19,
+          "gpu": {
+            "util_mean_pct": 93.2,
+            "util_p50_pct": 99.0,
+            "util_p95_pct": 99.0,
+            "util_max_pct": 99.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 2.738
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 2.14,
+            "board_watts_p50": 2.14,
+            "board_watts_p95": 2.14,
+            "board_watts_max": 2.14,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 17.79,
+            "temp_end_c": 17.79,
+            "temp_peak_c": 17.79,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 5.932,
+            "physical_write_mb": 0.016,
+            "read_ops": 12199,
+            "write_ops": 1,
+            "mean_read_kb_per_op": 474.9,
+            "sustained_physical_read_gbs": 1.18,
+            "write_to_read_ratio_pct": 0.00028
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 4.378,
+            "wired_after_gib": 3.923,
+            "file_backed_ubc_before_gib": 5.152,
+            "file_backed_ubc_after_gib": 5.152,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.204,
+            "compressor_after_gib": 0.204,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "2048": {
+        "context_tokens": 2048,
+        "wall_s": 19.617,
+        "prefill_tok_s": 104.4,
+        "operators_ms": {
+          "embed_ms": 3.8,
+          "rmsnorm_ms": 66.69,
+          "gqa_qkv_qknorm_rope_ms": 2116.25,
+          "gqa_sdpa_oproj_ms": 2109.81,
+          "moe_router_topk_ms": 0.0,
+          "nvme_io_wait_ms": 85.39,
+          "ffn_qmm_ms": 15218.71,
+          "lm_head_ms": 8.95
+        },
+        "operators_pct": {
+          "embed_pct": 0.02,
+          "rmsnorm_pct": 0.34,
+          "gqa_qkv_qknorm_rope_pct": 10.79,
+          "gqa_sdpa_oproj_pct": 10.76,
+          "moe_router_topk_pct": 0.0,
+          "nvme_io_wait_pct": 0.44,
+          "ffn_qmm_pct": 77.61,
+          "lm_head_pct": 0.05
+        },
+        "peak_gib": 3.44,
+        "hw_profile": {
+          "duration_s": 19.67,
+          "num_hw_samples": 70,
+          "gpu": {
+            "util_mean_pct": 96.2,
+            "util_p50_pct": 99.0,
+            "util_p95_pct": 100.0,
+            "util_max_pct": 100.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 2.537
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 2.14,
+            "board_watts_p50": 2.14,
+            "board_watts_p95": 2.14,
+            "board_watts_max": 2.14,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 17.79,
+            "temp_end_c": 17.79,
+            "temp_peak_c": 17.79,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 5.932,
+            "physical_write_mb": 2.712,
+            "read_ops": 12219,
+            "write_ops": 227,
+            "mean_read_kb_per_op": 474.1,
+            "sustained_physical_read_gbs": 0.302,
+            "write_to_read_ratio_pct": 0.04571
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 3.923,
+            "wired_after_gib": 3.953,
+            "file_backed_ubc_before_gib": 5.152,
+            "file_backed_ubc_after_gib": 5.153,
+            "file_backed_ubc_delta_gib": 0.001,
+            "compressor_before_gib": 0.204,
+            "compressor_after_gib": 0.204,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      }
+    },
+    "decode_batch_and_energy_sweep": {
+      "1": {
+        "batch_rows": 1,
+        "prompts": 1,
+        "steps": 8,
+        "tok_s_sync_profiled": 0.6,
+        "step_latency_mean_s": 1.665,
+        "mb_flash_per_token": 5715.39,
+        "gb_flash_per_step": 5.715,
+        "board_watts_mean": 8.19,
+        "joules_per_token": 13.6326,
+        "kwh_per_1m_tokens": 3.7868,
+        "operators_per_step_ms": {
+          "embed_ms": 2.84,
+          "rmsnorm_ms": 25.78,
+          "gqa_qkv_qknorm_rope_ms": 41.2,
+          "gqa_sdpa_oproj_ms": 34.91,
+          "moe_router_topk_ms": 0.0,
+          "nvme_io_wait_ms": 1287.51,
+          "ffn_qmm_ms": 260.65,
+          "lm_head_ms": 8.97
+        },
+        "operators_pct": {
+          "embed_pct": 0.17,
+          "rmsnorm_pct": 1.55,
+          "gqa_qkv_qknorm_rope_pct": 2.48,
+          "gqa_sdpa_oproj_pct": 2.1,
+          "moe_router_topk_pct": 0.0,
+          "nvme_io_wait_pct": 77.47,
+          "ffn_qmm_pct": 15.68,
+          "lm_head_pct": 0.54
+        },
+        "hw_profile": {
+          "duration_s": 13.364,
+          "num_hw_samples": 41,
+          "gpu": {
+            "util_mean_pct": 34.4,
+            "util_p50_pct": 32.0,
+            "util_p95_pct": 54.0,
+            "util_max_pct": 62.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 2.891
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 8.19,
+            "board_watts_p50": 8.85,
+            "board_watts_p95": 8.85,
+            "board_watts_max": 8.85,
+            "pmu_accumulator_watts": 14.024,
+            "temp_start_c": 17.79,
+            "temp_end_c": 17.59,
+            "temp_peak_c": 17.79,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 45.086,
+            "physical_write_mb": 1.999,
+            "read_ops": 90971,
+            "write_ops": 146,
+            "mean_read_kb_per_op": 484.0,
+            "sustained_physical_read_gbs": 3.374,
+            "write_to_read_ratio_pct": 0.00443
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 3.93,
+            "wired_after_gib": 4.44,
+            "file_backed_ubc_before_gib": 5.153,
+            "file_backed_ubc_after_gib": 5.153,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.204,
+            "compressor_after_gib": 0.204,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {}
+      },
+      "16": {
+        "batch_rows": 16,
+        "prompts": 16,
+        "steps": 8,
+        "tok_s_sync_profiled": 9.32,
+        "step_latency_mean_s": 1.718,
+        "mb_flash_per_token": 357.21,
+        "gb_flash_per_step": 5.715,
+        "board_watts_mean": 8.85,
+        "joules_per_token": 0.95,
+        "kwh_per_1m_tokens": 0.2639,
+        "operators_per_step_ms": {
+          "embed_ms": 3.2,
+          "rmsnorm_ms": 27.31,
+          "gqa_qkv_qknorm_rope_ms": 85.35,
+          "gqa_sdpa_oproj_ms": 72.51,
+          "moe_router_topk_ms": 0.0,
+          "nvme_io_wait_ms": 901.72,
+          "ffn_qmm_ms": 589.64,
+          "lm_head_ms": 35.26
+        },
+        "operators_pct": {
+          "embed_pct": 0.19,
+          "rmsnorm_pct": 1.59,
+          "gqa_qkv_qknorm_rope_pct": 4.98,
+          "gqa_sdpa_oproj_pct": 4.23,
+          "moe_router_topk_pct": 0.0,
+          "nvme_io_wait_pct": 52.58,
+          "ffn_qmm_pct": 34.38,
+          "lm_head_pct": 2.06
+        },
+        "hw_profile": {
+          "duration_s": 13.789,
+          "num_hw_samples": 42,
+          "gpu": {
+            "util_mean_pct": 74.8,
+            "util_p50_pct": 73.5,
+            "util_p95_pct": 81.9,
+            "util_max_pct": 95.0,
+            "renderer_mean_pct": 1.6,
+            "in_use_peak_gib": 2.989
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 8.85,
+            "board_watts_p50": 8.85,
+            "board_watts_p95": 8.85,
+            "board_watts_max": 8.85,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 17.59,
+            "temp_end_c": 17.59,
+            "temp_peak_c": 17.59,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 45.086,
+            "physical_write_mb": 0.295,
+            "read_ops": 90969,
+            "write_ops": 47,
+            "mean_read_kb_per_op": 484.0,
+            "sustained_physical_read_gbs": 3.27,
+            "write_to_read_ratio_pct": 0.00065
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 4.142,
+            "wired_after_gib": 4.536,
+            "file_backed_ubc_before_gib": 5.153,
+            "file_backed_ubc_after_gib": 5.153,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.204,
+            "compressor_after_gib": 0.204,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {}
+      },
+      "64": {
+        "batch_rows": 64,
+        "prompts": 16,
+        "steps": 8,
+        "tok_s_sync_profiled": 37.15,
+        "step_latency_mean_s": 1.723,
+        "mb_flash_per_token": 89.3,
+        "gb_flash_per_step": 5.715,
+        "board_watts_mean": 8.85,
+        "joules_per_token": 0.2382,
+        "kwh_per_1m_tokens": 0.0662,
+        "operators_per_step_ms": {
+          "embed_ms": 3.08,
+          "rmsnorm_ms": 23.12,
+          "gqa_qkv_qknorm_rope_ms": 92.43,
+          "gqa_sdpa_oproj_ms": 87.72,
+          "moe_router_topk_ms": 0.0,
+          "nvme_io_wait_ms": 845.3,
+          "ffn_qmm_ms": 621.3,
+          "lm_head_ms": 47.34
+        },
+        "operators_pct": {
+          "embed_pct": 0.18,
+          "rmsnorm_pct": 1.34,
+          "gqa_qkv_qknorm_rope_pct": 5.37,
+          "gqa_sdpa_oproj_pct": 5.1,
+          "moe_router_topk_pct": 0.0,
+          "nvme_io_wait_pct": 49.14,
+          "ffn_qmm_pct": 36.12,
+          "lm_head_pct": 2.75
+        },
+        "hw_profile": {
+          "duration_s": 13.83,
+          "num_hw_samples": 42,
+          "gpu": {
+            "util_mean_pct": 76.8,
+            "util_p50_pct": 76.0,
+            "util_p95_pct": 85.9,
+            "util_max_pct": 95.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 3.361
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 8.85,
+            "board_watts_p50": 8.85,
+            "board_watts_p95": 8.85,
+            "board_watts_max": 8.85,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 17.59,
+            "temp_end_c": 17.59,
+            "temp_peak_c": 17.59,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 45.086,
+            "physical_write_mb": 0.213,
+            "read_ops": 90968,
+            "write_ops": 6,
+            "mean_read_kb_per_op": 484.0,
+            "sustained_physical_read_gbs": 3.26,
+            "write_to_read_ratio_pct": 0.00047
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 4.319,
+            "wired_after_gib": 4.729,
+            "file_backed_ubc_before_gib": 5.154,
+            "file_backed_ubc_after_gib": 5.154,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.204,
+            "compressor_after_gib": 0.204,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {}
+      },
+      "256": {
+        "batch_rows": 256,
+        "prompts": 16,
+        "steps": 8,
+        "tok_s_sync_profiled": 90.47,
+        "step_latency_mean_s": 2.83,
+        "mb_flash_per_token": 22.33,
+        "gb_flash_per_step": 5.715,
+        "board_watts_mean": 28.2,
+        "joules_per_token": 0.3117,
+        "kwh_per_1m_tokens": 0.0866,
+        "operators_per_step_ms": {
+          "embed_ms": 3.79,
+          "rmsnorm_ms": 27.81,
+          "gqa_qkv_qknorm_rope_ms": 299.28,
+          "gqa_sdpa_oproj_ms": 297.53,
+          "moe_router_topk_ms": 0.0,
+          "nvme_io_wait_ms": 0.04,
+          "ffn_qmm_ms": 2020.78,
+          "lm_head_ms": 177.86
+        },
+        "operators_pct": {
+          "embed_pct": 0.13,
+          "rmsnorm_pct": 0.98,
+          "gqa_qkv_qknorm_rope_pct": 10.59,
+          "gqa_sdpa_oproj_pct": 10.52,
+          "moe_router_topk_pct": 0.0,
+          "nvme_io_wait_pct": 0.0,
+          "ffn_qmm_pct": 71.48,
+          "lm_head_pct": 6.29
+        },
+        "hw_profile": {
+          "duration_s": 22.683,
+          "num_hw_samples": 68,
+          "gpu": {
+            "util_mean_pct": 97.4,
+            "util_p50_pct": 97.0,
+            "util_p95_pct": 98.0,
+            "util_max_pct": 99.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 3.585
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 28.2,
+            "board_watts_p50": 28.2,
+            "board_watts_p95": 28.2,
+            "board_watts_max": 28.2,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 17.69,
+            "temp_end_c": 17.69,
+            "temp_peak_c": 17.69,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 45.086,
+            "physical_write_mb": 2.568,
+            "read_ops": 90968,
+            "write_ops": 126,
+            "mean_read_kb_per_op": 484.0,
+            "sustained_physical_read_gbs": 1.988,
+            "write_to_read_ratio_pct": 0.0057
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 4.591,
+            "wired_after_gib": 5.021,
+            "file_backed_ubc_before_gib": 5.155,
+            "file_backed_ubc_after_gib": 5.155,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.204,
+            "compressor_after_gib": 0.204,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {}
+      }
+    },
+    "unified_memory_pressure_io_ablation": {
+      "os_mmap": {
+        "io_mode": "mmap",
+        "page_cache": true,
+        "pinned_active_kv_gib": 11.5,
+        "slab_budget_gib": 0.85,
+        "ttft_s": 14.517,
+        "decode_tok_s": 20.86,
+        "step_p50_s": 6.098,
+        "step_p95_s": 6.285,
+        "hw_profile": {
+          "duration_s": 51.56,
+          "num_hw_samples": 100,
+          "gpu": {
+            "util_mean_pct": 83.8,
+            "util_p50_pct": 88.0,
+            "util_p95_pct": 95.0,
+            "util_max_pct": 100.0,
+            "renderer_mean_pct": 3.2,
+            "in_use_peak_gib": 13.33
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 24.87,
+            "board_watts_p50": 28.2,
+            "board_watts_p95": 28.2,
+            "board_watts_max": 28.2,
+            "pmu_accumulator_watts": 20.821,
+            "temp_start_c": 17.69,
+            "temp_end_c": 18.09,
+            "temp_peak_c": 18.09,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 26.305,
+            "physical_write_mb": 9.06,
+            "read_ops": 567163,
+            "write_ops": 637,
+            "mean_read_kb_per_op": 45.3,
+            "sustained_physical_read_gbs": 0.51,
+            "write_to_read_ratio_pct": 0.03444
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 14.18,
+            "wired_after_gib": 14.598,
+            "file_backed_ubc_before_gib": 3.613,
+            "file_backed_ubc_after_gib": 4.021,
+            "file_backed_ubc_delta_gib": 0.408,
+            "compressor_before_gib": 0.206,
+            "compressor_after_gib": 4.443,
+            "pageouts_delta": 231,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "buffered_preadv_pagecache": {
+        "io_mode": "fnocache",
+        "page_cache": true,
+        "pinned_active_kv_gib": 11.5,
+        "slab_budget_gib": 0.85,
+        "ttft_s": 6.141,
+        "decode_tok_s": 60.01,
+        "step_p50_s": 2.118,
+        "step_p95_s": 2.2,
+        "hw_profile": {
+          "duration_s": 19.039,
+          "num_hw_samples": 56,
+          "gpu": {
+            "util_mean_pct": 88.5,
+            "util_p50_pct": 89.5,
+            "util_p95_pct": 96.2,
+            "util_max_pct": 98.0,
+            "renderer_mean_pct": 4.2,
+            "in_use_peak_gib": 15.019
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 14.86,
+            "board_watts_p50": 14.86,
+            "board_watts_p95": 14.86,
+            "board_watts_max": 14.86,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 18.09,
+            "temp_end_c": 18.09,
+            "temp_peak_c": 18.09,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 44.427,
+            "physical_write_mb": 0.688,
+            "read_ops": 135056,
+            "write_ops": 29,
+            "mean_read_kb_per_op": 321.2,
+            "sustained_physical_read_gbs": 2.333,
+            "write_to_read_ratio_pct": 0.00155
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 14.897,
+            "wired_after_gib": 16.275,
+            "file_backed_ubc_before_gib": 0.85,
+            "file_backed_ubc_after_gib": 4.117,
+            "file_backed_ubc_delta_gib": 3.267,
+            "compressor_before_gib": 2.44,
+            "compressor_after_gib": 0.816,
+            "pageouts_delta": 31,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "zerocopy_fnocache_slab": {
+        "io_mode": "fnocache",
+        "page_cache": false,
+        "pinned_active_kv_gib": 11.5,
+        "slab_budget_gib": 0.85,
+        "ttft_s": 5.852,
+        "decode_tok_s": 66.21,
+        "step_p50_s": 1.93,
+        "step_p95_s": 1.943,
+        "hw_profile": {
+          "duration_s": 17.572,
+          "num_hw_samples": 53,
+          "gpu": {
+            "util_mean_pct": 88.9,
+            "util_p50_pct": 91.0,
+            "util_p95_pct": 96.0,
+            "util_max_pct": 97.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 15.289
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 14.86,
+            "board_watts_p50": 14.86,
+            "board_watts_p95": 14.86,
+            "board_watts_max": 14.86,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 18.09,
+            "temp_end_c": 18.09,
+            "temp_peak_c": 18.09,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 42.164,
+            "physical_write_mb": 1.032,
+            "read_ops": 90827,
+            "write_ops": 134,
+            "mean_read_kb_per_op": 453.3,
+            "sustained_physical_read_gbs": 2.4,
+            "write_to_read_ratio_pct": 0.00245
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 16.139,
+            "wired_after_gib": 16.275,
+            "file_backed_ubc_before_gib": 0.902,
+            "file_backed_ubc_after_gib": 3.146,
+            "file_backed_ubc_delta_gib": 2.244,
+            "compressor_before_gib": 0.733,
+            "compressor_after_gib": 0.671,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      }
+    },
+    "elapsed_s": 204.17
+  },
+  "Qwen3-30B-A3B-4bit": {
+    "slab_dir": "/Users/deepinfer/models/qwen3-30b-a3b-slab",
+    "cache_gb": 1.2,
+    "prefill_operator_breakdown": {
+      "64": {
+        "context_tokens": 64,
+        "wall_s": 4.118,
+        "prefill_tok_s": 15.54,
+        "operators_ms": {
+          "embed_ms": 52.27,
+          "rmsnorm_ms": 37.09,
+          "gqa_qkv_qknorm_rope_ms": 153.9,
+          "gqa_sdpa_oproj_ms": 151.64,
+          "moe_router_topk_ms": 102.57,
+          "nvme_io_wait_ms": 2588.13,
+          "ffn_qmm_ms": 974.75,
+          "lm_head_ms": 57.21
+        },
+        "operators_pct": {
+          "embed_pct": 1.27,
+          "rmsnorm_pct": 0.9,
+          "gqa_qkv_qknorm_rope_pct": 3.74,
+          "gqa_sdpa_oproj_pct": 3.68,
+          "moe_router_topk_pct": 2.49,
+          "nvme_io_wait_pct": 62.86,
+          "ffn_qmm_pct": 23.67,
+          "lm_head_pct": 1.39
+        },
+        "peak_gib": 2.01,
+        "hw_profile": {
+          "duration_s": 4.158,
+          "num_hw_samples": 16,
+          "gpu": {
+            "util_mean_pct": 46.3,
+            "util_p50_pct": 52.5,
+            "util_p95_pct": 62.2,
+            "util_max_pct": 63.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 1.604
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 2.17,
+            "board_watts_p50": 2.17,
+            "board_watts_p95": 2.17,
+            "board_watts_max": 2.17,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 19.5,
+            "temp_end_c": 19.5,
+            "temp_peak_c": 19.5,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 11.039,
+            "physical_write_mb": 0.037,
+            "read_ops": 14599,
+            "write_ops": 3,
+            "mean_read_kb_per_op": 738.4,
+            "sustained_physical_read_gbs": 2.655,
+            "write_to_read_ratio_pct": 0.00033
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 3.347,
+            "wired_after_gib": 3.693,
+            "file_backed_ubc_before_gib": 4.425,
+            "file_backed_ubc_after_gib": 5.236,
+            "file_backed_ubc_delta_gib": 0.811,
+            "compressor_before_gib": 0.44,
+            "compressor_after_gib": 0.44,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "512": {
+        "context_tokens": 512,
+        "wall_s": 5.699,
+        "prefill_tok_s": 89.84,
+        "operators_ms": {
+          "embed_ms": 2.81,
+          "rmsnorm_ms": 27.43,
+          "gqa_qkv_qknorm_rope_ms": 209.96,
+          "gqa_sdpa_oproj_ms": 206.75,
+          "moe_router_topk_ms": 31.48,
+          "nvme_io_wait_ms": 1783.25,
+          "ffn_qmm_ms": 3434.6,
+          "lm_head_ms": 3.02
+        },
+        "operators_pct": {
+          "embed_pct": 0.05,
+          "rmsnorm_pct": 0.48,
+          "gqa_qkv_qknorm_rope_pct": 3.68,
+          "gqa_sdpa_oproj_pct": 3.63,
+          "moe_router_topk_pct": 0.55,
+          "nvme_io_wait_pct": 31.29,
+          "ffn_qmm_pct": 60.26,
+          "lm_head_pct": 0.05
+        },
+        "peak_gib": 2.069,
+        "hw_profile": {
+          "duration_s": 5.738,
+          "num_hw_samples": 21,
+          "gpu": {
+            "util_mean_pct": 84.4,
+            "util_p50_pct": 89.0,
+            "util_p95_pct": 91.0,
+            "util_max_pct": 91.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 2.162
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 2.17,
+            "board_watts_p50": 2.17,
+            "board_watts_p95": 2.17,
+            "board_watts_max": 2.17,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 19.5,
+            "temp_end_c": 19.5,
+            "temp_peak_c": 19.5,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 12.046,
+            "physical_write_mb": 0.016,
+            "read_ops": 13803,
+            "write_ops": 1,
+            "mean_read_kb_per_op": 852.3,
+            "sustained_physical_read_gbs": 2.099,
+            "write_to_read_ratio_pct": 0.00014
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 3.693,
+            "wired_after_gib": 4.252,
+            "file_backed_ubc_before_gib": 5.236,
+            "file_backed_ubc_after_gib": 5.236,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.44,
+            "compressor_after_gib": 0.44,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "2048": {
+        "context_tokens": 2048,
+        "wall_s": 9.731,
+        "prefill_tok_s": 210.46,
+        "operators_ms": {
+          "embed_ms": 2.94,
+          "rmsnorm_ms": 43.13,
+          "gqa_qkv_qknorm_rope_ms": 754.68,
+          "gqa_sdpa_oproj_ms": 1160.21,
+          "moe_router_topk_ms": 55.71,
+          "nvme_io_wait_ms": 1744.91,
+          "ffn_qmm_ms": 5966.47,
+          "lm_head_ms": 3.25
+        },
+        "operators_pct": {
+          "embed_pct": 0.03,
+          "rmsnorm_pct": 0.44,
+          "gqa_qkv_qknorm_rope_pct": 7.76,
+          "gqa_sdpa_oproj_pct": 11.92,
+          "moe_router_topk_pct": 0.57,
+          "nvme_io_wait_pct": 17.93,
+          "ffn_qmm_pct": 61.31,
+          "lm_head_pct": 0.03
+        },
+        "peak_gib": 2.275,
+        "hw_profile": {
+          "duration_s": 9.774,
+          "num_hw_samples": 35,
+          "gpu": {
+            "util_mean_pct": 90.7,
+            "util_p50_pct": 94.0,
+            "util_p95_pct": 96.0,
+            "util_max_pct": 96.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 3.412
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 2.17,
+            "board_watts_p50": 2.17,
+            "board_watts_p95": 2.17,
+            "board_watts_max": 2.17,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 19.5,
+            "temp_end_c": 19.5,
+            "temp_peak_c": 19.5,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 12.27,
+            "physical_write_mb": 0.311,
+            "read_ops": 14062,
+            "write_ops": 6,
+            "mean_read_kb_per_op": 852.1,
+            "sustained_physical_read_gbs": 1.255,
+            "write_to_read_ratio_pct": 0.00254
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 4.252,
+            "wired_after_gib": 5.09,
+            "file_backed_ubc_before_gib": 5.236,
+            "file_backed_ubc_after_gib": 5.236,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.44,
+            "compressor_after_gib": 0.44,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      }
+    },
+    "decode_batch_and_energy_sweep": {
+      "1": {
+        "batch_rows": 1,
+        "prompts": 1,
+        "steps": 8,
+        "tok_s_sync_profiled": 2.21,
+        "step_latency_mean_s": 0.453,
+        "mb_flash_per_token": 767.4,
+        "gb_flash_per_step": 0.767,
+        "board_watts_mean": 9.63,
+        "joules_per_token": 4.3614,
+        "kwh_per_1m_tokens": 1.2115,
+        "operators_per_step_ms": {
+          "embed_ms": 0.47,
+          "rmsnorm_ms": 27.13,
+          "gqa_qkv_qknorm_rope_ms": 24.14,
+          "gqa_sdpa_oproj_ms": 26.34,
+          "moe_router_topk_ms": 28.56,
+          "nvme_io_wait_ms": 229.62,
+          "ffn_qmm_ms": 112.59,
+          "lm_head_ms": 4.05
+        },
+        "operators_pct": {
+          "embed_pct": 0.1,
+          "rmsnorm_pct": 5.99,
+          "gqa_qkv_qknorm_rope_pct": 5.33,
+          "gqa_sdpa_oproj_pct": 5.82,
+          "moe_router_topk_pct": 6.31,
+          "nvme_io_wait_pct": 50.7,
+          "ffn_qmm_pct": 24.86,
+          "lm_head_pct": 0.89
+        },
+        "hw_profile": {
+          "duration_s": 3.663,
+          "num_hw_samples": 12,
+          "gpu": {
+            "util_mean_pct": 20.8,
+            "util_p50_pct": 25.5,
+            "util_p95_pct": 32.5,
+            "util_max_pct": 33.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 2.104
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 9.63,
+            "board_watts_p50": 9.63,
+            "board_watts_p95": 9.63,
+            "board_watts_max": 9.63,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 19.19,
+            "temp_end_c": 19.19,
+            "temp_peak_c": 19.19,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 6.106,
+            "physical_write_mb": 0.0,
+            "read_ops": 6971,
+            "write_ops": 0,
+            "mean_read_kb_per_op": 855.3,
+            "sustained_physical_read_gbs": 1.667,
+            "write_to_read_ratio_pct": 0.0
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 4.2,
+            "wired_after_gib": 4.172,
+            "file_backed_ubc_before_gib": 5.236,
+            "file_backed_ubc_after_gib": 5.236,
+            "file_backed_ubc_delta_gib": 0.0,
+            "compressor_before_gib": 0.44,
+            "compressor_after_gib": 0.44,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {
+          "n_layers_sampled": 48,
+          "n_experts": 128,
+          "top_k": 8,
+          "total_expert_dispatches": 3456,
+          "active_experts_per_layer_mean": 31.88,
+          "active_experts_per_layer_min": 21,
+          "active_experts_per_layer_max": 43,
+          "active_expert_fraction": 0.249,
+          "expert_load_imbalance_I_exp_mean": 13.815,
+          "expert_load_imbalance_I_exp_max": 16.0,
+          "top10pct_experts_token_share_pct": 69.53,
+          "gini_skew_mean": 0.8445,
+          "routing_entropy_bits_mean": 4.594,
+          "routing_entropy_max_bits": 7.0,
+          "theoretical_coupon_collector_fraction_at_B": 0.0625
+        }
+      },
+      "16": {
+        "batch_rows": 16,
+        "prompts": 16,
+        "steps": 8,
+        "tok_s_sync_profiled": 7.29,
+        "step_latency_mean_s": 2.195,
+        "mb_flash_per_token": 390.4,
+        "gb_flash_per_step": 6.246,
+        "board_watts_mean": 9.63,
+        "joules_per_token": 1.3214,
+        "kwh_per_1m_tokens": 0.3671,
+        "operators_per_step_ms": {
+          "embed_ms": 1.41,
+          "rmsnorm_ms": 31.12,
+          "gqa_qkv_qknorm_rope_ms": 58.53,
+          "gqa_sdpa_oproj_ms": 58.7,
+          "moe_router_topk_ms": 36.4,
+          "nvme_io_wait_ms": 1453.79,
+          "ffn_qmm_ms": 528.92,
+          "lm_head_ms": 26.52
+        },
+        "operators_pct": {
+          "embed_pct": 0.06,
+          "rmsnorm_pct": 1.42,
+          "gqa_qkv_qknorm_rope_pct": 2.67,
+          "gqa_sdpa_oproj_pct": 2.67,
+          "moe_router_topk_pct": 1.66,
+          "nvme_io_wait_pct": 66.22,
+          "ffn_qmm_pct": 24.09,
+          "lm_head_pct": 1.21
+        },
+        "hw_profile": {
+          "duration_s": 17.606,
+          "num_hw_samples": 54,
+          "gpu": {
+            "util_mean_pct": 29.4,
+            "util_p50_pct": 22.5,
+            "util_p95_pct": 57.7,
+            "util_max_pct": 84.0,
+            "renderer_mean_pct": 0.1,
+            "in_use_peak_gib": 1.996
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 9.63,
+            "board_watts_p50": 9.63,
+            "board_watts_p95": 9.63,
+            "board_watts_max": 9.63,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 19.19,
+            "temp_end_c": 19.19,
+            "temp_peak_c": 19.19,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 49.557,
+            "physical_write_mb": 0.205,
+            "read_ops": 57069,
+            "write_ops": 6,
+            "mean_read_kb_per_op": 848.0,
+            "sustained_physical_read_gbs": 2.815,
+            "write_to_read_ratio_pct": 0.00041
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 3.607,
+            "wired_after_gib": 3.843,
+            "file_backed_ubc_before_gib": 5.237,
+            "file_backed_ubc_after_gib": 5.238,
+            "file_backed_ubc_delta_gib": 0.001,
+            "compressor_before_gib": 0.44,
+            "compressor_after_gib": 0.44,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {
+          "n_layers_sampled": 48,
+          "n_experts": 128,
+          "top_k": 8,
+          "total_expert_dispatches": 55296,
+          "active_experts_per_layer_mean": 95.06,
+          "active_experts_per_layer_min": 84,
+          "active_experts_per_layer_max": 115,
+          "active_expert_fraction": 0.7427,
+          "expert_load_imbalance_I_exp_mean": 9.234,
+          "expert_load_imbalance_I_exp_max": 14.222,
+          "top10pct_experts_token_share_pct": 43.03,
+          "gini_skew_mean": 0.6357,
+          "routing_entropy_bits_mean": 5.893,
+          "routing_entropy_max_bits": 7.0,
+          "theoretical_coupon_collector_fraction_at_B": 0.6439
+        }
+      },
+      "64": {
+        "batch_rows": 64,
+        "prompts": 16,
+        "steps": 8,
+        "tok_s_sync_profiled": 18.54,
+        "step_latency_mean_s": 3.452,
+        "mb_flash_per_token": 155.84,
+        "gb_flash_per_step": 9.974,
+        "board_watts_mean": 10.1,
+        "joules_per_token": 0.5448,
+        "kwh_per_1m_tokens": 0.1513,
+        "operators_per_step_ms": {
+          "embed_ms": 1.62,
+          "rmsnorm_ms": 38.74,
+          "gqa_qkv_qknorm_rope_ms": 96.06,
+          "gqa_sdpa_oproj_ms": 137.53,
+          "moe_router_topk_ms": 48.53,
+          "nvme_io_wait_ms": 2205.28,
+          "ffn_qmm_ms": 889.64,
+          "lm_head_ms": 34.99
+        },
+        "operators_pct": {
+          "embed_pct": 0.05,
+          "rmsnorm_pct": 1.12,
+          "gqa_qkv_qknorm_rope_pct": 2.78,
+          "gqa_sdpa_oproj_pct": 3.98,
+          "moe_router_topk_pct": 1.41,
+          "nvme_io_wait_pct": 63.88,
+          "ffn_qmm_pct": 25.77,
+          "lm_head_pct": 1.01
+        },
+        "hw_profile": {
+          "duration_s": 27.661,
+          "num_hw_samples": 83,
+          "gpu": {
+            "util_mean_pct": 52.9,
+            "util_p50_pct": 52.0,
+            "util_p95_pct": 72.0,
+            "util_max_pct": 82.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 2.196
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 10.1,
+            "board_watts_p50": 9.63,
+            "board_watts_p95": 11.41,
+            "board_watts_max": 11.41,
+            "pmu_accumulator_watts": 12.411,
+            "temp_start_c": 19.19,
+            "temp_end_c": 19.09,
+            "temp_peak_c": 19.19,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 79.204,
+            "physical_write_mb": 2.871,
+            "read_ops": 90879,
+            "write_ops": 198,
+            "mean_read_kb_per_op": 851.1,
+            "sustained_physical_read_gbs": 2.863,
+            "write_to_read_ratio_pct": 0.00363
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 3.786,
+            "wired_after_gib": 3.991,
+            "file_backed_ubc_before_gib": 5.238,
+            "file_backed_ubc_after_gib": 5.234,
+            "file_backed_ubc_delta_gib": -0.004,
+            "compressor_before_gib": 0.44,
+            "compressor_after_gib": 0.439,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {
+          "n_layers_sampled": 48,
+          "n_experts": 128,
+          "top_k": 8,
+          "total_expert_dispatches": 221184,
+          "active_experts_per_layer_mean": 114.15,
+          "active_experts_per_layer_min": 100,
+          "active_experts_per_layer_max": 127,
+          "active_expert_fraction": 0.8918,
+          "expert_load_imbalance_I_exp_mean": 8.724,
+          "expert_load_imbalance_I_exp_max": 14.444,
+          "top10pct_experts_token_share_pct": 40.21,
+          "gini_skew_mean": 0.5931,
+          "routing_entropy_bits_mean": 6.061,
+          "routing_entropy_max_bits": 7.0,
+          "theoretical_coupon_collector_fraction_at_B": 0.9839
+        }
+      },
+      "256": {
+        "batch_rows": 256,
+        "prompts": 16,
+        "steps": 8,
+        "tok_s_sync_profiled": 58.83,
+        "step_latency_mean_s": 4.352,
+        "mb_flash_per_token": 47.88,
+        "gb_flash_per_step": 12.256,
+        "board_watts_mean": 11.41,
+        "joules_per_token": 0.194,
+        "kwh_per_1m_tokens": 0.0539,
+        "operators_per_step_ms": {
+          "embed_ms": 2.0,
+          "rmsnorm_ms": 46.46,
+          "gqa_qkv_qknorm_rope_ms": 154.28,
+          "gqa_sdpa_oproj_ms": 240.91,
+          "moe_router_topk_ms": 47.82,
+          "nvme_io_wait_ms": 2503.82,
+          "ffn_qmm_ms": 1249.72,
+          "lm_head_ms": 106.55
+        },
+        "operators_pct": {
+          "embed_pct": 0.05,
+          "rmsnorm_pct": 1.07,
+          "gqa_qkv_qknorm_rope_pct": 3.55,
+          "gqa_sdpa_oproj_pct": 5.54,
+          "moe_router_topk_pct": 1.1,
+          "nvme_io_wait_pct": 57.54,
+          "ffn_qmm_pct": 28.72,
+          "lm_head_pct": 2.45
+        },
+        "hw_profile": {
+          "duration_s": 34.876,
+          "num_hw_samples": 105,
+          "gpu": {
+            "util_mean_pct": 69.9,
+            "util_p50_pct": 72.0,
+            "util_p95_pct": 80.8,
+            "util_max_pct": 84.0,
+            "renderer_mean_pct": 0.2,
+            "in_use_peak_gib": 2.734
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 11.41,
+            "board_watts_p50": 11.41,
+            "board_watts_p95": 11.41,
+            "board_watts_max": 11.41,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 19.09,
+            "temp_end_c": 19.09,
+            "temp_peak_c": 19.09,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 97.344,
+            "physical_write_mb": 2.175,
+            "read_ops": 111621,
+            "write_ops": 124,
+            "mean_read_kb_per_op": 851.7,
+            "sustained_physical_read_gbs": 2.791,
+            "write_to_read_ratio_pct": 0.00223
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 4.34,
+            "wired_after_gib": 4.341,
+            "file_backed_ubc_before_gib": 5.281,
+            "file_backed_ubc_after_gib": 5.283,
+            "file_backed_ubc_delta_gib": 0.002,
+            "compressor_before_gib": 0.439,
+            "compressor_after_gib": 0.438,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        },
+        "moe_routing_profile": {
+          "n_layers_sampled": 48,
+          "n_experts": 128,
+          "top_k": 8,
+          "total_expert_dispatches": 884736,
+          "active_experts_per_layer_mean": 122.44,
+          "active_experts_per_layer_min": 114,
+          "active_experts_per_layer_max": 128,
+          "active_expert_fraction": 0.9565,
+          "expert_load_imbalance_I_exp_mean": 8.957,
+          "expert_load_imbalance_I_exp_max": 14.375,
+          "top10pct_experts_token_share_pct": 40.71,
+          "gini_skew_mean": 0.5911,
+          "routing_entropy_bits_mean": 6.067,
+          "routing_entropy_max_bits": 7.0,
+          "theoretical_coupon_collector_fraction_at_B": 1.0
+        }
+      }
+    },
+    "unified_memory_pressure_io_ablation": {
+      "os_mmap": {
+        "io_mode": "mmap",
+        "page_cache": true,
+        "pinned_active_kv_gib": 11.5,
+        "slab_budget_gib": 1.2,
+        "ttft_s": 23.374,
+        "decode_tok_s": 8.54,
+        "step_p50_s": 15.385,
+        "step_p95_s": 16.207,
+        "hw_profile": {
+          "duration_s": 113.483,
+          "num_hw_samples": 273,
+          "gpu": {
+            "util_mean_pct": 27.1,
+            "util_p50_pct": 23.0,
+            "util_p95_pct": 61.4,
+            "util_max_pct": 93.0,
+            "renderer_mean_pct": 0.1,
+            "in_use_peak_gib": 13.268
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 10.1,
+            "board_watts_p50": 10.17,
+            "board_watts_p95": 11.41,
+            "board_watts_max": 11.41,
+            "pmu_accumulator_watts": 12.414,
+            "temp_start_c": 19.09,
+            "temp_end_c": 19.19,
+            "temp_peak_c": 19.19,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 69.689,
+            "physical_write_mb": 17.506,
+            "read_ops": 1452477,
+            "write_ops": 919,
+            "mean_read_kb_per_op": 46.9,
+            "sustained_physical_read_gbs": 0.614,
+            "write_to_read_ratio_pct": 0.02512
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 15.044,
+            "wired_after_gib": 14.239,
+            "file_backed_ubc_before_gib": 5.253,
+            "file_backed_ubc_after_gib": 4.331,
+            "file_backed_ubc_delta_gib": -0.922,
+            "compressor_before_gib": 0.438,
+            "compressor_after_gib": 4.649,
+            "pageouts_delta": 466,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "buffered_preadv_pagecache": {
+        "io_mode": "fnocache",
+        "page_cache": true,
+        "pinned_active_kv_gib": 11.5,
+        "slab_budget_gib": 1.2,
+        "ttft_s": 6.176,
+        "decode_tok_s": 28.8,
+        "step_p50_s": 4.5,
+        "step_p95_s": 4.662,
+        "hw_profile": {
+          "duration_s": 32.933,
+          "num_hw_samples": 97,
+          "gpu": {
+            "util_mean_pct": 71.1,
+            "util_p50_pct": 72.0,
+            "util_p95_pct": 87.0,
+            "util_max_pct": 100.0,
+            "renderer_mean_pct": 0.0,
+            "in_use_peak_gib": 14.264
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 13.09,
+            "board_watts_p50": 15.61,
+            "board_watts_p95": 15.61,
+            "board_watts_max": 15.61,
+            "pmu_accumulator_watts": 11.959,
+            "temp_start_c": 19.19,
+            "temp_end_c": 19.19,
+            "temp_peak_c": 19.19,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 90.074,
+            "physical_write_mb": 2.896,
+            "read_ops": 208135,
+            "write_ops": 169,
+            "mean_read_kb_per_op": 422.6,
+            "sustained_physical_read_gbs": 2.735,
+            "write_to_read_ratio_pct": 0.00321
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 15.001,
+            "wired_after_gib": 15.478,
+            "file_backed_ubc_before_gib": 0.863,
+            "file_backed_ubc_after_gib": 4.539,
+            "file_backed_ubc_delta_gib": 3.676,
+            "compressor_before_gib": 1.417,
+            "compressor_after_gib": 1.251,
+            "pageouts_delta": 115,
+            "swapouts_delta": 0
+          }
+        }
+      },
+      "zerocopy_fnocache_slab": {
+        "io_mode": "fnocache",
+        "page_cache": false,
+        "pinned_active_kv_gib": 11.5,
+        "slab_budget_gib": 1.2,
+        "ttft_s": 6.107,
+        "decode_tok_s": 31.73,
+        "step_p50_s": 4.043,
+        "step_p95_s": 4.333,
+        "hw_profile": {
+          "duration_s": 30.396,
+          "num_hw_samples": 91,
+          "gpu": {
+            "util_mean_pct": 71.6,
+            "util_p50_pct": 71.0,
+            "util_p95_pct": 88.0,
+            "util_max_pct": 91.0,
+            "renderer_mean_pct": 0.8,
+            "in_use_peak_gib": 14.707
+          },
+          "power_and_thermal": {
+            "board_watts_mean": 15.61,
+            "board_watts_p50": 15.61,
+            "board_watts_p95": 15.61,
+            "board_watts_max": 15.61,
+            "pmu_accumulator_watts": null,
+            "temp_start_c": 19.19,
+            "temp_end_c": 19.19,
+            "temp_peak_c": 19.19,
+            "thermal_distribution": {
+              "nominal_pct": 100.0
+            }
+          },
+          "nand_io": {
+            "physical_read_gb": 81.703,
+            "physical_write_mb": 1.184,
+            "read_ops": 99685,
+            "write_ops": 172,
+            "mean_read_kb_per_op": 800.4,
+            "sustained_physical_read_gbs": 2.688,
+            "write_to_read_ratio_pct": 0.00145
+          },
+          "unified_memory_vm": {
+            "wired_before_gib": 16.246,
+            "wired_after_gib": 15.588,
+            "file_backed_ubc_before_gib": 0.862,
+            "file_backed_ubc_after_gib": 1.963,
+            "file_backed_ubc_delta_gib": 1.101,
+            "compressor_before_gib": 0.712,
+            "compressor_after_gib": 0.64,
+            "pageouts_delta": 0,
+            "swapouts_delta": 0
+          }
+        }
+      }
+    },
+    "elapsed_s": 310.58
+  }
+}

@@ -122,7 +122,7 @@ def artifact_files():
                 result[str(path.relative_to(ROOT))] = path.read_bytes()
     for name in ["LICENSE", "pyproject.toml", "paper/figures/make_case_study.py", "paper/figures/make_plots.py",
                  "paper/figures/make_replacement.py", "paper/figures/make_progress.py", "paper/figures/make_scaling.py",
-                 "paper/figures/make_indexer.py", "paper/figures/make_ablation.py",
+                 "paper/figures/make_indexer.py", "paper/figures/make_ablation.py", "paper/figures/make_generality.py",
                  "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
         result[name] = (ROOT / name).read_bytes()
     for path in sorted((PAPER / "logs").glob("*")):
@@ -170,7 +170,7 @@ def main():
     build = a.build_dir.resolve()
     pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 40, f"Expected 40 pages, got {pages}; review pagination and update submission comments before packaging."
+    assert pages == 43, f"Expected 43 pages, got {pages}; review pagination and update submission comments before packaging."
     sources = manuscript_files(build)
     for name, data in sources.items():
         assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
@@ -182,21 +182,21 @@ def main():
     abstract = (PAPER / "sections/abstract.tex").read_text()
     abstract = abstract.replace(r"\begin{abstract}", "").replace(r"\end{abstract}", "")
     macros = {}
-    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex", "results_indexer.tex", "results_ablation.tex"]:
+    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex", "results_indexer.tex", "results_ablation.tex", "results_generality.tex"]:
         macros.update(re.findall(r"\\newcommand\{\\(\w+)\}\{([^{}\n]+)\}", (PAPER / name).read_text()))
     for name in re.findall(r"\\([A-Z]\w+)\{\}", abstract) + re.findall(r"\\([A-Z]\w+)\\%", abstract):
         abstract = abstract.replace("\\" + name + "{}", macros[name]).replace("\\" + name + "\\%", macros[name] + "\\%")
     abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%").replace("---", " -- ").replace("--", "-").split())
     assert abstract.isascii() and "\\" not in abstract and len(abstract) <= 1920
     title = "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop"
-    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 8
+    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 9
     metadata = {
         "title": title,
         "authors": "Haorui Li (Southeast University)",
         "correspondence_email_from_manuscript": "haoruileee@gmail.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 8 figures. v8: adds matched-B 1-to-4 Mac batch-vs-scaling decomposition (4.21-8.93x super-linear 4-Mac speedups at B=16-256; 3.25x over 1-Mac's 54.8 tok/s batched ceiling at B=2560), online stochastic Poisson ragged serving (75 live swaps, 1.06-1.07x p99/p50 TPOT stability), IOBlockStorageDriver hardware NAND write-endurance audit (0.002-0.030% write/read across >32.5 TB flash reads), Belady OPT competitive bound & unified IEEE-754/Metal-FTZ Lemma 2 proof (65,279 thresholds machine-verified), Proposition 4 Apple PMU board energy (11.22 -> 0.52-0.61 J/tok), FlashIndexer-MLX + DoSA-Metal at 1M-2M tokens (7.89x / 206.6% MFU in 7.49 GiB, 0/4.19M Top-K diffs), and 89 multi-laptop runs up to 180.6 tok/s (142.2x). Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": f"{pages} pages, 9 figures. v9: adds 36-run 1-to-4 Mac cross-architecture generality & kernel/PMU/router profiling across non-DeepSeek Standard GQA 128-Expert MoE (Qwen3-30B-A3B-4bit: 64/64 parity, 188.5 steady / 207.1 tok/s all-step, 2.02x over W=1 Ring, 8.0-8.8x over 7 M4 Mac minis, 3.72x over mmap under >24 GB KV pressure, 4.36->0.19-0.27 J/tok), 100% Dense Standard GQA (Qwen3-14B-4bit: 64/64 parity at 0 ULP, 314.0 steady / 314.5 tok/s all-step, 3.66x over W=1 Ring, 13.63->0.22 J/tok), and 338 GiB Non-YOCO 700B-MoE / 405B-Dense modes (up to 3.55x over W=1 Ring), alongside 748.5B DeepSeek-V4.1-Flash scaling (180.6 tok/s, 142.2x) and 2M-token FlashIndexer-MLX/DoSA-Metal (7.89x, 206.6% MFU). Project: https://github.com/haoruilee/DeepInfer-Mac",
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],

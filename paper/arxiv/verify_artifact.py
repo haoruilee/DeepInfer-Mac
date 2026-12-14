@@ -91,8 +91,24 @@ def main():
     tb_abl = log("tb_topology_ablation.json")
     ll_abl = log("apple_silicon_lowlevel_ablation_m4.json")
     kw_abl = log("keepwarm_vs_slack_m4.json")
+    cm_gen = log("cross_model_generality.json")
+    cm_dp = log("cross_model_deep_profiling.json")
     assert (
         len(cluster["runs"]) >= 89
+        and len(cm_gen["runs"]) >= 35
+        and cm_gen["exact_parity_audits"]["Qwen3-14B-4bit"]["matched_greedy_tokens"] == 64
+        and cm_gen["exact_parity_audits"]["Qwen3-14B-4bit"]["max_abs_prefill_logit_diff"] == 0.0
+        and cm_gen["exact_parity_audits"]["Qwen3-30B-A3B-4bit"]["matched_greedy_tokens"] == 64
+        and cm_gen["runs"]["q30b_4mac_w4_full_dp"]["tok_s_second_half"] > 185.0
+        and cm_gen["runs"]["q30b_4mac_w4_full_dp"]["tok_s_all"] > 205.0
+        and cm_gen["runs"]["q14b_4mac_w4_eq_b1024"]["tok_s_second_half"] > 310.0
+        and cm_gen["runs"]["q14b_4mac_w4_dp_full_b1024"]["tok_s_second_half"] > 310.0
+        and cm_gen["runs"]["s2_dense405b_w4_full_dp"]["tok_s_second_half"] > 110.0
+        and cm_gen["derived_highlights"]["s2_nonyoco_full_vs_w1_ring_x"] > 3.2
+        and cm_dp["Qwen3-30B-A3B-4bit"]["unified_memory_pressure_io_ablation"]["zerocopy_fnocache_slab"]["decode_tok_s"]
+        > 3.5 * cm_dp["Qwen3-30B-A3B-4bit"]["unified_memory_pressure_io_ablation"]["os_mmap"]["decode_tok_s"]
+        and cm_dp["Qwen3-14B-4bit"]["unified_memory_pressure_io_ablation"]["zerocopy_fnocache_slab"]["decode_tok_s"]
+        > 3.0 * cm_dp["Qwen3-14B-4bit"]["unified_memory_pressure_io_ablation"]["os_mmap"]["decode_tok_s"]
         and len(s1_bat["shared_prefix_sweep"]) == 5
         and v8_rep["matched_B_scaling_matrix_shared_prefix"]["16"]["4"]["multi_node_speedup_vs_1mac_same_B"] > 8.5
         and v8_rep["matched_B_scaling_matrix_shared_prefix"]["64"]["4"]["multi_node_speedup_vs_1mac_same_B"] > 5.5
