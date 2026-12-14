@@ -1,9 +1,9 @@
 {
-  "prepared_utc": "2026-12-14T08:30:07.123519+00:00",
+  "prepared_utc": "2026-12-14T14:28:10.900156+00:00",
   "pdf_pages": 40,
-  "pdf_sha256": "140552a2d9d450cd15f461293f2172021ab8ec8bb086ed19127f85fa80de50a0",
-  "upload_sha256": "23dc8377d6366cf68880df647bbfebb17013fdd8f2123a3effc0a547f8c3d19e",
-  "upload_bytes": 8466990,
+  "pdf_sha256": "abc0e2ce56f36e98e74bc4ef548b6b30e415e82f1ac9699743a86063e12e6add",
+  "upload_sha256": "db9b12beed2616df848c60ac80b6f518e55fc15099369e451b28de4a2f0764f5",
+  "upload_bytes": 8467655,
   "source_files": 37,
   "ancillary_files": 208,
   "abstract_characters": 1786,

@@ -6,7 +6,7 @@
   "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex (log: build-tectonic.log; supplied main.bbl produced by this build)",
   "exit_code": 0,
   "pages": 40,
-  "local_pdf_sha256": "140552a2d9d450cd15f461293f2172021ab8ec8bb086ed19127f85fa80de50a0",
+  "local_pdf_sha256": "abc0e2ce56f36e98e74bc4ef548b6b30e415e82f1ac9699743a86063e12e6add",
   "undefined_references": false,
   "overfull_boxes": false,
   "remaining_log_notices": "Underfull hboxes in bibliography URLs and appendix path lines; visually checked with zero clipping or overlap.",
@@ -14,7 +14,6 @@
   "comparison_to_prior_pdf": "v8 (89-run edition) adds a strictly controlled 1-to-4 Mac matched-B scaling decomposition (isolating 1-Mac's 54.8 tok/s batched ceiling from 8.93x/5.64x/4.21x super-linear 4-Mac speedups at B=16/64/256 and 3.25x scaling at B=2560), live 4-Mac online stochastic Poisson arrival ragged serving (lambda=0.35 & 0.65 req-groups/s, 75 in-flight swaps, 74.8-75.1 useful tok/s steady, 0.00s median queue wait, 1.06-1.07x p99/p50 TPOT stability), IOBlockStorageDriver hardware NAND write-endurance counters (0.002-0.030% write/read across >32.5 TB of flash reads), Proposition 1(iii)'s non-i.i.d. Belady OPT competitive bound, and Lemma 2's unified IEEE-754 + Apple Metal FTZ proof exhaustively checked across all 65,279 finite non-minimum BF16 thresholds.",
   "arxiv_server_build": "Not performed; the author must inspect the arXiv-generated preview before submission.",
   "runtime_tests": "112 passed on MacBook Air M4.",
-  "standalone_upload_build": "Extracted deepinfer-mac-arxiv-upload.zip into an isolated directory and compiled with tectonic -X compile -C main.tex -> 40 pages, 492,855 bytes, zero undefined references, zero overfull boxes.",
-  "standalone_upload_sha256": "23dc8377d6366cf68880df647bbfebb17013fdd8f2123a3effc0a547f8c3d19e",
-  "ancillary_integrity": "anc/verify_artifact.py verified 207 files, frozen v1/v2 SHA-256 provenance fingerprints, 89 multi-Mac runs (up to 180.6 tok/s), matched-B 1-to-4 Mac scaling (4.21-8.93x super-linear at B=16-256), online Poisson ragged serving (75 swaps), 1M-2M FlashIndexer-MLX exactness (0/4,194,304 Top-K diffs, 206.6% MFU), and Apple PMU energy amortization."
+  "standalone_upload_build": "Extracted deepinfer-mac-arxiv-upload.zip into an isolated directory and compiled with tectonic -X compile -C main.tex -> 40 pages, zero undefined references, zero overfull boxes.",
+  "standalone_upload_sha256": "db9b12beed2616df848c60ac80b6f518e55fc15099369e451b28de4a2f0764f5"
 }
