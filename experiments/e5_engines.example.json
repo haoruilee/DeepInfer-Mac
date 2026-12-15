@@ -1,0 +1,34 @@
+{
+  "_comment": [
+    "Copy to experiments/e5_engines.json (untracked); keep the engines you installed. e5_baselines.sh h2h runs each at",
+    "every \"concurrency\" level on the first \"prompts\" records of experiments/data/e5_h2h.jsonl (distinct GSM8K",
+    "prompts, H2H_TOKENS new tokens, greedy). \"server\" is started for each level and stopped after it; {batched}",
+    "becomes --batched-session N for N > 1 (ds4 keeps one session without the flag). \"host\": a cluster Mac index",
+    "(default E5_HOST), the harness runs there and measures board power. \"ssh\": a Mac outside the cluster; base_url must be reachable",
+    "from the controller (--host 0.0.0.0), and the harness runs on the controller without power.",
+    "\"mac_price_usd\" is what one cluster Mac costs, \"price_usd\" what an outside machine costs: write the model,",
+    "chip, RAM, SSD, the price source and date in \"note\". Record the engine commit and quantization too.",
+    "ds4 limits from its docs (docs/SERVER.md, docs/MODELS.md): V4.1 with SSD streaming runs sessions in order,",
+    "without aggregate speedup; resident V4.1 batches 2-8 sessions natively (needs ~152 GiB of main weights in",
+    "RAM: a 256 GB+ Mac); two 128 GB Macs over RDMA tensor parallelism batch 3-8 sessions; no pipeline for V4.1.",
+    "Other engines (llama.cpp, flash-moe): add them only if they load DeepSeek-V4.1-Flash; say in the paper why",
+    "each missing one is missing."
+  ],
+  "mac_price_usd": null,
+  "engines": [
+    {"name": "ds4_air", "backend": "openai", "base_url": "http://127.0.0.1:8000/v1",
+     "model": "deepseek-v4-flash", "extra_body": {"think": false}, "concurrency": [1, 8], "prompts": 8,
+     "server": "cd ~/ds4 && ./ds4-server -m gguf/DeepSeek-V4.1-Flash-1214-IQ2_XXS-Q2_K-imatrix.gguf --ssd-streaming --ctx 4096 {batched}",
+     "note": "same 24 GB Air as ours (E5_HOST); ./download_model.sh ds41f-q2 (341 GiB on top of our 338 GiB); ds4 commit"},
+    {"name": "ds4_128g", "ssh": "user@mac128.local", "backend": "openai", "base_url": "http://mac128.local:8000/v1",
+     "model": "deepseek-v4-flash", "extra_body": {"think": false}, "concurrency": [1, 8], "prompts": 32,
+     "server": "cd ~/ds4 && ./ds4-server -m gguf/DeepSeek-V4.1-Flash-1214-IQ2_XXS-Q2_K-imatrix.gguf --ssd-streaming --ctx 4096 --host 0.0.0.0 {batched}",
+     "price_usd": null,
+     "note": "optional, about the price of the 4 Airs; model, chip, RAM, SSD, price source and date; ds4 commit"},
+    {"name": "ds4_256g", "ssh": "user@studio.local", "backend": "openai", "base_url": "http://studio.local:8000/v1",
+     "model": "deepseek-v4-flash", "extra_body": {"think": false}, "concurrency": [1, 8], "prompts": 32,
+     "server": "cd ~/ds4 && ./ds4-server -m gguf/DeepSeek-V4.1-Flash-1214-IQ2_XXS-Q2_K-imatrix.gguf --ctx 4096 --host 0.0.0.0 {batched}",
+     "price_usd": null,
+     "note": "optional, the strongest same-money rival: resident weights, native batching of up to 8 sessions"}
+  ]
+}

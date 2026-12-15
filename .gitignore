@@ -8,3 +8,8 @@ deepinfer_mac.egg-info/
 paper/*.zip
 paper/arxiv/*.zip
 paper/deepinfer-mac-arxiv-kit/
+# experiments/: generated prompts, run results and per-cluster settings (run manifests record git status)
+experiments/data/
+experiments/results/
+experiments/config.local.sh
+experiments/e5_engines.json
