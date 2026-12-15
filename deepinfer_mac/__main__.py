@@ -3,6 +3,7 @@
   python -m deepinfer_mac convert --out ~/models/dsv41-mac      # stream + convert from the Hub
   python -m deepinfer_mac chat [--think]                         # interactive multi-turn chat
   python -m deepinfer_mac serve [--port 8000]                    # OpenAI/Anthropic-compatible API
+  python -m deepinfer_mac batch in.jsonl -o out.jsonl [--samples 16 --rows 1024]   # offline batch jobs
   python -m deepinfer_mac bench [--prompt-len 512 --gen 64]      # throughput numbers
   python -m deepinfer_mac doctor                                 # readiness + conversion status
 """
@@ -119,6 +120,21 @@ def main(argv=None):
             p.add_argument("--prompt-len", type=int, default=256)
             p.add_argument("--gen", type=int, default=32)
             p.add_argument("--rounds", type=int, default=2)
+    b = sub.add_parser("batch", help="offline generation: many prompts, many samples per prompt, decoded together")
+    b.add_argument("prompts", help='JSONL, one {"id", "messages" | "prompt"} per line; optional "n", "max_tokens", "thinking"')
+    b.add_argument("-o", "--out", required=True, help="JSONL of answers, appended as they finish; rerunning resumes")
+    b.add_argument("--samples", type=int, default=1, help="answers per prompt (a record's \"n\" wins)")
+    b.add_argument("--rows", type=int, default=256, help="sequences decoded together: more rows share each expert read "
+                   "among more tokens and need more memory for their KV state")
+    b.add_argument("--max-tokens", type=int, default=1024)
+    b.add_argument("--temperature", type=float, default=1.0, help="0 = greedy")
+    b.add_argument("--seed", type=int, default=0)
+    b.add_argument("--think", action="store_true")
+    b.add_argument("--prefill-tokens", type=int, default=8192, help="prompt tokens per prefill sweep")
+    b.add_argument("--fresh", action="store_true", help="start --out over instead of resuming")
+    b.add_argument("--model", default=str(DEFAULT_MODEL_DIR))
+    b.add_argument("--cache-gb", type=float, default=4.0, help="expert cache; the rows' KV state uses the memory left")
+    b.add_argument("--moe-topk", type=int, default=None, help="experts per token (model: 6); fewer = faster, lossy")
     d = sub.add_parser("doctor")
     d.add_argument("--model", default=str(DEFAULT_MODEL_DIR))
     c = sub.add_parser("convert")
@@ -136,6 +152,11 @@ def main(argv=None):
 
         sys.argv = ["convert", "--out", a.out, "--workers", str(a.workers)]
         return conv()
+    if a.cmd == "batch":
+        from .batch_job import main as batch
+
+        batch(a)
+        return None
     {"chat": chat, "serve": serve, "bench": bench}[a.cmd](a)
 
 

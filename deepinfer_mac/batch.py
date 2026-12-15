@@ -112,6 +112,20 @@ class RaggedComp:
             else:
                 self.tail_len[r0:r1] = 0
 
+    def select_rows(self, rows_np: np.ndarray, rows_mx: mx.array) -> None:
+        self.kv = self.kv[rows_mx]
+        mx.eval(self.kv)
+        self.n_vec = self.n_vec[rows_np]
+        if self.ik is not None:
+            self.ik = self.ik[rows_mx]
+            mx.eval(self.ik)
+            self.ik_n_vec = self.ik_n_vec[rows_np]
+        if self.tail_kv is not None:
+            self.tail_kv, self.tail_score = self.tail_kv[rows_mx], self.tail_score[rows_mx]
+            mx.eval(self.tail_kv, self.tail_score)
+        self.tail_len = self.tail_len[rows_np]
+        self.new_kv = self.new_ik = None
+
     def append_kv_rows(self, rows_np: np.ndarray, x: mx.array) -> None:
         rows_np = np.asarray(rows_np, dtype=np.int32)
         if rows_np.size == 0:
@@ -330,6 +344,27 @@ class RaggedBatchState:
             *[c.kv for c in self.comp.values()],
             *[c.ik for c in self.comp.values() if c.ik is not None],
         )
+
+    def select_rows(self, rows) -> None:
+        """Keep only `rows`, in that order (drop finished sequences when nothing is left to swap in).
+        One array is copied at a time, so the peak stays near the state's size plus one layer."""
+        rows_np = np.asarray(rows, dtype=np.int64)
+        assert rows_np.size >= 1
+        rows_mx = mx.array(rows_np.astype(np.int32))
+        self.B = int(rows_np.size)
+        self.pos = self.pos[rows_np]
+        for i, rk in enumerate(self.ring_kv):
+            if rk is None:
+                continue
+            self.ring_kv[i] = rk[rows_mx]
+            mx.eval(self.ring_kv[i])
+            if self.fp8:
+                self.ring_scale[i] = self.ring_scale[i][rows_mx]
+                mx.eval(self.ring_scale[i])
+            self.ring_pos[i] = self.ring_pos[i][rows_np]
+        for c in self.comp.values():
+            c.select_rows(rows_np, rows_mx)
+        self.ngram = [self.ngram[r] for r in rows_np]
 
     def nbytes(self) -> int:
         n = sum(r.nbytes for r in self.ring_kv if r is not None) + sum(r.nbytes for r in self.ring_scale if r is not None)

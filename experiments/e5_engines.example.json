@@ -3,7 +3,8 @@
     "Copy to experiments/e5_engines.json (untracked); keep the engines you installed. e5_baselines.sh h2h runs each at",
     "every \"concurrency\" level on the first \"prompts\" records of experiments/data/e5_h2h.jsonl (distinct GSM8K",
     "prompts, H2H_TOKENS new tokens, greedy). \"server\" is started for each level and stopped after it; {batched}",
-    "becomes --batched-session N for N > 1 (ds4 keeps one session without the flag). \"host\": a cluster Mac index",
+    "becomes --batched-session N for N > 1 (ds4 keeps one session without the flag). e5_baselines.sh h2hs runs the",
+    "same engines and levels on H2HS_PROMPTS prompts x H2HS_SAMPLES samples at H2HS_TEMP. \"host\": a cluster Mac index",
     "(default E5_HOST), the harness runs there and measures board power. \"ssh\": a Mac outside the cluster; base_url must be reachable",
     "from the controller (--host 0.0.0.0), and the harness runs on the controller without power.",
     "\"mac_price_usd\" is what one cluster Mac costs, \"price_usd\" what an outside machine costs: write the model,",
@@ -11,8 +12,9 @@
     "ds4 limits from its docs (docs/SERVER.md, docs/MODELS.md): V4.1 with SSD streaming runs sessions in order,",
     "without aggregate speedup; resident V4.1 batches 2-8 sessions natively (needs ~152 GiB of main weights in",
     "RAM: a 256 GB+ Mac); two 128 GB Macs over RDMA tensor parallelism batch 3-8 sessions; no pipeline for V4.1.",
-    "Other engines (llama.cpp, flash-moe): add them only if they load DeepSeek-V4.1-Flash; say in the paper why",
-    "each missing one is missing."
+    "vllm-metal (moe_expert_offload) batches requests while streaming experts, but its docs list Qwen3/OLMoE-type",
+    "checkpoints. Other engines (vllm-metal, llama.cpp, flash-moe): add them only if they load DeepSeek-V4.1-Flash;",
+    "say in the paper why each missing one is missing."
   ],
   "mac_price_usd": null,
   "engines": [

@@ -197,7 +197,25 @@ def test_head_to_head(tmp_path):
     d = _h2h_dir(tmp_path, "e5_h2h_ds4_128g_c1", arm="baseline", status="failed", error="server did not come up")
     (d / "server.log").write_text("loading\nerror: not enough memory\n")
 
+    for tag, js in (("e5_h2h_ours_b16", {"engine": "ours_batch", "backend": "ours_batch", "concurrency": 16, "sequences": 16,
+                                         "samples": 1, "temperature": 0.0, "wall_s": 50.0, "gen_tokens": 900, "tok_s": 18.0}),
+                    ("e5_h2hs_ours_r64", {"engine": "ours_batch", "backend": "ours_batch", "concurrency": 64, "sequences": 64,
+                                          "samples": 16, "temperature": 0.6, "wall_s": 40.0, "gen_tokens": 4000, "tok_s": 100.0}),
+                    ("e5_h2hs_ds4_air_c8", {"engine": "ds4_air", "backend": "openai", "concurrency": 8, "sequences": 9,
+                                            "samples": 16, "temperature": 0.6, "wall_s": 90.0, "gen_tokens": 180, "tok_s": 2.0})):
+        d = _h2h_dir(tmp_path, tag, arm="baseline", status="ok")
+        (d / "h2").mkdir()
+        (d / "h2" / f"gen_{js['engine']}.summary.json").write_text(json.dumps(js))
+
+    sampling = baselines.head_to_head(tmp_path, "e5_h2hs_")
+    assert [(r["system"], r["arm"], r["concurrency"], r["samples"]) for r in sampling] == [
+        ("ours", "batch", 64, 16), ("ds4_air", "server", 8, 16)]
+    assert sampling[0]["price_usd"] == 1500 and sampling[0]["tok_s_per_kusd"] == pytest.approx(100 / 1.5, abs=1e-3)
+
     rows = {r["run"]: r for r in baselines.head_to_head(tmp_path)}
+    assert not any(k.startswith("e5_h2hs_") for k in rows)
+    b16 = rows["e5_h2h_ours_b16"]
+    assert b16["system"] == "ours" and b16["arm"] == "batch" and b16["tok_s"] == 18.0 and b16["price_usd"] == 1500
     b8 = rows["e5_h2h_ours_b8"]
     assert b8["tokens"] == 2 + 7 * 4 and b8["wall_s"] == 40.0
     assert b8["tok_s"] == pytest.approx(30 / 40, abs=1e-3) and b8["tok_s_fixed_budget"] == pytest.approx(32 / 40, abs=1e-3)
@@ -212,7 +230,7 @@ def test_head_to_head(tmp_path):
     assert air["system"] == "ds4_air" and air["arm"] == "server" and air["tok_s"] == 10.0 and air["price_usd"] == 1500
     bad = rows["e5_h2h_ds4_128g_c1"]
     assert bad["system"] == "ds4_128g" and bad["error"] == "server did not come up" and "not enough memory" in bad["log"]
-    assert list(rows)[0] == "e5_h2h_ours_b8"  # ours first, one Mac before the cluster
+    assert list(rows)[:2] == ["e5_h2h_ours_b8", "e5_h2h_ours_b16"]  # ours first, one Mac before the cluster
 
 
 # ------------------------------------------------------------------------------ working_set.py

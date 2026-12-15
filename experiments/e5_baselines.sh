@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # E5: against what else could be done with the same laptops, or with the same money.
 #
-#   experiments/e5_baselines.sh [setup|small|smallmajk|h2h|analyze|all]   (default: all, about 4 h for the
-#                                                                         small model + 6-8 h for h2h)
+#   experiments/e5_baselines.sh [setup|small|smallmajk|h2h|h2hs|analyze|all]   (default: all, about 4 h for
+#                                                                    the small model + 6-8 h for h2h + 3-4 h for h2hs)
 #
 #   setup      .venv-baseline with mlx-lm on every Mac (kept apart from the engine's mlx) and the small
 #              model (SMALL_MODEL, default Qwen3-30B-A3B 4-bit, fits in RAM): downloaded here, copied over
@@ -13,7 +13,8 @@
 #              is the small model sampled 8 times as good as the big model's single greedy answer?
 #   h2h        head to head with the other DeepSeek-V4.1-Flash engines, every run on prefixes of one file of
 #              distinct GSM8K prompts, H2H_TOKENS new tokens, greedy, thinking off:
-#                ours on Mac E5_HOST at batch 1 (LLM.stream) and at each H2H_BATCHES (batch_single.py);
+#                ours on Mac E5_HOST at batch 1 (LLM.stream) and at each H2H_BATCHES (`deepinfer-mac batch`
+#                through the harness's ours_batch backend: rows finish at EOS, end to end);
 #                ours on all Macs, dp and pp, at each H2H_CLUSTER_C;
 #                every engine in experiments/e5_engines.json (see e5_engines.example.json) at each of its
 #                "concurrency" levels: the script starts its "server" ({batched} -> --batched-session N for
@@ -21,6 +22,10 @@
 #                that cluster Mac (board power measured); one with "ssh" runs on a Mac outside the cluster
 #                (e.g. a 128 GB Mac for the same-money comparison) and the harness runs here, without power.
 #                A server that exits or never answers is recorded as a failed run with its log.
+#   h2hs       sampling head to head: the first H2HS_PROMPTS prompts of the same file, H2HS_SAMPLES samples each at
+#              H2HS_TEMP, H2H_TOKENS new tokens: ours (`deepinfer-mac batch`, H2HS_ROWS rows) on E5_HOST, then every
+#              engine in e5_engines.json at each of its "concurrency" levels (an engine stops starting requests
+#              after H2H_MAX_WALL_S; its tok/s covers the requests it finished)
 #   analyze    -> results/e5_baselines.json
 #
 # Pass criteria: none; the tables are reported whatever they show. If an external engine is
@@ -39,6 +44,10 @@ H2H_EXT_PROMPTS=${H2H_EXT_PROMPTS:-8}      # prompts per external run and for ou
 H2H_MAX_WALL_S=${H2H_MAX_WALL_S:-5400}     # a harness run starts no new request after this
 H2H_READY_S=${H2H_READY_S:-1800}           # an engine's server gets this long to load
 H2H_ENV="PROMPT_FILE=$H2H PROMPT_MAX_TOKENS=0 PIPE_TEMP=0"
+H2HS_PROMPTS=${H2HS_PROMPTS:-16}           # sampling head to head: prompts ...
+H2HS_SAMPLES=${H2HS_SAMPLES:-64}           # ... times samples each ...
+H2HS_TEMP=${H2HS_TEMP:-0.6}                # ... at this temperature (E3's maj@k setting)
+H2HS_ROWS=${H2HS_ROWS:-$((H2HS_PROMPTS * H2HS_SAMPLES))}   # ours: rows in flight
 ENGINES="$EXP_DIR/e5_engines.json"
 SRV_WHERE="" SRV_TAG=""
 trap 'kill_runs; [ -n "$SRV_TAG" ] && server_stop "$SRV_WHERE" "$SRV_TAG"; telemetry_stop; exit 130' INT TERM
@@ -183,15 +192,21 @@ server_stop() {  # server_stop WHERE TAG: the server and its children; the log o
   sleep 20  # the OS takes a moment to hand a large mapping back before the next run loads
 }
 
-h2h_engine() {  # h2h_engine NAME C: the engine's server for C sessions, its harness with C requests in flight
-  local name=$1 c=$2 tag="e5_h2h_$1_c$2"
+h2h_engine() {  # h2h_engine NAME C [s]: the engine's server for C sessions, its harness with C requests in flight
+                #   (s: the sampling workload, H2HS_SAMPLES per prompt at H2HS_TEMP)
+  local name=$1 c=$2 kind=${3:-} tag="e5_h2h${3:-}_$1_c$2"
   done_tag "$tag" && { log "skip $tag (done)"; return 0; }
-  local host ssh server base n where runner flag extra="" rc=0
+  local host ssh server base n where runner flag work extra="" rc=0
   host=$(engine_field "$name" host "$E5_HOST")
   ssh=$(engine_field "$name" ssh)
   server=$(engine_field "$name" server)
   base=$(engine_field "$name" base_url)
   n=$(engine_field "$name" prompts "$H2H_EXT_PROMPTS")
+  work="--n $n"
+  if [ "$kind" = s ]; then
+    n=$H2HS_PROMPTS
+    work="--n $n --samples $H2HS_SAMPLES --temperature $H2HS_TEMP"
+  fi
   if [ -n "$ssh" ]; then
     where=$ssh runner=$(local_idx) extra="--no-power --server-host $ssh"
     COOL_TEMPS=""
@@ -202,9 +217,9 @@ h2h_engine() {  # h2h_engine NAME C: the engine's server for C sessions, its har
   flag=""
   [ "$c" -gt 1 ] && flag="--batched-session $c"
   server=${server//\{batched\}/$flag}
-  manifest "$tag" arm=baseline "engine=$name" "server_host=$where" "concurrency=$c" "prompts=$n" \
+  manifest "$tag" arm=baseline "engine=$name" "server_host=$where" "concurrency=$c" "prompts=$n" "work=$work" \
     "max_tokens=$H2H_TOKENS" "server=$server" "temps=$COOL_TEMPS" "started=$(date '+%FT%T')"
-  log "start $tag ($name: $c in flight, $n prompts, server on $where)"
+  log "start $tag ($name: $c in flight, $work, server on $where)"
   if [ -n "$server" ]; then
     server_start "$where" "$tag" "$server"
     if ! server_wait "$where" "$tag" "$runner" "$base"; then
@@ -215,12 +230,41 @@ h2h_engine() {  # h2h_engine NAME C: the engine's server for C sessions, its har
     fi
   fi
   launch "$tag" "$runner" "harness_$name" "caffeinate -is .venv/bin/python experiments/baseline_harness.py" \
-    "--engine-file experiments/e5_engines.json --engine $name --prompts $H2H --n $n --max-tokens $H2H_TOKENS" \
+    "--engine-file experiments/e5_engines.json --engine $name --prompts $H2H $work --max-tokens $H2H_TOKENS" \
     "--concurrency $c --fresh --wait-ready 120 --warmup-tokens 16 --max-wall-s $H2H_MAX_WALL_S $extra" \
     "--out \$HOME/$REMOTE_RUNS/$tag/gen_$name.jsonl"
   wait_all || rc=$?
   [ -n "$server" ] && server_stop "$where" "$tag"
   finish "$tag" $rc
+}
+
+h2h_ours_batch() {  # h2h_ours_batch TAG ROWS HARNESS_ARGS...: `deepinfer-mac batch` on E5_HOST, through the harness
+  local tag=$1 rows=$2 h=$E5_HOST
+  shift 2
+  done_tag "$tag" && { log "skip $tag (done)"; return 0; }
+  wait_cool "$h"
+  manifest "$tag" arm=baseline engine=ours_batch "server_host=$h" "concurrency=$rows" "work=$*" \
+    "max_tokens=$H2H_TOKENS" "temps=$COOL_TEMPS" "started=$(date '+%FT%T')"
+  log "start $tag (deepinfer-mac batch on h$h: $rows rows, $*)"
+  launch "$tag" "$h" "harness_ours_batch" "caffeinate -is .venv/bin/python experiments/baseline_harness.py ours_batch" \
+    "--prompts $H2H --rows $rows --max-tokens $H2H_TOKENS --fresh $*" \
+    "--out \$HOME/$REMOTE_RUNS/$tag/gen_ours_batch.jsonl"
+  wait_all
+  finish "$tag" $?
+}
+
+h2h_externals() {  # h2h_externals [s]: every engine in e5_engines.json at each of its concurrency levels
+  if [ ! -f "$ENGINES" ]; then
+    log "no experiments/e5_engines.json: external engines skipped (see e5_engines.example.json)"
+    return 0
+  fi
+  cp "$ENGINES" "$RESULTS/e5_engines.json"  # prices and notes for the analysis
+  local name c
+  for name in $(engine_names); do
+    for c in $(engine_field "$name" concurrency 1); do
+      h2h_engine "$name" "$c" "$@"
+    done
+  done
 }
 
 h2h() {
@@ -244,22 +288,21 @@ h2h() {
     finish e5_h2h_ours_b1 $?
   fi
   for b in $(h2h_batches); do
-    run_single "e5_h2h_ours_b$b" "$h" "$b" "$steps" "$b" 0 "$H2H_ENV"
+    h2h_ours_batch "e5_h2h_ours_b$b" "$b" --n "$b" --temperature 0
   done
   for c in $H2H_CLUSTER_C; do
     BASE_OFFSET=0 run_dp "e5_h2h_dp_c$c" "$c" 1 "$steps" $H2H_ENV
     BASE_OFFSET=0 run_pp "e5_h2h_pp_c$c" "$c" 1 "$steps" $H2H_ENV
   done
-  if [ ! -f "$ENGINES" ]; then
-    log "no experiments/e5_engines.json: external engines skipped (see e5_engines.example.json)"
-    return 0
-  fi
-  cp "$ENGINES" "$RESULTS/e5_engines.json"  # prices and notes for the analysis
-  for name in $(engine_names); do
-    for c in $(engine_field "$name" concurrency 1); do
-      h2h_engine "$name" "$c"
-    done
-  done
+  h2h_externals
+}
+
+h2hs() {
+  h2h_prompts
+  sync_code
+  h2h_ours_batch "e5_h2hs_ours_r$H2HS_ROWS" "$H2HS_ROWS" --n "$H2HS_PROMPTS" --samples "$H2HS_SAMPLES" \
+    --temperature "$H2HS_TEMP"
+  h2h_externals s
 }
 
 analyze() {
@@ -271,12 +314,13 @@ case "$STAGE" in
   small) small ;;
   smallmajk) smallmajk ;;
   h2h) telemetry_start; h2h; telemetry_stop ;;
+  h2hs) telemetry_start; h2hs; telemetry_stop ;;
   analyze) analyze ;;
   all)
     setup
     small
     [ -s "$REPO_DIR/$MAJK" ] && smallmajk
-    telemetry_start; h2h; telemetry_stop
+    telemetry_start; h2h; h2hs; telemetry_stop
     analyze ;;
-  *) echo "usage: $0 [setup|small|smallmajk|h2h|analyze|all]" >&2; exit 2 ;;
+  *) echo "usage: $0 [setup|small|smallmajk|h2h|h2hs|analyze|all]" >&2; exit 2 ;;
 esac

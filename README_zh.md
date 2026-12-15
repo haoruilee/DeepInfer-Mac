@@ -18,7 +18,50 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 复现了 DeepSeek [DeepInfer](https://github.com/deepseek-ai/DeepInfer) 的模型侧能力，并用 **SSD 专家流式加载**
 替代 DeepInfer 的多卡专家并行：常驻的稠密权重占 7.6 GB，每层每个 token 选中的 6 个路由专家按需从 SSD 读取。
 
+它最擅长的是**批量生成**。一个 decode 步骤里，批内任何序列路由到的专家都只读一次，而且最多读完 208 GiB 的
+路由专家库，所以行数足够多时，每步的成本不再增长，产出却随行数继续增长。同一台 Air 上单路解码 1.27 tok/s；
+[`deepinfer-mac batch`](#批量生成) 生成 1,024 个样本 × 32 个 token，端到端 **29.5 tok/s**；四台 Air 跑完
+1,024,000 个 token，平均 **103.6 tok/s**。适用于 pass@k 与 best-of-N 评测、多数投票、强化学习 rollout、合成数据。
+
 > 本项目为独立的社区项目，与 DeepSeek 官方无关，也未获其背书。
+
+## 批量生成
+
+24 GB MacBook Air 上 DeepSeek-V4.1-Flash 的完整运行：
+
+| 配置 | 工作负载 | 同时在跑的行数 | 每行 token 数 | 端到端 tok/s |
+| :--- | :--- | ---: | ---: | ---: |
+| 一台 M4 Air，单路 | 对话 | 1 | | 1.27 |
+| 一台 M4 Air，`deepinfer-mac batch`（[日志](paper/logs/batch_cli_1024x32_m4.log)） | 1 个 prompt × 1,024 个样本，温度 0.6 | 1,024 | 32 | **29.5** |
+| 四台 Air，`scripts/batch_pipe.py`（[技术报告](paper/)） | 64 个 prompt × 160 个样本 | 10,240 | 100 | **103.6**（后半段 90.6） |
+
+每步多快，取决于这一步的各行路由到多少个不同的专家。刚生成时，同一 prompt 的样本路由几乎相同；样本越写越不一样，
+每步读得越多。上表的单机运行中，第 1 个 token 那一步读 3 GB、第 8 步 42 GB、第 31 步 96 GB，耗时分别是 18.5 秒、
+30 秒和 46 秒，所以更长的生成平均每行会比这次 32 token 的运行慢。读取量接近整个专家库之后，增加行数会继续提高
+吞吐，直到 GPU 算力上限：单台 Air 约 55 tok/s（见下表 2,560 行）。不同 prompt 的小批量没有收益：16 个不同 prompt、
+16 行时只有 0.94 tok/s。
+
+单台 Air 上 prompt 之后前 8 个 decode 步骤，按批大小
+（[`paper/logs/single_mac_batched_m4.json`](paper/logs/single_mac_batched_m4.json)）：
+
+| 工作负载 | 同时在跑的行数 | tok/s | J/token（整机） | 每步 SSD 读取 |
+| :--- | ---: | ---: | ---: | ---: |
+| 同一 prompt 的 16 个样本 | 16 | 2.69 | 2.78 | 15.7 GB |
+| 16 个不同 prompt | 16 | 0.94 | 11.03 | 54.0 GB |
+| 同一 prompt 的 256 个样本 | 256 | 28.8 | 0.42 | 22.2 GB |
+| 同一 prompt 的 1,024 个样本 | 1,024 | 54.9 | 0.39 | 25.3 GB |
+| 同一 prompt 的 2,560 个样本 | 2,560 | 54.8 | 0.47 | 30.9 GB |
+| 16 个 prompt × 160 个样本 | 2,560 | 48.1 | 0.51 | 111.2 GB |
+
+```bash
+python -m deepinfer_mac batch prompts.jsonl -o answers.jsonl --samples 64 --rows 1024 --max-tokens 1024 --temperature 0.6
+```
+
+输入每行是 `{"id": ..., "prompt": ...}` 或 `{"id": ..., "messages": [...]}`，可单独指定 `"n"`、`"max_tokens"` 和
+`"thinking"`。每个 prompt 只 prefill 一次，它的样本共享这份状态；序列结束后让出所在行给下一个样本，没有新样本可补时
+丢弃已结束的行。答案在完成时追加写入 `answers.jsonl`（`id`、`sample`、`text`、`n_tokens`、`finished`），重跑同一
+命令即可续跑。分配内存前，命令会检查这些行的 KV 状态能否放下，放不下时给出最多能放几行。运行统计写入
+`answers.summary.json`。
 
 支持的模型：
 
@@ -35,10 +78,11 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 - 结构化输出
 - 图像输入（ViT + aligner，VL 路由偏置）
 - 基于 [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe) 的 OpenAI / Anthropic / Responses 兼容服务
+- 离线批量生成（`deepinfer-mac batch`、`deepinfer_mac/batch_job.py`）：单机连续批处理；每个 prompt 只 prefill 一次、由它的样本共享，结束的行被补位或丢弃。见[批量生成](#批量生成)
 - 长上下文 Prefill 索引器（`deepinfer_mac/model/flash_indexer_mlx.py`）：按系统级缓存大小切分的因果 key 分块、两趟 16-bit 基数 Top-K、用 `simdgroup_bfloat8x8` 评分的两级候选块、YOCO Layer-20 Replay 边界提升，以及移植到 Metal 的 DoSA 式可证明筛选。所有基准选出的 Top-K 与穷举索引完全一致。24 GB M4 Air 上端到端冷启动 Prefill：32K 从 568.9 秒降到 528.1 秒，128K 从 2613 秒降到 2471 秒，贪婪输出不变；16K–128K 大海捞针 20/20
-- 多机批量解码（`deepinfer_mac/pipeline.py`、`deepinfer_mac/batch.py`、`deepinfer_mac/scaling.py`、`scripts/batch_pipe.py`）：成千上万行组成的同步 wave 在雷电互联的多台 Mac 之间沿层流水线循环，支持变长 Prefill/Decode、在途 EOS 替换、专家并行、loop-cut 锚点 slab、按散热和 SSD 划分流水级，以及按专家亲和分 wave。四台 24 GB MacBook Air 上：10,240 行对同一个 prompt 采样时 180.6 tok/s；64 个 prompt、每个约 200 行采样时 144.3 tok/s；整机能耗从单机 batch 1 的 11.22 J/token 降到 0.52–0.61 J/token。详见[技术报告](paper/)
+- 多机批量解码（`deepinfer_mac/pipeline.py`、`deepinfer_mac/batch.py`、`deepinfer_mac/scaling.py`、`scripts/batch_pipe.py`）：成千上万行组成的同步 wave 在雷电互联的多台 Mac 之间沿层流水线循环，支持变长 Prefill/Decode、在途 EOS 替换、专家并行、loop-cut 锚点 slab、按散热和 SSD 划分流水级，以及按专家亲和分 wave。四台 24 GB MacBook Air 上：64 个 prompt × 160 个样本跑满 100 步、共 1,024,000 个 token，平均 103.6 tok/s；10,240 行对同一个 prompt 采样 16 步时 180.6 tok/s；整机能耗从单机 batch 1 的 11.22 J/token 降到 0.52–0.61 J/token。详见[技术报告](paper/)
 - 其他架构（`scripts/qwen_slab_engine.py`、`paper/logs/cross_model_generality.json`）：四台 Air 上，把 slab 限制在模型大小以下、让权重从 SSD 流式读取，Qwen3-30B-A3B 解码 188.5 tok/s，Qwen3-14B 314.0 tok/s（B=1024）
-- 测量套件（`experiments/`）：多台 Mac 的实验启动脚本、按路由 trace 标定的出核 MoE 吞吐 working-set 模型（[`experiments/THEORY.md`](experiments/THEORY.md)），以及和 [ds4](https://github.com/antirez/ds4) 等其他引擎正面对比的工具
+- 测量套件（`experiments/`）：多台 Mac 的实验启动脚本、按路由 trace 标定的出核 MoE 吞吐 working-set 模型（[`experiments/THEORY.md`](experiments/THEORY.md)），以及和 [ds4](https://github.com/antirez/ds4) 等其他引擎正面对比的工具，覆盖不同 prompt（`e5_baselines.sh h2h`）和采样（`e5_baselines.sh h2hs`）两种负载
 
 <details>
 <summary>特性细节与配置</summary>
@@ -68,7 +112,7 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 
 相比 DeepInfer 未包含：
 
-- 数据中心级 Attention DP/CP 与 EPLB、连续批处理的 batch 不变性
+- 数据中心级 Attention DP/CP 与 EPLB；batch 不变性（同一序列的贪心输出可能随同批其他序列而变）
 
 ## 实际效果
 
@@ -137,11 +181,12 @@ print(llm.tokenizer.decode([o.token_id for o in outputs[0]]))
 
 每个输出是逐 token 的 `RequestOutput(token_id, token_logprobs, prompt_len, draft_tok, accept_tok)` 列表，与 DeepInfer 相同。
 
-### 对话与服务
+### 对话、服务与批量生成
 
 ```bash
 python -m deepinfer_mac chat [--think]      # 终端多轮对话；图片用 /img photo.jpg <问题>
 python -m deepinfer_mac serve --port 8000   # /v1/chat/completions、/v1/responses、/v1/messages
+python -m deepinfer_mac batch in.jsonl -o out.jsonl --samples 16   # 离线批量生成，见“批量生成”
 ```
 
 服务端用 deepseek-recipe 渲染 prompt、解析输出（思考、工具调用、JSON），客户端看到的 API 与 DeepSeek 官方一致。
@@ -176,6 +221,7 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 | | |
 | :--- | :--- |
 | Decode，历史测量 | **1.23 tok/s**（请求 5.5 GiB，实际预留 7.091 GiB）；请求 6.5 GiB（实际预留 8.061 GiB）时 1.35 tok/s |
+| 批量生成 | 同一 prompt 1,024 个样本 × 32 个 token，端到端 **29.5 tok/s**；见[批量生成](#批量生成) |
 | 空闲窗口推测读取，历史测量 | 原交错实验快 11–27%，但不同配置处理不同 token 片段并继承缓存状态，不能视为严格受控的提速估计 |
 | 首 token 延迟：14 token / 1K / 16K 的 prompt | 10 s / 约 49 s / 约 9 分钟 |
 | 多轮对话的后续轮次 | 只 prefill 新增 token |

@@ -1,0 +1,38 @@
+model loaded in 2.7s
+1 prompts, 0 answers already in /tmp/di_batch_tp2/out.jsonl, 1024 to generate
+prefilled 1 prompts (22 tokens) in 11.9s, 0 prompts left
+1 prompts, 1024 samples, 1024 rows: KV state 2.85 GiB, 11.9 GiB in use
+step 1: 18.5s, 3.1 GB read, 1024/1024 rows, 0/1024 done, 66.8 tok/s overall
+warning: macOS is compressing 6.1 GB more memory than at the start; steps slow down from here. Close other apps or lower --rows
+step 2: 19.6s, 6.4 GB read, 1024/1024 rows, 0/1024 done, 61.1 tok/s overall
+step 3: 21.5s, 11.0 GB read, 1024/1024 rows, 0/1024 done, 57.1 tok/s overall
+step 4: 23.1s, 17.6 GB read, 1024/1024 rows, 0/1024 done, 54.0 tok/s overall
+step 5: 23.5s, 27.5 GB read, 1024/1024 rows, 0/1024 done, 51.9 tok/s overall
+step 6: 26.5s, 33.5 GB read, 1024/1024 rows, 0/1024 done, 49.5 tok/s overall
+step 7: 28.4s, 36.2 GB read, 1024/1024 rows, 0/1024 done, 47.3 tok/s overall
+step 8: 30.1s, 41.7 GB read, 1024/1024 rows, 0/1024 done, 45.3 tok/s overall
+step 9: 29.5s, 46.1 GB read, 1024/1024 rows, 0/1024 done, 44.0 tok/s overall
+step 10: 30.6s, 50.8 GB read, 1024/1024 rows, 0/1024 done, 42.7 tok/s overall
+step 11: 32.4s, 59.5 GB read, 1024/1024 rows, 0/1024 done, 41.5 tok/s overall
+step 12: 33.5s, 62.0 GB read, 1024/1024 rows, 0/1024 done, 40.4 tok/s overall
+step 13: 35.0s, 63.7 GB read, 1024/1024 rows, 0/1024 done, 39.3 tok/s overall
+step 14: 36.6s, 65.8 GB read, 1024/1024 rows, 0/1024 done, 38.3 tok/s overall
+step 15: 36.5s, 69.5 GB read, 1024/1024 rows, 0/1024 done, 37.4 tok/s overall
+step 16: 39.4s, 71.4 GB read, 1024/1024 rows, 0/1024 done, 36.5 tok/s overall
+step 17: 36.5s, 73.9 GB read, 1024/1024 rows, 0/1024 done, 35.9 tok/s overall
+step 18: 36.5s, 77.1 GB read, 1024/1024 rows, 0/1024 done, 35.4 tok/s overall
+step 19: 37.6s, 78.4 GB read, 1024/1024 rows, 0/1024 done, 34.9 tok/s overall
+step 20: 37.8s, 79.4 GB read, 1024/1024 rows, 0/1024 done, 34.4 tok/s overall
+step 21: 45.9s, 81.4 GB read, 1024/1024 rows, 0/1024 done, 33.6 tok/s overall
+step 22: 43.6s, 82.3 GB read, 1024/1024 rows, 0/1024 done, 32.9 tok/s overall
+step 23: 42.1s, 85.4 GB read, 1024/1024 rows, 0/1024 done, 32.5 tok/s overall
+step 24: 48.9s, 87.2 GB read, 1024/1024 rows, 0/1024 done, 31.8 tok/s overall
+step 25: 41.9s, 88.6 GB read, 1024/1024 rows, 0/1024 done, 31.4 tok/s overall
+step 26: 41.2s, 89.2 GB read, 1024/1024 rows, 0/1024 done, 31.1 tok/s overall
+step 27: 42.8s, 91.5 GB read, 1024/1024 rows, 0/1024 done, 30.8 tok/s overall
+step 28: 43.0s, 94.1 GB read, 1024/1024 rows, 0/1024 done, 30.5 tok/s overall
+step 29: 43.0s, 94.5 GB read, 1024/1024 rows, 0/1024 done, 30.2 tok/s overall
+step 30: 45.3s, 95.0 GB read, 1024/1024 rows, 0/1024 done, 29.9 tok/s overall
+step 31: 46.2s, 95.7 GB read, 0/1024 rows, 1024/1024 done, 29.5 tok/s overall
+{"prompts": 1, "skipped": 0, "samples": 1024, "temperature": 0.6, "max_tokens": 32, "cache_gb": 4.0, "host": "HarveydeMacBook-Air.local", "sequences": 1024, "gen_tokens": 32768, "rows": 1024, "prefill_s": 11.945, "prefill_sweeps": 1, "prefill_tokens": 22, "decode_s": 1096.894, "steps": 31, "compactions": 0, "kv_gib": 2.853, "compressor_gb": 9.66, "wall_s": 1109.525, "tok_s": 29.533, "mean_rows": 1024.0, "mean_live_rows": 1024.0, "read_gb": 1992.021, "peak_gib": 15.803}
+exit 0

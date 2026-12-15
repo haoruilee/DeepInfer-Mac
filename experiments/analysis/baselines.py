@@ -1,7 +1,8 @@
 """E5 tables. (1) Head to head with the other DeepSeek-V4.1-Flash engines (e5_baselines.sh h2h): every run
-on prefixes of one file of distinct prompts, the same output budget, greedy. Throughput is end to end
-(prefill, queueing and decode) and counts only tokens up to EOS: our batch runs decode a fixed budget,
-so their token dumps are cut at EOS; a server's completion tokens already stop there. Per-request speed,
+on prefixes of one file of distinct prompts, the same output budget, greedy; and the sampling head to head
+(h2hs): the same few prompts sampled many times at one temperature. Throughput is end to end
+(prefill, queueing and decode) and counts only tokens up to EOS: `deepinfer-mac batch` and servers stop
+there; the cluster's batch runs decode a fixed budget, so their token dumps are cut at EOS. Per-request speed,
 time to first token, J/token, price and tok/s per 1000 USD (results/e5_engines.json: "mac_price_usd" for
 a cluster Mac, "price_usd" per engine), a sanity grade of the first answers, and every run that failed
 with the tail of its server log (e.g. an engine that does not load on 24 GB). (2) The model that fits in
@@ -89,16 +90,19 @@ def _ours_batched(run, man: dict) -> dict | None:
             "j_per_token": round(joules / tokens, 4) if joules else None}
 
 
-def head_to_head(res: Path) -> list[dict]:
+ARMS = {"ours": "single", "ours_batch": "batch"}
+
+
+def head_to_head(res: Path, prefix: str = "e5_h2h_") -> list[dict]:
     cfg = _json(res / "e5_engines.json") or {}
     specs = {e["name"]: e for e in cfg.get("engines", [])}
     mac_price = cfg.get("mac_price_usd")
     out = []
-    for d in sorted(res.glob("e5_h2h_*")):
+    for d in sorted(res.glob(prefix + "*")):
         man = _json(d / "manifest.json")
         if not d.is_dir() or man is None:
             continue
-        name = re.sub(r"_c\d+$", "", d.name[len("e5_h2h_"):])
+        name = re.sub(r"_c\d+$", "", d.name[len(prefix):])
         row = {"run": d.name, "status": man.get("status"), "server_host": man.get("server_host") or man.get("hosts")}
         sums = [s for s in map(_json, sorted(d.glob("h*/gen_*.summary.json"))) if s]
         if sums:
@@ -106,8 +110,10 @@ def head_to_head(res: Path) -> list[dict]:
             gen = sorted(d.glob("h*/gen_*.jsonl"))
             spec = specs.get(js.get("engine"), {})
             outside = bool(spec.get("ssh"))
-            row.update({"system": js.get("engine"), "arm": "server" if js.get("backend") != "ours" else "single",
+            ours = js.get("backend") in ARMS
+            row.update({"system": "ours" if ours else js.get("engine"), "arm": ARMS.get(js.get("backend"), "server"),
                         "macs": 1, "concurrency": js.get("concurrency", 1), "prompts": js.get("sequences"),
+                        "samples": js.get("samples", 1), "temperature": js.get("temperature"),
                         "wall_s": js.get("wall_s"), "tokens": js.get("gen_tokens"), "tokens_counted": js.get("token_count"),
                         "tok_s": js.get("tok_s"), "request_tok_s": js.get("decode_tok_s_median"),
                         "ttft_s": js.get("ttft_median_s"), "j_per_token": js.get("j_per_token"),
@@ -126,8 +132,8 @@ def head_to_head(res: Path) -> list[dict]:
     return sorted(out, key=lambda r: (r["system"] != "ours", r.get("macs") or 0, str(r["system"]), r.get("concurrency") or 0))
 
 
-def _print_h2h(rows: list[dict]):
-    print("== head to head: distinct prompts, same new-token budget, greedy, thinking off; tok/s end to end, to EOS")
+def _print_h2h(rows: list[dict], title: str):
+    print(f"== head to head: {title}; tok/s end to end, to EOS")
     print(f"{'system':12s} {'arm':6s} {'Macs':>4s} {'in flight':>9s} {'tok/s':>8s} {'req tok/s':>9s} {'TTFT s':>7s} "
           f"{'J/tok':>6s} {'USD':>6s} {'tok/s/kUSD':>10s} {'acc':>5s}  where")
     for r in rows:
@@ -168,9 +174,13 @@ def main():
     ap.add_argument("results", type=Path)
     args = ap.parse_args()
     res = args.results
-    out: dict = {"head_to_head": head_to_head(res)}
+    out: dict = {"head_to_head": head_to_head(res), "head_to_head_sampling": head_to_head(res, "e5_h2hs_")}
     if out["head_to_head"]:
-        _print_h2h(out["head_to_head"])
+        _print_h2h(out["head_to_head"], "distinct prompts, same new-token budget, greedy, thinking off")
+    if s := out["head_to_head_sampling"]:
+        first = next((r for r in s if "error" not in r), {})
+        _print_h2h(s, f"{first.get('samples')} samples per prompt at T = {first.get('temperature')}, same new-token "
+                      "budget, thinking off")
 
     big = _json(res / "e3_base.cost.json")
     small = harness_pass(res, "e5_small")

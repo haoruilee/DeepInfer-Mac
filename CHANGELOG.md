@@ -2,6 +2,21 @@
 
 ## v1.0.0
 
+- **Offline batch generation** (`deepinfer-mac batch`, `deepinfer_mac/batch_job.py`): continuous batching on one
+  Mac from a JSONL file.
+  - Each prompt is prefilled once, in sweeps of up to `--prefill-tokens`. Its samples share that state and are
+    swapped into rows as rows free up (`RaggedBatchState.replace_slot`).
+  - When nothing is left to start, finished rows are dropped (`RaggedBatchState.select_rows`).
+  - Answers are appended as they finish, and rerunning resumes. Row counts whose KV state would not fit in
+    memory are refused before allocation.
+  - Greedy outputs equal each prompt decoded alone (`tests/test_batch_job.py`).
+  - Each step logs the expert bytes it read. On a 24 GB M4 Air, 1,024 samples × 32 tokens of one prompt took
+    1,110 s (29.5 tok/s end to end); per-step reads grew from 3 GB to 96 GB as the samples diverged
+    (`paper/logs/batch_cli_1024x32_m4.log`).
+- **Sampling head to head** (`experiments/e5_baselines.sh h2hs`): ours against every engine in `e5_engines.json`
+  on `H2HS_PROMPTS` prompts × `H2HS_SAMPLES` samples. Our side runs through the harness's new `ours_batch`
+  backend (`deepinfer-mac batch`), which `h2h` now uses for its batched arms too. `analysis/baselines.py` reports
+  `head_to_head_sampling`.
 - **Multi-Mac batched decoding** (`deepinfer_mac/batch.py`, `deepinfer_mac/pipeline.py`, `deepinfer_mac/store.py`,
   `deepinfer_mac/scaling.py`, `scripts/batch_pipe.py`):
   - `N` lockstep waves of `B` rows circulate through a layer pipeline across `N` Thunderbolt-bridged Macs. Window
@@ -14,8 +29,8 @@
     Deferred post-prefill state expansion: peak memory at `B=2560` 20.4 -> 17.2 GiB.
   - Thermal- and SSD-aware stage partitioning by dynamic programming (`plan_thermal_io_stages`, `STAGES=auto`) and
     expert-affinity wave packing (`group_waves_by_affinity`, `PIPE_AFFINITY=1`).
-  - On four 24 GB MacBook Airs (3x M4, 1x M3): 180.6 tok/s with 10,240 rows sampling one prompt, 144.3 tok/s with
-    64 prompts sampled by about 200 rows each. Whole-board energy falls from 11.22 J/token (one Mac, batch 1) to
+  - On four 24 GB MacBook Airs (3x M4, 1x M3): 103.6 tok/s averaged over a 100-step, 1,024,000-token run with 64
+    prompts × 160 samples; 180.6 tok/s over 16 steps with 10,240 rows sampling one prompt. Whole-board energy falls from 11.22 J/token (one Mac, batch 1) to
     0.52–0.61 J/token.
 - **Long-context prefill indexer** (`deepinfer_mac/model/flash_indexer_mlx.py`): causal key tiles sized to the
   system-level cache, a two-pass 16-bit radix Top-K, two-level candidate blocks scored with `simdgroup_bfloat8x8`,

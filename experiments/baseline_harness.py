@@ -3,6 +3,8 @@ same way as the laptops' runs (analysis/score.py reads the output).
 
   ours    this repo's single-stream engine (LLM.stream, batch 1): the honest batch-1 number to set against
           the other single-Mac DeepSeek engines                 (.venv)
+  ours_batch  `deepinfer-mac batch` (deepinfer_mac/batch_job.py): --rows sequences in flight, finished rows
+          refilled, every sample of a prompt sharing its prefill   (.venv)
   mlx     a model that fits in RAM, through mlx-lm (batch_generate, falls back to one prompt at a time),
           e.g. mlx-community/Qwen3-30B-A3B-4bit with thinking off   (.venv-baseline: mlx-lm may pull a
           different mlx than the engine's, so it gets its own environment)
@@ -104,9 +106,9 @@ def expired(args) -> bool:
 
 
 def run_ours(jobs, args, emit):
-    from deepinfer_mac import LLM, SamplingParams
+    from deepinfer_mac import SamplingParams
 
-    llm = LLM(expert_cache_gb=args.cache_gb)
+    llm = args.llm
     for rec, sample in jobs:
         if expired(args):
             break
@@ -122,6 +124,26 @@ def run_ours(jobs, args, emit):
         finished = bool(toks) and toks[-1] == 1
         text = llm.tokenizer.decode([t for t in toks if t != 1], skip_special_tokens=True)
         emit(rec, sample, text, len(toks), finished, ttft, time.perf_counter() - t0)
+
+
+def run_ours_batch(jobs, args, emit):
+    from deepinfer_mac.batch_job import Job, run_jobs
+    from deepinfer_mac.engine import EOS_ID
+
+    llm = args.llm
+    by_id: dict = {}
+    for rec, sample in jobs:
+        if rec["id"] not in by_id:
+            by_id[rec["id"]] = (rec, Job(rec["id"], list(llm.chat_prompt(messages(rec), thinking=False)[0]), [], args.max_tokens))
+        by_id[rec["id"]][1].samples.append(sample)
+    t0 = time.perf_counter()
+
+    def done(s):
+        text = llm.tokenizer.decode([t for t in s.tokens if t != EOS_ID], skip_special_tokens=True)
+        emit(by_id[s.job.id][0], s.sample, text, len(s.tokens), s.finished, s.t_first - t0, s.t_done - t0)
+
+    args.batch_stats = run_jobs(llm.model, [j for _, j in by_id.values()], args.rows, args.temperature, args.seed,
+                                args.prefill_tokens, done)
 
 
 def run_mlx(jobs, args, emit):
@@ -267,7 +289,7 @@ def run_cmd(jobs, args, emit, count):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("backend", nargs="?", choices=["ours", "mlx", "openai", "cmd"])
+    ap.add_argument("backend", nargs="?", choices=["ours", "ours_batch", "mlx", "openai", "cmd"])
     ap.add_argument("--engine-file", type=Path, default=None, help="JSON with an \"engines\" list (e5_engines.json)")
     ap.add_argument("--engine", default="", help="name in --engine-file: its backend, base_url, model, cmd")
     ap.add_argument("--prompts", type=Path, required=True)
@@ -282,6 +304,9 @@ def main():
     ap.add_argument("--model", default=None)
     ap.add_argument("--batch", type=int, default=64, help="mlx: prompts per batch_generate call")
     ap.add_argument("--cache-gb", type=float, default=float(os.environ.get("CACHE_GB", "4")), help="ours: expert cache")
+    ap.add_argument("--rows", type=int, default=256, help="ours_batch: sequences in flight")
+    ap.add_argument("--prefill-tokens", type=int, default=8192, help="ours_batch: prompt tokens per prefill sweep")
+    ap.add_argument("--seed", type=int, default=0, help="ours_batch: sampling seed (openai: each request's seed is its sample)")
     ap.add_argument("--base-url", default=None, help="openai (default http://127.0.0.1:8080/v1)")
     ap.add_argument("--concurrency", type=int, default=None, help="openai: requests in flight (default 1)")
     ap.add_argument("--extra-body", default=None, help="openai: JSON object merged into every request")
@@ -356,6 +381,11 @@ def main():
 
     if args.backend == "openai" and args.warmup_tokens and todo:
         warmup(args, todo[0][0])
+    args.batch_stats = None
+    if args.backend in ("ours", "ours_batch"):  # loaded before the clock starts, like a server
+        from deepinfer_mac import LLM
+
+        args.llm = LLM(expert_cache_gb=args.cache_gb)
     power, count = Power(not args.no_power), Counter(args.tokenizer)
     power.start()
     t0 = time.perf_counter()
@@ -363,6 +393,8 @@ def main():
         args.deadline = t0 + args.max_wall_s
     if args.backend == "ours":
         run_ours(todo, args, emit)
+    elif args.backend == "ours_batch":
+        run_ours_batch(todo, args, emit)
     elif args.backend == "mlx":
         run_mlx(todo, args, emit)
     elif args.backend == "openai":
@@ -379,12 +411,13 @@ def main():
             "wall_s": round(wall, 2), "gen_tokens": stats["tokens"], "tok_s": round(stats["tokens"] / max(wall, 1e-9), 3),
             "ttft_median_s": round(float(np.median(stats["ttft"])), 3) if stats["ttft"] else None,
             "request_tok_s_median": round(float(np.median(stats["rate"])), 3)
-            if stats["rate"] and args.backend != "mlx" and args.concurrency == 1 else None,
+            if stats["rate"] and args.backend not in ("mlx", "ours_batch") and args.concurrency == 1 else None,
             "decode_tok_s_median": round(float(np.median(stats["decode_rate"])), 3) if stats["decode_rate"] else None,
             "watts": None if watts is None else round(watts, 2),
             "j_per_token": None if not watts or not stats["tokens"] else round(watts * wall / stats["tokens"], 4),
-            "token_count": "backend" if args.backend in ("ours", "mlx") else ("tokenizer" if count.tok else "estimate"),
-            "concurrency": args.concurrency if args.backend == "openai" else 1, "host": os.uname().nodename,
+            "token_count": "backend" if args.backend in ("ours", "ours_batch", "mlx") else ("tokenizer" if count.tok else "estimate"),
+            "concurrency": {"openai": args.concurrency, "ours_batch": args.rows}.get(args.backend, 1), "host": os.uname().nodename,
+            "batch": args.batch_stats,
             "server_host": args.server_host or os.uname().nodename, "not_started": len(todo) - stats["n"],
             "extra_body": args.extra_body or None, "note": spec.get("note")}
     Path(str(args.out.with_suffix("")) + ".summary.json").write_text(json.dumps(summ, indent=2))

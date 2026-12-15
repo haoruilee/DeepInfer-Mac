@@ -19,7 +19,54 @@ of DeepSeek's [DeepInfer](https://github.com/deepseek-ai/DeepInfer) on [MLX](htt
 and replaces DeepInfer's multi-GPU expert parallelism with **SSD expert streaming**: the resident dense
 weights take 7.6 GB, and the 6 routed experts each layer picks per token are read from the SSD on demand.
 
+Its strongest workload is **batch generation**. A decode step reads each expert that any sequence in the
+batch routes to once, and never more than the 208 GiB routed-expert store, so with enough rows the cost of a
+step stops growing while its output keeps growing. One stream decodes at 1.27 tok/s on the same Air;
+[`deepinfer-mac batch`](#batch-generation) generated 1,024 samples × 32 tokens at **29.5 tok/s** end to end,
+and four Airs averaged **103.6 tok/s** over a 1,024,000-token run. Uses: pass@k and best-of-N evaluation,
+majority voting, RL rollouts, synthetic data.
+
 > This is an independent community project. It is not affiliated with or endorsed by DeepSeek.
+
+## Batch generation
+
+Whole runs of DeepSeek-V4.1-Flash on 24 GB MacBook Airs:
+
+| Setup | Workload | Rows in flight | Tokens per row | tok/s, end to end |
+| :--- | :--- | ---: | ---: | ---: |
+| One M4 Air, one stream | chat | 1 | | 1.27 |
+| One M4 Air, `deepinfer-mac batch` ([log](paper/logs/batch_cli_1024x32_m4.log)) | 1 prompt × 1,024 samples, temperature 0.6 | 1,024 | 32 | **29.5** |
+| Four Airs, `scripts/batch_pipe.py` ([report](paper/)) | 64 prompts × 160 samples | 10,240 | 100 | **103.6** (90.6 in the second half) |
+
+How fast a step runs depends on how many distinct experts its rows route to. Right after the prompt, samples
+of one prompt route almost alike; as they drift apart, a step reads more. In the Air run above a step read
+3 GB at the first token, 42 GB at the 8th and 96 GB at the 31st, and took 18.5 s, 30 s and 46 s, so longer
+generations average less per row than this 32-token run. Once the reads approach the whole store, more rows
+raise throughput up to the GPU's limit, about 55 tok/s on one Air (2,560 rows in the table below). Small batches of
+distinct prompts gain nothing: 16 distinct prompts at 16 rows decode at 0.94 tok/s.
+
+The first 8 decode steps after the prompt on one Air, by batch size
+([`paper/logs/single_mac_batched_m4.json`](paper/logs/single_mac_batched_m4.json)):
+
+| Workload | Rows in flight | tok/s | J/token (whole board) | SSD read per step |
+| :--- | ---: | ---: | ---: | ---: |
+| 16 samples of one prompt | 16 | 2.69 | 2.78 | 15.7 GB |
+| 16 distinct prompts | 16 | 0.94 | 11.03 | 54.0 GB |
+| 256 samples of one prompt | 256 | 28.8 | 0.42 | 22.2 GB |
+| 1,024 samples of one prompt | 1,024 | 54.9 | 0.39 | 25.3 GB |
+| 2,560 samples of one prompt | 2,560 | 54.8 | 0.47 | 30.9 GB |
+| 16 prompts × 160 samples | 2,560 | 48.1 | 0.51 | 111.2 GB |
+
+```bash
+python -m deepinfer_mac batch prompts.jsonl -o answers.jsonl --samples 64 --rows 1024 --max-tokens 1024 --temperature 0.6
+```
+
+Each input line is `{"id": ..., "prompt": ...}` or `{"id": ..., "messages": [...]}`, optionally with its own
+`"n"`, `"max_tokens"` and `"thinking"`. Each prompt is prefilled once and its samples share that state; a
+sequence that ends frees its row for the next sample, and finished rows are dropped once nothing is left to
+start. Answers are appended to `answers.jsonl` as they finish (`id`, `sample`, `text`, `n_tokens`,
+`finished`), so rerunning the command resumes. Before allocating, the command checks that the rows' KV
+state fits in memory and otherwise says how many rows fit. Run statistics go to `answers.summary.json`.
 
 Supported models:
 
@@ -36,10 +83,11 @@ Supported features:
 - Structured outputs
 - Image input (ViT + aligner, VL routing bias)
 - OpenAI / Anthropic / Responses-compatible server on [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe)
+- Offline batch generation (`deepinfer-mac batch`, `deepinfer_mac/batch_job.py`): continuous batching on one Mac; each prompt is prefilled once and shared by its samples, finished rows are refilled or dropped. See [Batch generation](#batch-generation)
 - Long-context prefill indexer (`deepinfer_mac/model/flash_indexer_mlx.py`): causal key tiles sized to the system-level cache, a two-pass 16-bit radix Top-K, two-level candidate blocks scored with `simdgroup_bfloat8x8`, YOCO Layer-20 replay-boundary hoisting, and DoSA-style certified screening ported to Metal. Every benchmark selects the same Top-K as exhaustive indexing. End-to-end cold prefill on a 24 GB M4 Air: 568.9 → 528.1 s at 32K and 2613 → 2471 s at 128K with identical greedy output; 20/20 needle retrieval from 16K to 128K
-- Multi-Mac batched decoding (`deepinfer_mac/pipeline.py`, `deepinfer_mac/batch.py`, `deepinfer_mac/scaling.py`, `scripts/batch_pipe.py`): lockstep waves of thousands of rows circulate through a layer pipeline across Macs linked by Thunderbolt, with ragged variable-length prefill and decode, in-flight EOS replacement, expert parallelism, loop-cut anchor slabs, thermal- and SSD-aware stage partitioning and expert-affinity wave packing. On four 24 GB MacBook Airs: 180.6 tok/s with 10,240 rows sampling one prompt, and 144.3 tok/s with 64 prompts sampled by about 200 rows each; whole-board energy falls from 11.22 J/token (one Mac, batch 1) to 0.52–0.61 J/token. Details in the [technical report](paper/)
+- Multi-Mac batched decoding (`deepinfer_mac/pipeline.py`, `deepinfer_mac/batch.py`, `deepinfer_mac/scaling.py`, `scripts/batch_pipe.py`): lockstep waves of thousands of rows circulate through a layer pipeline across Macs linked by Thunderbolt, with ragged variable-length prefill and decode, in-flight EOS replacement, expert parallelism, loop-cut anchor slabs, thermal- and SSD-aware stage partitioning and expert-affinity wave packing. On four 24 GB MacBook Airs: 103.6 tok/s averaged over a 100-step, 1,024,000-token run with 64 prompts × 160 samples, and 180.6 tok/s over 16 steps with 10,240 rows sampling one prompt; whole-board energy falls from 11.22 J/token (one Mac, batch 1) to 0.52–0.61 J/token. Details in the [technical report](paper/)
 - Other architectures (`scripts/qwen_slab_engine.py`, `paper/logs/cross_model_generality.json`): on four Airs, with the slab capped below the model size so that weights stream from the SSD, Qwen3-30B-A3B decodes at 188.5 tok/s and Qwen3-14B at 314.0 tok/s (B=1024)
-- Measurement suite (`experiments/`): launchers for a cluster of Macs, a trace-calibrated working-set model of out-of-core MoE throughput ([`experiments/THEORY.md`](experiments/THEORY.md), in Chinese), and a head-to-head harness against other engines such as [ds4](https://github.com/antirez/ds4)
+- Measurement suite (`experiments/`): launchers for a cluster of Macs, a trace-calibrated working-set model of out-of-core MoE throughput ([`experiments/THEORY.md`](experiments/THEORY.md), in Chinese), and a head-to-head harness against other engines such as [ds4](https://github.com/antirez/ds4), on distinct prompts (`e5_baselines.sh h2h`) and on sampling (`e5_baselines.sh h2hs`)
 
 <details>
 <summary>Feature details and configuration</summary>
@@ -76,7 +124,7 @@ Supported hardware:
 
 Not included (compared with DeepInfer):
 
-- Datacenter Attention DP/CP and EPLB, batch-invariant continuous batching
+- Datacenter Attention DP/CP and EPLB; batch invariance (a sequence's greedy tokens can change with the other sequences in its batch)
 
 ## What it looks like
 
@@ -147,11 +195,12 @@ print(llm.tokenizer.decode([o.token_id for o in outputs[0]]))
 Each output is a list of per-token `RequestOutput(token_id, token_logprobs, prompt_len, draft_tok, accept_tok)`,
 as in DeepInfer.
 
-### Chat and server
+### Chat, server and batch
 
 ```bash
 python -m deepinfer_mac chat [--think]      # multi-turn chat; /img photo.jpg <question> for images
 python -m deepinfer_mac serve --port 8000   # /v1/chat/completions, /v1/responses, /v1/messages
+python -m deepinfer_mac batch in.jsonl -o out.jsonl --samples 16   # offline batch, see Batch generation
 ```
 
 The server renders prompts and parses outputs (thinking, tool calls, JSON) with deepseek-recipe, so
@@ -188,6 +237,7 @@ MacBook Air M4, 24 GB, internal SSD, macOS 26 — everything else closed:
 | | |
 | :--- | :--- |
 | Decode, historical runs | **1.23 tok/s** at a requested 5.5 GiB cache (actually 7.091 GiB reserved); 1.35 tok/s at requested 6.5 GiB (actually 8.061 GiB) |
+| Batch generation | **29.5 tok/s** end to end for 1,024 samples × 32 tokens of one prompt; see [Batch generation](#batch-generation) |
 | Idle-window speculation, historical runs | 11–27% faster in the old interleaving; configurations used different token segments and inherited cache state, so this is not a controlled speedup estimate |
 | Time to first token: 14-token prompt / 1K / 16K | 10 s / ~49 s / ~9 min |
 | Follow-up chat turns | prefill only the new tokens |
