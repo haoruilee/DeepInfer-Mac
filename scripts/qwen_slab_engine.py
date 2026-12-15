@@ -880,13 +880,33 @@ def build_qwen_prompts(
     perm = rng.permutation(len(grid))
     raw_targets = [int(grid[perm[i]]) for i in range(count)]
     max_t = max(raw_targets) if raw_targets else target_len
+    # QWEN_PROMPT_FILE=x.jsonl (experiments/datasets.py records from QWEN_PROMPT_OFFSET on): distinct real
+    # requests, non-thinking chat template, the user turn cut so that the prompt has the target length
+    pfile = os.environ.get("QWEN_PROMPT_FILE", "").strip()
+    recs = []
+    if pfile:
+        off = int(os.environ.get("QWEN_PROMPT_OFFSET", "0"))
+        with open(Path(pfile).expanduser(), encoding="utf-8") as fp:
+            recs = [json.loads(x) for x in fp if x.strip()][off : off + count]
+        if len(recs) < count:
+            raise ValueError(f"{pfile}: {len(recs)} records from offset {off}, need {count}")
+    head_ids = tok.encode("<|im_start|>user\n").ids
+    tail_ids = tok.encode("<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").ids
     for i in range(count):
-        base = SUITE_PROMPTS[i % len(SUITE_PROMPTS)]
-        text = f"<|im_start|>user\n[Request #{i + 1}] {base} Provide a detailed step-by-step technical derivation and implementation notes.<|im_end|>\n<|im_start|>assistant\n"
-        ids = tok.encode(text).ids
         want = raw_targets[i] if (variable_len or pad_to_max) else target_len
-        while len(ids) < want:
-            ids = ids + tok.encode(" Continue analyzing latency, memory bandwidth, and correctness.").ids
+        if recs:
+            body0 = tok.encode((recs[i].get("messages") or [{"content": recs[i].get("prompt", "")}])[-1]["content"]).ids
+            need = max(1, want - len(head_ids) - len(tail_ids))
+            body = body0 or [pad_id]
+            while len(body) < need:  # equal-length batches: a short question is repeated, as the suite prompts are
+                body = body + body0
+            ids = head_ids + body[:need] + tail_ids
+        else:
+            base = SUITE_PROMPTS[i % len(SUITE_PROMPTS)]
+            text = f"<|im_start|>user\n[Request #{i + 1}] {base} Provide a detailed step-by-step technical derivation and implementation notes.<|im_end|>\n<|im_start|>assistant\n"
+            ids = tok.encode(text).ids
+            while len(ids) < want:
+                ids = ids + tok.encode(" Continue analyzing latency, memory bandwidth, and correctness.").ids
         ids = ids[:want]
         if pad_to_max and len(ids) < max_t:
             ids = [pad_id] * (max_t - len(ids)) + ids

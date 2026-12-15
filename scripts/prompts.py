@@ -310,6 +310,42 @@ def variable_length_ids(
     return out_ids
 
 
+def load_prompt_file(path) -> list[dict]:
+    """Records of a JSONL prompt file (experiments/datasets.py): {"id", "messages" | "prompt", ...}."""
+    import json
+    from pathlib import Path
+
+    recs = []
+    with Path(path).expanduser().open(encoding="utf-8") as fp:
+        for line in fp:
+            line = line.strip()
+            if line:
+                recs.append(json.loads(line))
+    return recs
+
+
+def file_prompt_ids(llm, path, n: int, offset: int = 0, max_tokens: int = 0) -> tuple[list[list[int]], list[dict]]:
+    """n intact chat prompts from a JSONL file, starting at record `offset` (no padding, no cutting to a
+    common length). max_tokens > 0 truncates each user message to that many tokens before templating,
+    for throughput runs that need distinct requests but not complete questions."""
+    import os
+
+    recs = load_prompt_file(path)
+    if offset + n > len(recs) and os.environ.get("PROMPT_FILE_WRAP", "0") != "1":
+        raise ValueError(f"{path}: {len(recs)} records, need {offset + n} (set PROMPT_FILE_WRAP=1 to reuse prompts)")
+    chosen = [recs[(offset + i) % len(recs)] for i in range(n)]
+    out = []
+    for r in chosen:
+        msgs = r.get("messages") or [{"role": "user", "content": r["prompt"]}]
+        if max_tokens > 0:
+            msgs = [dict(m) for m in msgs]
+            body = llm.tokenizer.encode(msgs[-1]["content"], add_special_tokens=False).ids
+            if len(body) > max_tokens:
+                msgs[-1]["content"] = llm.tokenizer.decode(body[:max_tokens], skip_special_tokens=True)
+        out.append(list(llm.chat_prompt(msgs, thinking=bool(r.get("thinking", False)))[0]))
+    return out, chosen
+
+
 def pad_prompts_to_max(llm, prompt_list: list[list[int]]) -> list[list[int]]:
     """Pad variable-length chat prompts up to max_len so uniform prefill_equal_prompts + BatchState can run."""
     max_l = max(len(x) for x in prompt_list)

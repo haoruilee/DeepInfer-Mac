@@ -26,6 +26,7 @@ WORKERS = 24
 MODELS = [
     ("Qwen3-14B-4bit", "mlx-community/Qwen3-14B-4bit"),
     ("Qwen3-30B-A3B-4bit", "mlx-community/Qwen3-30B-A3B-4bit"),
+    ("Qwen3-235B-A22B-4bit", "mlx-community/Qwen3-235B-A22B-4bit"),  # E8: ~124 GiB, does not fit in RAM
 ]
 
 META_FILES = [

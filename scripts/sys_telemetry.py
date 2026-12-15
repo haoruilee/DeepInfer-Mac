@@ -92,6 +92,11 @@ def sample(get_thermal) -> dict:
                 a -= 1 << 64
             rec["batt_w"] = round(-v * a / 1e6, 2)
         rec["ac_power"] = bool(item.get("ExternalConnected", False))
+        ptd = item.get("PowerTelemetryData")
+        if isinstance(ptd, dict):  # whole-board load from the PMU, as bench_energy_efficiency.read_pmu_mw
+            rec["sys_load_w"] = round(ptd.get("SystemLoad", 0) / 1000.0, 3)
+            rec["acc_load"] = ptd.get("AccumulatedSystemLoad", 0)
+            rec["acc_cnt"] = ptd.get("SystemLoadAccumulatorCount", 0)
         break
     return rec
 

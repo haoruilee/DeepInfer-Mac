@@ -6,6 +6,13 @@ Usage: batch_pipe.py RANK HOST0,HOST1[,HOST2,...] STAGES ROWS WAVES STEPS
   env PROMPTS=16 (distinct requests per wave; default 1), PIPE_AFFINITY=1 (pack WAVES*PROMPTS
   distinct requests into affinity-matched waves from prefill routing), CACHE_GB=4, PIPE_DYNAMIC=1,
   PIPE_SCHEDULE=wave|flexgen
+  PROMPT_FILE=x.jsonl (intact prompts from experiments/datasets.py, records PROMPT_OFFSET..; implies
+  ragged; PROMPT_MAX_TOKENS truncates user text), PIPE_PREFILL_CHUNK=N (ragged prefill N prompts at
+  a time), PIPE_TEMP=1.0 (0 = greedy), PIPE_TOKEN_DUMP=path (rank 0 and the last rank write
+  path.rR.npz), PIPE_ROUTE_TRACE=path (every rank writes path.rR.npz, scripts/routing_trace.py),
+  PIPE_SHARDED_PREFILL=1 (ragged: rank r prefills prompts r, r + N, ... and the ranks swap window KV,
+  instead of every rank prefilling every prompt), PIPE_ALLOC_STEPS=0 (ragged: size the KV state for
+  this many steps when larger than STEPS, to measure a long run's memory in a short one)
 """
 
 import gc
@@ -28,19 +35,43 @@ RANK, HOSTS, SPEC = int(sys.argv[1]), sys.argv[2].split(","), sys.argv[3]
 ROWS, WAVES, STEPS = int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])
 NP = int(os.environ.get("PROMPTS", "1"))  # distinct requests; each gets ROWS / NP rows of every wave
 AFFINITY = os.environ.get("PIPE_AFFINITY", "0") == "1" and NP > 1 and WAVES > 1
-DISTINCT_WAVES = AFFINITY or (os.environ.get("PIPE_DISTINCT_WAVES", "0") == "1" and NP > 1 and WAVES > 1)
+DISTINCT_WAVES = AFFINITY or (os.environ.get("PIPE_DISTINCT_WAVES", "0") == "1" and WAVES > 1)
 SCHEDULE = os.environ.get("PIPE_SCHEDULE", "wave").lower()
 BATCH_PREFILL = os.environ.get("PIPE_BATCH_PREFILL", "1") == "1"
 SHOWCASE_FILE = os.environ.get("PIPE_SHOWCASE_FILE", "").strip()
 UI_RANK = int(os.environ.get("PIPE_UI_RANK", str(min(2, len(HOSTS) - 1)))) if SHOWCASE_FILE else None
-RAGGED = os.environ.get("PIPE_RAGGED", "0") == "1"
+PROMPT_FILE = os.environ.get("PROMPT_FILE", "").strip()
+PROMPT_MAX_TOKENS = int(os.environ.get("PROMPT_MAX_TOKENS", "0"))
+PREFILL_CHUNK = int(os.environ.get("PIPE_PREFILL_CHUNK", "0"))
+TEMP = float(os.environ.get("PIPE_TEMP", "1.0"))
+TOKEN_DUMP = os.environ.get("PIPE_TOKEN_DUMP", "").strip()
+ROUTE_TRACE = os.environ.get("PIPE_ROUTE_TRACE", "").strip()
+RAGGED = os.environ.get("PIPE_RAGGED", "0") == "1" or bool(PROMPT_FILE)
+SHARDED_PREFILL = os.environ.get("PIPE_SHARDED_PREFILL", "0") == "1"
 PADDED_MAX = os.environ.get("PIPE_PADDED_MAX", "0") == "1" and not RAGGED
 CONTINUOUS_EOS = RAGGED and os.environ.get("PIPE_CONTINUOUS_EOS", "0") == "1"
 POISSON_LAMBDA = float(os.environ.get("PIPE_POISSON_LAMBDA", "0.0")) if CONTINUOUS_EOS else 0.0
 EOS_CYCLE = (4, 6, 8, 10, 12, 14, 18, 22)
+ALLOC_STEPS = max(STEPS, int(os.environ.get("PIPE_ALLOC_STEPS", "0")))  # KV sized for a longer run (E0 limits)
 assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen")
+assert not (PROMPT_FILE and CONTINUOUS_EOS), "PROMPT_FILE runs decode a fixed STEPS budget; no synthetic EOS schedule"
+assert not SHARDED_PREFILL or (RAGGED and not CONTINUOUS_EOS), "PIPE_SHARDED_PREFILL needs ragged prompts without reserves"
 
-from prompts import PROMPTS as PROMPT_TEXTS, equal_length_ids, pad_prompts_to_max, variable_length_ids  # noqa: E402
+
+def SAMPLE(logits):
+    if TEMP <= 0.0:
+        return mx.argmax(logits, axis=-1)
+    return mx.random.categorical(logits if TEMP == 1.0 else logits * (1.0 / TEMP))
+
+
+from prompts import PROMPTS as PROMPT_TEXTS, equal_length_ids, file_prompt_ids, pad_prompts_to_max, variable_length_ids  # noqa: E402
+
+trace = None
+if ROUTE_TRACE:
+    from routing_trace import RoutingTrace  # noqa: E402
+
+    trace = RoutingTrace(max_rows=int(os.environ.get("ROUTE_TRACE_MAX_ROWS", "1024"))).install()
+    trace.wrap_stage(PL.Stage)
 
 cache_gb = float(os.environ.get("CACHE_GB", "4"))
 t_boot = time.perf_counter()
@@ -74,7 +105,11 @@ n_reserve_prompts = (
     if (CONTINUOUS_EOS and POISSON_LAMBDA > 0.0)
     else ((WAVES * sum(1 for b in (EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)) if b < STEPS)) if CONTINUOUS_EOS else 0)
 )
-if RAGGED:
+prompt_records: list[dict] = []
+if PROMPT_FILE:
+    prompt_list, prompt_records = file_prompt_ids(llm, PROMPT_FILE, n_total_prompts, PROMPT_OFFSET, PROMPT_MAX_TOKENS)
+    reserve_prompt_list = []
+elif RAGGED:
     all_var_prompts = variable_length_ids(llm, n_total_prompts + n_reserve_prompts)
     prompt_list = all_var_prompts[:n_total_prompts]
     reserve_prompt_list = all_var_prompts[n_total_prompts:]
@@ -90,23 +125,131 @@ t0_decode_wall = t0
 
 reserve_states = None
 reserve_first_toks: list[int] = []
+
+
+def _prefill_ragged_drawn(prompts, want_first: bool, keep=keep_rings):
+    """prefill_ragged_prompts over PIPE_PREFILL_CHUNK prompts at a time (all at once if 0), drawing each
+    prompt's first tokens (one draw of ROWS // NP ids per wave it occupies) before its logits are freed.
+    -> (states, draws[prompt][draw] or [], signatures)"""
+    n_draws = 1 if DISTINCT_WAVES else WAVES
+    step = PREFILL_CHUNK if PREFILL_CHUNK > 0 else len(prompts)
+    sts, draws, sigs = [], [], []
+    for i in range(0, len(prompts), step):
+        s, lg, g = BT.prefill_ragged_prompts(llm.model, prompts[i : i + step], keep_rings=keep, want_logits=want_first)
+        sts += s
+        sigs += g
+        if want_first:
+            for pi in range(lg.shape[0]):
+                row = lg[pi : pi + 1]
+                draws.append([np.array(SAMPLE(mx.broadcast_to(row, (ROWS // NP, row.shape[-1])))).tolist() for _ in range(n_draws)])
+        del lg
+        if step < len(prompts):
+            gc.collect()
+            mx.clear_cache()
+            print(f"rank {RANK}: prefilled {min(i + step, len(prompts))}/{len(prompts)} prompts at {time.perf_counter() - t0:.1f}s", flush=True)
+    return sts, draws, sigs
+
+
+def _keep_for(r: int) -> range:
+    lo, hi = stages[r]
+    return range(max(0, lo - PL.MARGIN), min(nl, hi + PL.MARGIN)) if (PL.DYNAMIC or PL.FORCE) else range(lo, hi)
+
+
+def _host(a):
+    return ("bf16" if a.dtype == mx.bfloat16 else "raw"), BT._np(a)
+
+
+def _dev(tag, x):
+    return mx.array(x).view(mx.bfloat16) if tag == "bf16" else mx.array(x)
+
+
+def _pack_state(st, layers):
+    """A SeqState as a header and numpy arrays, with the window KV of `layers` only."""
+    arrs, tags = [], []
+    ring_ls = [i for i in layers if st.rings[i].kv is not None]
+    for i in ring_ls:
+        tag, x = _host(st.rings[i].kv)
+        arrs += [x, st.rings[i].pos]
+        tags.append(tag)
+    comp = []
+    for L, c in st.comp.items():
+        parts = [c.kv.view()] + ([c.index_k.view()] if c.index_k is not None else [])
+        parts += [c.tail_kv, c.tail_score] if c.tail_kv is not None else []
+        ht = [_host(a) for a in parts]
+        arrs += [x for _, x in ht]
+        comp.append((L, c.index_k is not None, c.tail_kv is not None, [t for t, _ in ht]))
+    return {"rings": ring_ls, "ring_tags": tags, "comp": comp, "tokens": list(st.tokens),
+            "cids": list(st.compressed_ids), "pos": int(st.pos)}, arrs
+
+
+def _unpack_state(hdr, arrs):
+    st = llm.model.new_state()
+    for r in st.rings:
+        r.kv = None
+    for i, tag in zip(hdr["rings"], hdr["ring_tags"]):
+        st.rings[i].kv, st.rings[i].pos = _dev(tag, next(arrs)), np.array(next(arrs))
+    for L, has_ik, has_tail, tags in hdr["comp"]:
+        c, tags = st.comp[L], iter(tags)
+        for buf in [c.kv] + ([c.index_k] if has_ik else []):
+            x = _dev(next(tags), next(arrs))
+            if x.shape[0]:
+                buf.append(x)
+        if has_tail:
+            c.tail_kv = _dev(next(tags), next(arrs))
+            c.tail_score = _dev(next(tags), next(arrs))
+    st.tokens, st.compressed_ids, st.pos = list(hdr["tokens"]), list(hdr["cids"]), hdr["pos"]
+    return st
+
+
+def _prefill_sharded(prompts):
+    """-> what _prefill_ragged_drawn(prompts, RANK == 0) returns, each rank prefilling 1/N of them."""
+    mine = list(range(RANK, len(prompts), len(HOSTS)))
+    sts, draws, sigs = _prefill_ragged_drawn([prompts[i] for i in mine], True, keep=None) if mine else ([], [], [])
+    t_x = time.perf_counter()
+    per_peer = {}
+    for q in mesh.peers:
+        hdrs, arrs = [], []
+        for st in sts:
+            h, a = _pack_state(st, _keep_for(q))
+            hdrs.append(h)
+            arrs += a
+        per_peer[q] = [{"idx": mine, "hdrs": hdrs, "draws": draws if q == 0 else None, "sigs": sigs if q == 0 else None}] + arrs
+    got = mesh.exchange(per_peer)
+    del per_peer
+    own = set(_keep_for(RANK))
+    states = [None] * len(prompts)
+    all_draws = [None] * len(prompts) if RANK == 0 else []
+    all_sigs = [None] * len(prompts) if RANK == 0 else []
+    for j, i in enumerate(mine):
+        for li, r in enumerate(sts[j].rings):
+            if li not in own:
+                r.kv = None
+        states[i] = sts[j]
+        if RANK == 0:
+            all_draws[i], all_sigs[i] = draws[j], sigs[j]
+    for items in got.values():
+        meta, arrs = items[0], iter(items[1:])
+        for j, i in enumerate(meta["idx"]):
+            states[i] = _unpack_state(meta["hdrs"][j], arrs)
+            if RANK == 0:
+                all_draws[i], all_sigs[i] = meta["draws"][j], meta["sigs"][j]
+    print(f"rank {RANK}: prefilled {len(mine)} of {len(prompts)} prompts, KV exchange {time.perf_counter() - t_x:.1f}s", flush=True)
+    return states, all_draws, all_sigs
+
+
 if RAGGED:
-    raw_states, logits_all, signatures = BT.prefill_ragged_prompts(
-        llm.model, prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
-    )
+    if SHARDED_PREFILL and len(HOSTS) > 1:
+        raw_states, draws, signatures = _prefill_sharded(prompt_list)
+    else:
+        raw_states, draws, signatures = _prefill_ragged_drawn(prompt_list, RANK == 0)
     prefill_init_s = time.perf_counter() - t0
     prefilled_first = []
     if RANK == 0:
-        for pi in range(n_total_prompts):
-            lg = logits_all[pi : pi + 1]
-            if DISTINCT_WAVES:
-                prefilled_first.append(np.array(mx.random.categorical(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist())
-            else:
-                if not prefilled_first:
-                    prefilled_first = [[] for _ in range(WAVES)]
-                for w in range(WAVES):
-                    prefilled_first[w] += np.array(mx.random.categorical(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist()
-    del logits_all
+        if DISTINCT_WAVES:
+            prefilled_first = [d[0] for d in draws]
+        else:
+            prefilled_first = [[tok for d in draws for tok in d[w]] for w in range(WAVES)]
+    del draws
     if CONTINUOUS_EOS and reserve_prompt_list:
         reserve_states, res_logits, _ = BT.prefill_ragged_prompts(
             llm.model, reserve_prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
@@ -114,7 +257,7 @@ if RAGGED:
         if RANK == 0:
             for ri in range(len(reserve_prompt_list)):
                 lg_r = res_logits[ri : ri + 1]
-                reserve_first_toks.append(int(mx.random.categorical(lg_r)[0].item()))
+                reserve_first_toks.append(int(SAMPLE(lg_r)[0].item()))
         del res_logits
 elif BATCH_PREFILL and n_total_prompts > 1:
     raw_states, logits_all, signatures = BT.prefill_equal_prompts(
@@ -126,12 +269,12 @@ elif BATCH_PREFILL and n_total_prompts > 1:
         for pi in range(n_total_prompts):
             lg = logits_all[pi : pi + 1]
             if DISTINCT_WAVES:
-                prefilled_first.append(np.array(mx.random.categorical(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist())
+                prefilled_first.append(np.array(SAMPLE(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist())
             else:
                 if not prefilled_first:
                     prefilled_first = [[] for _ in range(WAVES)]
                 for w in range(WAVES):
-                    prefilled_first[w] += np.array(mx.random.categorical(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist()
+                    prefilled_first[w] += np.array(SAMPLE(mx.broadcast_to(lg, (ROWS // NP, lg.shape[-1])))).tolist()
     del logits_all
 else:
     raw_states, prefilled_first, signatures = [], [], []
@@ -158,12 +301,12 @@ else:
         signatures.append(sig)
         if RANK == 0:
             if DISTINCT_WAVES:
-                prefilled_first.append(np.array(mx.random.categorical(mx.broadcast_to(logits[-1:], (ROWS // NP, logits.shape[-1])))).tolist())
+                prefilled_first.append(np.array(SAMPLE(mx.broadcast_to(logits[-1:], (ROWS // NP, logits.shape[-1])))).tolist())
             else:
                 if not prefilled_first:
                     prefilled_first = [[] for _ in range(WAVES)]
                 for w in range(WAVES):
-                    prefilled_first[w] += np.array(mx.random.categorical(mx.broadcast_to(logits[-1:], (ROWS // NP, logits.shape[-1])))).tolist()
+                    prefilled_first[w] += np.array(SAMPLE(mx.broadcast_to(logits[-1:], (ROWS // NP, logits.shape[-1])))).tolist()
         del logits
     llm.reset()
     prefill_init_s = time.perf_counter() - t0
@@ -210,7 +353,7 @@ if UI_RANK is not None:
         ui_first = mesh.recv(0)[0][1]
 
 
-max_pos_cap = (max(max(len(x) for x in prompt_list), max((len(x) for x in reserve_prompt_list), default=0)) + STEPS + 8) if RAGGED else None
+max_pos_cap = (max(max(len(x) for x in prompt_list), max((len(x) for x in reserve_prompt_list), default=0)) + ALLOC_STEPS + 8) if RAGGED else None
 
 
 def _build_next_wave_state(layers):
@@ -218,7 +361,7 @@ def _build_next_wave_state(layers):
     if RAGGED:
         sts_sub = [raw_states[i] for i in idxs]
         bs_out = BT.RaggedBatchState(
-            llm.model, sts_sub, STEPS + 4, repeats=[ROWS // NP] * len(idxs), layers=layers, max_pos_cap=max_pos_cap
+            llm.model, sts_sub, ALLOC_STEPS + 4, repeats=[ROWS // NP] * len(idxs), layers=layers, max_pos_cap=max_pos_cap
         )
         if DISTINCT_WAVES:
             for i in idxs:
@@ -313,7 +456,7 @@ def _on_wave_step(w, k, toks):
     return (toks if out_toks is None else out_toks), tuple(swaps)
 
 
-stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, mx.random.categorical,
+stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, SAMPLE,
                  make_state=_build_next_wave_state, ui_rank=UI_RANK, ui_indices=ui_indices if UI_RANK is not None else None,
                  reserve_states=reserve_states, on_wave_step=_on_wave_step if (CONTINUOUS_EOS and RANK == 0) else None)
 raw_states.clear()
@@ -336,6 +479,7 @@ def on_step(r):
 
 t0 = time.perf_counter()
 t0_decode_wall = t0
+wall_dec = time.time()
 showcase_fp = None
 ui_ts: list[float] = []
 if UI_RANK is not None and RANK == UI_RANK:
@@ -401,6 +545,7 @@ if SCHEDULE == "flexgen":
     stage.run_flexgen(STEPS, first, on_step)
 else:
     stage.run(STEPS, first, on_step, on_tokens=on_tokens if showcase_fp is not None else None)
+wall_dec_end = time.time()
 if showcase_fp is not None:
     showcase_fp.write(json.dumps({"event": "done", "ts": time.time()}) + "\n")
     showcase_fp.close()
@@ -420,6 +565,10 @@ out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "pr
        "prompt_offset": PROMPT_OFFSET, "schedule": SCHEDULE, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS,
        "prompts": NP, "waves": WAVES, "steps": STEPS,
        "crosswave_anchors": int(BT.CROSSWAVE_ANCHORS),
+       "temp": TEMP, "prompt_file": PROMPT_FILE, "prefill_chunk": PREFILL_CHUNK, "cache_gb": cache_gb,
+       "sharded_prefill": bool(SHARDED_PREFILL and RAGGED and len(HOSTS) > 1),
+       "wall_decode": [round(wall_dec, 3), round(wall_dec_end, 3)],
+       "policy": os.environ.get("DEEPINFER_CACHE_POLICY", "cycle"),
        "prefill_s": round(prefill_init_s, 3),
        "prefill_tokens_total": int(sum(p_lens)),
        "prompt_len_min": int(min(p_lens)),
@@ -480,7 +629,7 @@ if stage.last:
         h2 = d[len(d) // 2 :]
         out["tok_s_second_half"] = ROWS * (len(h2) - 1) / (h2[-1][0] - h2[0][0])
         out["tokens"] = ROWS * len(d)
-        if RAGGED or PADDED_MAX:
+        if (RAGGED or PADDED_MAX) and not PROMPT_FILE:
             if CONTINUOUS_EOS:
                 occ_all = occ_all_emp if POISSON_LAMBDA > 0.0 else 1.0
                 occ_h2 = occ_h2_emp if POISSON_LAMBDA > 0.0 else 1.0
@@ -493,4 +642,24 @@ if stage.last:
             out["useful_occupancy_second_half_pct"] = round(occ_h2 * 100.0, 2)
             out["useful_tok_s_all"] = round(out["tok_s_all"] * occ_all, 2)
             out["useful_tok_s_second_half"] = round(out["tok_s_second_half"] * occ_h2, 2)
+
+dump_meta = {"rank": RANK, "hosts": HOSTS, "rows": ROWS, "waves": WAVES, "prompts_per_wave": NP, "steps": STEPS,
+             "group_rows": group_rows, "wave_prompt_ids": wave_prompt_ids_copy, "prompt_offset": PROMPT_OFFSET,
+             "prompt_file": PROMPT_FILE, "record_ids": [r.get("id") for r in prompt_records], "temp": TEMP, "seed": PIPE_SEED,
+             "layers": [stages[RANK][0], stages[RANK][1]], "schedule": SCHEDULE}
+if TOKEN_DUMP and (RANK == 0 or stage.last):
+    dump_path = Path(f"{TOKEN_DUMP}.r{RANK}.npz").expanduser()
+    dump_path.parent.mkdir(parents=True, exist_ok=True)
+    arrays = {"meta": np.array(json.dumps(dump_meta))}
+    if RANK == 0:
+        arrays["first"] = np.array(first, dtype=np.int32)
+    if stage.last:
+        arrays["tokens"] = np.array([[stage.tokens[(w, k)] for k in range(STEPS)] for w in range(WAVES)], dtype=np.int32)
+    np.savez_compressed(dump_path, **arrays)
+    out["token_dump"] = str(dump_path)
+if trace is not None:
+    trace_path = Path(f"{ROUTE_TRACE}.r{RANK}.npz").expanduser()
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    trace.save(trace_path, dump_meta)
+    out["route_trace"] = str(trace_path)
 print(json.dumps(out), flush=True)
