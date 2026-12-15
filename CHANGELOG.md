@@ -1,35 +1,37 @@
 # Changelog
 
-## Unreleased
+## v1.0.0
 
-- **Multi-laptop wave-circulating layer pipeline v4, loop-cut anchor-streaming slabs, and coupled passive-thermal / I/O load balancing**
-  (`deepinfer_mac/batch.py`, `deepinfer_mac/pipeline.py`, `deepinfer_mac/store.py`, `deepinfer_mac/scaling.py`, paper Section 7):
-  - Circulating `N` lockstep waves of `B=2048–3840` rows (up to 13,312 sustained and 15,360 burst concurrent
-    sequences) across `N` Thunderbolt-bridged 24 GB MacBook Airs keeps per-node window-KV memory invariant to
-    `N` (lossless FP8 window-KV rings, 2.79 MB/sequence) and reduces inter-machine traffic 35–45x vs. expert parallelism.
-  - Five lossless runtime mechanisms for multi-prompt SSD streaming and 24 GB unified-memory capacity:
-    active-layer cache reservation (`ExpertStore.reserve` / `reserve_add`, 2.65 -> 0.99 reads/use),
-    **loop-cut anchor-streaming slabs** (`ExpertStore.anchor_cap` / `update_anchors`, Proposition 1: preventing
-    0% cross-wave cyclic hit collapse while protecting a `5 * request_limit` streaming ring, paired with hit-first
-    group overlap and double-buffered `mx.async_eval`, cutting 4-Mac NVMe reads by an additional -15.3 GB/wave /
-    -9.8% on top of affinity packing), **single-pass multi-request prefill** (`prefill_equal_prompts`, cutting
-    64-prompt 4-Mac prefill 13.3x from 1,077 s to 81.0 s) + **deferred post-prefill state expansion** (dropping
-    unowned dense weights and replanning per-layout slabs before allocating decode rings, saving 3.2 GiB peak
-    memory at `B=2560`: 20.4 -> 17.2 GiB), 360° cross-layer/cross-wave NVMe read-ahead, and **active-key
-    sparse-window compaction** + hoisted `wo_b` (1.26x faster batched attention) with 1D-sorted `gather_qmm`.
-  - Coupled passive-thermal DVFS ($P \propto f^{1.88}$) and NVMe overlap model solved globally in
-    $O(N L^2)$ by bottleneck dynamic programming (`plan_thermal_io_stages`, Proposition 2; `STAGES=auto`, 3.8%
-    calibration MAPE on 2–3 Macs and 8.7% zero-refit MAPE across 15 v3 2–4 Mac runs), plus zero-lookahead
-    expert-affinity wave packing (`group_waves_by_affinity`, `PIPE_AFFINITY=1`, -17.3% SSD traffic on recorded
-    traces; -23.6% compound 4-Mac NVMe traffic vs. conventional LRU+FIFO).
-  - Measured across 30 runs on up to four 24 GB MacBook Airs (3x M4 + 1x M3) over a 3-hop Thunderbolt Bridge
-    with 27,461 5-second node telemetry records and 18,046 active DVFS burst samples: **165.7 tok/s (130.5x
-    single-stream, 160.5 tok/s steady-state; 192.4 tok/s 3-step cold burst)** on shared-prompt batches (**+37.8%**
-    over 4-Mac expert parallelism at 120.2 tok/s) and **130.7 tok/s sustained (102.9x, 124.2 tok/s steady-state;
-    174.7 tok/s / 137.6x 4-step burst at 15,360 sequences)** across 64 distinct prompts — beating an Exo-style
-    1-wave ring (33.1 tok/s) by **3.95x sustained / 5.28x burst**, a FlexGen 4-stage weight-major sweep (48.9 tok/s,
-    75.0% barrier idle bubble) by **2.67x sustained / 3.57x burst**, and conventional LRU+FIFO MoE offloading
-    (88.8 tok/s, 81.5 tok/s steady, 183.3 GB/wave) by **+52.3% steady-state**.
+- **Multi-Mac batched decoding** (`deepinfer_mac/batch.py`, `deepinfer_mac/pipeline.py`, `deepinfer_mac/store.py`,
+  `deepinfer_mac/scaling.py`, `scripts/batch_pipe.py`):
+  - `N` lockstep waves of `B` rows circulate through a layer pipeline across `N` Thunderbolt-bridged Macs. Window
+    KV lives in FP8 rings (2.79 MB per sequence), so per-node KV memory does not grow with `N`.
+  - Ragged variable-length prefill and decode with in-flight EOS replacement.
+  - Active-layer cache reservation (`ExpertStore.reserve` / `reserve_add`): 2.65 -> 0.99 reads per use.
+  - Loop-cut anchor slabs (`ExpertStore.anchor_cap` / `update_anchors`) keep cross-wave hits when the slab holds
+    less than one sweep of the layers.
+  - Single-pass multi-request prefill (`prefill_equal_prompts`): 64-prompt prefill on four Macs 1,077 s -> 81.0 s.
+    Deferred post-prefill state expansion: peak memory at `B=2560` 20.4 -> 17.2 GiB.
+  - Thermal- and SSD-aware stage partitioning by dynamic programming (`plan_thermal_io_stages`, `STAGES=auto`) and
+    expert-affinity wave packing (`group_waves_by_affinity`, `PIPE_AFFINITY=1`).
+  - On four 24 GB MacBook Airs (3x M4, 1x M3): 180.6 tok/s with 10,240 rows sampling one prompt, 144.3 tok/s with
+    64 prompts sampled by about 200 rows each. Whole-board energy falls from 11.22 J/token (one Mac, batch 1) to
+    0.52–0.61 J/token.
+- **Long-context prefill indexer** (`deepinfer_mac/model/flash_indexer_mlx.py`): causal key tiles sized to the
+  system-level cache, a two-pass 16-bit radix Top-K, two-level candidate blocks scored with `simdgroup_bfloat8x8`,
+  YOCO Layer-20 replay-boundary hoisting, and DoSA-style certified screening ported to Metal (Lemma 2 of the
+  report covers the final BF16 rounding under flush-to-zero). Top-K identical to exhaustive indexing in every
+  benchmark. End-to-end cold prefill on a 24 GB M4 Air: 568.9 -> 528.1 s at 32K, 2613 -> 2471 s at 128K, same
+  greedy output.
+- **Qwen3 engine** (`scripts/qwen_slab_engine.py`, `scripts/convert_qwen_slabs.py`): Qwen3-30B-A3B and Qwen3-14B
+  on the slab store and the multi-Mac pipeline.
+- **Cache-policy baselines**: `DEEPINFER_CACHE_POLICY=lfu` (decayed use rate) and `=partition` (equal per-layer
+  share of a slab, LRU within it). `DEEPINFER_LAYOUT_OVERRIDE` converts chosen layers at other expert bit widths.
+- **Measurement suite** (`experiments/`): E0–E9 launchers for a cluster of Macs, a trace-calibrated working-set
+  model of out-of-core MoE throughput (`experiments/THEORY.md`, `experiments/model/working_set.py`), analysis
+  scripts, and a head-to-head harness against other engines (ds4). `scripts/batch_pipe.py` gains real-prompt
+  workloads (`PROMPT_FILE`), greedy decoding (`PIPE_TEMP=0`), token dumps and routing traces; new
+  `scripts/batch_single.py` and `scripts/routing_trace.py`.
 - **Progress figure** (README and paper Figure 5): decode throughput as each optimization is added, in
   matched blocks (M4 0.77 -> 1.11 tok/s, M3 1.05 -> 1.42 tok/s), beside the numbers reported at each
   milestone with their sources (`paper/figures/make_progress.py`, `docs/assets/progress.svg`).
@@ -49,10 +51,8 @@
   a replacement rule.
 - **Idle-window speculation (on by default, `--spec-k 3`).** After each layer's demand reads land,
   read the next layer's 3 most likely experts (its own router on this layer's input) while the GPU
-  computes, and insert them at the cold end of the LRU. Decode +11–27% at every cache size from
-  2.5 to 6.5 GB (up to 1.35 tok/s, interleaved measurements); greedy outputs identical. An ablation
-  shows waiting for the demand reads gives most of the gain. The old `--lookahead` was 6% slower
-  because its guesses queued ahead of demand reads and evicted used experts.
+  computes, and insert them at the cold end of the LRU. Greedy outputs identical. The old
+  `--lookahead` queued its guesses ahead of demand reads and evicted used experts.
 - **Indexer about 2x faster per prefill block (1.8–3.5x), same scores.** The indexer's queries and keys are fp4 values
   with power-of-two scales, so a bf16 matmul (fp32 accumulation, one rounding) equals the reference's
   fp32 einsum + cast; the ReLU / head-weight / head-sum chain is one Metal pass instead of three over
