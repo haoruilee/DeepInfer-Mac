@@ -80,11 +80,28 @@ ENGRAM_ROW = ENGRAM_DIM * ENGRAM_BITS // 8 + 2 * (ENGRAM_DIM // ENGRAM_GROUP) * 
 HIGH_LAYERS = {8, 14} | set(range(20, 39))  # index sources + the whole decoder band
 
 
+def _layout_override(layer: int) -> ExpertLayout | None:
+    """DEEPINFER_LAYOUT_OVERRIDE="4-7,9-13,15-19:3,3,3;..." -> the layout those layers convert at."""
+    import os
+
+    for item in os.environ.get("DEEPINFER_LAYOUT_OVERRIDE", "").split(";"):
+        if not item.strip():
+            continue
+        spans, bits = item.split(":")
+        for span in spans.split(","):
+            lo, _, hi = span.partition("-")
+            if int(lo) <= layer <= int(hi or lo):
+                return ExpertLayout(*(int(b) for b in bits.split(",")))
+    return None
+
+
 def expert_layout_for(layer: int, n_layers: int = 40, is_mtp: bool = False) -> ExpertLayout:
     """Mixed 2/3/4-bit build. w2 (down proj) is always >= 3-bit. Layers 0-3 are 3-bit for
     historical reasons (converted first; the converter keeps a started layer's layout)."""
     if is_mtp:
         return ExpertLayout(2, 2, 3)
+    if (over := _layout_override(layer)) is not None:
+        return over
     if layer == n_layers - 1:
         return ExpertLayout(4, 4, 4)
     if layer < 4 or layer in HIGH_LAYERS:

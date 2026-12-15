@@ -298,11 +298,11 @@ def test_nested_demand_lease_covers_both_overlap_groups(big_store):
     assert not s.slabs["L00"].busy
 
 
-@pytest.mark.parametrize("policy", ["lru", "cycle"])
+@pytest.mark.parametrize("policy", ["lru", "cycle", "lfu", "partition"])
 def test_layer_sweep_below_capacity(tmp_path, policy):
     """Decode sweeps the layers in order. With fewer slots than one sweep's experts, LRU evicts
     exactly the layer about to run and never hits; the cycle policy keeps part of the sweep.
-    Contents stay correct under both."""
+    Contents stay correct under every policy."""
     lay = F.ExpertLayout(2, 2, 3, dim=128, inter=64)
     rng = np.random.default_rng(0)
     (tmp_path / "experts").mkdir()
@@ -323,5 +323,5 @@ def test_layer_sweep_below_capacity(tmp_path, policy):
         s.close()
     if policy == "lru":
         assert hit == 0.0
-    else:
+    elif policy == "cycle":
         assert hit > 0.5, hit

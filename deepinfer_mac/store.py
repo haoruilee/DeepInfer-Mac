@@ -70,6 +70,8 @@ class ExpertStore:
     # Replacement among evictable slots. "lru": least recently used. "cycle": expected next use
     # (see _victim) -- decode sweeps the layers in order, so LRU's victim is the layer about to
     # run, and LRU collapses once capacity drops below one sweep (scripts/expert_policies.py).
+    # Ablation baselines: "lfu" evicts the lowest decayed use rate (cycle without the distance
+    # term); "partition" gives each layer an equal share of its slab, LRU within the share.
     POLICY = os.environ.get("DEEPINFER_CACHE_POLICY", "cycle")
     CYCLE_HALF_LIFE = float(os.environ.get("DEEPINFER_CYCLE_HALF_LIFE", "4"))  # in layer sweeps
     USE_RESERVE = os.environ.get("STORE_RESERVE", "1") == "1"
@@ -110,7 +112,7 @@ class ExpertStore:
                       "spec_skipped": 0, "spec_wasted_bytes": 0, "wait_s": 0.0}
         self._prefetched: set[tuple[str, int]] = set()
         self._closed = False
-        if self.POLICY not in ("lru", "cycle"):
+        if self.POLICY not in ("lru", "cycle", "lfu", "partition"):
             raise ValueError(f"unknown cache policy {self.POLICY!r}")
         # sweep order: main layers L00..Lnn, then any draft layers
         keys = sorted(self.layouts, key=lambda k: (not k.startswith("L"), k))
@@ -195,7 +197,7 @@ class ExpertStore:
             if fut is None or fut.done():
                 yield k, slot
 
-    def _take_slot(self, slab: Slab, optional: bool, protect: set[int] = frozenset()) -> int | None:
+    def _take_slot(self, slab: Slab, optional: bool, protect: set[int] = frozenset(), key: str | None = None) -> int | None:
         if optional:
             pending = sum(not f.done() for k, slot in slab.lru.items()
                           if slot not in slab.busy and (f := self.inflight.get(k)) is not None)
@@ -220,7 +222,14 @@ class ExpertStore:
                 spare = [c for c in candidates if c[0] not in self._needed]
             candidates = spare or candidates
         if candidates:
-            k, slot = candidates[0] if self.POLICY == "lru" else self._victim(candidates)
+            if self.POLICY == "lru":
+                k, slot = candidates[0]
+            elif self.POLICY == "lfu":
+                k, slot = min(candidates, key=lambda it: self._p(it[0]))
+            elif self.POLICY == "partition":
+                k, slot = self._victim_partition(slab, candidates, key)
+            else:
+                k, slot = self._victim(candidates)
             self.inflight.pop(k, None)
             del slab.lru[k]
             if k in self._prefetched:
@@ -248,6 +257,18 @@ class ExpertStore:
             return ((self._pos[k[0]] - self._at) % n or n) + n * (1 - p) / p
 
         return max(candidates, key=enu)
+
+    def _victim_partition(self, slab: Slab, candidates, key: str | None):
+        """Oldest candidate of the incoming layer once it holds its share of the slab, else the
+        oldest of any layer over its share, else the oldest overall."""
+        quota = max(1, slab.slots // max(1, self._layers_per_slab.get(id(slab), 1)))
+        held = Counter(k[0] for k in slab.lru)
+        if key is not None and held[key] >= quota:
+            own = [c for c in candidates if c[0][0] == key]
+            if own:
+                return own[0]
+        over = [c for c in candidates if held[c[0][0]] > quota]
+        return (over or candidates)[0]
 
     def _touch(self, key: str, ids) -> None:
         """Advance the sweep clock and the use rates (lock held)."""
@@ -279,7 +300,7 @@ class ExpertStore:
 
     def anchor_cap(self, key: str) -> int:
         """Per-layer loop-cut anchor budget leaving a 5-group streaming ring untouched."""
-        if not self.LOOP_CUT or self.POLICY == "lru":
+        if not self.LOOP_CUT or self.POLICY != "cycle":
             return 0
         slab = self.slabs[key]
         n_lay = max(1, self._layers_per_slab.get(id(slab), 1))
@@ -366,7 +387,7 @@ class ExpertStore:
             k = (key, e)
             if k in slab.lru:
                 continue
-            slot = self._take_slot(slab, optional, protect)
+            slot = self._take_slot(slab, optional, protect, key)
             if slot is None:
                 self.stats["spec_skipped"] += sum((key, e) not in slab.lru for e in ids[i:])
                 return
