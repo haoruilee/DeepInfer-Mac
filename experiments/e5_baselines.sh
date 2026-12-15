@@ -23,7 +23,7 @@
 #                A server that exits or never answers is recorded as a failed run with its log.
 #   analyze    -> results/e5_baselines.json
 #
-# Pass criteria (PLAN.md, E5): none; the tables are reported whatever they show. If an external engine is
+# Pass criteria: none; the tables are reported whatever they show. If an external engine is
 # faster per request, the paper says so: the engine's claim is aggregate throughput, not latency.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}
@@ -227,7 +227,7 @@ h2h() {
   local h=$E5_HOST b c name steps=$((H2H_TOKENS - 1))
   if [ -z "$QUALITY_ROWS" ] && [ "$(h2h_batches | tail -1)" -lt 1024 ]; then
     echo "set QUALITY_ROWS in experiments/config.local.sh (E0 limits) or put a batch >= 1024 in H2H_BATCHES:" \
-      "K5 is judged at the largest batch one Mac holds, and with distinct prompts batch <= 256 is only ~3x one stream" >&2
+      "the comparison needs the largest batch one Mac holds; with distinct prompts batch <= 256 is only ~3x one stream" >&2
     exit 1
   fi
   h2h_prompts

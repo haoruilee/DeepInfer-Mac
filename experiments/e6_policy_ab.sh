@@ -13,7 +13,7 @@
 #   analyze  paired ratios against lru per (workload, cache) -> results/e6_live.json + figure; replay of the
 #            traces through lru, lfu, partition, cycle and MIN at both cache sizes -> results/e6_replay.json
 #
-# Pass criteria (PLAN.md, E6): none; a policy is a contribution only where its interval excludes 1.
+# Pass criteria: none; a policy is a contribution only where its interval excludes 1.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}
 POLICIES=(lru cycle lfu partition)

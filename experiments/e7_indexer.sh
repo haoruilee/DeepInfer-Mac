@@ -11,7 +11,7 @@
 #            on Gaussian keys fitted to each capture -> results/e7_bench/h*/bench.json
 #   summary  -> results/e7_summary.json: TTFT on/off, indexer speedup real vs Gaussian
 #
-# Pass criteria (PLAN.md, E7): every selected index matches the exhaustive indexer on real inputs; the
+# Pass criteria: every selected index matches the exhaustive indexer on real inputs; the
 # paper quotes the real-key speedup and TTFT, and the Gaussian/real ratio as the old benchmark's bias.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}

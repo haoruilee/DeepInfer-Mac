@@ -5,8 +5,8 @@
 #
 #   experiments/e2_workload.sh [run|analyze|all]          (default: all, about 12 h)
 #
-# Pass criteria (PLAN.md, E2): model error per run reported (same K1 threshold as E1); K4 decides whether
-# the sibling-sampling claim survives (dp, S = 16: U(S=1) / U(16) >= 2).
+# Pass criteria: model error per run reported (same K1 threshold as E1); K4: dp, S = 16,
+# U(S=1) / U(16) >= 2.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}
 C=256

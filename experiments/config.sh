@@ -26,7 +26,7 @@ REPO_DIR=$(cd "$EXP_DIR/.." && pwd)
 # Prompt files as the Macs see them (relative to their repo checkout; sync_code copies experiments/data).
 : "${POOL:=experiments/data/pool.jsonl}"   # throughput runs (E0, E1, E2, E4, E6)
 : "${EVAL:=experiments/data/eval_mix.jsonl}"  # graded runs (E3, E5)
-# Set from E0's limits (results/e0_limits.json) before E1; see PLAN.md.
+# Set from E0's limits (results/e0_limits.json; analysis/limits.py prints the values) before E1.
 : "${MAX_ROWS_PER_MAC:=1024}"              # largest decode batch one Mac holds at CACHE_GB without swapping
 : "${DP_MAX_CACHE:=}"                      # largest cache a Mac holding every layer can use at C=1024
 : "${PP_MAX_CACHE:=}"                      # ... a 4-stage pipeline stage

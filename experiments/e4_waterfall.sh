@@ -11,7 +11,7 @@
 #   pp       the pipeline-only mechanisms on a 4-stage pipeline, C = 1024, 48 steps, 2 interleaved repeats
 #   analyze  paired ratios (configuration / full engine) with 95% t intervals -> results/e4_*.json, figure
 #
-# Pass criteria (PLAN.md, E4): none; every mechanism whose interval contains 1 is labelled "within noise"
+# Pass criteria: none; every mechanism whose interval contains 1 is labelled "within noise"
 # in the paper.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}

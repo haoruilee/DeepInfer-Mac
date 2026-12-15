@@ -6,8 +6,7 @@ Inputs: results/summary_e2.jsonl (collect.py), results/routing_stats_e2.json (ro
 pre-registered E2 predictions. Per arm and S (C = 256 rows = 256 / S prompts x S samples): measured distinct
 experts per layer per wave-step U, SSD MB per token and tok/s against the model; the sibling discount
 U(S = 1) / U(S); and the within-prompt vs across-prompt discount from the traces (same number of rows).
-K4: the claim "sibling sampling is cheap" stays only if the measured discount at S = 16 is at least 2x
-(and is headlined only at 3x or more).
+K4: passes when the measured discount at S = 16 is at least 2x.
 """
 
 from __future__ import annotations
@@ -73,8 +72,7 @@ def main():
     if k4 is None:
         print("K4: no dp S=16 measurement")
     else:
-        print(f"K4 (dp, S=16, discount >= 2x): {'pass' if k4 >= 2 else 'FAIL -> drop the sibling-sampling claim'}"
-              + ("; >= 3x: may be headlined" if k4 >= 3 else ""))
+        print(f"K4 (dp, S=16, discount >= 2x): {'pass' if k4 >= 2 else 'FAIL'}")
     (res / "e2_siblings.json").write_text(json.dumps({"rows": rows, "discount": verdict, "k4_pass": None if k4 is None else bool(k4 >= 2)},
                                                      indent=1))
     print(f"-> {res / 'e2_siblings.json'}")

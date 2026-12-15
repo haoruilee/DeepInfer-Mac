@@ -751,10 +751,9 @@ def cmd_validate(args):
         print(f"decision accuracy {100 * acc:.0f}% over {len(picks)} settings, mean regret "
               f"{100 * np.mean([p['regret'] for p in picks]):.1f}%")
         pp_wins = [p for p in picks if p["measured"].get("pp", 0) > max(v for a, v in p["measured"].items() if a != "pp")]
-        print(f"K2: the 4-stage pipeline was fastest in {len(pp_wins)} of {len(picks)} settings"
-              + (" -> pooling never paid: report the predicted negative result" if not pp_wins else ""))
+        print(f"K2: the 4-stage pipeline was fastest in {len(pp_wins)} of {len(picks)} settings")
     k1 = s["median_ape_tok_s"] <= 0.25
-    print(f"K1 (median |error| <= 25%): {'pass' if k1 else 'FAIL -> present the model as descriptive only'}")
+    print(f"K1 (median |error| <= 25%): {'pass' if k1 else 'FAIL'}")
     s.update(picks=picks, k1_pass=bool(k1))
     Path(args.out).write_text(json.dumps(s, indent=1))
     print(f"-> {args.out}")

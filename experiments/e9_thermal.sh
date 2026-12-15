@@ -12,7 +12,7 @@
 #            (results/summary_e0.jsonl), at least 48; E9_STEPS_SMALL / E9_STEPS_LARGE override
 #   analyze  experiments/analysis/thermal.py -> results/e9_thermal.json, results/fig_e9_thermal.{png,pdf}
 #
-# Pass criteria (PLAN.md, E9): median |error| of the predicted steady step time <= 15% and the measured
+# Pass criteria: median |error| of the predicted steady step time <= 15% and the measured
 # slowdown T_inf / T_0 larger at E9_LARGE than at 64, as predicted. No parameter is fitted to E9.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}

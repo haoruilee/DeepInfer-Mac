@@ -16,7 +16,7 @@
 #               QWEN_HOST holds the whole model) and the 4-stage pipeline at C = 64, 256, 1024
 #   analyze     -> results/e8_qwen235b.json: pooled / replicated throughput per C, next to DeepSeek's (E1)
 #
-# Pass criteria (PLAN.md, E8): none; the paper reports whether the crossover direction matches E1.
+# Pass criteria: none; the paper reports whether the crossover direction matches E1.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}
 QWEN_HOST=${QWEN_HOST:-$(local_idx)}

@@ -15,7 +15,7 @@
 #   cal        calibration runs (8 single-Mac batches incl. siblings, 2 hybrid) with routing traces, then
 #              working_set.py calibrate + predict -> experiments/model/{params,predictions_e1}.json
 #
-# Pass criteria (PLAN.md, E0): preflight clean; host factors recorded; sharded PASS; every limit found;
+# Pass criteria: preflight clean; host factors recorded; sharded PASS; every limit found;
 # predictions written and committed before E1 starts.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}

@@ -14,7 +14,7 @@
 #             throughput lost by following it, K2), the Pareto figure, routing statistics
 #   plan      the runs and their predicted duration, nothing launched
 #
-# Pass criteria (PLAN.md, E1): every run status ok; median |model error| <= 25% (K1); report decision
+# Pass criteria: every run status ok; median |model error| <= 25% (K1); report decision
 # accuracy and regret whatever they are.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}

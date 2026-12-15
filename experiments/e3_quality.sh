@@ -17,7 +17,7 @@
 #
 # VARIANT=q3 MODEL_DIR='~/models/dsv41-mac-q3' (quoted: each Mac expands it) reruns run + score on the
 # checkpoint e3_quant_upgrade.sh writes. SCORE_EXEC_CODE=1 grades HumanEval by running model-written code.
-# Pass criteria (PLAN.md, E3): prompt-weighted accuracy within 3 points of the reference (K3 otherwise);
+# Pass criteria: prompt-weighted accuracy within 3 points of the reference (K3 otherwise);
 # per-dataset paired differences and finish rates reported whatever they are.
 source "$(dirname "$0")/lib.sh"
 STAGE=${1:-all}
