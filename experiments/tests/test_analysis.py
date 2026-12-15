@@ -19,6 +19,7 @@ sys.path.insert(0, str(EXP / "analysis"))
 sys.path.insert(0, str(EXP / "model"))
 
 import baselines  # noqa: E402
+import divergence  # noqa: E402
 import limits  # noqa: E402
 import paired  # noqa: E402
 import quality_cost  # noqa: E402
@@ -233,6 +234,22 @@ def test_head_to_head(tmp_path):
     assert list(rows)[:2] == ["e5_h2h_ours_b8", "e5_h2h_ours_b16"]  # ours first, one Mac before the cluster
 
 
+# ------------------------------------------------------------------------------ divergence.py
+
+
+def test_contexts_count_distinct_prefixes():
+    a = [[7, 2, 3], [7, 2, 4], [7, 5, 6], [7, 5, 6]]
+    b = [[1, 1], [1, 1]]  # a second prompt, stopped after 2 tokens
+    assert divergence.contexts_per_step([a], 3) == [1.0, 2.0, 3.0]
+    assert divergence.contexts_per_step([a, b], 3) == [1.0, 1.5, 3.0]
+
+
+def test_lam_fit_recovers_the_heaps_form():
+    S, lam = 1024, 0.93
+    D = [S ** (1 - lam ** t) for t in range(1, 33)]
+    assert divergence.fit_lam(D, S) == pytest.approx(lam, rel=1e-9)
+
+
 # ------------------------------------------------------------------------------ working_set.py
 
 
@@ -241,7 +258,7 @@ def model():
     import working_set as WS
 
     e = json.loads((WS.HERE / "existing_fit.json").read_text())
-    pr = WS.Params(**e["fits"][e["chosen"]]["params"])
+    pr = WS.Params.from_dict(e["fits"][e["chosen"]]["params"])
     return WS, pr, WS.load_popularity(None, pr.beta)
 
 
@@ -255,6 +272,29 @@ def test_unit_host_speed_changes_nothing(model, arm, C, sib):
     b = WS.predict(replace(pr, host_speed=(1.0, 1.0, 1.0, 1.0)), pop, arm, C, sib, 4, 4.0, 64)
     for k in ("tok_s", "tpot_s", "read_mb_tok", "makespan_s"):
         assert a[k] == pytest.approx(b[k], rel=1e-12), k
+
+
+def test_siblings_drift_toward_distinct_contexts(model):
+    WS, pr, pop = model
+    early = WS.predict(pr, pop, "single", 1024, 1024, 1, 4.0, 256, window=(1, 8))
+    late = WS.predict(pr, pop, "single", 1024, 1024, 1, 4.0, 256)
+    apart = WS.predict(pr, pop, "single", 1024, 1024, 1, 4.0, 256, contexts_per_step=[1024.0] * 256)
+    distinct = WS.predict(pr, pop, "single", 1024, 1, 1, 4.0, 256, window=(1, 8))
+    assert early["read_mb_tok"] < late["read_mb_tok"] <= apart["read_mb_tok"] * (1 + 1e-9) < distinct["read_mb_tok"]
+    assert early["tok_s"] > late["tok_s"]
+    assert WS.predict(pr, pop, "single", 1024, 1, 1, 4.0, 256)["read_mb_tok"] == pytest.approx(distinct["read_mb_tok"], rel=1e-12)
+
+
+def test_kv_state_matches_the_cli_run(model):
+    WS, pr, _ = model
+    ALL = tuple(range(40))
+    # paper/logs/batch_cli_1024x32_m4: 1024 rows, KV for a 22-token prompt + 32 tokens + 4 positions -> 2.853 GiB
+    assert 1024 * WS.kv_mib(ALL, 58) / 1024 == pytest.approx(2.853, rel=0.01)
+    last = tuple(range(30, 40))  # owns no KV source but keeps a replica of layer 20's (ratio 1: one group per position)
+    assert (WS.kv_mib(last, 1000) - WS.kv_mib(last, 0)) * 2**20 == pytest.approx(1000 * WS.GROUP_BYTES)
+    for layers, W in ((ALL, 1), (last, 4)):
+        b = WS.max_rows(pr, layers, W, 4.0, 1068)
+        assert WS.memory_gib(pr, layers, W * b, b, 4.0, 1068) <= pr.budget_gib < WS.memory_gib(pr, layers, W * (b + 1), b + 1, 4.0, 1068)
 
 
 def _slow(i, f=1.3):

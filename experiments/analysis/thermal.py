@@ -76,7 +76,7 @@ def main():
         pr = WS.Params.load(src)
     else:
         e = json.loads((WS.HERE / "existing_fit.json").read_text())
-        pr = WS.Params(**e["fits"][e["chosen"]]["params"])
+        pr = WS.Params.from_dict(e["fits"][e["chosen"]]["params"])
         print(f"(no {src}: using the fit on the paper's logs)")
     pop = WS.load_popularity(None, pr.beta)
 

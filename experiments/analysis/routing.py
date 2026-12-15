@@ -65,13 +65,17 @@ def stats(files: list[str], bs=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024), re
     meta, steps = merged_steps(files)
     g = int(meta.get("group_rows", 1))
     rng = np.random.default_rng(seed)
-    U, rows_seen = defaultdict(list), []
+    U, U2, rows_seen = defaultdict(list), defaultdict(list), []
+    ks = sorted({k for _, k in steps})
+    second_half = set(ks[len(ks) // 2:])
     curve = defaultdict(lambda: defaultdict(list))
     counts = defaultdict(lambda: np.zeros(N_EXPERTS, np.int64))
     sib = defaultdict(lambda: defaultdict(list))  # step -> {"within": [], "across": []}
     for (w, k), layers in steps.items():
         for L, (full, uniq) in layers.items():
             U[L].append(int(uniq.size))
+            if k in second_half:
+                U2[L].append(int(uniq.size))
             if full is None:
                 continue
             R = full.shape[0]
@@ -102,6 +106,7 @@ def stats(files: list[str], bs=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024), re
         "meta": {k: meta.get(k) for k in ("rows", "waves", "group_rows", "steps", "temp", "prompt_file", "layers")},
         "rows": R,
         "U_mean": float(np.mean([np.mean(v) for v in U.values()])) if U else None,
+        "U_mean_second_half": float(np.mean([np.mean(v) for v in U2.values()])) if U2 else None,
         "U_per_layer": {int(L): float(np.mean(v)) for L, v in sorted(U.items())},
         "reads_per_row": float(np.mean([np.mean(v) for v in U.values()]) / max(1, R)) if U else None,
         "U_curve": {int(b): float(np.mean([np.mean(v) for v in per.values()])) for b, per in sorted(curve.items())},
