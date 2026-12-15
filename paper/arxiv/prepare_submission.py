@@ -192,8 +192,9 @@ def main():
     assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 9
     metadata = {
         "title": title,
-        "authors": "Haorui Li (Southeast University)",
-        "correspondence_email_from_manuscript": "haoruileee@gmail.com",
+        "authors": "Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.)",
+        "equal_contribution": ["Haorui Li", "Taosong Fang"],
+        "correspondence_email_from_manuscript": "haoruileee@gmail.com, fangtaosong@xiaohongshu.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
         "comments": f"{pages} pages, 9 figures. v9: adds 36-run 1-to-4 Mac cross-architecture generality & kernel/PMU/router profiling across non-DeepSeek Standard GQA 128-Expert MoE (Qwen3-30B-A3B-4bit: 64/64 parity, 188.5 steady / 207.1 tok/s all-step, 2.02x over W=1 Ring, 8.0-8.8x over 7 M4 Mac minis, 3.72x over mmap under >24 GB KV pressure, 4.36->0.19-0.27 J/tok), 100% Dense Standard GQA (Qwen3-14B-4bit: 64/64 parity at 0 ULP, 314.0 steady / 314.5 tok/s all-step, 3.66x over W=1 Ring, 13.63->0.22 J/tok), and 338 GiB Non-YOCO 700B-MoE / 405B-Dense modes (up to 3.55x over W=1 Ring), alongside 748.5B DeepSeek-V4.1-Flash scaling (180.6 tok/s, 142.2x) and 2M-token FlashIndexer-MLX/DoSA-Metal (7.89x, 206.6% MFU). Project: https://github.com/haoruilee/DeepInfer-Mac",
@@ -249,7 +250,9 @@ Journal reference, DOI, report number, MSC classification, ACM classification.
 There is no journal acceptance claim or assigned arXiv identifier.
 
 AUTHOR DETAILS FROM MANUSCRIPT (review before submitting)
-Haorui Li; Southeast University; haoruileee@gmail.com
+Haorui Li* (co-first, 1st); Southeast University; haoruileee@gmail.com
+Taosong Fang* (co-first, 2nd); Dots Studio, Xiaohongshu Inc.; fangtaosong@xiaohongshu.com
+Equal contribution: marked with * on manuscript title page (do not place * in arXiv's Authors box).
 ORCID: not supplied; do not invent one.
 """
     assert fields.isascii()

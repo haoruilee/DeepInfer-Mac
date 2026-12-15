@@ -49,4 +49,8 @@
 
 ## 作者需要确认
 
-署名、单位和邮箱沿用论文：**Haorui Li / Southeast University / haoruileee@gmail.com**。提交前请核对。
+署名、单位和邮箱沿用论文（共同一作，Equal contribution）：
+- **Haorui Li\***（第一共一）：Southeast University / `haoruileee@gmail.com`
+- **Taosong Fang\***（第二共一）：Dots Studio, Xiaohongshu Inc. / `fangtaosong@xiaohongshu.com`
+
+注：arXiv 提交界面的 `Authors` 栏按规范填写 `Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.)`（arXiv 元数据框内不加星号，星号与 `*Equal contribution.` 已印在 PDF 首页署名下方）。提交前请核对。

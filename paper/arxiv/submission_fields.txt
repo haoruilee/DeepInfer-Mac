@@ -6,7 +6,7 @@ TITLE
 DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop
 
 AUTHORS
-Haorui Li (Southeast University)
+Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.)
 
 ABSTRACT (1837 characters; arXiv limit: 1920)
 DeepInfer-Mac runs the 750B-class DeepSeek-V4.1-Flash model on 24 GB unified-memory MacBook Airs across single-laptop decoding, ultra-long-context prefill, and multi-laptop scaling. A mixed low-bit conversion occupies 338 GiB on the internal SSD; 7.6 GiB of weights stay resident while routed experts and Engram rows stream on demand. On one laptop, it generates text and code at 0.21-0.72 tok/s within 16.73 GiB, next-layer prefetching lifts matched throughput by 21.0%, and cyclic expected-next-use replacement adds 6.1% at 4.495 GiB (35.8% at 2.989 GiB). For 16K-2M prefill on one 24 GB M4 laptop, FlashIndexer-MLX combines 16K SLC causal tiling, 16-bit radix Top-K, two-level Metal tensor-core block scoring, YOCO Layer-20 hoisting and certified DoSA-Metal screening to speed up all eight indexer layers by 3.24x at 64K (100.6% MFU), 5.52x at 512K (154.6% MFU), 7.15x at 1M (196.2% MFU), and 7.89x at 2M tokens (206.6% MFU in 7.49 GiB; 237x on candidate layers) with zero Top-K mismatches across 64 tests. Across four 24 GB MacBook Airs over Thunderbolt, a four-wave pipeline with cross-wave bitmask anchor slabs, zero-padding ragged serving with in-flight EOS slot hot-swapping (1.99x faster TTFT, 2.70x steady goodput), YOCO rebalancing, affinity wave packing and coupled thermal-storage balancing reaches 180.6 tok/s sustained (142.2x single-stream; 178.1 steady, 165.7 passive, 216.7 peak wave) on shared prompts and 139.9-148.3 tok/s (144.3 mean, up to 116.8x) across 64 prompts, cutting Apple PMU board energy from 11.22 to 0.52-0.61 J/token (18.3-21.8x lower energy and 40.4-260x fewer flash bytes/token than single-stream offloading), outperforming expert parallelism, Exo rings, FlexGen, and LRU+FIFO, and generalizing untouched to non-DeepSeek GQA MoE (Qwen3-30B-A3B, 188.5 tok/s steady) and Dense (Qwen3-14B, 314.0 tok/s).
@@ -30,5 +30,7 @@ Journal reference, DOI, report number, MSC classification, ACM classification.
 There is no journal acceptance claim or assigned arXiv identifier.
 
 AUTHOR DETAILS FROM MANUSCRIPT (review before submitting)
-Haorui Li; Southeast University; haoruileee@gmail.com
+Haorui Li* (co-first, 1st); Southeast University; haoruileee@gmail.com
+Taosong Fang* (co-first, 2nd); Dots Studio, Xiaohongshu Inc.; fangtaosong@xiaohongshu.com
+Equal contribution: marked with * on manuscript title page (do not place * in arXiv's Authors box).
 ORCID: not supplied; do not invent one.

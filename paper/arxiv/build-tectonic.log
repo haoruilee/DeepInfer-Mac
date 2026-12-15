@@ -28,7 +28,7 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:85: Underfull \hbox (badness 1199) in paragraph at lines 60--85
+warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
 note: Running BibTeX on main.aux ...
 note: Rerunning TeX because bibtex was run ...
 warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
@@ -59,7 +59,7 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:85: Underfull \hbox (badness 1199) in paragraph at lines 60--85
+warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
 note: Rerunning TeX because "main.aux" changed ...
 warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
@@ -90,7 +90,7 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:85: Underfull \hbox (badness 1199) in paragraph at lines 60--85
+warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
 note: Rerunning TeX because "main.aux" changed ...
 warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
@@ -121,10 +121,12 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:85: Underfull \hbox (badness 1199) in paragraph at lines 60--85
+warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
 warning: warnings were issued by the TeX engine; use --print and/or --keep-logs for details.
 note: Running xdvipdfmx ...
+note: Writing `/tmp/tex-build/main.pdf` (558.9453125 KiB)
 note: Writing `/tmp/tex-build/main.blg` (205 B)
+note: Writing `/tmp/tex-build/main.out` (9.9619140625 KiB)
+note: Writing `/tmp/tex-build/main.bbl` (15.4345703125 KiB)
 note: Writing `/tmp/tex-build/main.log` (30.65625 KiB)
-note: Writing `/tmp/tex-build/main.pdf` (558.501953125 KiB)
-note: Skipped writing 3 intermediate files (use --keep-intermediates to keep them)
+note: Writing `/tmp/tex-build/main.aux` (42.8173828125 KiB)

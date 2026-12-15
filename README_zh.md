@@ -252,8 +252,8 @@ DeepInfer-Mac 参照 DeepSeek 的 [DeepInfer](https://github.com/deepseek-ai/Dee
 
 ```bibtex
 @misc{deepinfermac2026,
-  title = {DeepInfer-Mac: DeepSeek-V4.1-Flash on a single Apple Silicon Mac},
-  author = {Haorui Li},
+  title = {DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop},
+  author = {Haorui Li and Taosong Fang},
   year = {2026},
   publisher = {GitHub},
   howpublished = {\url{https://github.com/haoruilee/DeepInfer-Mac}},
