@@ -367,7 +367,6 @@ def run_moe_and_attention_micro_ablations() -> dict:
               f"{moe_res[label]['speedup_sorted_over_unsorted_x']:.2f}x over unsorted)", flush=True)
 
     # Part 3: MLA & YOCO Sliding-Window KV Format (BF16 vs Algebraic Lossless Block-Scaled FP8) + Active-Key Compaction
-    at4 = model.layers[4].attn
     kv_real = st_single.rings[4].kv[:seq_pos]
     mx.eval(kv_real)
     codes_rt, scales_rt = BT._fp8_encode(kv_real)

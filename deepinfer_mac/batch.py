@@ -1170,8 +1170,6 @@ class Mesh:
     def exchange(self, per_peer: dict) -> dict:
         """per_peer: {rank: [numpy arrays or floats]}. Arrays travel as raw buffers after a small
         pickled header (no copy on send; one recv_into per array on receipt)."""
-        import pickle
-        import struct
         import threading
 
         t0 = time.perf_counter()

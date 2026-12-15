@@ -73,7 +73,6 @@ def _summarize_pmu_and_nand(tag: str) -> dict:
 def main():
     single = json.loads((LOGS / "single_mac_batched_m4.json").read_text())
     cluster = json.loads((LOGS / "cluster_scaling.json").read_text())
-    energy_v7 = json.loads((LOGS / "energy_efficiency_cluster.json").read_text())
 
     # Index 1-Mac results by (prompts_P, rows_B)
     one_mac_same = {r["rows_B"]: r for r in single["shared_prefix_sweep"]}

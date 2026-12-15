@@ -1455,7 +1455,6 @@ def cmd_pipe(args) -> dict:
     if args.schedule == "flexgen":
         # FlexGen weight-major multi-wave sweep: sweeps all `waves` sequentially per layer, barriers per step
         cur_w_toks = [list(first_tokens[w]) for w in range(waves)] if is_first else None
-        t_wait0 = time.perf_counter()
         for k in range(steps):
             idle_s = 0.0
             if not is_first:

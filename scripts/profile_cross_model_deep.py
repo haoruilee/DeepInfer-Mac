@@ -36,10 +36,8 @@ from deepinfer_mac import scaling as SC  # noqa: E402
 from deepinfer_mac.store import ExpertStore  # noqa: E402
 from hw_profiler import HardwareProfiler, analyze_moe_routing_histogram  # noqa: E402
 from qwen_slab_engine import (  # noqa: E402
-    MmapExpertReader,
     QwenSlabModel,
     WaveKVState,
-    _qwen_moe_group_ffn,
     build_qwen_prompts,
     load_tokenizer,
     prefill_stage_batch,
@@ -136,7 +134,7 @@ def profile_prefill_operators(slab_dir: Path, cache_gb: float, lengths: list[int
                 acc["ffn_qmm_ms"] += dt
             else:
                 w_rt, idx_rt = lay.route(hf)
-                idx_np = np.array(idx_rt).astype(np.int64)
+                np.array(idx_rt).astype(np.int64)
                 dt, t0 = _sync_ms(t0, w_rt)
                 acc["moe_router_topk_ms"] += dt
                 fo, _ = lay.ffn_forward(hf, next_layer=nxt)

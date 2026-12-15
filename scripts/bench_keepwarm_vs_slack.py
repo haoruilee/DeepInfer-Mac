@@ -76,7 +76,7 @@ def run_microburst_governor_regime(trials: int = 60, idle_s: float = 0.020) -> d
     res["keep_warm_microburst_speedup_x"] = round(
         res["idle_sleep_between_microbursts"]["mean_ms"] / res["gpu_keep_warm_between_microbursts"]["mean_ms"], 3
     )
-    del x, w1, w2, spin_a, spin_b
+    x = w1 = w2 = spin_a = spin_b = None
     gc.collect()
     mx.clear_cache()
     return res
