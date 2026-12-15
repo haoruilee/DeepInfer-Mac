@@ -156,7 +156,7 @@ def test_candidate_blocks_and_gathered_block_scorer_exact():
 
 def test_dosa_certified_exactness_and_bf16_rounding_counterexample(monkeypatch):
     """Verify DoSA-Metal matches exhaustive `_index_block` bit-for-bit on 32K+ keys INCLUDING
-    the adversarial 64.75 * 0.31640625 BF16 double-rounding counterexample from Appendix B.2."""
+    the adversarial 64.75 * 0.31640625 BF16 double-rounding counterexample."""
     monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
     monkeypatch.setenv("DEEPINFER_DOSA_CAP_FRAC", "0.45")
     rng = np.random.default_rng(2026)
@@ -175,7 +175,7 @@ def test_dosa_certified_exactness_and_bf16_rounding_counterexample(monkeypatch):
     k = fp4_act_quant(mx.array(k_np).astype(mx.bfloat16)).astype(mx.bfloat16)
     w = mx.array(w_np).astype(mx.bfloat16)
 
-    # Inject the exact Appendix B.2 BF16 counterexample (3 omitted weak positive heads with dot=64.75, w=0.31640625 -> 62.0)
+    # Inject the BF16 counterexample (3 omitted weak positive heads with dot=64.75, w=0.31640625 -> 62.0)
     # on row 0 and non-HOT key t_adv = 12345 so it sits right at the Top-512 boundary (tau == 62.0) and MUST survive!
     q_adv = np.array(q.astype(mx.float32))
     w_adv = np.array(w.astype(mx.float32))

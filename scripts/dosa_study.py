@@ -7,8 +7,8 @@ prefill block -- tau is the k-th best exact score among the `seed_keys` most rec
 (a lower bound on the true k-th score). Every other eligible key (reachable and, in layers 21-39,
 inside the candidate blocks) gets a heuristic upper estimate U of its rounded score from m dot
 products: all positive heads and the strongest negative heads exactly, the remaining negative
-heads as one ReLU of their aggregated direction (sum_h ReLU(x_h) >= ReLU(sum_h x_h)), inflated by heuristic BF16 slack. This slack is not generally sound: the audit in
-paper/sections/indexer.tex gives a counterexample. Assertions check only the supplied capture;
+heads as one ReLU of their aggregated direction (sum_h ReLU(x_h) >= ReLU(sum_h x_h)), inflated by heuristic BF16 slack. This slack is not generally sound: tests/test_flash_indexer.py
+has a counterexample. Assertions check only the supplied capture;
 these costs do not certify exact screening. Screening is disabled in the runtime.
 
 Cost relative to full scoring of the eligible keys:
