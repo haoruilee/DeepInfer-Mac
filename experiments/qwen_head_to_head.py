@@ -23,6 +23,7 @@ def main():
     parser.add_argument("model", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--cache-gb", type=float, default=4)
+    parser.add_argument("--decode-tokens", type=int, default=8, help="tokens per post-warmup prompt")
     parser.add_argument("--orders", action="store_true", help="score eight reconciliation requests, stopping at EOS")
     args = parser.parse_args()
     if args.orders:
@@ -64,7 +65,7 @@ def main():
     for i, (prompt, expected) in enumerate(jobs):
         text = f"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
         ids = tokenizer.encode(text).ids
-        count = 8 if i or args.orders else 2
+        count = 8 if args.orders else (args.decode_tokens if i else 2)
         start = perf_counter()
         stream = steps(ids, count)
         first = next(stream)[0]

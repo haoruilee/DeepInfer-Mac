@@ -284,9 +284,10 @@ def test_resident_batch_matches_streamed_batch(tmp_path):
 
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
-    model = QwenSlabModel(root, cache_gb=112 * 16384 / 2**30)
+    model = QwenSlabModel(root, cache_gb=0.01)
     rng = np.random.default_rng(42)
     try:
+        assert model.store.slabs["L00"].slots == 112
         for lengths in ([30] * 8, [3, 5, 7], [90] * 3, [4] * 17):
             prompts = [rng.integers(3, 256, n).tolist() for n in lengths]
             expected = list(slab_greedy_batch_steps(model, prompts, 8))

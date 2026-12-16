@@ -534,6 +534,10 @@ class QwenSlabModel:
                 (self.root / "layout.json").write_text(json.dumps(sub_doc, indent=2))
             max_req = self.a.top_k if self.a.is_moe else 1
             budget_bytes = int(cache_gb * (2**30))
+            if self.a.is_moe and set(lay_doc["experts"]) == set(keys):
+                # The uniform Qwen slab cannot use more slots than there are experts.
+                stride = lay_doc["experts"][keys[0]]["stride"]
+                budget_bytes = min(budget_bytes, max(4 * max_req, len(keys) * self.a.n_experts) * stride)
             st = ExpertStore(self.root, budget_bytes=budget_bytes, threads=8, max_request=max_req)
             if len(keys) < len(st.layouts):
                 st.replan_for_keys(keys, max_batch=16 if self.a.is_moe else 2)
