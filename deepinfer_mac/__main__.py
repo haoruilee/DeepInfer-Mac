@@ -78,7 +78,7 @@ def serve(a):
 
     from .server import create_app
 
-    uvicorn.run(create_app(_llm(a)), host=a.host, port=a.port, log_level="info")
+    uvicorn.run(create_app(_llm(a), rows=a.rows), host=a.host, port=a.port, log_level="info")
 
 
 def bench(a):
@@ -116,6 +116,8 @@ def main(argv=None):
         if name == "serve":
             p.add_argument("--host", default="127.0.0.1")
             p.add_argument("--port", type=int, default=8000)
+            p.add_argument("--rows", type=int, choices=range(1, 9), default=1,
+                           help="maximum concurrent short text requests per SSD sweep (default: serial)")
         if name == "bench":
             p.add_argument("--prompt-len", type=int, default=256)
             p.add_argument("--gen", type=int, default=32)
@@ -128,6 +130,8 @@ def main(argv=None):
                    "among more tokens and need more memory for their KV state")
     b.add_argument("--max-tokens", type=int, default=1024)
     b.add_argument("--temperature", type=float, default=1.0, help="0 = greedy")
+    b.add_argument("--coalesce", action="store_true",
+                   help="share identical decode prefixes (one prompt, samples <= rows)")
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--think", action="store_true")
     b.add_argument("--prefill-tokens", type=int, default=8192, help="prompt tokens per prefill sweep")
@@ -135,12 +139,22 @@ def main(argv=None):
     b.add_argument("--model", default=str(DEFAULT_MODEL_DIR))
     b.add_argument("--cache-gb", type=float, default=4.0, help="expert cache; the rows' KV state uses the memory left")
     b.add_argument("--moe-topk", type=int, default=None, help="experts per token (model: 6); fewer = faster, lossy")
+    g = sub.add_parser("gateway", help="route requests across local or SSH-forwarded replica ports")
+    g.add_argument("--port", type=int, default=8000)
+    g.add_argument("replicas", type=int, nargs="+", metavar="PORT")
     d = sub.add_parser("doctor")
     d.add_argument("--model", default=str(DEFAULT_MODEL_DIR))
     c = sub.add_parser("convert")
     c.add_argument("--out", default=str(DEFAULT_MODEL_DIR))
     c.add_argument("--workers", type=int, default=6)
     a = ap.parse_args(argv)
+    if a.cmd == "gateway":
+        import uvicorn
+        from .gateway import create_gateway
+
+        if a.port in a.replicas:
+            g.error("the gateway port cannot be a replica")
+        return uvicorn.run(create_gateway(a.replicas), host="127.0.0.1", port=a.port)
     if a.cmd == "doctor":
         from pathlib import Path
 

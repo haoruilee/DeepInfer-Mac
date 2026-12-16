@@ -27,6 +27,13 @@ DeepInfer-Mac 在一台 Apple Silicon Mac 上运行 **DeepSeek-V4.1-Flash**（�
 
 ## 批量生成
 
+**单个 prompt 大量短采样**时加上 `--coalesce`。相同前缀只跑一次 Transformer，每个样本仍独立抽取下一个 token。`--rows` 至少等于 `--samples`。显存随不同前缀的数量增长，长生成或高温采样建议从小批量起步。两级采样会改变相同种子下的输出序列。
+
+```bash
+python -m deepinfer_mac batch paper/logs/batch_cli_1024x32_m4.prompt.jsonl -o story.jsonl \
+  --coalesce --samples 1024 --rows 1024 --max-tokens 12 --temperature 0.6 --seed 42
+```
+
 24 GB MacBook Air 上 DeepSeek-V4.1-Flash 的完整运行：
 
 | 配置 | 工作负载 | 同时在跑的行数 | 每行 token 数 | 端到端 tok/s |
@@ -191,6 +198,19 @@ python -m deepinfer_mac batch in.jsonl -o out.jsonl --samples 16   # 离线批�
 
 服务端用 deepseek-recipe 渲染 prompt、解析输出（思考、工具调用、JSON），客户端看到的 API 与 DeepSeek 官方一致。
 见 [examples/openai_client.py](examples/openai_client.py)。
+
+短文本并发可用 `python -m deepinfer_mac serve --rows 4`。服务根据预计重复读取量和预填充带宽，给突发请求留出 5–100 毫秒的合批时间，在 token 之间用新请求替换已结束的行。命中前缀缓存、带图片、语法约束、推测解码，或输入加请求输出上限超过 4,096 token 时走串行路径。默认 `--rows 1`。每个请求独立使用随机种子，但批量内核的数值差异可能改变采样文本。通过 `/stats` 的 `scheduler` 查看队列、首 token 时间、峰值行数和补位次数。分别启动新服务后，用 `python experiments/serve_load.py results.json` 做同机对比。
+
+多机部署时，用 SSH 将各台机器的服务端口转发到本机不同端口。例如两个副本分别位于 8101 和 8102：
+
+```bash
+python -m deepinfer_mac gateway --port 8000 8101 8102
+python experiments/serve_load.py comparison.json --clients 4
+```
+
+客户端访问 `http://127.0.0.1:8000/v1`。网关按未完成请求数和近期耗时分流。可选请求头 `X-DeepInfer-Session` 传入不含敏感信息的会话编号，优先使用上次服务该会话的副本。网关仅在建立连接失败时换机重试。`GET /stats` 可查看各副本和整体计数。
+
+文档问答时，把固定文档放在前面，把变化的问题放到最后。文本引擎在第二次遇到相同的长前缀时保存状态，第三次起可复用。用 `/stats` 查看 `reused_tokens` 和 `prefill_expert_bytes`；`LLM(shared_prefix=False)` 只保留原有对话缓存。
 
 ## 工作原理
 

@@ -364,7 +364,8 @@ class RaggedBatchState:
             self.ring_pos[i] = self.ring_pos[i][rows_np]
         for c in self.comp.values():
             c.select_rows(rows_np, rows_mx)
-        self.ngram = [self.ngram[r] for r in rows_np]
+        # A fork can select the same parent repeatedly. Engram mutates its history.
+        self.ngram = [SimpleNamespace(compressed_ids=list(self.ngram[r].compressed_ids)) for r in rows_np]
 
     def nbytes(self) -> int:
         n = sum(r.nbytes for r in self.ring_kv if r is not None) + sum(r.nbytes for r in self.ring_scale if r is not None)
@@ -916,13 +917,25 @@ def step_layers(model, bs: BatchState, h, pre_mix, sh: Shared, hash_ids, lo: int
     return h, pre_mix
 
 
-def step_end(model, h, pre_mix, sampler=None):
+def step_end(model, h, pre_mix, sampler=None, sample_rows=None):
     """Final norm and head: logits [B, vocab], or with `sampler` the sampled ids [B] (the head
     then runs in blocks of rows, so the [B, vocab] logits -- 1 GB at 2048 rows -- never exist)."""
     t = time.perf_counter()
     h = rms_norm(Block.hc_pre(h, pre_mix), model.norm, model.a.norm_eps)
     if sampler is None:
         out = model.head(h).astype(mx.float32)
+        if sample_rows is not None:
+            out = out[mx.array(sample_rows)]
+    elif sample_rows is not None:
+        # Project unique prefixes in bounded blocks. Restore logical sample order
+        # after the draws, even if siblings are interleaved across blocks.
+        rows = np.asarray(sample_rows, dtype=np.int32)
+        out = mx.zeros(len(rows), dtype=mx.int32)
+        for b0 in range(0, h.shape[0], HEAD_BLOCK):
+            indices = np.flatnonzero((rows >= b0) & (rows < b0 + HEAD_BLOCK))
+            scores = model.head(h[b0 : b0 + HEAD_BLOCK]).astype(mx.float32)
+            out[mx.array(indices.astype(np.int32))] = sampler(scores, mx.array(rows[indices] - b0))
+            mx.eval(out)
     else:
         parts = []
         for b0 in range(0, h.shape[0], HEAD_BLOCK):
@@ -933,12 +946,12 @@ def step_end(model, h, pre_mix, sampler=None):
     return out
 
 
-def step(model, bs: BatchState, tokens, sampler=None):
+def step(model, bs: BatchState, tokens, sampler=None, *, sample_rows=None):
     """Feed one token per sequence (len B) at position bs.pos; returns logits [B, vocab], or the
     sampled ids [B] with `sampler` (logits block -> ids, e.g. mx.random.categorical)."""
     h, pre_mix, hash_ids = step_begin(model, bs, tokens)
     h, pre_mix = step_layers(model, bs, h, pre_mix, Shared(), hash_ids, 0, len(model.layers))
-    return step_end(model, h, pre_mix, sampler)
+    return step_end(model, h, pre_mix, sampler, sample_rows)
 
 
 def prefill_equal_prompts(model, prompt_list: list[list[int]], keep_rings=None, want_logits: bool = True):

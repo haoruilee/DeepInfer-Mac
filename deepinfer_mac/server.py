@@ -2,15 +2,13 @@
 conversion, prompt rendering and output parsing as DeepSeek's API), backed by the local engine.
 
 DeepInfer's public release is offline-only; this follows deepseek-recipe's server-py example with
-the mock backend replaced by `LLM.stream`. One sequence runs at a time (a 24 GB Mac streams
-experts for one), requests queue on a lock, and a follow-up chat turn reuses the previous turn's
-state when its prompt extends it.
+the mock backend replaced by a FIFO model worker. Cold text requests can share an SSD sweep;
+cached turns, images, constrained generation and speculative decoding use the serial engine.
 """
 
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import AsyncIterator
 from time import time
 from uuid import uuid4
@@ -36,7 +34,8 @@ from fastapi import FastAPI, Request
 from deepseek_recipe import ImageError, ImageQuota, ImageResolver, OpenCvImagePreprocessor, ReqwestImageFetcher
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .engine import EOS_ID, LLM, SamplingParams, encode_conversation
+from .engine import LLM, SamplingParams, encode_conversation
+from .serving import Request as DecodeRequest, Scheduler
 
 PROTOCOLS = {
     "chat_completions": (ChatCompletionRequest, ChatCompletionResponse),
@@ -96,10 +95,10 @@ def sampling_from(conv, n_prompt: int) -> SamplingParams:
     return sp
 
 
-def create_app(llm: LLM) -> FastAPI:
+def create_app(llm: LLM, rows: int = 1) -> FastAPI:
     app = FastAPI(title="DeepInfer-Mac", version="0.1.0")
     tok = Tokenizer.from_file(str(llm.root / "tokenizer.json"))
-    gate = threading.Lock()
+    scheduler = Scheduler(llm, rows)
 
     @app.exception_handler(ConversionError)
     async def conversion_error(_req: Request, exc: ConversionError) -> Response:
@@ -108,27 +107,13 @@ def create_app(llm: LLM) -> FastAPI:
     async def infer(prompt_ids: list[int], sp: SamplingParams, images=None) -> AsyncIterator[InferenceChunk]:
         loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue()
-        stop = threading.Event()
 
-        def run():
-            with gate:
-                cached = llm.cached_prefix_len(prompt_ids)
-                loop.call_soon_threadsafe(q.put_nowait, ("ready", cached))
-                n, last = 0, None
-                try:
-                    for out in llm.stream(prompt_ids, sp, images):
-                        if stop.is_set():
-                            break
-                        n, last = n + 1, out.token_id
-                        if last != EOS_ID:
-                            lps = [(out.token_logprobs, out.top_logprobs)] if getattr(sp, "want_logprobs", False) else None
-                            loop.call_soon_threadsafe(q.put_nowait, ("tok", (out.token_id, lps)))
-                except Exception as e:  # noqa: BLE001 - surfaced to the client as a finish
-                    loop.call_soon_threadsafe(q.put_nowait, ("err", repr(e)))
-                reason = InferenceFinishReason.Stop if last == EOS_ID or n < sp.max_tokens else InferenceFinishReason.Length
-                loop.call_soon_threadsafe(q.put_nowait, ("end", reason))
+        def send(kind, value):
+            if not request.cancelled.is_set() and not loop.is_closed():
+                loop.call_soon_threadsafe(q.put_nowait, (kind, value))
 
-        threading.Thread(target=run, daemon=True).start()
+        request = DecodeRequest(prompt_ids, sp, images, send)
+        scheduler.submit(request)
         try:
             while True:
                 kind, val = await q.get()
@@ -140,10 +125,12 @@ def create_app(llm: LLM) -> FastAPI:
                 elif kind == "err":
                     raise RuntimeError(val)
                 else:
-                    yield InferenceChunk.finish(finish_reason=val)
+                    reason = InferenceFinishReason.Stop if val else InferenceFinishReason.Length
+                    yield InferenceChunk.finish(finish_reason=reason)
                     return
         finally:
-            stop.set()
+            if not request.done:
+                scheduler.cancel(request)
 
     async def body(protocol: str, conv, model: str, prompt_ids, sp, images=None) -> AsyncIterator[str]:
         req_t, resp_t = PROTOCOLS[protocol]
@@ -210,6 +197,6 @@ def create_app(llm: LLM) -> FastAPI:
 
     @app.get("/stats")
     async def stats():
-        return {**llm.last_stats, "expert_cache_GB": round(llm.weights.experts.used / 2**30, 2)}
+        return {**llm.last_stats, "scheduler": scheduler.snapshot(), "expert_cache_GB": round(llm.weights.experts.used / 2**30, 2)}
 
     return app

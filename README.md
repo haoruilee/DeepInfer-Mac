@@ -30,6 +30,13 @@ majority voting, RL rollouts, synthetic data.
 
 ## Batch generation
 
+For many short continuations of **one prompt**, add `--coalesce`. The transformer processes each distinct prefix once, and every sample still gets an independent draw. Set `--rows` at least as large as `--samples`. Memory grows with distinct prefixes; start smaller for long or high-temperature runs. The two-stage sampler changes the sequence for a fixed seed.
+
+```bash
+python -m deepinfer_mac batch paper/logs/batch_cli_1024x32_m4.prompt.jsonl -o story.jsonl \
+  --coalesce --samples 1024 --rows 1024 --max-tokens 12 --temperature 0.6 --seed 42
+```
+
 Whole runs of DeepSeek-V4.1-Flash on 24 GB MacBook Airs:
 
 | Setup | Workload | Rows in flight | Tokens per row | tok/s, end to end |
@@ -205,6 +212,33 @@ python -m deepinfer_mac batch in.jsonl -o out.jsonl --samples 16   # offline bat
 
 The server renders prompts and parses outputs (thinking, tool calls, JSON) with deepseek-recipe, so
 clients see the same API as DeepSeek's. See [examples/openai_client.py](examples/openai_client.py).
+
+For overlapping short text requests, try `python -m deepinfer_mac serve --rows 4`. The server
+admits up to four requests, replacing finished rows between tokens. It allows 5–100 ms to combine a burst,
+based on estimated repeated reads and observed prefill bandwidth. Requests with a cached prefix, images, grammar constraints, speculative
+decoding, or more than 4,096 total input and requested output tokens use the serial path.
+The default is `--rows 1`. A fixed seed controls each request's draws; switching kernel
+shapes can change logits and sampled text. Check `/stats` → `scheduler` for queue time,
+first-token time, peak active rows and refills. Compare configurations on the same machine
+with `python experiments/serve_load.py results.json` after starting each fresh server.
+
+To share load across independent replicas, forward each remote server to a different local
+port over SSH. For example, with two replicas listening locally on ports 8101 and 8102:
+
+```bash
+python -m deepinfer_mac gateway --port 8000 8101 8102
+python experiments/serve_load.py comparison.json --clients 4
+```
+
+Use the same API at `http://127.0.0.1:8000/v1`. The gateway balances outstanding requests
+and recent latency. An optional opaque `X-DeepInfer-Session` header favors the last replica
+for a conversation. The gateway only retries connection failures before submission.
+`GET /stats` lists each worker and combined counters.
+
+For document Q&A, keep the directory or document first and put the changing question last.
+The text engine learns a shared prefix on the second matching request and can reuse it from
+the third. See `/stats` for `reused_tokens` and `prefill_expert_bytes`. Use
+`LLM(shared_prefix=False)` to compare against ordinary conversation caching.
 
 ## How it works
 

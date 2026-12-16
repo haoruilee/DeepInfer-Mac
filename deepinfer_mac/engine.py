@@ -232,6 +232,7 @@ class LLM:
         speculative: bool | None = None,
         draft_len: int | None = None,
         moe_topk: int | None = None,
+        shared_prefix: bool = True,
     ):
         self.root = root = Path(model).expanduser()
         mx.set_cache_limit(1 << 30)  # freed buffers go back to macOS instead of MLX's cache
@@ -260,32 +261,59 @@ class LLM:
             from .dspark import DSpark
 
             self.dspark = DSpark(args, self.weights, self.model)
+        self.shared_prefix = shared_prefix
+        self._anchor = None  # same SeqState as _snap; only one extra rollback point
         self._state: SeqState | None = None
         self._snap = None  # (snapshot, its tokens, the state it belongs to)
         self.last_stats: dict = {}
 
     # -- prefill
 
-    def _prefill(self, prompt: list[int], want_hidden: bool):
-        """Feed `prompt`, reusing earlier work. Returns (state, last logits, main hidden or None,
-        number of reused tokens).
+    def _reuse_point(self, prompt):
+        # Both rollback points refer to the same append-only compressed KV.
+        # Always check the longest valid history before truncating anything.
+        st = self._state
+        if st is not None and len(st.tokens) < len(prompt) and prompt[:len(st.tokens)] == st.tokens:
+            return st, None, len(st.tokens)
+        for point in (self._snap, self._anchor):
+            if point is not None:
+                snap, ids, state = point
+                if len(ids) < len(prompt) and prompt[:len(ids)] == ids:
+                    return state, snap, len(ids)
+        return None, None, 0
 
-        Two reuse points: the live sequence when the new prompt extends it, and a snapshot taken
-        one token before the previous prompt's end (DeepInfer stores its cache the same way). The
-        API template drops a turn's reasoning from the next prompt, so in thinking mode a follow-up
-        turn diverges right after the previous prompt's last token -- the snapshot still matches."""
-        st, reused = self._state, 0
-        snap = self._snap
-        if st is not None and len(st.tokens) < len(prompt) and prompt[: len(st.tokens)] == st.tokens:
-            reused = len(st.tokens)
-        elif snap is not None and len(snap[1]) < len(prompt) and prompt[: len(snap[1])] == snap[1]:
-            st = snap[2]
-            st.restore(snap[0])
-            reused = len(snap[1])
-        else:
+    def _prefill(self, prompt: list[int], want_hidden: bool):
+        """Prefer the live turn, then its prompt body, then the learned shared context."""
+        st, rollback, reused = self._reuse_point(prompt)
+        body = prompt[:-1]
+        if st is None:
+            previous = self._snap[1] if self._snap is not None else None
+            self.reset()
             st = self.model.new_state()
-        new = prompt[reused:]
-        body, last = new[:-1], new[-1:]
+            if self.shared_prefix and previous is not None:
+                # Learn a boundary on the second observation. Round down so a few
+                # coincidentally identical question tokens don't spoil the third hit.
+                common = next((i for i, (a, b) in enumerate(zip(previous, body)) if a != b),
+                              min(len(previous), len(body)))
+                split = common - common % 8
+                if split >= self.keep_tokens and split < len(body):
+                    self._feed_body(st, body[:split])
+                    self._anchor = (st.snapshot(), body[:split], st)
+                    body = body[split:]
+        else:
+            if rollback is not None:
+                st.restore(rollback)
+            body = body[reused:]
+        # An old longer snapshot cannot survive a branch: the compressed
+        # buffers beyond the rollback position are about to be overwritten.
+        self._snap = None
+        self._feed_body(st, body)
+        self._snap = (st.snapshot(), prompt[:-1], st)
+        out = self.model.forward(st, prompt[-1:], want_hidden=want_hidden)
+        logits, hidden = out if want_hidden else (out, None)
+        return st, logits, hidden, reused
+
+    def _feed_body(self, st: SeqState, body: list[int]):
         # chunking: the last chunk carries at least keep_tokens so bounded replay sees them all
         chunks, i = [], 0
         while len(body) - i > self.prefill_chunk:
@@ -303,10 +331,6 @@ class LLM:
             else:
                 replay = max(0, len(ch) - self.keep_tokens)
             self.model.forward(st, ch, replay_from=replay)
-        self._snap = (st.snapshot(), list(prompt[:-1]), st)
-        out = self.model.forward(st, last, want_hidden=want_hidden)
-        logits, hidden = out if want_hidden else (out, None)
-        return st, logits, hidden, reused
 
     def _prefill_vl(self, prompt: list[int], images: list, want_hidden: bool):
         """A prompt with images: spans expanded, one chunk, no prefix reuse (image positions all
@@ -329,6 +353,10 @@ class LLM:
         sp = sp or SamplingParams()
         seed = sp.seq_seed if sp.seq_seed is not None else sp.seed
         rng = np.random.default_rng(seed)
+        yield from self._stream(prompt_token_ids, sp, images, rng)
+
+    def _stream(self, prompt_token_ids, sp, images, rng):
+        """The serving scheduler can carry this RNG into a batch between tokens."""
         grammar = Grammar(sp.so_args, self.root / "tokenizer.json", self.args.vocab_size) if sp.so_args else None
         stops = set(sp.stop_token_ids) | (set() if sp.ignore_eos else {EOS_ID})
         t0 = time.perf_counter()
@@ -337,6 +365,7 @@ class LLM:
             st, logits, hidden, reused = self._prefill_vl(list(prompt_token_ids), images, want_hidden=self.dspark is not None)
         else:
             st, logits, hidden, reused = self._prefill(list(prompt_token_ids), want_hidden=self.dspark is not None)
+        prefill_bytes = self.weights.experts.stats["bytes"] - io0["bytes"]
         t_prefill = time.perf_counter() - t0
         n_prompt = len(prompt_token_ids)
         produced = 0
@@ -357,6 +386,7 @@ class LLM:
                 "prompt_tokens": n_prompt, "reused_tokens": reused, "prefill_s": round(t_prefill, 2),
                 "prefill_tok_s": round((n_prompt - reused) / max(t_prefill, 1e-9), 1),
                 "output_tokens": produced, "decode_s": round(dt, 2), "decode_tok_s": round(produced / max(dt, 1e-9), 2),
+                "prefill_expert_bytes": prefill_bytes,
                 "expert_hit_rate": round(self.weights.experts.hit_rate(), 3),
                 "expert_GB_read": round((io["bytes"] - io0["bytes"]) / 1e9, 2),
             }
@@ -404,16 +434,12 @@ class LLM:
         return build_chat(self.root, messages, thinking, **request)
 
     def cached_prefix_len(self, prompt: list[int]) -> int:
-        st, snap = self._state, self._snap
-        if st is not None and len(st.tokens) < len(prompt) and prompt[: len(st.tokens)] == st.tokens:
-            return len(st.tokens)
-        if snap is not None and len(snap[1]) < len(prompt) and prompt[: len(snap[1])] == snap[1]:
-            return len(snap[1])
-        return 0
+        return self._reuse_point(prompt)[2]
 
     def reset(self):
         self._state = None
         self._snap = None
+        self._anchor = None
 
     def close(self):
         self.reset()

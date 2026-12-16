@@ -166,3 +166,48 @@ def test_ablation_replays_identical_inputs_and_cache(setup, tmp_path):
     assert all(r["input_ids"] == runs[0]["input_ids"] for r in runs)
     assert all(r["output_ids"] == r["expected_ids"] for r in runs)
     assert data["cache_array_bytes"] <= data["cache_bytes_reserved"] <= data["cache_bytes_requested"]
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_shared_context_across_distinct_questions(setup, monkeypatch, bounded):
+    _, llm = setup
+    llm.reset()
+    monkeypatch.setattr(llm, "bounded_replay", bounded)
+    monkeypatch.setattr(llm, "keep_tokens", 16)
+    monkeypatch.setattr(llm, "prefill_chunk", 32)
+    rng = np.random.default_rng(123)
+    doc = rng.integers(100, 120000, size=64).tolist()
+    sp = SamplingParams(temperature=0, max_tokens=3, ignore_eos=True)
+    for i in range(2):
+        list(llm.stream(doc + [99, 100 + i, 201], sp))
+        assert llm.last_stats["reused_tokens"] == 0
+    # The question starts differently; previous shared token 99 must not be required.
+    for i in range(3):
+        suffix = [800 + i] + list(range(200, 221))
+        prompt = doc + suffix
+        assert llm.cached_prefix_len(prompt) == len(doc)
+        st, logits, _, reused = llm._prefill(prompt, False)
+        assert reused == len(doc) and st.tokens == prompt
+        ref = llm.model.new_state()
+        llm._feed_body(ref, doc)
+        llm._feed_body(ref, suffix[:-1])
+        expected = llm.model.forward(ref, suffix[-1:])
+        np.testing.assert_allclose(np.array(logits), np.array(expected), atol=1e-4)
+        assert llm.cached_prefix_len(prompt + [42]) == len(prompt)
+    changed = doc.copy()
+    changed[20] += 1
+    assert llm.cached_prefix_len(changed + [42]) == 0
+    llm.reset()
+    assert llm.cached_prefix_len(prompt) == 0
+
+
+def test_shared_context_ablation_and_io(setup):
+    root = setup[1].root
+    doc = list(range(1000, 1160))
+    for enabled in (False, True):
+        llm = LLM(root, expert_cache_gb=0.01, shared_prefix=enabled)
+        for i in range(3):
+            list(llm.stream(doc + [200 + i, 501], SamplingParams(max_tokens=1, temperature=0)))
+        assert llm.last_stats["reused_tokens"] == (160 if enabled else 0)
+        assert llm.last_stats["prefill_expert_bytes"] >= 0
+        llm.close()

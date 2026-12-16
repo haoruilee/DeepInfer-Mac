@@ -126,3 +126,55 @@ def test_command_line_writes_answers_and_resumes(setup, tmp_path):
     rows = [json.loads(x) for x in out.read_text().splitlines()]
     assert summ["skipped"] == 5 and summ["sequences"] == 2
     assert sorted((r["id"], r["sample"]) for r in rows if r["sample"] == 2) == [("7", 2), ("q1", 2)]
+
+
+def test_prefix_fork(setup):
+    """Split twice, including equal last tokens under different parents."""
+    _, llm = setup
+    model = llm.model
+    sts, _, _ = BT.prefill_ragged_prompts(model, _prompts(llm, 1, 31), want_logits=False)
+    full = BT.RaggedBatchState(model, sts, 10, repeats=[4])
+    tree = BT.RaggedBatchState(model, sts, 10)
+    for sources, tokens, expand in [
+        ([0], [3], [0, 0, 0, 0]),
+        ([0, 0], [5, 6], [0, 1, 0, 1]),
+        ([0, 1, 0], [7, 7, 9], [0, 1, 2, 1]),
+    ]:
+        tree.select_rows(sources)
+        expected = np.array(BT.step(model, full, [tokens[i] for i in expand]))
+        actual = np.array(BT.step(model, tree, tokens, sample_rows=expand))
+        assert _cos(actual, expected) > 0.99995
+        assert len({id(h.compressed_ids) for h in tree.ngram}) == tree.B
+
+
+def test_coalesced_sampling(setup, monkeypatch):
+    _, llm = setup
+    job = BJ.Job("p", _prompts(llm, 1, 41)[0], list(range(4)), 4)
+    draws = iter([[3]*4, [4, 5, 4, EOS_ID], [6, 6, 7], [8, 9, 10]])
+
+    def sample(logits, rows):
+        ids = next(draws)
+        assert len(ids) == len(rows)
+        return mx.array(ids)
+
+    monkeypatch.setattr(BJ, "make_sampler", lambda *_: sample)
+    answers = {}
+    stats = BJ.run_jobs(llm.model, [job], 4, coalesce=True,
+                        emit=lambda s: answers.update({s.sample: s.tokens}))
+    assert stats["prefix_rows"] == [1, 2, 3]
+    assert answers == {0: [3, 4, 6, 8], 1: [3, 5, 6, 9], 2: [3, 4, 7, 10], 3: [3, EOS_ID]}
+
+
+def test_factored_draws_across_groups():
+    mx.random.seed(31)
+    scores = mx.full((2, 513), -float("inf"))
+    scores[0, 12] = 0
+    scores[0, 13] = 0
+    scores[0, 512] = np.log(2.0).item()
+    scores[1, 42] = 0
+    rows = mx.arange(40000) % 2
+    draws = np.array(BJ.make_sampler(1.0, 513)(scores, rows))
+    assert (draws[1::2] == 42).all()
+    ids, counts = np.unique(draws[::2], return_counts=True)
+    assert list(ids) == [12, 13, 512]
+    np.testing.assert_allclose(counts / 20000, [.25, .25, .5], atol=.02)
