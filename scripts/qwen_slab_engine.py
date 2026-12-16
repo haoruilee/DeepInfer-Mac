@@ -829,13 +829,20 @@ def step_stage_wave(
 
 def slab_greedy_generate(model: QwenSlabModel, prompt_ids: list[int], max_new: int) -> tuple[mx.array, list[int]]:
     """Single-sequence greedy generation through `QwenSlabModel` for exact parity verification."""
+    steps = slab_greedy_steps(model, prompt_ids, max_new)
+    first, logits = next(steps)
+    return logits, [first, *(token for token, _ in steps)]
+
+
+def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int):
+    """Yield each greedy token as soon as available, with logits for parity checks."""
     assert model.embed is not None and model.norm is not None and model.head is not None
     h0 = model.embed(prompt_ids)
     h_out, seq_kvs, _ = prefill_stage_batch(model, h0, [len(prompt_ids)])
     prefill_logits = model.head(mx.fast.rms_norm(h_out[-1:], model.norm, model.a.rms_norm_eps)).astype(mx.float32)
     mx.eval(prefill_logits)
     tok = int(mx.argmax(prefill_logits[0]).item())
-    out_ids = [tok]
+    yield tok, prefill_logits[0]
     ws = WaveKVState(model.a, seq_kvs, [1], model.lo, model.hi, max_new=max_new + 2, ragged=False)
     for _ in range(max_new - 1):
         hd = model.embed([tok])
@@ -843,8 +850,7 @@ def slab_greedy_generate(model: QwenSlabModel, prompt_ids: list[int], max_new: i
         lg = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
         mx.eval(lg)
         tok = int(mx.argmax(lg[0]).item())
-        out_ids.append(tok)
-    return prefill_logits[0], out_ids
+        yield tok, lg[0]
 
 
 def load_tokenizer(model_dir: Path):

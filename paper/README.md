@@ -113,3 +113,9 @@ runs lack finish reasons; do not infer arithmetic accuracy from these partial
 responses. To isolate formatting from truncation, cross `--task reconcile` and
 `--task reconcile_digits` with `--max-tokens 8` and `--max-tokens 24`, keeping
 `--clients 16 --start-id 400 --requests 96`. All conditions retain exact scoring.
+
+### Same-machine Qwen3 comparison
+
+[DeepInfer versus MLX-LM on an M4 Air](logs/qwen_h2h/README.md) reports
+startup, repeated-request latency, MLX allocation and scored reconciliation
+separately. The evidence includes per-request input and generated token IDs.
