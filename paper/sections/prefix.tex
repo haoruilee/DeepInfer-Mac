@@ -1,0 +1,34 @@
+\section{Decode the prefix once, sample it many times}
+\label{sec:prefix}
+Consider $S$ independent continuations of one prompt. Ordinary batching reads each selected expert once per layer, but still evaluates that expert on every routed row. The distinction matters: in a saved 1,024-sample run, only 44 prefixes were distinct after eight draws, versus 500 after 32. We can remove repeated arithmetic even when the storage scheduler has already removed repeated reads.
+
+\paragraph{The unit of computation.}
+Assign all samples to root 0. After each draw, intern the pair (parent ID, token ID) and gather the parent state once per distinct pair. This operation forks the attention rings, compressed keys, positions and Engram histories. Drop terminated samples and keep the inverse map from live samples to nodes. Two children with equal last tokens but different parents remain separate. By induction, two live samples have the same node exactly when their complete token prefixes agree. With deterministic model evaluation they therefore have the same next-token distribution. Sharing the forward pass preserves this distribution; sharing the draw would destroy independence.
+
+\paragraph{The unit of randomness.}
+For temperature-scaled, masked logits $z$, partition the vocabulary into contiguous groups of $w=256$ entries. Compute $a_g=\log\sum_{i\in g}\exp z_i$ once per node. Each sample independently draws a group from $\operatorname{softmax}(a)$ and then a token from the selected group's softmax. For $i\in g$,
+\[
+  \Pr(g)\Pr(i\mid g)=
+  \frac{e^{a_g}}{\sum_h e^{a_h}}\frac{e^{z_i}}{e^{a_g}}
+  =\frac{e^{z_i}}{\sum_j e^{z_j}}.
+\]
+This factorization preserves the categorical law in exact arithmetic. It changes the random-number stream. For the 129,280-token vocabulary, each extra sibling draws over $505+256$ scores instead of 129,280. The output projection runs in blocks of at most 512 distinct nodes.
+
+\paragraph{A workload-dependent bound.}
+Let $p_t(u)$ denote the probability of a length-$t$ prefix $u$ that has not terminated. Among $S$ independent trajectories the number of live nodes $D_t$ satisfies
+\[
+ (1-e^{-1})\sum_u\min(1,S p_t(u))
+ \leq \mathbb{E}D_t=\sum_u[1-(1-p_t(u))^S]
+ \leq \sum_u\min(1,S p_t(u)).
+\]
+The equality sums occupancy indicators. The upper bound is the union bound; the lower follows from $1-p\leq e^{-p}$ and concavity of $1-e^{-x}$ on $[0,1]$. Thus frequent prefixes cost about one row each, while a diffuse tail costs nearly one row per sample. The expected cost of adding one more sample in transformer rows is $\sum_u p_t(u)(1-p_t(u))^S$. It falls with batch size at fixed depth.
+
+For $S_t$ live samples and vocabulary size $V$, sampling work becomes $O(D_t V+S_t(V/w+w))$. Transformer rows fall from $S_t$ to $D_t$, but the union of routed experts is unchanged for a fixed trace. Consequently the row ratio predicts neither SSD savings nor wall speedup. When $D_t$ approaches $S_t$, state gathers and the extra categorical draw can outweigh the remaining reuse.
+
+\input{results_prefix}
+
+\paragraph{When does sharing help?}
+We next hold the sample count at 512 per machine and the output limit at 24 tokens. We reverse run order between the first two seed blocks. For a Python interval-merging prompt at temperature 0.6, sharing speeds up generation by $2.51\times$ and $2.65\times$, yet produces just 12 and 10 distinct openings among 2,048 samples. For the lighthouse prompt the gains shrink to $1.18\times$ and $1.11\times$. For a novel-opening prompt at temperature 1.0, over 1,900 outputs are distinct and the ratios fall to $1.00\times$ and $1.05\times$. Prompt and temperature vary together, so the comparison identifies a workload effect. In a third block, one replica took 1,463 seconds for the flat code run versus 289--310 on the others. We report that block separately: code $13.80\times$, story $2.53\times$, creative writing $0.89\times$ (\path{paper/logs/prefix/overnight.csv}).
+
+\paragraph{Reuse before generation.}
+A service answering different questions about one document can instead skip work before the first draw. The engine observes the common token prefix of two successive prompt bodies on a cache miss and rounds its length down to a multiple of eight. If it spans at least the retained replay length, the engine saves a rollback point at the split. It shares compressed storage with the current turn. On subsequent requests we prefer the live history, then the previous prompt body, then the shared point. If creating the point costs $A$ extra seconds and a hit saves $g$ seconds on average, a run of $N$ requests with hit probability $p$ after the second pays off when $(N-2)pg>A$, assuming unchanged miss cost. This predicts a break-even point for the service experiment, separate from the measured decoding gains.

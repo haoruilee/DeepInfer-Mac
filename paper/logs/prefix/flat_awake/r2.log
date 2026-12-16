@@ -1,0 +1,15 @@
+model loaded in 2.8s
+1 prompts, 0 answers already in experiments/results/dec16/flat_awake/r2.jsonl, 1024 to generate
+prefilled 1 prompts (22 tokens) in 12.0s, 0 prompts left
+1 prompts, 1024 samples, 1024 rows: KV state 2.79 GiB, 11.9 GiB in use
+step 1: 18.4s, 3.1 GB read, 1024/1024 rows, 0/1024 done, 66.9 tok/s overall
+step 2: 19.1s, 5.0 GB read, 1024/1024 rows, 0/1024 done, 61.8 tok/s overall
+step 3: 20.0s, 7.7 GB read, 1024/1024 rows, 0/1024 done, 58.8 tok/s overall
+step 4: 22.6s, 13.6 GB read, 1024/1024 rows, 0/1024 done, 55.5 tok/s overall
+step 5: 21.4s, 24.1 GB read, 1024/1024 rows, 0/1024 done, 54.1 tok/s overall
+step 6: 19.3s, 30.8 GB read, 1024/1024 rows, 0/1024 done, 53.9 tok/s overall
+step 7: 19.0s, 32.6 GB read, 1024/1024 rows, 0/1024 done, 53.9 tok/s overall
+step 8: 20.2s, 37.8 GB read, 1024/1024 rows, 0/1024 done, 53.6 tok/s overall
+step 9: 20.4s, 40.7 GB read, 1024/1024 rows, 0/1024 done, 53.2 tok/s overall
+step 10: 20.9s, 44.8 GB read, 1024/1024 rows, 0/1024 done, 52.8 tok/s overall
+step 11: 22.3s, 52.1 GB read, 0/1024 rows, 1024/1024 done, 52.1 tok/s overall

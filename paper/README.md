@@ -8,7 +8,13 @@ To refresh both the parameter count and stored weight sizes, run `python scripts
 
 Build the existing project with `tectonic -X compile main.tex` from this directory. The conference style is used only for typography; the PDF carries no acceptance or review claim.
 
-## arXiv submission
+## Prefix-sharing experiments
+
+Read [main.pdf](main.pdf) for the current manuscript. The arXiv kit below is an earlier snapshot.
+
+From the repository root run `experiments/prefix_cluster.py` with the project Python, a fresh output directory, then four SSH destinations in rank order (use `LOCAL` for this machine). Peers use their own `~/DeepInfer-Mac/.venv` and checkpoint; the runner stages the Python package under `~/runs/<directory name>`. Use the default arguments for flat_awake, add `--coalesce` for factored1024, then add `--samples 65536 --tokens 8` for wide_awake. With these directories under `paper/logs/prefix/`, run `python paper/figures/make_prefix.py` before compiling. Released replica outputs are gzip-compressed and host names are replaced by chip families. The tree1 pilot expanded hidden states before the head and used standard categorical draws.
+
+## Earlier arXiv submission snapshot
 
 The prepared upload and field-by-field instructions are in [arxiv/README.md](arxiv/README.md). The upload archive includes the exact local code, tests and saved measurements as ancillary material, independently of the public repository's current revision. `deepinfer-mac-arxiv-kit.zip` is the complete handoff package; upload only the `deepinfer-mac-arxiv-upload.zip` inside it. The paper is prepared for XeLaTeX with TeX Live 2025. The author still needs to review the arXiv-generated PDF, choose a license and complete any required account endorsement.
 

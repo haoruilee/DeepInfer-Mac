@@ -1,0 +1,15 @@
+model loaded in 2.4s
+1 prompts, 0 answers already in out.jsonl, 1024 to generate
+prefilled 1 prompts (22 tokens) in 12.3s, 0 prompts left
+1 prompts, 1024 samples, 1024 rows: KV state 2.79 GiB, 11.9 GiB in use
+step 1: 19.0s, 3.1 GB read, 1024/1024 rows, 0/1024 done, 65.0 tok/s overall
+step 2: 19.7s, 5.0 GB read, 1024/1024 rows, 0/1024 done, 60.0 tok/s overall
+step 3: 21.1s, 8.5 GB read, 1024/1024 rows, 0/1024 done, 56.7 tok/s overall
+step 4: 23.1s, 14.6 GB read, 1024/1024 rows, 0/1024 done, 53.7 tok/s overall
+step 5: 21.9s, 25.2 GB read, 1024/1024 rows, 0/1024 done, 52.4 tok/s overall
+step 6: 20.3s, 32.9 GB read, 1024/1024 rows, 0/1024 done, 52.1 tok/s overall
+step 7: 20.0s, 35.8 GB read, 1024/1024 rows, 0/1024 done, 52.0 tok/s overall
+step 8: 21.0s, 42.1 GB read, 1024/1024 rows, 0/1024 done, 51.6 tok/s overall
+step 9: 21.2s, 46.4 GB read, 1024/1024 rows, 0/1024 done, 51.3 tok/s overall
+step 10: 22.2s, 50.0 GB read, 1024/1024 rows, 0/1024 done, 50.7 tok/s overall
+step 11: 23.4s, 55.7 GB read, 0/1024 rows, 1024/1024 done, 50.1 tok/s overall

@@ -1,0 +1,11 @@
+model loaded in 2.7s
+1 prompts, 0 answers already in paper/logs/prefix/wide65536/r2.jsonl, 65536 to generate
+prefilled 1 prompts (22 tokens) in 11.9s, 0 prompts left
+1 prompts, 65536 samples, 65536 rows: KV state 0.00 GiB, 11.7 GiB in use
+step 1: 1.2s, 3.2 GB read, 65536/65536 rows, 0/65536 done, 9888.1 tok/s overall
+step 2: 5.7s, 12.7 GB read, 65536/65536 rows, 0/65536 done, 10391.1 tok/s overall
+step 3: 8.1s, 22.9 GB read, 65536/65536 rows, 0/65536 done, 9701.3 tok/s overall
+step 4: 12.6s, 36.9 GB read, 65536/65536 rows, 0/65536 done, 8275.0 tok/s overall
+step 5: 17.7s, 55.3 GB read, 65536/65536 rows, 0/65536 done, 6862.7 tok/s overall
+step 6: 21.0s, 65.5 GB read, 65536/65536 rows, 0/65536 done, 5855.7 tok/s overall
+step 7: 21.6s, 68.2 GB read, 0/65536 rows, 65536/65536 done, 5246.9 tok/s overall

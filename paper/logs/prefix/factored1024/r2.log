@@ -1,0 +1,15 @@
+model loaded in 2.7s
+1 prompts, 0 answers already in paper/logs/prefix/factored1024/r2.jsonl, 1024 to generate
+prefilled 1 prompts (22 tokens) in 12.0s, 0 prompts left
+1 prompts, 1024 samples, 1024 rows: KV state 0.00 GiB, 11.7 GiB in use
+step 1: 1.1s, 3.2 GB read, 1024/1024 rows, 0/1024 done, 155.8 tok/s overall
+step 2: 2.9s, 7.1 GB read, 1024/1024 rows, 0/1024 done, 191.4 tok/s overall
+step 3: 4.3s, 11.4 GB read, 1024/1024 rows, 0/1024 done, 201.4 tok/s overall
+step 4: 6.6s, 17.5 GB read, 1024/1024 rows, 0/1024 done, 190.1 tok/s overall
+step 5: 9.4s, 28.5 GB read, 1024/1024 rows, 0/1024 done, 169.1 tok/s overall
+step 6: 11.4s, 35.2 GB read, 1024/1024 rows, 0/1024 done, 150.2 tok/s overall
+step 7: 11.5s, 35.9 GB read, 1024/1024 rows, 0/1024 done, 138.4 tok/s overall
+step 8: 13.4s, 41.0 GB read, 1024/1024 rows, 0/1024 done, 126.9 tok/s overall
+step 9: 14.4s, 44.1 GB read, 1024/1024 rows, 0/1024 done, 117.7 tok/s overall
+step 10: 16.1s, 48.9 GB read, 1024/1024 rows, 0/1024 done, 109.3 tok/s overall
+step 11: 19.0s, 58.1 GB read, 0/1024 rows, 1024/1024 done, 100.6 tok/s overall

@@ -65,6 +65,6 @@ This is the central scheduling tradeoff on the laptop. A cache hit eliminates a 
 
 \subsection{What the correctness evidence covers}
 \label{sec:quality}
-The implementation passes 80 tests with the official reference available. The suite covers operator comparisons on small configurations, cache and buffer lifetime, sampling, state restoration and serving behavior. The matched runs add a check that scheduling changes preserve the measured tokens on the full checkpoint. Neither check establishes the quality loss introduced by converting the original weights.
+The regression suite covers operator comparisons on small configurations, cache and buffer lifetime, sampling, state restoration and serving behavior. The matched runs add a check that scheduling changes preserve the measured tokens on the full checkpoint. Neither check establishes the quality loss introduced by converting the original weights.
 
 An older teacher-forced evaluation compared the converted model with API continuations. However, the API vectors and the checkpoint came from different release dates. As a result, their disagreement mixes model revision and compression effects. Appendix~\ref{app:api} preserves the per-case results. A same-revision, broader quality evaluation remains necessary before claiming that the low-bit checkpoint preserves the original model's capabilities.

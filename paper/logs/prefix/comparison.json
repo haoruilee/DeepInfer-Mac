@@ -1,0 +1,47 @@
+[
+  {
+    "run": "flat_awake",
+    "replicas": 4,
+    "samples": 4096,
+    "tokens": 49152,
+    "seconds": 260.438,
+    "tok_s": 188.73,
+    "distinct": 169,
+    "distinct_s": 0.649,
+    "top_count": 645,
+    "logical_rows": 45056,
+    "physical_rows": 45056,
+    "read_gb": 1388.29,
+    "peak_gib": 15.742
+  },
+  {
+    "run": "factored1024",
+    "replicas": 4,
+    "samples": 4096,
+    "tokens": 49152,
+    "seconds": 132.63,
+    "tok_s": 370.59,
+    "distinct": 160,
+    "distinct_s": 1.206,
+    "top_count": 770,
+    "logical_rows": 45056,
+    "physical_rows": 1313,
+    "read_gb": 1485.74,
+    "peak_gib": 12.268
+  },
+  {
+    "run": "wide_awake",
+    "replicas": 4,
+    "samples": 262144,
+    "tokens": 2097152,
+    "seconds": 109.938,
+    "tok_s": 19075.81,
+    "distinct": 395,
+    "distinct_s": 3.593,
+    "top_count": 51843,
+    "logical_rows": 1835008,
+    "physical_rows": 1871,
+    "read_gb": 1199.39,
+    "peak_gib": 12.846
+  }
+]

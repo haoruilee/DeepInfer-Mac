@@ -1,0 +1,13 @@
+
+\paragraph{Equal sample budget.}
+Four replicas each draw 1,024 continuations of the same lighthouse story prompt at temperature 0.6 for 12 tokens. Both runs produce 49,152 tokens. With model loading, prefill and file writes included, the prefix tree takes 132.6 versus 260.4 seconds (1.96$\times$). It executes 1,313 transformer rows instead of 45,056, but requests 1.49 versus 1.39 TB of experts. We observe 160 versus 169 distinct strings. The largest MLX allocation peak falls from 15.74 to 12.27 GiB. These are single runs in tree-then-flat order; Figure~\ref{fig:prefix} separates per-step work from the controller timer.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/prefix.pdf}
+\caption{One prompt, 1,024 samples per laptop. Lines show means and bands span the four machines. Prefill produces the first token. The next eleven steps expose how the rising expert payload limits the return from sharing computation.}
+\label{fig:prefix}
+\end{figure}
+
+\paragraph{Width limit.}
+With 65,536 samples per replica and an eight-token horizon, the tree executes 1,871 rows for 1,835,008 logical decode positions (980.8$\times$ fewer row evaluations). Its largest MLX allocation peak is 12.85\,GiB. The 262,144 samples yield 2,097,152 tokens in 109.94 seconds (19,076 tokens/s), but only 395 distinct strings; the most common occurs 51,843 times. This is a high-multiplicity sampling workload. Counting distinct strings instead gives 3.59/s. Appendix~\ref{app:prefix} specifies the timer and workload.

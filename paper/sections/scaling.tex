@@ -1,6 +1,6 @@
 \section{Scaling across fanless laptops}
 \label{sec:scaling}
-Single-sequence optimizations cannot lift a single SSD far above \ScaleBaseTokS{} tokens per second, because each step still reads close to two gigabytes of routed weights. Raising aggregate throughput by two or more orders of magnitude requires two changes at once: amortizing each expert read across a large batch of concurrent sequences, and pooling the memory, storage bandwidth and passive heat dissipation of multiple laptops. However, datacenter expert parallelism, single-wave consumer rings, weight-major synchronized sweeps and conventional recency-based MoE caches all lose substantial capacity on fanless unified-memory machines.
+Prefix sharing is strongest when a batch begins with a few common histories. As the histories diverge, the expert union grows and the SSD must supply a larger fraction of the model at each step. We now split the layers across machines instead of replicating the entire model. The question is how to keep all stages productive when they differ in storage demand, compute load and cooling.
 
 \subsection{Wave-circulating layer pipeline and lossless streaming optimizations}
 \label{sec:wave-pipeline}
