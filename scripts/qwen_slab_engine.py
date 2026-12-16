@@ -371,11 +371,6 @@ class QwenSlabLayer:
             self.routing_counts[uniq_e] += counts_arr
         ids_sorted = uniq_e.tolist()
         max_eid = max(self.a.n_experts, int(fe_sorted[-1]) + 1)
-        e_start = np.zeros(max_eid, dtype=np.int64)
-        e_end = np.zeros(max_eid, dtype=np.int64)
-        e_start[uniq_e] = bounds[:-1]
-        e_end[uniq_e] = bounds[1:]
-
         st = self.store
         if hasattr(st, "anchor_cap") and st.anchor_cap(self.key) > 0:
             prev_anc = {e for _, e in st._anchors.get(self.key, ())}
@@ -429,7 +424,14 @@ class QwenSlabLayer:
         groups = [ids[i : i + grp_sz] for i in range(0, len(ids), grp_sz)]
         topk = idx_np.shape[1]
         slot_lut = np.empty(max_eid, dtype=np.uint32)
-        reordered = ids is not ids_sorted
+        # A single group already contains every routed pair, even when cache
+        # hits were requested first. Sort directly by slot in that case.
+        reordered = len(groups) > 1 and ids is not ids_sorted
+        if reordered:
+            e_start = np.empty(max_eid, dtype=np.int64)
+            e_end = np.empty(max_eid, dtype=np.int64)
+            e_start[uniq_e] = bounds[:-1]
+            e_end[uniq_e] = bounds[1:]
         y = mx.zeros((h.shape[0], h.shape[1]), dtype=mx.float32)
         next_queued = False
         prev_y = None
@@ -450,7 +452,11 @@ class QwenSlabLayer:
                 p1, p3, p2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
 
             slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
-            if not reordered:
+            if len(groups) == 1:
+                pair_slots = slot_lut[flat_e]
+                pair_pos = np.argsort(pair_slots, kind="stable")
+                pair_slots = pair_slots[pair_pos]
+            elif not reordered:
                 e0 = gi * grp_sz
                 e1 = min(e0 + grp_sz, len(ids))
                 p0, p1_idx = int(bounds[e0]), int(bounds[e1])
@@ -460,9 +466,10 @@ class QwenSlabLayer:
                 pair_pos = np.concatenate([order_all[e_start[e] : e_end[e]] for e in group])
                 pair_slots = slot_lut[flat_e[pair_pos]]
 
-            s_ord = np.argsort(pair_slots, kind="stable")
-            pair_pos = pair_pos[s_ord]
-            pair_slots = pair_slots[s_ord]
+            if len(groups) > 1:
+                s_ord = np.argsort(pair_slots, kind="stable")
+                pair_pos = pair_pos[s_ord]
+                pair_slots = pair_slots[s_ord]
             rows_np = (pair_pos // topk).astype(np.int32)
             cols_np = (pair_pos % topk).astype(np.int32)
             r = mx.array(rows_np)
