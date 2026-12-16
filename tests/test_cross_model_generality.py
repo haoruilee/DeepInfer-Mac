@@ -277,3 +277,24 @@ def test_resident_greedy_routes_on_device(tmp_path):
             m.store.clear_cache()
     finally:
         m.close()
+
+
+def test_resident_batch_matches_streamed_batch(tmp_path):
+    from qwen_slab_engine import slab_greedy_batch_steps
+
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = QwenSlabModel(root, cache_gb=112 * 16384 / 2**30)
+    rng = np.random.default_rng(42)
+    try:
+        for lengths in ([30] * 8, [3, 5, 7], [90] * 3, [4] * 17):
+            prompts = [rng.integers(3, 256, n).tolist() for n in lengths]
+            expected = list(slab_greedy_batch_steps(model, prompts, 8))
+            actual = list(slab_greedy_batch_steps(model, prompts, 8, resident=True))
+            assert len(actual) == len(expected) == 8
+            for (ids, logits), (ref_ids, ref_logits) in zip(actual, expected):
+                assert ids == ref_ids
+                assert logits.shape == (len(lengths), 256)
+                np.testing.assert_allclose(np.array(logits), np.array(ref_logits), atol=1e-4, rtol=0)
+    finally:
+        model.close()

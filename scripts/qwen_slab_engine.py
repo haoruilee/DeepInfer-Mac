@@ -207,20 +207,20 @@ class QwenGQA:
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
 
-    def prefill_seq(self, x: mx.array) -> tuple[mx.array, mx.array, mx.array]:
-        """Single-sequence causal prefill: x [L, dim] -> (out [L, dim], k [1, Hkv, L, D], v [1, Hkv, L, D])."""
+    def prefill_seq(self, x: mx.array, rows: int = 1) -> tuple[mx.array, mx.array, mx.array]:
+        """Causal prefill of equal-length sequences; only projections see flattened rows."""
         a = self.a
-        L = x.shape[0]
-        q = self.q_proj(x).reshape(1, L, a.n_heads, a.head_dim)
+        L = x.shape[0] // rows
+        q = self.q_proj(x).reshape(rows, L, a.n_heads, a.head_dim)
         q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-        k = self.k_proj(x).reshape(1, L, a.n_kv_heads, a.head_dim)
+        k = self.k_proj(x).reshape(rows, L, a.n_kv_heads, a.head_dim)
         k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-        v = self.v_proj(x).reshape(1, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+        v = self.v_proj(x).reshape(rows, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
         q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
         k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
         mask = "causal" if L > 1 else None
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
-        o = o.transpose(0, 2, 1, 3).reshape(L, a.n_heads * a.head_dim)
+        o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
         return self.o_proj(o), k, v
 
     def decode_step(
@@ -267,12 +267,12 @@ class QwenGQA:
         return self.o_proj(o)
 
 
-def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2) -> mx.array:
-    """1D-sorted `gather_qmm` for standard Qwen3 unclamped SwiGLU routed experts."""
-    g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=True)
-    u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=True)
+def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True) -> mx.array:
+    """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
+    g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=grouped)
+    u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
     act = (nn.silu(g) * u).astype(xr.dtype)
-    o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=True)
+    o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     return wk * o.reshape(-1, o.shape[-1]).astype(mx.float32)
 
 
@@ -302,7 +302,15 @@ def _resident_ffn(h, logits, slots, k, normalize, projections):
 
 # Only decode has a fixed shape across prompts. Don't compile a graph
 # for every different prefill length.
-_resident_decode = mx.compile(_resident_ffn)
+@mx.compile
+def _resident_decode(h, logits, slots, k, normalize, projections):
+    if h.shape[0] * k > 64:
+        return _resident_ffn(h, logits, slots, k, normalize, projections)
+    w, idx = _route_topk(logits, k, normalize)
+    # Broadcast a row to its k experts inside gather_qmm. At small widths
+    # this avoids the pair sort, row gather and scatter-add on every layer.
+    out = _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w.reshape(-1, 1), *projections, grouped=False)
+    return out.reshape(h.shape[0], k, -1).sum(axis=1).astype(h.dtype)
 
 
 class QwenSlabLayer:
@@ -333,11 +341,11 @@ class QwenSlabLayer:
         assert self.gate is not None
         return _route_topk(self.gate(h), self.a.top_k, self.a.norm_topk_prob)
 
-    def resident_ffn(self, h: mx.array, slots: mx.array) -> mx.array:
+    def resident_ffn(self, h: mx.array, slots: mx.array, *, decode=False) -> mx.array:
         """Keep top-k routing and physical slot grouping on device."""
         slab = self.store.slabs[self.key]
         projections = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
-        run = _resident_decode if h.shape[0] == 1 else _resident_ffn
+        run = _resident_decode if decode else _resident_ffn
         return run(h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections)
 
     def issue_readahead(self, ids: list[int] | None) -> None:
@@ -694,7 +702,7 @@ class QwenRawReference:
 @dataclass
 class SeqKV:
     length: int
-    k: dict[int, mx.array]  # layer_id -> [1, Hkv, L, D] bf16
+    k: dict[int, mx.array]  # layer_id -> [1 or group width, Hkv, L, D] bf16
     v: dict[int, mx.array]
 
 
@@ -771,8 +779,10 @@ def prefill_stage_batch(
     model: QwenSlabModel,
     h_cat: mx.array,
     lens: list[int],
+    *,
+    resident_slots: dict[int, mx.array] | None = None,
 ) -> tuple[mx.array, list[SeqKV], list[dict[int, list[int]]]]:
-    """Zero-padding batched stage prefill across M variable- or equal-length prompts in ONE SSD sweep."""
+    """Prefill independent sequences. Resident greedy mode skips host routing signatures."""
     a = model.a
     m_cnt = len(lens)
     offs = np.cumsum([0] + lens).tolist()
@@ -791,6 +801,9 @@ def prefill_stage_batch(
             attn_parts.append(ao)
         h_cat = h_cat + (attn_parts[0] if m_cnt == 1 else mx.concatenate(attn_parts, axis=0))
         h_ffn = mx.fast.rms_norm(h_cat, lay.post_norm, a.rms_norm_eps)
+        if resident_slots is not None:
+            h_cat = h_cat + lay.resident_ffn(h_ffn, resident_slots[i])
+            continue
         ffn_out, idx_np = lay.ffn_forward(h_ffn, next_layer=nxt_lay, next_ids=[0] if not a.is_moe else None)
         if idx_np is not None:
             for m in range(m_cnt):
@@ -836,7 +849,7 @@ def step_stage_wave(
         h = h + ao
         normed = mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps)
         if resident_slots is not None:
-            fo = lay.resident_ffn(normed, resident_slots[i])
+            fo = lay.resident_ffn(normed, resident_slots[i], decode=True)
         else:
             fo, _ = lay.ffn_forward(normed, last_ids=ws.last_ids, next_layer=nxt_lay, next_ids=nxt_ids)
         h = h + fo
@@ -860,53 +873,73 @@ def slab_greedy_generate(model: QwenSlabModel, prompt_ids: list[int], max_new: i
 
 def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int, *, resident=False):
     """Yield each greedy token as soon as available, with logits for parity checks."""
+    for ids, logits in slab_greedy_batch_steps(model, [prompt_ids], max(1, max_new), resident=resident):
+        yield ids[0], logits[0]
+
+
+def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_new: int, *, resident=False):
+    """Yield (token IDs, logits) in input order for a fixed number of greedy steps per row."""
+    if max_new <= 0:
+        return
+    if not prompts or not all(prompts):
+        raise ValueError("expected nonempty prompts")
     assert model.embed is not None and model.norm is not None and model.head is not None
     slots = model.resident_slot_table() if resident else None
-    h0 = model.embed(prompt_ids)
-    # Keep the bounded expert-group prefill for long prompts: splitting a
-    # grouped quantized matmul at arbitrary token boundaries changes rounding.
-    if slots is None or len(prompt_ids) > 256:
-        h_out, seq_kvs, _ = prefill_stage_batch(model, h0, [len(prompt_ids)])
+    lens = list(map(len, prompts))
+    rows = len(lens)
+    ragged = min(lens) != max(lens)
+    h = model.embed([t for prompt in prompts for t in prompt])
+    eps = model.a.rms_norm_eps
+    # Keep the bounded expert-group prefill for large inputs. For short
+    # prompts, flattening across rows can switch quantized projection
+    # kernels (different rounding), so preserve per-sequence attention.
+    prefill_slots = slots if sum(lens) <= 256 else None
+    if prefill_slots is None or ragged or (rows > 1 and lens[0] < 16):
+        h, seq_kvs, _ = prefill_stage_batch(model, h, lens, resident_slots=prefill_slots)
+        repeats = [1] * rows
+        last = h[mx.array(np.cumsum(lens, dtype=np.int32) - 1)]
     else:
-        # A single greedy stream needs neither routing signatures nor a
-        # per-layer fence: all slab slots remain immutable through decode.
-        h_out = h0
-        kv = SeqKV(len(prompt_ids), {}, {})
-        eps = model.a.rms_norm_eps
+        # Matrix projections and routing share a launch. Attention still has
+        # a separate causal sequence and KV history for every request.
+        # Copy each batched KV tensor into the wave once, without splitting rows.
+        kv = SeqKV(lens[0], {}, {})
+        seq_kvs, repeats = [kv], [rows]
         for i, layer in model.layers.items():
-            normed = mx.fast.rms_norm(h_out, layer.in_norm, eps)
-            attn, key, value = layer.attn.prefill_seq(normed)
+            normed = mx.fast.rms_norm(h, layer.in_norm, eps)
+            attn, key, value = layer.attn.prefill_seq(normed, rows)
             kv.k[i], kv.v[i] = key.astype(mx.bfloat16), value.astype(mx.bfloat16)
-            h_out = h_out + attn
-            h_out = h_out + layer.resident_ffn(mx.fast.rms_norm(h_out, layer.post_norm, eps), slots[i])
-        seq_kvs = [kv]
-    prefill_logits = model.head(mx.fast.rms_norm(h_out[-1:], model.norm, model.a.rms_norm_eps)).astype(mx.float32)
+            h = h + attn
+            h = h + layer.resident_ffn(mx.fast.rms_norm(h, layer.post_norm, eps), slots[i])
+        del kv, key, value
+        last = h[lens[0] - 1::lens[0]]
+    prefill_logits = model.head(mx.fast.rms_norm(last, model.norm, eps)).astype(mx.float32)
     token = mx.argmax(prefill_logits, axis=-1)
-    yield int(token.item()), prefill_logits[0]
+    yield token.tolist(), prefill_logits
     if max_new <= 1:
         return
-    ws = WaveKVState(model.a, seq_kvs, [1], model.lo, model.hi, max_new=max_new + 2, ragged=False)
+    ws = WaveKVState(model.a, seq_kvs, repeats, model.lo, model.hi, max_new=max_new + 2, ragged=ragged)
+    del seq_kvs, h, last, prefill_logits
     pending = None
     for _ in range(max_new - 1):
         hd = step_stage_wave(model, ws, model.embed(token), resident_slots=slots)
         logits = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
         token = mx.argmax(logits, axis=-1)
         if slots is None:
-            yield int(token.item()), logits[0]
+            yield token.tolist(), logits
         else:
             # The immutable slab allows one token of overlap. The next embedding
             # consumes the device ID directly while the host collects its predecessor.
             mx.async_eval(token, logits)
             if pending is not None:
                 try:
-                    yield int(pending[0].item()), pending[1][0]
+                    yield pending[0].tolist(), pending[1]
                 except GeneratorExit:
                     # Charge outstanding work to this request on early EOS.
                     mx.eval(token)
                     raise
             pending = token, logits
     if pending is not None:
-        yield int(pending[0].item()), pending[1][0]
+        yield pending[0].tolist(), pending[1]
 
 
 def load_tokenizer(model_dir: Path):

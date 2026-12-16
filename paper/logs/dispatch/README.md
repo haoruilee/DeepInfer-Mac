@@ -1,6 +1,6 @@
 # Expert dispatch on one M4 Air
 
-These are two separate small benchmarks. They measure different paths and
+These are separate small benchmarks. They measure different paths and
 their speedups do not multiply.
 
 ## Full slab, synthetic reads
@@ -96,3 +96,58 @@ done
 
 For Qwen use the line with `resident: true`; for DeepSeek exclude the
 `warmup` row, compare each token list and sum the `seconds` fields.
+
+## Joint Qwen replay: separate the engine change from batching
+
+On the M4 Air, switching from host routing at 492af60 to resident routing
+cut elapsed time **5.26x at batch eight**. Moving from the old serial loop
+to the new batch API cut time **38.34x** for the same number of requests
+and output tokens. That second comparison changes the batch width. It
+measures throughput with eight ready requests, not single-user latency.
+
+[Raw times and generated IDs](joint/) cover two processes per engine,
+each with one untimed warm-up pair and four measured pairs, alternating
+serial and batch order. Each trial uses eight independent 30-token inputs
+and 32 greedy output steps per input. Both processes replay the same seed.
+Rates divide 2,048 output tokens by summed seconds including prefill, KV
+setup and delivery of IDs to Python. No tokenization, loading or server
+queueing is timed. Neither slab read additional expert bytes after warm-up.
+
+| Path | Serial seconds (runs 1 / 2) | Batch seconds (runs 1 / 2) | Serial tok/s | Batch tok/s |
+|---|---:|---:|---:|---:|
+| Host, 492af60 | 4.3971 / 3.9737 | 0.6377 / 0.5103 | 245 | 1,784 |
+| Resident, direct small-group decode | 0.8722 / 0.8266 | 0.1096 / 0.1087 | 1,206 | 9,381 |
+| MLX-LM 0.32.2 | 1.1018 / 1.1614 | 0.1615 / 0.1818 | 905 | 5,965 |
+
+At each fixed width the two DeepInfer versions matched on all 1,024
+generated IDs per replay. Across widths only 23/32 sequences matched
+(972/1,024 IDs). MLX-LM and resident DeepInfer matched on 19/32 batched
+sequences (965/1,024 IDs). All paths repeated their own IDs in run two.
+The 1.57x batched rate ratio against MLX-LM is a timing comparison on
+a synthetic seven-layer 4-bit MoE with all 112 experts in memory. It
+does not establish equal model quality or speed on [30B](../qwen_h2h/).
+MLX-LM uses its model and prompt cache with a one-step-ahead greedy loop.
+
+Use `slab_greedy_batch_steps(model, prompts, count, resident=True)` for
+fixed-length output. Each step returns IDs in input order and device
+logits shaped [batch, vocabulary]. Keep enough cache for every expert.
+Up to 64 routed pairs per decode step, each row directly indexes its
+experts and reduces locally. Larger waves retain slot sorting. Equal
+prompts by length (at least 16 tokens each, at most 256 tokens total)
+share projections but keep independent causal attention. Shorter or
+unequal lengths keep per-sequence projections to avoid changing the
+quantized kernel for short rows. Beyond 256 input tokens the bounded
+prefill path feeds the same resident decode.
+
+Reproduce with MLX 0.32.4 and MLX-LM 0.32.2 in the project environment:
+
+```bash
+d=$(mktemp -d)
+git archive 492af60 scripts deepinfer_mac tests | tar -xf - -C "$d"
+for key in host1 resident1 mlx-lm1 mlx-lm2 resident2 host2; do
+    engine=${key%?}
+    src=.
+    if [ "$engine" = host ]; then src="$d"; fi
+    python experiments/joint_replay.py "$src" "$d/$key.json" --engine "$engine"
+done
+```
