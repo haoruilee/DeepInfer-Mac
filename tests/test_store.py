@@ -325,3 +325,23 @@ def test_layer_sweep_below_capacity(tmp_path, policy):
         assert hit == 0.0
     elif policy == "cycle":
         assert hit > 0.5, hit
+
+
+def test_group_eviction_preserves_order_and_protection_tiers(big_store):
+    """At equal rates cycle ties follow LRU, with anchors ahead of reservations for eviction."""
+    s, data, lay = big_store
+    s.POLICY = "cycle"
+    slab = s.slabs["L00"]
+    for i in range(0, 96, 16):
+        _check(s, data, lay, "L00", range(i, i + 16))
+    # Last 32 slots are pinned. Reserve all but four unpinned records.
+    # Only 2 and 3 are ordinary victims; anchors 0 and 1 go next.
+    s.reserve("L00", range(4, 64))
+    s.update_anchors("L00", [0, 1])
+    before = dict(slab.lru)
+    ids = [5, 96, 97, 98, 99, 100, 101, 5]
+    _, slots = s.get_slots("L00", ids)
+    assert slots == [before["L00", i] for i in (5, 2, 3, 0, 1, 4, 6, 5)]
+    _check(s, data, lay, "L00", ids)
+    assert not slab.busy
+    assert slab.pins[0] == slab.pins[1] == set(slots)

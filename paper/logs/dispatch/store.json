@@ -1,0 +1,38 @@
+[
+  {
+    "width": 1,
+    "misses": 69,
+    "calls": 128,
+    "slots_compared": 128,
+    "total_ms": {
+      "old1": 32.035338,
+      "new1": 32.024796,
+      "new2": 30.90809,
+      "old2": 31.644631
+    }
+  },
+  {
+    "width": 8,
+    "misses": 516,
+    "calls": 128,
+    "slots_compared": 1024,
+    "total_ms": {
+      "old1": 234.885999,
+      "new1": 68.0415,
+      "new2": 67.841174,
+      "old2": 237.474089
+    }
+  },
+  {
+    "width": 16,
+    "misses": 1025,
+    "calls": 128,
+    "slots_compared": 2048,
+    "total_ms": {
+      "old1": 473.7805,
+      "new1": 76.922125,
+      "new2": 77.904871,
+      "old2": 473.089791
+    }
+  }
+]

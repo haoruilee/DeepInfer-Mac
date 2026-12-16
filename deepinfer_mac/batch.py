@@ -694,6 +694,45 @@ def _issue_readahead(st, key: str, ids: list[int] | None) -> None:
         st.prefetch(key, sub, optional=True)
 
 
+def _update_anchors(st, key, max_eid, uniq_e, counts_arr, crosswave):
+    # Loop-cut per-layer hot anchor admission: rank by cross-wave rolling presence multiplicity + EMA
+    # (preventing cross-topic anchor churn across affinity-packed waves), or single-wave count fallback.
+    if hasattr(st, "anchor_cap") and st.anchor_cap(key) > 0:
+        prev_anc = {e for _, e in st._anchors.get(key, ())}
+        if crosswave:
+            cw_m = getattr(st, "_cw_mask", None)
+            if cw_m is None:
+                cw_m = st._cw_mask = {}
+                st._cw_ema = {}
+            wm = cw_m.get(key)
+            if wm is None or wm.size < max_eid:
+                wm = cw_m[key] = np.zeros(max_eid, dtype=np.uint8)
+                em = st._cw_ema[key] = np.zeros(max_eid, dtype=np.float32)
+            else:
+                em = st._cw_ema[key]
+            wm <<= 1
+            wm &= 0x0F
+            wm[uniq_e] |= 1
+            em *= 0.85
+            em[uniq_e] += 0.15
+            elig = np.zeros(max_eid, dtype=bool)
+            elig[uniq_e] = True
+            if hasattr(st, "slabs") and key in st.slabs:
+                # The slab spans many layers; probe only this layer's IDs.
+                lru = st.slabs[key].lru
+                elig |= np.fromiter(((key, e) in lru for e in range(max_eid)), bool, count=max_eid)
+            cand_e = np.flatnonzero(elig)
+            cnt_full = np.zeros(max_eid, dtype=np.float32)
+            cnt_full[uniq_e] = counts_arr.astype(np.float32)
+            p_bon = np.array([0.5 if int(e) in prev_anc else 0.0 for e in cand_e], dtype=np.float32)
+            sc = _POP4[wm[cand_e]] * 10.0 + em[cand_e] * 5.0 + p_bon + cnt_full[cand_e] * 1e-4
+            st.update_anchors(key, cand_e[np.argsort(-sc, kind="stable")].tolist())
+        else:
+            bonus = np.array([64 if int(e) in prev_anc else 0 for e in uniq_e], dtype=np.int64)
+            anc_ord = np.argsort(-(counts_arr + bonus), kind="stable")
+            st.update_anchors(key, uniq_e[anc_ord].tolist())
+
+
 def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_target: tuple[str, list[int] | None] | None = None):
     """Multi-row routed experts with single-pass pair bucketing, 1D-sorted gather_qmm, and
     continuous cross-layer / cross-wave NVMe read-ahead during tail groups."""
@@ -721,47 +760,8 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     counts_arr = bounds[1:] - bounds[:-1]
     ids_sorted = uniq_e.tolist()
     max_eid = max(ffn.n_routed, int(fe_sorted[-1]) + 1)
-    e_start = np.zeros(max_eid, dtype=np.int64)
-    e_end = np.zeros(max_eid, dtype=np.int64)
-    e_start[uniq_e] = bounds[:-1]
-    e_end[uniq_e] = bounds[1:]
 
-    # Loop-cut per-layer hot anchor admission: rank by cross-wave rolling presence multiplicity + EMA
-    # (preventing cross-topic anchor churn across affinity-packed waves), or single-wave count fallback.
-    if hasattr(st, "anchor_cap") and st.anchor_cap(ffn.key) > 0:
-        prev_anc = {e for _, e in st._anchors.get(ffn.key, ())}
-        if CROSSWAVE_ANCHORS:
-            cw_m = getattr(st, "_cw_mask", None)
-            if cw_m is None:
-                cw_m = st._cw_mask = {}
-                st._cw_ema = {}
-            wm = cw_m.get(ffn.key)
-            if wm is None or wm.size < max_eid:
-                wm = cw_m[ffn.key] = np.zeros(max_eid, dtype=np.uint8)
-                em = st._cw_ema[ffn.key] = np.zeros(max_eid, dtype=np.float32)
-            else:
-                em = st._cw_ema[ffn.key]
-            wm <<= 1
-            wm &= 0x0F
-            wm[uniq_e] |= 1
-            em *= 0.85
-            em[uniq_e] += 0.15
-            elig = np.zeros(max_eid, dtype=bool)
-            elig[uniq_e] = True
-            if hasattr(st, "slabs") and ffn.key in st.slabs:
-                for lk, ee in list(st.slabs[ffn.key].lru.keys()):
-                    if lk == ffn.key and ee < max_eid:
-                        elig[ee] = True
-            cand_e = np.flatnonzero(elig)
-            cnt_full = np.zeros(max_eid, dtype=np.float32)
-            cnt_full[uniq_e] = counts_arr.astype(np.float32)
-            p_bon = np.array([0.5 if int(e) in prev_anc else 0.0 for e in cand_e], dtype=np.float32)
-            sc = _POP4[wm[cand_e]] * 10.0 + em[cand_e] * 5.0 + p_bon + cnt_full[cand_e] * 1e-4
-            st.update_anchors(ffn.key, cand_e[np.argsort(-sc, kind="stable")].tolist())
-        else:
-            bonus = np.array([64 if int(e) in prev_anc else 0 for e in uniq_e], dtype=np.int64)
-            anc_ord = np.argsort(-(counts_arr + bonus), kind="stable")
-            st.update_anchors(ffn.key, uniq_e[anc_ord].tolist())
+    _update_anchors(st, ffn.key, max_eid, uniq_e, counts_arr, CROSSWAVE_ANCHORS)
 
     # Hit-first group scheduling: execute already-resident experts on the GPU immediately while NVMe reads misses.
     if HIT_FIRST and FUSED_GATHER_QMM and hasattr(st, "resident") and len(ids_sorted) > 1:
@@ -784,7 +784,12 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     slot_lut = np.empty(max_eid, dtype=np.uint32)
     lim_arr = mx.array(ffn.a.swiglu_limit, dtype=mx.float32)
     next_queued = False
-    reordered = ids is not ids_sorted
+    reordered = len(groups) > 1 and ids is not ids_sorted
+    if reordered:
+        e_start = np.empty(max_eid, dtype=np.int64)
+        e_end = np.empty(max_eid, dtype=np.int64)
+        e_start[uniq_e] = bounds[:-1]
+        e_end[uniq_e] = bounds[1:]
     prev_y = None
 
     for gi, group in enumerate(groups):

@@ -39,8 +39,6 @@ from deepinfer_mac import scaling as SC  # noqa: E402
 from deepinfer_mac.store import ExpertStore  # noqa: E402
 from hw_profiler import HardwareProfiler, analyze_moe_routing_histogram, flush_apfs_vnode_ubc  # noqa: E402
 
-_POP4 = np.array([bin(i).count("1") for i in range(16)], dtype=np.float32)
-
 
 @dataclass
 class QwenArgs:
@@ -313,6 +311,25 @@ class QwenSlabLayer:
             w = w / mx.sum(w, axis=-1, keepdims=True)
         return w, idx
 
+    def resident_ffn(self, h: mx.array, slots: mx.array) -> mx.array:
+        """Keep top-k routing and physical slot grouping on device."""
+        slab = self.store.slabs[self.key]
+        projections = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+        k = self.a.top_k
+        # Bound expanded (token, expert) activations on long prompts.
+        w, idx = self.route(h)
+        rhs = slots[idx.reshape(-1)]
+        order = mx.argsort(rhs)
+        if h.shape[0] == 1:
+            xr = mx.broadcast_to(h, (k, 1, h.shape[-1]))
+        else:
+            rows = order // k
+            xr = h[rows][:, None, :]
+        out = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
+        if h.shape[0] == 1:
+            return out.sum(axis=0, keepdims=True).astype(h.dtype)
+        return mx.zeros(h.shape, dtype=mx.float32).at[rows].add(out).astype(h.dtype)
+
     def issue_readahead(self, ids: list[int] | None) -> None:
         if self.readahead <= 0 or not ids or not hasattr(self.store, "prefetch"):
             return
@@ -372,40 +389,7 @@ class QwenSlabLayer:
         ids_sorted = uniq_e.tolist()
         max_eid = max(self.a.n_experts, int(fe_sorted[-1]) + 1)
         st = self.store
-        if hasattr(st, "anchor_cap") and st.anchor_cap(self.key) > 0:
-            prev_anc = {e for _, e in st._anchors.get(self.key, ())}
-            if self.crosswave_anchors:
-                cw_m = getattr(st, "_cw_mask", None)
-                if cw_m is None:
-                    cw_m = st._cw_mask = {}
-                    st._cw_ema = {}
-                wm = cw_m.get(self.key)
-                if wm is None or wm.size < max_eid:
-                    wm = cw_m[self.key] = np.zeros(max_eid, dtype=np.uint8)
-                    em = st._cw_ema[self.key] = np.zeros(max_eid, dtype=np.float32)
-                else:
-                    em = st._cw_ema[self.key]
-                wm <<= 1
-                wm &= 0x0F
-                wm[uniq_e] |= 1
-                em *= 0.85
-                em[uniq_e] += 0.15
-                elig = np.zeros(max_eid, dtype=bool)
-                elig[uniq_e] = True
-                if hasattr(st, "slabs") and self.key in st.slabs:
-                    for lk, ee in list(st.slabs[self.key].lru.keys()):
-                        if lk == self.key and ee < max_eid:
-                            elig[ee] = True
-                cand_e = np.flatnonzero(elig)
-                cnt_full = np.zeros(max_eid, dtype=np.float32)
-                cnt_full[uniq_e] = counts_arr.astype(np.float32)
-                p_bon = np.array([0.5 if int(e) in prev_anc else 0.0 for e in cand_e], dtype=np.float32)
-                sc = _POP4[wm[cand_e]] * 10.0 + em[cand_e] * 5.0 + p_bon + cnt_full[cand_e] * 1e-4
-                st.update_anchors(self.key, cand_e[np.argsort(-sc, kind="stable")].tolist())
-            else:
-                bonus = np.array([64 if int(e) in prev_anc else 0 for e in uniq_e], dtype=np.int64)
-                anc_ord = np.argsort(-(counts_arr + bonus), kind="stable")
-                st.update_anchors(self.key, uniq_e[anc_ord].tolist())
+        BT._update_anchors(st, self.key, max_eid, uniq_e, counts_arr, self.crosswave_anchors)
 
         if self.hit_first and hasattr(st, "resident") and len(ids_sorted) > 1:
             hits, misses = [], []
@@ -555,6 +539,27 @@ class QwenSlabModel:
                 self.layers[i].attn.q_norm,
                 self.layers[i].attn.k_norm,
             )
+
+    def resident_slot_table(self) -> dict[int, mx.array]:
+        """Bind physical slots for a greedy request only when no expert can be evicted.
+
+        Qwen uses a uniform expert layout. Count padded slots, not tensor bytes.
+        Refresh bindings per request so a cache reset never leaves stale indices.
+        """
+        if not self.a.is_moe or not isinstance(self.store, ExpertStore):
+            raise ValueError("resident decode requires a Qwen MoE slab")
+        slab = self.store.slabs[f"L{self.lo:02d}"]
+        total = len(self.layers) * self.a.n_experts
+        if slab.slots < total:
+            raise MemoryError(f"resident decode needs {total * slab.layout.stride} bytes of expert cache")
+        table = {}
+        for i, layer in self.layers.items():
+            ids = range(self.a.n_experts)
+            if any((layer.key, e) not in slab.lru or (layer.key, e) in self.store.inflight for e in ids):
+                for start in range(0, len(ids), slab.request_limit):
+                    self.store.get_slots(layer.key, ids[start:start + slab.request_limit])
+            table[i] = mx.array([slab.lru[layer.key, e] for e in ids], dtype=mx.uint32)
+        return table
 
     def close(self) -> None:
         self.store.close()
@@ -790,6 +795,8 @@ def step_stage_wave(
     ws: WaveKVState,
     h: mx.array,
     next_wave_first_ids: list[int] | None = None,
+    *,
+    resident_slots: dict[int, mx.array] | None = None,
 ) -> mx.array:
     """Advance one wave of B rows across layers `[model.lo, model.hi)`.
 
@@ -802,13 +809,14 @@ def step_stage_wave(
     prev_h = None
     for i in range(model.lo, model.hi):
         lay = model.layers[i]
-        lay.issue_readahead(ws.last_ids.get(lay.key, [0] if not a.is_moe else None))
-        if i + 1 < model.hi:
-            nxt_lay = model.layers[i + 1]
-            nxt_ids = ws.last_ids.get(nxt_lay.key, [0] if not a.is_moe else None)
-        else:
-            nxt_lay = model.layers[model.lo]
-            nxt_ids = next_wave_first_ids
+        if resident_slots is None:
+            lay.issue_readahead(ws.last_ids.get(lay.key, [0] if not a.is_moe else None))
+            if i + 1 < model.hi:
+                nxt_lay = model.layers[i + 1]
+                nxt_ids = ws.last_ids.get(nxt_lay.key, [0] if not a.is_moe else None)
+            else:
+                nxt_lay = model.layers[model.lo]
+                nxt_ids = next_wave_first_ids
         ao = lay.attn.decode_step(
             mx.fast.rms_norm(h, lay.in_norm, a.rms_norm_eps),
             ws.k_cache[i],
@@ -816,12 +824,11 @@ def step_stage_wave(
             ws.pos,
         )
         h = h + ao
-        fo, _ = lay.ffn_forward(
-            mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps),
-            last_ids=ws.last_ids,
-            next_layer=nxt_lay,
-            next_ids=nxt_ids,
-        )
+        normed = mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps)
+        if resident_slots is not None:
+            fo = lay.resident_ffn(normed, resident_slots[i])
+        else:
+            fo, _ = lay.ffn_forward(normed, last_ids=ws.last_ids, next_layer=nxt_lay, next_ids=nxt_ids)
         h = h + fo
         if not a.is_moe:
             if prev_h is not None:
@@ -841,11 +848,28 @@ def slab_greedy_generate(model: QwenSlabModel, prompt_ids: list[int], max_new: i
     return logits, [first, *(token for token, _ in steps)]
 
 
-def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int):
+def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int, *, resident=False):
     """Yield each greedy token as soon as available, with logits for parity checks."""
     assert model.embed is not None and model.norm is not None and model.head is not None
+    slots = model.resident_slot_table() if resident else None
     h0 = model.embed(prompt_ids)
-    h_out, seq_kvs, _ = prefill_stage_batch(model, h0, [len(prompt_ids)])
+    # Keep the bounded expert-group prefill for long prompts: splitting a
+    # grouped quantized matmul at arbitrary token boundaries changes rounding.
+    if slots is None or len(prompt_ids) > 256:
+        h_out, seq_kvs, _ = prefill_stage_batch(model, h0, [len(prompt_ids)])
+    else:
+        # A single greedy stream needs neither routing signatures nor a
+        # per-layer fence: all slab slots remain immutable through decode.
+        h_out = h0
+        kv = SeqKV(len(prompt_ids), {}, {})
+        eps = model.a.rms_norm_eps
+        for i, layer in model.layers.items():
+            normed = mx.fast.rms_norm(h_out, layer.in_norm, eps)
+            attn, key, value = layer.attn.prefill_seq(normed)
+            kv.k[i], kv.v[i] = key.astype(mx.bfloat16), value.astype(mx.bfloat16)
+            h_out = h_out + attn
+            h_out = h_out + layer.resident_ffn(mx.fast.rms_norm(h_out, layer.post_norm, eps), slots[i])
+        seq_kvs = [kv]
     prefill_logits = model.head(mx.fast.rms_norm(h_out[-1:], model.norm, model.a.rms_norm_eps)).astype(mx.float32)
     mx.eval(prefill_logits)
     tok = int(mx.argmax(prefill_logits[0]).item())
@@ -853,7 +877,7 @@ def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int)
     ws = WaveKVState(model.a, seq_kvs, [1], model.lo, model.hi, max_new=max_new + 2, ragged=False)
     for _ in range(max_new - 1):
         hd = model.embed([tok])
-        hd = step_stage_wave(model, ws, hd)
+        hd = step_stage_wave(model, ws, hd, resident_slots=slots)
         lg = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
         mx.eval(lg)
         tok = int(mx.argmax(lg[0]).item())

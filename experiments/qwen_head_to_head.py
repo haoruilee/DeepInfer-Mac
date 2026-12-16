@@ -19,7 +19,7 @@ PROMPTS = [
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=["slab", "mlx-lm", "mlx-lm-lazy"])
+    parser.add_argument("engine", choices=["slab", "slab-resident", "mlx-lm", "mlx-lm-lazy"])
     parser.add_argument("model", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--cache-gb", type=float, default=4)
@@ -31,14 +31,14 @@ def main():
     else:
         jobs = [(p, None) for p in PROMPTS]
     tokenizer = Tokenizer.from_file(str(args.model / "tokenizer.json"))
-    if args.engine == "slab":
+    if args.engine.startswith("slab"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
         from qwen_slab_engine import QwenSlabModel, slab_greedy_steps
         load_start = perf_counter()
         model = QwenSlabModel(args.model, cache_gb=args.cache_gb)
 
         def steps(ids, count):
-            return slab_greedy_steps(model, ids, count)
+            return slab_greedy_steps(model, ids, count, resident=args.engine == "slab-resident")
     else:
         from mlx_lm import load
         from mlx_lm.utils import load_model
@@ -55,7 +55,7 @@ def main():
 
     result = dict(engine=args.engine, mlx=version("mlx"), load_s=perf_counter() - load_start,
                   model_type=json.loads((args.model / "config.json").read_text())["model_type"], runs=[])
-    if args.engine == "slab":
+    if args.engine.startswith("slab"):
         result["cache_gib"] = args.cache_gb
     else:
         result["mlx_lm"] = version("mlx-lm")
@@ -86,7 +86,7 @@ def main():
         result["peak_mlx_bytes"] = mx.get_peak_memory()
         args.out.write_text(json.dumps(result, indent=2) + "\n")
         print(args.engine, i, ttft, seconds, tokens, flush=True)
-    if args.engine == "slab":
+    if args.engine.startswith("slab"):
         model.close()
 
 

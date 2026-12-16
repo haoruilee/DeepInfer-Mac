@@ -698,6 +698,8 @@ class MoE:
           SKIP_MISS_BELOW: at decode, an expert that is not cached and carries less than this share
             of the token's routing weight is skipped instead of read."""
         L = x.shape[0]
+        if (L == 1 and self.SKIP_MISS_BELOW <= 0) or (L > 1 and not self.PREFILL_TOPK):
+            return w, idx_np
         drop = np.zeros(idx_np.shape, dtype=bool)
         if L > 1 and self.PREFILL_TOPK and self.PREFILL_TOPK < idx_np.shape[1]:
             wn = np.array(w.astype(mx.float32))
@@ -751,25 +753,31 @@ class MoE:
     def _experts_into(self, y, x, xq, w, idx_np, group):
         slab, slots = self.experts.get_slots(self.key, group)
         slot_of = dict(zip(group, slots))
-        rows, cols = np.nonzero(np.isin(idx_np, group))
-        order = np.argsort(np.array([slot_of[e] for e in idx_np[rows, cols]]), kind="stable")
-        rows, cols = rows[order], cols[order]
-        rhs = mx.array(np.array([slot_of[e] for e in idx_np[rows, cols]], dtype=np.uint32))[:, None]
-        r = mx.array(rows.astype(np.int32))
-        xr = xq[r][:, None, None, :]  # [n, 1, 1, dim]
         q1, q3, q2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
-        wk = w[r, mx.array(cols.astype(np.int32))].astype(mx.float32)[:, None, None, None]
-        if x.shape[0] > 1:  # prefill: each expert's rows as one matmul (1.67x vs per-pair gather_qmm)
-            pair_slots = [slot_of[e] for e in idx_np[rows, cols]]
-            o = _per_expert_ffn(xq[r], wk.reshape(-1, 1), pair_slots, q1, q3, q2, self.a.swiglu_limit, xq.dtype)
+        if x.shape[0] > 1:  # prefill: each expert's rows as one matmul
+            rows, cols = np.nonzero(np.isin(idx_np, group))
+            pair_slots = np.array([slot_of[e] for e in idx_np[rows, cols]])
+            order = np.argsort(pair_slots, kind="stable")
+            r = mx.array(rows[order].astype(np.int32))
+            wk = w[r, mx.array(cols[order].astype(np.int32))].astype(mx.float32)
+            o = _per_expert_ffn(xq[r], wk.reshape(-1, 1), pair_slots[order],
+                                q1, q3, q2, self.a.swiglu_limit, xq.dtype)
             return y.at[r].add(o)
+
+        # Decode has one input row. Keep only this group's columns (a pruned
+        # expert is -1), in the same stable physical-slot order as prefill.
+        pairs = sorted((slot_of[e], j) for j, e in enumerate(idx_np[0].tolist()) if e in slot_of)
+        indices, cols = zip(*pairs)
+        rhs = mx.array(indices, dtype=mx.uint32)[:, None]
+        xr = mx.broadcast_to(xq, (len(pairs), 1, 1, xq.shape[-1]))
+        wk = w[0, mx.array(cols)].astype(mx.float32)[:, None, None, None]
         key = (q1[3], q3[3], q2[3])
         f = _ffn_fns.get(key)
         if f is None:
             f = _ffn_fns[key] = mx.compile(lambda xr, rhs, wk, lim, a1, b1, c1, a3, b3, c3, a2, b2, c2: _slab_ffn(
                 xr, rhs, wk, lim, (a1, b1, c1, key[0]), (a3, b3, c3, key[1]), (a2, b2, c2, key[2])))
         o = f(xr, rhs, wk, mx.array(self.a.swiglu_limit, dtype=mx.float32), *q1[:3], *q3[:3], *q2[:3])
-        return y + o.sum(axis=0, keepdims=True) if x.shape[0] == 1 else y.at[r].add(o)
+        return y + o.sum(axis=0, keepdims=True)
 
     def route(self, x: mx.array, image_mask: mx.array | None = None):
         w, idx, _, _ = self._route_shared(x, self._bias(x, image_mask))

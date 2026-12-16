@@ -60,3 +60,13 @@ The start advantage shrank to less than two seconds by request eight.
 DeepInfer scored one fewer correct answer across the two trials. This is not
 a win on sustained correct answers per hour. No result here measures ds4 or
 DeepSeek-V4.1-Flash.
+
+## Testing device-side routing
+
+For repeated single-stream generation with enough memory for every expert,
+use `python experiments/qwen_head_to_head.py slab-resident "$SLAB" resident.json --cache-gb 16`
+for the 30B checkpoint. The budget is for experts only. The first request
+includes populating the slab. Inputs longer than 256 tokens retain grouped
+prefill; subsequent decode still routes on device. Use ordinary `slab` to
+stream with a smaller cache. [The device dispatch test](../dispatch/README.md)
+uses a tiny fixture; the 30B results above predate this option.

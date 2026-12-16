@@ -18,6 +18,7 @@ reads them is lazy until the next routing sync; eviction never hands those out.
 from __future__ import annotations
 
 import fcntl
+import heapq
 import json
 import os
 import threading
@@ -197,55 +198,71 @@ class ExpertStore:
             if fut is None or fut.done():
                 yield k, slot
 
-    def _take_slot(self, slab: Slab, optional: bool, protect: set[int] = frozenset(), key: str | None = None) -> int | None:
-        if optional:
-            pending = sum(not f.done() for k, slot in slab.lru.items()
-                          if slot not in slab.busy and (f := self.inflight.get(k)) is not None)
-            # Reserve three windows even before the lazy pin sets fill up. Merely leaving
-            # one free batch now lets a cold-start prefetch starve the second demand batch.
-            if pending >= slab.slots - 3 * slab.request_limit:
-                return None
-        candidates = list(self._evictable(slab, protect))
-        # Completed unpinned records count as available, even when the slab has no free slots.
-        # Leave a whole request available: speculative writes cannot be cancelled mid-preadv.
-        if optional and len(slab.free) + len(candidates) <= slab.request_limit:
-            return None
-        if slab.free:
-            return slab.free.pop()
-        if self._needed or self._anchors:
-            # Experts reserved for the running layer (and loop-cut per-layer hot anchors outside the
-            # 5-group streaming arena) are protected from cold streaming misses.
-            spare = [c for c in candidates if c[0] not in self._needed and c[0] not in self._anchors.get(c[0][0], ())]
-            if optional and not spare:
-                return None
-            if not spare and self._needed:
-                spare = [c for c in candidates if c[0] not in self._needed]
-            candidates = spare or candidates
-        if candidates:
+    def _take_slots(self, slab: Slab, count: int, optional: bool, protect: set[int], key: str):
+        """Yield slots under the store lock. The caller protects each slot before resuming.
+
+        Within one request, rates and layer distance are fixed. Rank each eligible
+        tier once; only partition quotas depend on earlier replacements. Readers
+        finishing during selection can add candidates, never invalidate a choice.
+        """
+        while count:
+            limit = count
+            free = len(slab.free)
+            if optional and free < 3 * slab.request_limit + limit:
+                # Every new read may stay in flight. Leave two pin windows and
+                # one demand window even at cold start. Recheck at the boundary.
+                pending = sum(not f.done() for k, f in self.inflight.items()
+                              if k in slab.lru and slab.lru[k] not in slab.busy)
+                limit = min(limit, slab.slots - 3 * slab.request_limit - pending)
+                if limit <= 0:
+                    return
+            # With enough free space, neither admission nor replacement
+            # needs a walk over the existing records.
+            if not free or (optional and free < slab.request_limit + limit):
+                candidates = list(self._evictable(slab, protect))
+                if optional:
+                    limit = min(limit, free + len(candidates) - slab.request_limit)
+                    if limit <= 0:
+                        return
+            if free:
+                for _ in range(min(limit, free)):
+                    count -= 1
+                    yield slab.free.pop()
+                continue
+            if self._needed or self._anchors:
+                spare = [c for c in candidates if c[0] not in self._needed
+                         and c[0] not in self._anchors.get(c[0][0], ())]
+                if optional and not spare:
+                    return
+                if not spare and self._needed:
+                    spare = [c for c in candidates if c[0] not in self._needed]
+                candidates = spare or candidates
+            if not candidates:
+                raise MemoryError("expert cache too small for one layer's experts; raise --cache-gb")
+
             if self.POLICY == "lru":
-                k, slot = candidates[0]
+                victims = candidates[:limit]
             elif self.POLICY == "lfu":
-                k, slot = min(candidates, key=lambda it: self._p(it[0]))
+                victims = heapq.nsmallest(limit, candidates, key=lambda it: self._p(it[0]))
             elif self.POLICY == "partition":
-                k, slot = self._victim_partition(slab, candidates, key)
+                victims = [self._victim_partition(slab, candidates, key)]
             else:
-                k, slot = self._victim(candidates)
-            self.inflight.pop(k, None)
-            del slab.lru[k]
-            if k in self._prefetched:
-                self.stats["spec_wasted_bytes"] += self.layouts[k[0]].nbytes
-            self._prefetched.discard(k)
-            return slot
-        if optional:
-            return None
-        raise MemoryError("expert cache too small for one layer's experts; raise --cache-gb")
+                victims = self._cycle_victims(candidates, limit)
+            for k, slot in victims:
+                self.inflight.pop(k, None)
+                del slab.lru[k]
+                if k in self._prefetched:
+                    self.stats["spec_wasted_bytes"] += self.layouts[k[0]].nbytes
+                    self._prefetched.discard(k)
+                count -= 1
+                yield slot
 
     def _p(self, k) -> float:
         r, t = self._rate.get(k, (self._p0, self._sweep))
         p = r * self._lam ** (self._sweep - t)
         return max(p, 1e-4)  # an unused guess keeps the prior: it is evicted before any used expert
 
-    def _victim(self, candidates):
+    def _cycle_victims(self, candidates, limit):
         """The candidate with the largest expected next use, in layers: its layer comes round in
         `dist` layers and then routes to it with probability p (a decayed use rate), so
         E = dist + n (1 - p) / p."""
@@ -256,7 +273,7 @@ class ExpertStore:
             p = self._p(k)
             return ((self._pos[k[0]] - self._at) % n or n) + n * (1 - p) / p
 
-        return max(candidates, key=enu)
+        return heapq.nlargest(limit, candidates, key=enu)
 
     def _victim_partition(self, slab: Slab, candidates, key: str | None):
         """Oldest candidate of the incoming layer once it holds its share of the slab, else the
@@ -351,7 +368,7 @@ class ExpertStore:
         already resident are never evicted to make room for the others. `cold` inserts at the
         LRU end that is evicted first. Call `demand` to protect hits until compute is submitted."""
         with self.lock:
-            self._prefetch_locked(key, list(dict.fromkeys(int(e) for e in ids)), optional, cold)
+            self._prefetch_locked(key, [int(e) for e in ids], optional, cold)
 
     @staticmethod
     def _join_reads(parts):
@@ -382,14 +399,16 @@ class ExpertStore:
             raise ValueError("expert ids must be nonnegative")
         slab = self.slabs[key]
         self._discard_failed(key, ids)
+        missing = [e for e in dict.fromkeys(ids) if (key, e) not in slab.lru]
+        if not missing:
+            return
         protect = {slab.lru[(key, e)] for e in ids if (key, e) in slab.lru}
-        for i, e in enumerate(ids):
+        slots = self._take_slots(slab, len(missing), optional, protect, key)
+        for i, e in enumerate(missing):
             k = (key, e)
-            if k in slab.lru:
-                continue
-            slot = self._take_slot(slab, optional, protect, key)
+            slot = next(slots, None)
             if slot is None:
-                self.stats["spec_skipped"] += sum((key, e) not in slab.lru for e in ids[i:])
+                self.stats["spec_skipped"] += len(missing) - i
                 return
             slab.lru[k] = slot
             if cold:
@@ -465,15 +484,21 @@ class ExpertStore:
         ids = [int(e) for e in ids]
         with self.lock:
             self._touch(key, ids)  # under any policy, so a switch starts from the same state
+            ready = not self._closed
             for e in ids:
                 k = (key, e)
                 fut = self.inflight.get(k)
-                if k in slab.lru and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None)):
+                present = k in slab.lru
+                if present and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None)):
                     self.stats["prefetch_hits" if k in self._prefetched else "hits"] += 1
                 else:
                     self.stats["misses"] += 1
+                ready = ready and fut is None and present
                 self._prefetched.discard(k)
                 self._needed.discard(k)
+            if ready:
+                # Pin before releasing the lock; no I/O or lease is needed.
+                return slab, self._pin(slab, key, ids)
         with self.demand(key, ids) as reads:
             for fut in reads:
                 if fut is not None:
@@ -483,12 +508,17 @@ class ExpertStore:
                     finally:
                         self.stats["wait_s"] += time.perf_counter() - t
             with self.lock:
-                slots = [slab.lru[(key, e)] for e in ids]
                 for e in ids:
                     self.inflight.pop((key, e), None)
-                    slab.lru.move_to_end((key, e))
-                slab.pins = [slab.pins[1], set(slots)]
-        return slab, slots
+                return slab, self._pin(slab, key, ids)
+
+    @staticmethod
+    def _pin(slab, key, ids):
+        slots = [slab.lru[(key, e)] for e in ids]
+        for e in ids:
+            slab.lru.move_to_end((key, e))
+        slab.pins = [slab.pins[1], set(slots)]
+        return slots
 
     def close(self):
         """Drain readers before closing their descriptors. Call from the compute thread."""

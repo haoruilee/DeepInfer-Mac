@@ -250,3 +250,25 @@ def test_scheme2_non_yoco_and_large_dense_modes(tmp_path: Path):
     assert out_tok2.shape == (4,)
     llm_dn.close()
 
+
+def test_resident_greedy_routes_on_device(tmp_path):
+    from qwen_slab_engine import slab_greedy_steps
+
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    m = QwenSlabModel(root, cache_gb=112 * 16384 / 2**30)
+    try:
+        for repeats in (1, 27, 53):
+            prompt = [3, 14, 15, 92, 65] * repeats
+            expected = list(slab_greedy_steps(m, prompt, 8))
+            # Enter with mixed residency: slots are not in expert ID order.
+            actual = list(slab_greedy_steps(m, prompt, 8, resident=True))
+            assert [t for t, _ in actual] == [t for t, _ in expected]
+            for (_, a), (_, b) in zip(actual, expected):
+                np.testing.assert_allclose(np.array(a), np.array(b), atol=1e-4, rtol=0)
+            loaded = m.store.stats["bytes"]
+            list(slab_greedy_steps(m, prompt, 4, resident=True))
+            assert m.store.stats["bytes"] == loaded
+            m.store.clear_cache()
+    finally:
+        m.close()
