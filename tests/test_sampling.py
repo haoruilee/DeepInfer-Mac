@@ -106,3 +106,33 @@ def test_generate_strict_tokens_state_and_logprobs(wrong_draft, adaptive, stop):
 def test_zero_tokens_does_not_sample_or_seed():
     ds = DSpark.__new__(DSpark)
     assert list(ds.generate(None, None, None, None, SamplingParams(max_tokens=0), None, None, set(), 0)) == []
+
+
+def test_greedy_server_ids_and_mixed_logprobs():
+    import mlx.core as mx
+    from deepinfer_mac.serving import Request, Scheduler
+
+    args = SimpleNamespace(vocab_size=129280, n_routed_experts=8)
+    llm = SimpleNamespace(args=args, weights=SimpleNamespace(experts=SimpleNamespace(layouts={})))
+    scheduler = Scheduler(llm, 2)
+    scores = np.zeros((2, args.vocab_size), dtype=np.float32)
+    scores[:, [0, 2, 129262, 129263, 129264]] = 10
+    scores[0, [11, 17]] = 3  # ties choose the first unmasked token
+    scores[1, 31] = 2
+    events = []
+    batch = []
+    for _ in range(2):
+        req = Request([5], SamplingParams(temperature=0), None, lambda k, v: events.append((k, v)))
+        req.ready(0)
+        batch.append(req)
+    assert scheduler._sample_rows(batch, mx.array(scores)) == 2
+    assert events[-2:] == [("tok", (11, None)), ("tok", (31, None))]
+    batch[0].sp.blacklist = (11,)
+    batch[1].sp.want_logprobs = True
+    batch[1].sp.top_logprobs = 2
+    scheduler._sample_rows(batch, mx.array(scores))
+    assert events[-2] == ("tok", (0, None))
+    token, lps = events[-1][1]
+    assert token == 31
+    assert lps[0][0] == _distribution(scores[1], batch[1].sp, None)[31]
+    assert len(lps[0][1]) == 2

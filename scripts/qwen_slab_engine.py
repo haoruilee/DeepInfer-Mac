@@ -276,6 +276,35 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2) -
     return wk * o.reshape(-1, o.shape[-1]).astype(mx.float32)
 
 
+def _route_topk(logits, k, normalize):
+    probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+    idx = mx.argpartition(-probs, kth=k - 1, axis=-1)[:, :k]
+    w = mx.take_along_axis(probs, idx, axis=-1)
+    if normalize:
+        w = w / mx.sum(w, axis=-1, keepdims=True)
+    return w, idx
+
+
+def _resident_ffn(h, logits, slots, k, normalize, projections):
+    w, idx = _route_topk(logits, k, normalize)
+    rhs = slots[idx.reshape(-1)]
+    order = mx.argsort(rhs)
+    if h.shape[0] == 1:
+        xr = mx.broadcast_to(h, (k, 1, h.shape[-1]))
+    else:
+        rows = order // k
+        xr = h[rows][:, None, :]
+    out = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
+    if h.shape[0] == 1:
+        return out.sum(axis=0, keepdims=True).astype(h.dtype)
+    return mx.zeros(h.shape, dtype=mx.float32).at[rows].add(out).astype(h.dtype)
+
+
+# Only decode has a fixed shape across prompts. Don't compile a graph
+# for every different prefill length.
+_resident_decode = mx.compile(_resident_ffn)
+
+
 class QwenSlabLayer:
     def __init__(
         self,
@@ -302,33 +331,14 @@ class QwenSlabLayer:
 
     def route(self, h: mx.array) -> tuple[mx.array, mx.array]:
         assert self.gate is not None
-        logits = self.gate(h)
-        probs = mx.softmax(logits.astype(mx.float32), axis=-1)
-        k = self.a.top_k
-        idx = mx.argpartition(-probs, kth=k - 1, axis=-1)[:, :k]
-        w = mx.take_along_axis(probs, idx, axis=-1)
-        if self.a.norm_topk_prob:
-            w = w / mx.sum(w, axis=-1, keepdims=True)
-        return w, idx
+        return _route_topk(self.gate(h), self.a.top_k, self.a.norm_topk_prob)
 
     def resident_ffn(self, h: mx.array, slots: mx.array) -> mx.array:
         """Keep top-k routing and physical slot grouping on device."""
         slab = self.store.slabs[self.key]
         projections = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
-        k = self.a.top_k
-        # Bound expanded (token, expert) activations on long prompts.
-        w, idx = self.route(h)
-        rhs = slots[idx.reshape(-1)]
-        order = mx.argsort(rhs)
-        if h.shape[0] == 1:
-            xr = mx.broadcast_to(h, (k, 1, h.shape[-1]))
-        else:
-            rows = order // k
-            xr = h[rows][:, None, :]
-        out = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
-        if h.shape[0] == 1:
-            return out.sum(axis=0, keepdims=True).astype(h.dtype)
-        return mx.zeros(h.shape, dtype=mx.float32).at[rows].add(out).astype(h.dtype)
+        run = _resident_decode if h.shape[0] == 1 else _resident_ffn
+        return run(h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections)
 
     def issue_readahead(self, ids: list[int] | None) -> None:
         if self.readahead <= 0 or not ids or not hasattr(self.store, "prefetch"):
@@ -871,17 +881,32 @@ def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int,
             h_out = h_out + layer.resident_ffn(mx.fast.rms_norm(h_out, layer.post_norm, eps), slots[i])
         seq_kvs = [kv]
     prefill_logits = model.head(mx.fast.rms_norm(h_out[-1:], model.norm, model.a.rms_norm_eps)).astype(mx.float32)
-    mx.eval(prefill_logits)
-    tok = int(mx.argmax(prefill_logits[0]).item())
-    yield tok, prefill_logits[0]
+    token = mx.argmax(prefill_logits, axis=-1)
+    yield int(token.item()), prefill_logits[0]
+    if max_new <= 1:
+        return
     ws = WaveKVState(model.a, seq_kvs, [1], model.lo, model.hi, max_new=max_new + 2, ragged=False)
+    pending = None
     for _ in range(max_new - 1):
-        hd = model.embed([tok])
-        hd = step_stage_wave(model, ws, hd, resident_slots=slots)
-        lg = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
-        mx.eval(lg)
-        tok = int(mx.argmax(lg[0]).item())
-        yield tok, lg[0]
+        hd = step_stage_wave(model, ws, model.embed(token), resident_slots=slots)
+        logits = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
+        token = mx.argmax(logits, axis=-1)
+        if slots is None:
+            yield int(token.item()), logits[0]
+        else:
+            # The immutable slab allows one token of overlap. The next embedding
+            # consumes the device ID directly while the host collects its predecessor.
+            mx.async_eval(token, logits)
+            if pending is not None:
+                try:
+                    yield int(pending[0].item()), pending[1][0]
+                except GeneratorExit:
+                    # Charge outstanding work to this request on early EOS.
+                    mx.eval(token)
+                    raise
+            pending = token, logits
+    if pending is not None:
+        yield int(pending[0].item()), pending[1][0]
 
 
 def load_tokenizer(model_dir: Path):

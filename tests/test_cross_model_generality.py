@@ -267,7 +267,12 @@ def test_resident_greedy_routes_on_device(tmp_path):
             for (_, a), (_, b) in zip(actual, expected):
                 np.testing.assert_allclose(np.array(a), np.array(b), atol=1e-4, rtol=0)
             loaded = m.store.stats["bytes"]
-            list(slab_greedy_steps(m, prompt, 4, resident=True))
+            short = list(slab_greedy_steps(m, prompt, 1, resident=True))
+            assert [t for t, _ in short] == [expected[0][0]]
+            stream = slab_greedy_steps(m, prompt, 4, resident=True)
+            assert [next(stream)[0] for _ in range(2)] == [t for t, _ in expected[:2]]
+            stream.close()
+            assert [t for t, _ in slab_greedy_steps(m, prompt, 2, resident=True)] == [t for t, _ in expected[:2]]
             assert m.store.stats["bytes"] == loaded
             m.store.clear_cache()
     finally:

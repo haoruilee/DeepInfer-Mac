@@ -32,7 +32,7 @@ class Request:
         self.wait_ms = (perf_counter() - self.submitted) * 1000
         self.send("ready", cached)
 
-    def token(self, token, logprob, top):
+    def token(self, token, logprob=None, top=None):
         if not self.count:
             self.ttft_ms = (perf_counter() - self.submitted) * 1000
         self.count += 1
@@ -55,6 +55,7 @@ class Scheduler:
         self.llm = llm
         self.rows = rows
         self.pending = deque()
+        self._greedy = None
         self.store_size = llm.args.n_routed_experts * sum(
             layout.nbytes for key, layout in llm.weights.experts.layouts.items() if key.startswith("L"))
         self.bandwidth = 3e9  # initial M4 estimate; update from completed prefill sweeps
@@ -177,12 +178,31 @@ class Scheduler:
         return (req.count >= req.sp.max_tokens or req.last in req.sp.stop_token_ids
                 or (req.last == EOS_ID and not req.sp.ignore_eos))
 
-    def _sample(self, req, scores):
-        if req.cancelled.is_set():
-            return
-        req.token(*sample_lp(scores, req.sp, req.rng))
-        if self._finished(req):
-            self._complete(req)
+    def _sample_rows(self, requests, scores):
+        """Transfer only token IDs when the entire batch needs unscored greedy output."""
+        greedy = all(r.sp.temperature <= 0 and not getattr(r.sp, "want_logprobs", False)
+                     and r.sp.blacklist == SamplingParams.blacklist for r in requests)
+        if greedy:
+            if self._greedy is None:
+                from .batch_job import make_sampler
+
+                self._greedy = make_sampler(0, self.llm.args.vocab_size)
+            outputs = self._greedy(scores).tolist()
+        else:
+            outputs = np.array(scores)
+
+        emitted = 0
+        for req, output in zip(requests, outputs):
+            if req.cancelled.is_set():
+                continue
+            if greedy:
+                req.token(output)
+            else:
+                req.token(*sample_lp(output, req.sp, req.rng))
+            emitted += 1
+            if self._finished(req):
+                self._complete(req)
+        return emitted
 
     def _prefill(self, requests):
         from .batch import prefill_ragged_prompts
@@ -199,8 +219,7 @@ class Scheduler:
         with self.lock:
             self.stats["prefill_sweeps"] = self.stats.get("prefill_sweeps", 0) + 1
             self.stats["batch_prefill_bytes"] = self.stats.get("batch_prefill_bytes", 0) + payload
-        for req, row in zip(requests, np.array(scores)):
-            self._sample(req, row)
+        self._sample_rows(requests, scores)
         return states
 
     def _batch(self, batch, promoted=None):
@@ -248,10 +267,7 @@ class Scheduler:
                 with self.lock:
                     self.active = len(batch)
                     self.stats["peak_rows"] = max(self.active, self.stats["peak_rows"])
-            logits = np.array(step(model, bs, [r.last for r in batch]))
-            for req, row in zip(batch, logits):
-                previous = req.count
-                self._sample(req, row)
-                emitted += req.count - previous
+            logits = step(model, bs, [r.last for r in batch])
+            emitted += self._sample_rows(batch, logits)
         self.llm.last_stats = {"output_tokens": emitted, "reused_tokens": 0,
                                "expert_GB_read": round((model.w.experts.stats["bytes"] - self._start_bytes) / 1e9, 3)}
