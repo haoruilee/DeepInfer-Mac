@@ -222,6 +222,8 @@ shapes can change logits and sampled text. Check `/stats` → `scheduler` for qu
 first-token time, peak active rows and refills. Compare configurations on the same machine
 with `python experiments/serve_load.py results.json` after starting each fresh server.
 
+**Four clients, independent requests.** In a [streaming benchmark](paper/logs/online) on four MacBook Airs, each laptop answered the same 12 synthetic packing-list questions correctly in both modes. Median wall time fell from 470.0 s (serial) to 109.9 s (four rows, 4 GiB expert cache). Median time to first visible text was still 34.6 s. Use this configuration for queued extraction rather than low-latency chat.
+
 To share load across independent replicas, forward each remote server to a different local
 port over SSH. For example, with two replicas listening locally on ports 8101 and 8102:
 

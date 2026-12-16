@@ -201,6 +201,8 @@ python -m deepinfer_mac batch in.jsonl -o out.jsonl --samples 16   # 离线批�
 
 短文本并发可用 `python -m deepinfer_mac serve --rows 4`。服务根据预计重复读取量和预填充带宽，给突发请求留出 5–100 毫秒的合批时间，在 token 之间用新请求替换已结束的行。命中前缀缓存、带图片、语法约束、推测解码，或输入加请求输出上限超过 4,096 token 时走串行路径。默认 `--rows 1`。每个请求独立使用随机种子，但批量内核的数值差异可能改变采样文本。通过 `/stats` 的 `scheduler` 查看队列、首 token 时间、峰值行数和补位次数。分别启动新服务后，用 `python experiments/serve_load.py results.json` 做同机对比。
 
+**四客户端独立请求。** 在[流式实测](paper/logs/online)中，四台 MacBook Air 各自完成同一组 12 道合成装箱单查询，两种配置均全部答对。使用 4 GiB 专家缓存，单机整轮耗时中位数从串行的 470.0 秒降至四路合批的 109.9 秒。首段可见文本仍需约 34.6 秒，更适合排队处理的提取任务。
+
 多机部署时，用 SSH 将各台机器的服务端口转发到本机不同端口。例如两个副本分别位于 8101 和 8102：
 
 ```bash

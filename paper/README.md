@@ -45,3 +45,25 @@ The rewrite draws on three complementary writing references:
 - [George Orwell, Politics and the English Language](https://www.orwellfoundation.com/the-orwell-foundation/orwell/essays-and-other-works/politics-and-the-english-language/): replace stock phrasing and unnecessary abstraction with specific words and actions.
 
 The systems argument was also compared with the structure of [LLM in a Flash](https://arxiv.org/abs/2312.11514): connect a hardware constraint to a design decision and then to a measured consequence. These are editorial references, not technical novelty claims or a basis for inventing a research chronology. The manuscript retains its AI-use disclosure.
+
+## Independent HTTP lookups
+
+Use a fresh server for each condition. For serial and I/O-window runs, start
+`python -m deepinfer_mac serve --cache-gb 4 --rows 1` and change 1 to 4 respectively.
+For the fixed 5 ms control, run from the repository root:
+
+```bash
+python -c 'from deepinfer_mac.serving import Scheduler; Scheduler._gather_budget = lambda self, length: .005; from deepinfer_mac.__main__ import main; main()' serve --cache-gb 4 --rows 4
+```
+
+Run `python experiments/serve_load.py a0.json --clients 4` on the client, using
+`--port` for forwarded ports. Files a0–a3 and b0–b3 are the first and second
+conditions (serial first on ranks 0 and 2, fixed first on 1 and 3); opt0–opt3
+are the I/O window. Rank 1 is M3, rank 2 is local. Rebuild the table with
+`python paper/figures/make_online.py` using the files in `paper/logs/online/`.
+
+For `gateway16.json`, keep the four I/O-window servers running and start
+`python -m deepinfer_mac gateway --port 18870 18860 18861 18862 18863`
+with the four local or forwarded server ports. Run
+`python experiments/serve_load.py gateway16.json --port 18870 --clients 16`.
+To compare more clients at fixed work, pass the same `--requests 96 --start-id 100` for each concurrency level.

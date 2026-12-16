@@ -1,4 +1,4 @@
-"""Score independent streaming order lookups. Each client contributes three queries."""
+"""Score independent streaming order lookups. Default workload: three queries per client."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -42,7 +42,11 @@ def query(base, i):
                 first_text_s=ttft, total_s=perf_counter() - start)
 
 
-def benchmark(base, clients=4):
+def benchmark(base, clients=4, *, requests_count=None, start_id=0):
+    count = 3 * clients if requests_count is None else requests_count
+    if count < 1 or start_id < 0:
+        raise ValueError("need a positive request count and nonnegative start ID")
+
     def stats():
         r = requests.get(base + "/stats", timeout=10)
         r.raise_for_status()
@@ -54,12 +58,12 @@ def benchmark(base, clients=4):
     before = stats()
     start = perf_counter()
     with ThreadPoolExecutor(clients) as pool:
-        rows = list(pool.map(lambda i: query(base, i), range(3 * clients)))
+        rows = list(pool.map(lambda i: query(base, i), range(start_id, start_id + count)))
     seconds = perf_counter() - start
     after = stats()
     correct = sum(r["correct"] for r in rows)
     visible = [r["first_text_s"] for r in rows if r["first_text_s"] is not None]
-    return dict(seconds=seconds, correct=correct, correct_per_hour=3600 * correct / seconds,
+    return dict(clients=clients, seconds=seconds, correct=correct, correct_per_hour=3600 * correct / seconds,
                 empty=len(rows) - len(visible),
                 median_first_text_s=float(np.median(visible)) if visible else None,
                 p95_total_s=float(np.percentile([r["total_s"] for r in rows], 95)),
@@ -72,7 +76,10 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--requests", type=int, help="fixed workload size across concurrency levels")
+    parser.add_argument("--start-id", type=int, default=0, help="first packing list ID")
     args = parser.parse_args()
-    result = benchmark(f"http://127.0.0.1:{args.port}", args.clients)
+    result = benchmark(f"http://127.0.0.1:{args.port}", args.clients,
+                       requests_count=args.requests, start_id=args.start_id)
     args.output.write_text(json.dumps(result, indent=2))
     print({k: v for k, v in result.items() if k not in ("requests", "before", "after")})

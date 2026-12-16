@@ -1,0 +1,11 @@
+\begin{table}[htbp]
+\centering\small
+\caption{Independent order lookups, four clients per laptop. Correct counts pool the four machines. Other columns are medians across machines of run time, median time to first visible text, 95th percentile response time and total expert payload per run. Times in seconds.}
+\label{tab:online}
+\begin{tabular}{lrrrrr}\toprule
+Admission & Correct & Wall & First text & P95 & GB \\ \midrule
+Serial & 48/48 & 470.0 & 153.9 & 158.1 & 1,233.0 \\
+Fixed window & 48/48 & 166.8 & 36.1 & 56.3 & 438.4 \\
+I/O window & 48/48 & 109.9 & 34.6 & 37.4 & 258.1 \\
+\bottomrule\end{tabular}
+\end{table}
