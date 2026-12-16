@@ -9,7 +9,7 @@ import numpy as np
 import requests
 
 
-def query(base, i):
+def order(i, task):
     # Distinct tables and questions, one answer each. No shared system document.
     size = 6 + 3 * (i % 4)
     target = (7 * i + 2) % size
@@ -17,8 +17,21 @@ def query(base, i):
     table = "\n".join(f"order {1000 + i * 100 + j}: {v} units" for j, v in enumerate(values))
     order = 1000 + i * 100 + target
     prompt = f"Packing list {i}:\n{table}\nHow many units for order {order}? Reply with the number only."
-    payload = {"model": "deepseek-flash", "temperature": 0, "max_tokens": 8, "stream": True,
-               "thinking": {"type": "disabled"}, "messages": [{"role": "user", "content": prompt}]}
+    answer = values[target]
+    if task == "reconcile":
+        changes = [(target, -17 - i % 41), ((target + 1) % size, 52),
+                   (target, 5 + i % 11), ((target + 3) % size, -19)]
+        updates = "\n".join(f"order {1000 + i * 100 + j}: {delta:+d}" for j, delta in changes)
+        prompt = (f"Packing list {i}:\n{table}\nSigned adjustments in units:\n{updates}\n"
+                  f"After all adjustments, how many units for order {order}? Reply with the number only.")
+        answer += sum(delta for j, delta in changes if j == target)
+    return prompt, str(answer)
+
+
+def query(base, i, task, model, thinking):
+    prompt, expected = order(i, task)
+    payload = {"model": model, "temperature": 0, "max_tokens": 8, "stream": True,
+               **thinking, "messages": [{"role": "user", "content": prompt}]}
     parts = []
     ttft = None
     start = perf_counter()
@@ -38,16 +51,21 @@ def query(base, i):
         else:
             raise RuntimeError(f"request {i} ended without [DONE]")
     answer = "".join(parts).strip()
-    return dict(id=i, replica=resp.headers.get("x-deepinfer-replica"), expected=str(values[target]), answer=answer, correct=answer == str(values[target]),
+    return dict(id=i, replica=resp.headers.get("x-deepinfer-replica"), expected=expected,
+                answer=answer, correct=answer == expected,
                 first_text_s=ttft, total_s=perf_counter() - start)
 
 
-def benchmark(base, clients=4, *, requests_count=None, start_id=0):
+def benchmark(base, clients=4, *, requests_count=None, start_id=0, task="lookup",
+              model="deepseek-flash", backend="deepinfer"):
+    thinking = {"think": False} if backend == "ds4" else {"thinking": {"type": "disabled"}}
     count = 3 * clients if requests_count is None else requests_count
     if count < 1 or start_id < 0:
         raise ValueError("need a positive request count and nonnegative start ID")
 
     def stats():
+        if backend != "deepinfer":
+            return None
         r = requests.get(base + "/stats", timeout=10)
         r.raise_for_status()
         data = r.json()
@@ -58,16 +76,18 @@ def benchmark(base, clients=4, *, requests_count=None, start_id=0):
     before = stats()
     start = perf_counter()
     with ThreadPoolExecutor(clients) as pool:
-        rows = list(pool.map(lambda i: query(base, i), range(start_id, start_id + count)))
+        rows = list(pool.map(lambda i: query(base, i, task, model, thinking),
+                             range(start_id, start_id + count)))
     seconds = perf_counter() - start
     after = stats()
     correct = sum(r["correct"] for r in rows)
     visible = [r["first_text_s"] for r in rows if r["first_text_s"] is not None]
-    return dict(clients=clients, seconds=seconds, correct=correct, correct_per_hour=3600 * correct / seconds,
+    return dict(task=task, model=model, backend=backend, clients=clients,
+                seconds=seconds, correct=correct, correct_per_hour=3600 * correct / seconds,
                 empty=len(rows) - len(visible),
                 median_first_text_s=float(np.median(visible)) if visible else None,
                 p95_total_s=float(np.percentile([r["total_s"] for r in rows], 95)),
-                expert_bytes=after["store_bytes"] - before["store_bytes"],
+                expert_bytes=after["store_bytes"] - before["store_bytes"] if after else None,
                 before=before, after=after, requests=rows)
 
 
@@ -78,8 +98,12 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--requests", type=int, help="fixed workload size across concurrency levels")
     parser.add_argument("--start-id", type=int, default=0, help="first packing list ID")
+    parser.add_argument("--task", choices=["lookup", "reconcile"], default="lookup")
+    parser.add_argument("--backend", choices=["deepinfer", "ds4"], default="deepinfer")
+    parser.add_argument("--model", default="deepseek-flash", help="model name accepted by the server")
     args = parser.parse_args()
     result = benchmark(f"http://127.0.0.1:{args.port}", args.clients,
-                       requests_count=args.requests, start_id=args.start_id)
+                       requests_count=args.requests, start_id=args.start_id, task=args.task,
+                       backend=args.backend, model=args.model)
     args.output.write_text(json.dumps(result, indent=2))
     print({k: v for k, v in result.items() if k not in ("requests", "before", "after")})

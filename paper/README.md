@@ -67,3 +67,26 @@ For `gateway16.json`, keep the four I/O-window servers running and start
 with the four local or forwarded server ports. Run
 `python experiments/serve_load.py gateway16.json --port 18870 --clients 16`.
 To compare more clients at fixed work, pass the same `--requests 96 --start-id 100` for each concurrency level.
+
+### Single-Mac competitor protocol
+
+Use one 24 GB laptop, one server at a time. Test the same V4.1 Flash revision
+when available. Report the engine commit, model revision, weight format, cache
+budget and server flags: changing precision or checkpoint makes this a system
+comparison, not an isolated scheduler comparison. Record startup separately.
+Use a disjoint warm-up, restart between configurations and reverse engine order
+on the second pass. For each server run the same task, request IDs and client count:
+
+```bash
+# DeepInfer-Mac, --rows 4 --cache-gb 4
+python experiments/serve_load.py ours.json --port 8000 --task reconcile --clients 4 --requests 16 --start-id 300
+# ds4-server with SSD streaming; pass the model alias exposed by that server
+python experiments/serve_load.py ds4.json --port 8000 --backend ds4 --model deepseek-v4-flash --task reconcile --clients 4 --requests 16 --start-id 300
+```
+
+Repeat at one client and on plain `lookup`. The reconciliation task requires applying
+two signed adjustments and ignoring changes to other orders. Both backends stream
+greedy direct answers capped at eight tokens. Rank by exact answers per wall hour
+at matched accuracy and report median first visible text and P95 completion alongside.
+Missing ds4 storage telemetry is null. Published gateway results use four machines
+and must not be ranked against a single laptop.
