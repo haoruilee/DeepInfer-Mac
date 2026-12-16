@@ -90,3 +90,26 @@ greedy direct answers capped at eight tokens. Rank by exact answers per wall hou
 at matched accuracy and report median first visible text and P95 completion alongside.
 Missing ds4 storage telemetry is null. Published gateway results use four machines
 and must not be ranked against a single laptop.
+
+### Fixed-work concurrency sweep
+
+[Raw runs](logs/online/load/) use four warm replicas with four rows each.
+Each concurrency level processes IDs 100–195 in ascending concurrency order,
+then IDs 200–295 in reverse concurrency order. Each run uses eight output tokens
+at most. All levels scored 192/192. Rates divide 192 correct answers by the sum
+of both wall times; P95s are per run.
+
+| Clients | Correct/hour | P95 seconds (first / second) |
+| ---: | ---: | ---: |
+| 16 | 1,360 | 37.2 / 57.5 |
+| 20 | 1,236 | 62.0 / 60.7 |
+| 24 | 1,305 | 66.8 / 66.5 |
+| 32 | 1,526 | 75.6 / 92.3 |
+
+For this lookup workload, choose 16 for response time and 32 for throughput.
+Reconciliation is harder: the gateway scored 47/96 at 16 clients and 54/96 at
+24 on IDs 400–495. Of 91 misses, 87 ended with an equals sign. The original
+runs lack finish reasons; do not infer arithmetic accuracy from these partial
+responses. To isolate formatting from truncation, cross `--task reconcile` and
+`--task reconcile_digits` with `--max-tokens 8` and `--max-tokens 24`, keeping
+`--clients 16 --start-id 400 --requests 96`. All conditions retain exact scoring.
