@@ -1,0 +1,37 @@
+"""Replicated DeepSeek greedy generation with rank-sharded independent index scoring."""
+import argparse
+import json
+from pathlib import Path
+
+from .batch import Mesh
+from .engine import LLM, SamplingParams
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--hosts", required=True, help="ordered comma-separated addresses on a trusted network")
+    parser.add_argument("--rank", type=int, required=True)
+    parser.add_argument("--port", type=int, default=5600)
+    parser.add_argument("--cache-gb", type=float)
+    parser.add_argument("--max-tokens", type=int, default=32)
+    parser.add_argument("prompt", help="identical raw prompt on every rank")
+    args = parser.parse_args()
+    hosts = args.hosts.split(",")
+    if not 0 <= args.rank < len(hosts):
+        parser.error("--rank must index --hosts")
+    mesh = Mesh(args.rank, hosts, args.port)
+    llm = LLM(args.model, expert_cache_gb=args.cache_gb, index_mesh=mesh, speculative=False)
+    try:
+        sp = SamplingParams(temperature=0, max_tokens=args.max_tokens)
+        ids = [item.token_id for item in llm.generate(args.prompt, sp)[0]]
+        print(json.dumps(dict(rank=args.rank, ids=ids, text=llm.tokenizer.decode(ids),
+                              index_payload_bytes=mesh.sent), ensure_ascii=False))
+    finally:
+        llm.close()
+        for sock in mesh.socks.values():
+            sock.close()
+
+
+if __name__ == "__main__":
+    main()

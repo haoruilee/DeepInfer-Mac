@@ -363,7 +363,7 @@ def test_distributed_index_topk():
         try:
             start, end = spans[i]
             got = distributed_index_topk(attn, q, w, vis, keys[start:end], start, mesh)
-            assert mesh.sent == 3 * len(q) * a.index_topk * 6
+            assert mesh.sent == 3 * len(q) * a.index_topk * 4
             return np.array(got)
         finally:
             for sock in mesh.socks.values():
@@ -398,3 +398,23 @@ def test_dosa_reenters_after_low_overlap(monkeypatch):
     assert len(profile["slabs"]) == 1
     expected = flash._dense_slab(q, w, vis, keys, 512, False, 2048, 8, False, None)[0]
     np.testing.assert_array_equal(np.array(got), np.array(expected))
+
+
+def test_shard_id_exceeds_uint16():
+    from deepinfer_mac.model.flash_indexer_mlx import distributed_index_topk
+
+    class Local:
+        peers = []
+
+        def exchange(self, items):
+            assert not items
+            return {}
+
+    a = _tiny_indexer_args()
+    a.index_topk = 2
+    attn = _make_dummy_attn(a, 1)
+    keys = mx.zeros((65537, 128), mx.bfloat16)
+    keys[-2:] = 1
+    ids = distributed_index_topk(attn, mx.ones((1, 32, 128)), mx.ones((1, 32)),
+                                 mx.array([165537]), keys, 100000, Local())
+    assert ids.tolist() == [[165535, 165536]]

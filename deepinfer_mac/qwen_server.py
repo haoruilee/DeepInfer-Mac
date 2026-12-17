@@ -16,6 +16,7 @@ from tokenizers import Tokenizer
 from tokenizers.decoders import DecodeStream
 
 from .qwen_pages import PromptPages
+from .paged_attention import PagedWave
 
 try:
     import qwen_slab_engine as qwen
@@ -43,7 +44,9 @@ class ReplyQueue(asyncio.Queue):
 
 
 class Backend:
-    def __init__(self, root, cache_gb, draft_tokens, draft_root):
+    def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False):
+        self.paged = paged
+        self.peak_shared_pages = 0
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
         self.eos = self.tokenizer.token_to_id("<|im_end|>")
         self.draft_tokens = draft_tokens
@@ -61,6 +64,9 @@ class Backend:
         self.model = qwen.QwenSlabModel(root, cache_gb=cache_gb, cold_start=False)
         self.resident = self.model.a.is_moe and (
             self.model.store.slabs["L00"].slots >= len(self.model.layers) * self.model.a.n_experts)
+        if paged and (draft_tokens or not self.resident or self.model.a.head_dim not in (32, 64, 128)):
+            self.model.close()
+            raise ValueError("paged attention requires resident greedy Qwen with head dimension 32, 64 or 128")
         if draft_tokens and not self.resident:
             self.model.close()
             raise ValueError("Qwen speculation requires enough cache for all experts")
@@ -86,7 +92,7 @@ class Backend:
         return ids[self.reused:]
 
     def save_prompt(self):
-        self.pages.store(self.system, self.session.prefix, self.session.kv)
+        return self.pages.store(self.system, self.session.prefix, self.session.kv)
 
     @staticmethod
     def family(chat):
@@ -174,9 +180,26 @@ class RollingBatch:
 
     def start_decode(self):
         from mlx import core as mx
-        import numpy as np
 
         model = self.backend.model
+
+        if self.backend.paged:
+            if self.wave is None:
+                self.wave = PagedWave(model)
+            self.order = list(self.rows)
+            self.wave.bind(list(self.rows.values()))
+            self.backend.peak_shared_pages = max(self.backend.peak_shared_pages, self.wave.shared)
+        else:
+            self.bind_contiguous(model)
+        states = [self.rows[r] for r in self.order]
+        length = max(state.remaining for state in states)
+        tokens = mx.array([state.token for state in states])
+        for state in states:
+            state.kv = None
+        self.stream = qwen._decode_steps(model, self.wave, self.slots, tokens, length)
+
+    def bind_contiguous(self, model):
+        import numpy as np
 
         # Refill a vacant slot in place when the new sequence fits. Discard
         # any device lookahead by restoring each committed input position.
@@ -199,12 +222,6 @@ class RollingBatch:
             for i, row in enumerate(self.order):
                 if self.rows[row].kv is not None:
                     self.wave.swap_slot(i, 1, self.rows[row].kv, model.a)
-        states = [self.rows[r] for r in self.order]
-        length = max(state.remaining for state in states)
-        tokens = mx.array([state.token for state in states])
-        for state in states:
-            state.kv = None
-        self.stream = qwen._decode_steps(model, self.wave, self.slots, tokens, length)
 
     def advance(self, additions, cancelled):
         from mlx import core as mx
@@ -247,7 +264,7 @@ class RollingBatch:
                 state.signature = frozenset((layer, expert) for layer, a in enumerate(sample)
                                             for ids in a.tolist() for expert in ids)
                 backend.remember(state.chat, state.signature)
-            backend.save_prompt()
+            state.page_ids = backend.save_prompt()
             state.kv = session.kv
             state.position = session.kv.length
             state.session = state.suffix = None
@@ -304,7 +321,7 @@ def choose_request(backlog, history, active):
     return best
 
 
-def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False):
+def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False, paged=False):
     root = Path(root)
     pending = asyncio.Queue()
     stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
@@ -313,7 +330,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
     async def lifespan(app):
         with ThreadPoolExecutor(1) as worker:
             loop = asyncio.get_running_loop()
-            backend = await loop.run_in_executor(worker, Backend, root, cache_gb, draft_tokens, draft_root)
+            backend = await loop.run_in_executor(worker, Backend, root, cache_gb, draft_tokens, draft_root, paged)
             app.state.backend = backend
             pump = asyncio.create_task(dispatch(backend, worker))
             try:
@@ -329,7 +346,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
     async def metrics():
         backend = app.state.backend
         stats["store_bytes"] = backend.model.store.stats["bytes"]
-        return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used)
+        return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
+                    paged=backend.paged, peak_shared_pages=backend.peak_shared_pages)
 
     @app.get("/v1/models")
     async def models():

@@ -2,6 +2,7 @@
 import asyncio
 
 import httpx
+import pytest
 import mlx.core as mx
 from tokenizers import Tokenizer, models, pre_tokenizers
 
@@ -35,7 +36,8 @@ def test_expert_affinity_has_bounded_bypass():
     assert [choose_request(jobs, history, {2}) for _ in range(3)] == [2, 2, 0]
 
 
-def test_online_refill_preserves_independent_streams(tmp_path):
+@pytest.mark.parametrize("paged", [False, True])
+def test_online_refill_preserves_independent_streams(tmp_path, paged):
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
     vocab = {str(i): i for i in range(255)}
@@ -43,7 +45,7 @@ def test_online_refill_preserves_independent_streams(tmp_path):
     tok = Tokenizer(models.WordLevel(vocab, unk_token="unk"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     tok.save(str(root / "tokenizer.json"))
-    app = create_qwen_app(root, 0.01)
+    app = create_qwen_app(root, 0.01, paged=paged)
 
     async def run():
         async with app.router.lifespan_context(app), httpx.AsyncClient(

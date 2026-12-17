@@ -2519,7 +2519,7 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
 
     All ranks hold the same projected queries, in causal order. The key
     shards partition the global key sequence; start is the first global
-    position of this rank. Only K (global ID, BF16 score) pairs per row
+    position of this rank. At most K (local ID, BF16 score) pairs per row
     cross each directed link, irrespective of the local context length.
     """
     a = attn.a
@@ -2536,8 +2536,12 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
                 mx.zeros((rows,), mx.int32), vis],
         grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
         output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
-    ids = mx.where(idx < 0, -1, idx + start)
-    bits = scores.view(mx.uint16)
+    # Local ID + 1 leaves zero for padding, including fully invisible rows.
+    # Large shards retain the 32-bit path; never truncate a global position.
+    width = min(k, local_keys.shape[0])
+    dtype = mx.uint16 if local_keys.shape[0] <= 65535 else mx.int32
+    ids = (idx[:, :width] + 1).astype(dtype)
+    bits = scores[:, :width].view(mx.uint16)
     mx.eval(ids, bits)
     import numpy as np
 
@@ -2546,7 +2550,11 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     # A global winner must be in its local top K. Ordering shards by
     # global offset preserves the earlier-key tie rule for equal scores.
     shards.sort(key=lambda x: x[0])
-    all_ids = mx.concatenate([mx.array(s[1]) for s in shards], axis=1)
+    global_ids = []
+    for offset, local, _ in shards:
+        encoded = mx.array(local).astype(mx.int32)
+        global_ids.append(mx.where(encoded == 0, -1, encoded + offset - 1))
+    all_ids = mx.concatenate(global_ids, axis=1)
     all_scores = mx.concatenate([mx.array(s[2]) for s in shards], axis=1).view(mx.bfloat16)
     positions = radix_topk_sorted(all_scores, mx.full((rows,), all_scores.shape[1], mx.int32), k)
     return mx.where(positions < 0, -1, mx.take_along_axis(all_ids, mx.maximum(positions, 0), axis=1))

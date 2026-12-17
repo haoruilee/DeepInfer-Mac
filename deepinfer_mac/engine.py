@@ -233,6 +233,7 @@ class LLM:
         draft_len: int | None = None,
         moe_topk: int | None = None,
         shared_prefix: bool = True,
+        index_mesh=None,
     ):
         self.root = root = Path(model).expanduser()
         mx.set_cache_limit(1 << 30)  # freed buffers go back to macOS instead of MLX's cache
@@ -240,11 +241,22 @@ class LLM:
         self.args = args = Args.from_dict(cfg)
         if moe_topk:
             args.n_activated_experts = moe_topk
+        spec = os.environ.get("DEEPINFER_ENABLE_MTP_VARLEN", "0") == "1" if speculative is None else speculative
+        if spec and index_mesh is not None:
+            raise ValueError("distributed index scoring requires lockstep plain decode")
+        self.index_mesh = index_mesh
+        if index_mesh is not None and (args.index_n_heads, args.index_head_dim) != (32, 128):
+            raise ValueError("distributed index scoring requires a 32x128 index")
         budget = None if expert_cache_gb is None else int(expert_cache_gb * (1 << 30))
         self.weights = DiskWeights(root, args.dim, args.engram_layer_ids, budget,
                                    max_request=max(args.n_activated_experts, args.dspark_n_activated_experts))
         hasher = NgramHasher.load(args, root, cfg["engram_vocab_size"]) if args.engram_layer_ids else None
         self.model = Transformer(args, self.weights, hasher)
+        if index_mesh is not None:
+            for block in self.model.layers:
+                attn = block.attn
+                if attn.is_index_source and not (attn.is_candidate_source or attn.uses_candidates):
+                    attn.index_mesh = index_mesh
         from tokenizers import Tokenizer
 
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
@@ -254,7 +266,6 @@ class LLM:
         # DeepInfer: the retained suffix must cover the SWA window plus the maximum backtracking length
         assert self.keep_tokens >= args.window_size + 6, "keep_tokens must cover the SWA window + backtracking"
         self.prefill_chunk = max(prefill_chunk, self.keep_tokens)
-        spec = os.environ.get("DEEPINFER_ENABLE_MTP_VARLEN", "0") == "1" if speculative is None else speculative
         self.draft_len = draft_len or int(os.environ.get("DEEPINFER_USE_NEXTN_DECODE", str(args.dspark_block_size)))
         self.dspark = None
         if spec:
@@ -393,8 +404,16 @@ class LLM:
 
     def _plain_decode(self, st, logits, sp, rng, grammar, stops, n_prompt):
         for i in range(sp.max_tokens):
-            lg = np.array(logits[-1], dtype=np.float32)
-            tok, lp, top = sample_lp(lg, sp, rng, grammar.mask() if grammar else None)
+            mesh = self.index_mesh
+            if mesh is None or mesh.rank == 0:
+                lg = np.array(logits[-1], dtype=np.float32)
+                tok, lp, top = sample_lp(lg, sp, rng, grammar.mask() if grammar else None)
+                if mesh is not None:
+                    # One sampler owns stopping and the next replicated input.
+                    for peer in mesh.peers:
+                        mesh.send(peer, [tok, lp, top])
+            else:
+                tok, lp, top = mesh.recv(0)
             if grammar is not None:
                 grammar.accept(tok)
             yield RequestOutput(tok, lp, n_prompt, text=self.tokenizer.decode([tok], skip_special_tokens=False), top_logprobs=top)

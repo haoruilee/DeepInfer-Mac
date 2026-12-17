@@ -47,3 +47,28 @@ The draft retires when two proposed blocks cost at least as much per
 emitted token as the direct calibration step. Hybrid took 5.00 s vs
 4.59 s direct, with 134/192 matching IDs. Multi-token verification can
 change the numerical path; the draft remains opt-in.
+
+## Page-table decode
+
+[Replay](../../../../experiments/qwen_paged_replay.py) uses four prompts
+with the same 36 orders and different number-copy suffixes. The requests
+finish after 8, 12, 24 and 32 tokens. A = contiguous; B = paged.
+Both use the same resident weights. On the first Metal implementation,
+after one warmup per path, A/B/B/A measured 2.1913, 2.1691, 2.1495,
+2.1933 seconds wall time. The corresponding time after first delivery
+was 1.1514, 1.1267, 1.1295, 1.1507 seconds. Returned strings matched.
+The small timing difference is not evidence of a general speedup.
+
+The four rows shared six full pages, avoiding 18 duplicate page slots.
+For this model each 64-token page spans 48 layers × 2 KV tensors × 4
+heads × 128 components × 2 bytes × 64 tokens = 6 MiB. That is 108 MiB
+of logical KV duplication avoided, not a measured reduction in process
+peak memory. The prefix cache and prefill still have separate storage.
+
+The first implementation reserved pages for the output limit. The
+current allocator adds pages at write boundaries and reclaims exited
+rows on rebind. Arena expansion can still copy existing storage.
+The updated allocator passed page-growth, fragmented attention and
+online refill tests. A second resident 30B run was stopped under memory
+pressure before producing a measurement; the timings above apply only
+to the earlier allocator.

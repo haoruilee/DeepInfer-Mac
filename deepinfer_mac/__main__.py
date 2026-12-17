@@ -76,12 +76,14 @@ def chat(a):
 def serve(a):
     import uvicorn
 
+    if a.paged_attention and a.backend != "qwen":
+        raise ValueError("--paged-attention requires --backend qwen")
     if a.backend == "qwen":
         from .qwen_server import create_qwen_app
         if a.rows != 1:
-            raise ValueError("Qwen chat serves one request at a time")
+            raise ValueError("Qwen chat manages batch size automatically; leave --rows at its default")
         width = a.spec_k if a.spec or a.draft_model else 0
-        app = create_qwen_app(a.model, a.cache_gb if a.cache_gb is not None else 4, width, a.draft_model)
+        app = create_qwen_app(a.model, a.cache_gb if a.cache_gb is not None else 4, width, a.draft_model, paged=a.paged_attention)
         return uvicorn.run(app, host=a.host, port=a.port, log_level="info")
 
     from .server import create_app
@@ -123,6 +125,7 @@ def main(argv=None):
             p.add_argument("--max-tokens", type=int, default=2048)
         if name == "serve":
             p.add_argument("--backend", choices=["deepseek", "qwen"], default="deepseek")
+            p.add_argument("--paged-attention", action="store_true", help="read resident Qwen decode KV directly through Metal page tables")
             p.add_argument("--draft-model", help="optional MLX-LM Qwen draft checkpoint for resident chat")
             p.add_argument("--host", default="127.0.0.1")
             p.add_argument("--port", type=int, default=8000)

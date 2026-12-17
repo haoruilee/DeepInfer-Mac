@@ -255,8 +255,15 @@ vacant KV slot when the new request fits and rebuilds the wave otherwise.
 Resident replicas reuse the previous prompt's exact matching prefix and
 keep up to 256 MiB of immutable 64-token pages for earlier prompts with
 the same system message. The last input token is evaluated for fresh
-logits. Pages are shared in the prefix tree; active decode still uses
-contiguous KV. See the [mixed-length and multi-document replay](paper/logs/qwen_h2h/online/).
+logits. Pages are shared in the prefix tree. Add `--paged-attention` for
+direct Metal reads from shared KV pages during resident greedy decode.
+The page table selects 64-token blocks. Full cached prefix blocks can be
+shared across active requests; each request has a private writable tail.
+The GPU arena grows as tokens arrive and recycles released blocks.
+Prefill still uses contiguous KV. This mode changes softmax reduction
+order and may change tokens, so contiguous decode remains the default.
+`/stats` reports `paged` and the high-water mark of redundant pages
+avoided as `peak_shared_pages`. See the [mixed-length and multi-document replay](paper/logs/qwen_h2h/online/).
 
 Speculative and streamed-expert replicas process one request at a time.
 For copying, add `--spec --spec-k 12`. For an experimental neural draft,
@@ -270,6 +277,13 @@ For document Q&A, keep the directory or document first and put the changing ques
 The text engine learns a shared prefix on the second matching request and can reuse it from
 the third. See `/stats` for `reused_tokens` and `prefill_expert_bytes`. Use
 `LLM(shared_prefix=False)` to compare against ordinary conversation caching.
+
+### Distributed index scoring
+
+DeepSeek replicas can [split independent index scoring across a trusted TCP mesh](paper/logs/dosa_gate/README.md#replicated-deepseek-generation-with-key-sharded-index-scoring).
+Use `python -m deepinfer_mac.distributed_index --help` for the rank launcher.
+All ranks need the complete checkpoint. This mode splits index computation,
+not weights or KV storage.
 
 ## How it works
 

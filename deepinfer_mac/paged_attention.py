@@ -1,0 +1,190 @@
+"""Page-table GQA for one-token Qwen decode on Apple Silicon."""
+from functools import lru_cache
+
+import mlx.core as mx
+import numpy as np
+
+PAGE = 64
+
+
+@lru_cache(maxsize=1)
+def _attention():
+    return mx.fast.metal_kernel(
+        name="qwen_paged_gqa",
+        input_names=["query", "keys", "values", "pages", "positions"],
+        output_names=["result", "lse"],
+        source="""
+            uint row = threadgroup_position_in_grid.z;
+            uint h = threadgroup_position_in_grid.y;
+            uint part = threadgroup_position_in_grid.x;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint kv = h / (HEADS / KV_HEADS);
+            constexpr uint N = DIM / 32;
+            uint q0 = (row * HEADS + h) * DIM + lane * N;
+            float q[N], acc[N] = {};
+            for (uint j = 0; j < N; ++j) q[j] = float(query[q0+j]);
+            float peak = -INFINITY, mass = 0;
+            // Interleave whole pages across partitions, never across rows.
+            for (uint p = part; p <= uint(positions[row]) / PAGE_SIZE; p += PARTS) {
+                uint page = pages[row * pages_shape[1] + p];
+                uint count = min(uint(PAGE_SIZE), uint(positions[row])+1 - p*PAGE_SIZE);
+                for (uint t = sg; t < count; t += 8) {
+                    size_t offset = (((size_t(page)*PAGE_SIZE+t)*KV_HEADS+kv)*DIM) + lane*N;
+                    float dotp = 0;
+                    for (uint j = 0; j < N; ++j) dotp += q[j] * float(keys[offset+j]);
+                    float score = simd_sum(dotp) * rsqrt(float(DIM));
+                    float top = max(peak, score);
+                    float old = exp(peak-top), weight = exp(score-top);
+                    for (uint j = 0; j < N; ++j)
+                        acc[j] = acc[j]*old + weight*float(values[offset+j]);
+                    mass = mass*old + weight;
+                    peak = top;
+                }
+            }
+            threadgroup float sums[8][DIM];
+            threadgroup float peaks[8], masses[8];
+            if (!lane) { peaks[sg] = peak; masses[sg] = mass; }
+            for (uint j = 0; j < N; ++j) sums[sg][lane*N+j] = acc[j];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < DIM) {
+                float top = peaks[0];
+                for (uint i = 1; i < 8; ++i) top = max(top, peaks[i]);
+                float total = 0, denom = 0;
+                for (uint i = 0; i < 8; ++i) {
+                    float factor = masses[i] > 0 ? exp(peaks[i]-top) : 0;
+                    total += sums[i][tid]*factor;
+                    denom += masses[i]*factor;
+                }
+                uint dst = (row * HEADS + h) * PARTS + part;
+                result[dst*DIM+tid] = OUT(denom > 0 ? total / denom : 0);
+                if (!tid) lse[dst] = denom > 0 ? top + log(denom) : -INFINITY;
+            }
+        """)
+
+
+class PageCursor:
+    """Shared per-step RoPE offsets, physical write locations and read table."""
+
+    def __init__(self, positions, table):
+        self.offsets = mx.array(positions, mx.int32)
+        self.table = table
+        self.writes = table[mx.arange(len(positions)), self.offsets // PAGE] * PAGE + self.offsets % PAGE
+        self.parts = min(32, int(positions.max()) // (PAGE * 4) + 1)
+
+    def attend(self, q, k, v, keys, values):
+        rows, heads, _, dim = q.shape
+        keys[self.writes] = k.squeeze(2)
+        values[self.writes] = v.squeeze(2)
+        parts = self.parts
+        out, lse = _attention()(
+            inputs=[q, keys, values, self.table, self.offsets],
+            template=[("HEADS", heads), ("KV_HEADS", keys.shape[1]), ("DIM", dim),
+                      ("PAGE_SIZE", PAGE), ("PARTS", parts), ("OUT", mx.float32 if parts > 1 else q.dtype)],
+            grid=(256 * parts, heads, rows), threadgroup=(256, 1, 1),
+            output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
+            output_dtypes=[mx.float32 if parts > 1 else q.dtype, mx.float32])
+        if parts == 1:
+            return out
+        weights = mx.softmax(lse, axis=-1)
+        return (weights[..., None] * out).sum(axis=2, keepdims=True).astype(q.dtype)
+
+
+class PagedWave:
+    """Physical KV arena for one rolling batch. A row owns only its private tail."""
+
+    def __init__(self, model):
+        self.layers = range(model.lo, model.hi)
+        self.shape = (model.a.n_kv_heads, model.a.head_dim)
+        self.k_cache, self.v_cache = {}, {}
+        self.capacity = 0
+        self.shared = 0
+
+    def _grow(self, required):
+        if required <= self.capacity:
+            return
+        capacity = max(required, self.capacity + max(4, self.capacity // 4))
+        for pool in (self.k_cache, self.v_cache):
+            for i in self.layers:
+                extra = mx.zeros(((capacity - self.capacity) * PAGE, *self.shape), mx.bfloat16)
+                pool[i] = mx.concatenate([pool[i], extra]) if self.capacity else extra
+        self.capacity = capacity
+
+    def bind(self, states):
+        # Live rows retain their page numbers. Rebuild ownership from live
+        # references so the last departing reader releases a shared page.
+        active = set()
+        prefixes = {}
+        for state in states:
+            if state.kv is None:
+                active.update(state.blocks)
+                prefixes.update(zip(state.page_ids, state.blocks))
+        free = (i for i in range(self.capacity) if i not in active)
+        high = self.capacity
+        uploads = []
+        for state in states:
+            if state.kv is None:
+                continue
+            state.blocks = []
+            # Allocate the prompt and first write, not the full output budget.
+            count = state.position // PAGE + 1
+            fresh = []
+            for p in range(count):
+                key = state.page_ids[p] if p < len(state.page_ids) else None
+                if key in prefixes:
+                    state.blocks.append(prefixes[key])
+                    continue
+                block = next(free, None)
+                if block is None:
+                    block = high
+                    high += 1
+                if key is not None:
+                    prefixes[key] = block
+                state.blocks.append(block)
+                if p * PAGE < state.position:
+                    fresh.append((p, block))
+            if fresh:
+                uploads.append((state.kv, fresh))
+
+        self._grow(high)
+        for kv, fresh in uploads:
+            # Transfer only prompt tokens not already present in the arena.
+            src = np.concatenate([np.arange(p*PAGE, min(kv.length, (p+1)*PAGE)) for p, _ in fresh])
+            dst = np.concatenate([b*PAGE + np.arange(min(PAGE, kv.length-p*PAGE)) for p, b in fresh])
+            src, dst = mx.array(src, mx.int32), mx.array(dst, mx.int32)
+            for pool, cache in ((self.k_cache, kv.k), (self.v_cache, kv.v)):
+                for i in self.layers:
+                    pool[i][dst] = cache[i][0].transpose(1, 0, 2)[src]
+        self.blocks = [s.blocks for s in states]
+        occupied = {b for blocks in self.blocks for b in blocks}
+        self.free = [i for i in reversed(range(self.capacity)) if i not in occupied]
+        self._update_table()
+        self.positions = np.array([s.position for s in states], dtype=np.int32)
+        self.shared = sum(len(s.page_ids) for s in states) - len(prefixes)
+        self._cursor = None
+
+    def _update_table(self):
+        width = max(map(len, self.blocks))
+        self.table = mx.array([blocks + [-1] * (width - len(blocks))
+                               for blocks in self.blocks], mx.int32)
+
+    @property
+    def pos(self):
+        if self._cursor is None:
+            changed = False
+            for n, blocks in zip(self.positions, self.blocks):
+                if n == len(blocks) * PAGE:
+                    if not self.free:
+                        old = self.capacity
+                        self._grow(old + 1)
+                        self.free.extend(reversed(range(old, self.capacity)))
+                    blocks.append(self.free.pop())
+                    changed = True
+            if changed:
+                self._update_table()
+            self._cursor = PageCursor(self.positions, self.table)
+        return self._cursor
+
+    def advance(self):
+        self.positions = self.positions + 1
+        self._cursor = None

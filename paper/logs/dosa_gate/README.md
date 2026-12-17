@@ -134,7 +134,37 @@ values or modify the pipeline's layer placement.
 
 The four-rank TCP loopback test uses six queries, 8,195 keys, K=64,
 out-of-order shards, empty and partial visibility, and cross-shard ties.
-Every rank matched the unsharded indices. Each rank sent 6,912 bytes of
-tensor payload (3 peers × 6 queries × 64 × 6 bytes), excluding headers.
+Every rank matched the unsharded indices. Each rank sent 4,608 bytes of
+tensor payload (3 peers × 6 queries × 64 × 4 bytes), excluding headers.
+Local IDs use 16 bits for shards with at most 65,535 keys, with zero
+reserved for padding. The receiver adds the shard offset before merging.
+Larger shards use 32-bit IDs. The previous global-ID format required 6,912
+bytes for this case.
 All-gathering all local BF16 scores instead would send at least 73,728
 bytes per rank. This is a byte calculation, not a physical-network timing.
+
+### Replicated DeepSeek generation with key-sharded index scoring
+
+On a trusted private network, run the following on both hosts with the
+same model, raw prompt and generation settings. Set rank to 0 on the
+first machine and 1 on the second. The ordered host list is identical
+on both machines; each listener uses the base port plus its rank.
+
+```sh
+python -m deepinfer_mac.distributed_index --model ~/models/dsv41-mac \
+    --hosts mac0.local,mac1.local --rank 0 --port 5600 --max-tokens 32 \
+    'Explain why a rainbow forms.'
+```
+
+For Python, pass a `deepinfer_mac.batch.Mesh(rank, hosts, port)` as
+`LLM(..., index_mesh=mesh, speculative=False)` on each rank. All ranks
+call `generate` with identical inputs in order. Rank 0 samples and
+broadcasts the next token. The reported index payload counts array bytes,
+not headers or control messages. Independent 32×128 index layers shard
+scoring by compressed-key range during prefill and decode. Prefixes where all keys fit in Top-K,
+prefixes with fewer keys than ranks and candidate-producing/consuming
+layers stay local. Weights, attention values and KV storage are replicated;
+this path distributes computation, not model capacity. Each rank needs
+the same checkpoint. Two and four local TCP processes generating from a tiny
+converted model matched single-process greedy IDs in
+`tests/test_distributed_index.py`; this does not establish a multi-host speedup.

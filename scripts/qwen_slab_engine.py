@@ -37,6 +37,7 @@ from deepinfer_mac import batch as BT  # noqa: E402
 from deepinfer_mac import format as F  # noqa: E402
 from deepinfer_mac import pipeline as PL  # noqa: E402
 from deepinfer_mac import scaling as SC  # noqa: E402
+from deepinfer_mac.paged_attention import PageCursor
 from deepinfer_mac.store import ExpertStore  # noqa: E402
 from hw_profiler import HardwareProfiler, analyze_moe_routing_histogram, flush_apfs_vnode_ubc  # noqa: E402
 
@@ -233,7 +234,7 @@ class QwenGQA:
         x: mx.array,
         k_cache: mx.array,
         v_cache: mx.array,
-        pos: int | np.ndarray,
+        pos: int | np.ndarray | PageCursor,
     ) -> mx.array:
         """Batched 1-token decode across B rows: supports both uniform `int` pos and ragged `pos_vec [B]`."""
         a = self.a
@@ -244,7 +245,11 @@ class QwenGQA:
         k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
         v = self.v_proj(x).reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
 
-        if isinstance(pos, (int, np.integer)):
+        if isinstance(pos, PageCursor):
+            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos.offsets)
+            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos.offsets)
+            o = pos.attend(q, k, v, k_cache, v_cache)
+        elif isinstance(pos, (int, np.integer)):
             p = int(pos)
             q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
             k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
@@ -1137,6 +1142,8 @@ def step_stage_wave(
     rotates that slot back into the `F_NOCACHE` `preadv` eviction pool two layers later.
     """
     a = model.a
+    # Resolve page growth before taking any layer cache references.
+    pos = ws.pos
     prev_h = None
     for i in range(model.lo, model.hi):
         lay = model.layers[i]
@@ -1152,7 +1159,7 @@ def step_stage_wave(
             mx.fast.rms_norm(h, lay.in_norm, a.rms_norm_eps),
             ws.k_cache[i],
             ws.v_cache[i],
-            ws.pos,
+            pos,
         )
         h = h + ao
         normed = mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps)

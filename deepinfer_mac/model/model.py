@@ -335,6 +335,7 @@ class Shared:
 
 
 class Attention:
+    index_mesh = None
     INDEX_SCORE_BUDGET = 1 << 27  # elements of the [rows, heads, T] indexer score per query block
 
     def __init__(self, a: Args, layer_id: int, d: dict, is_backbone: bool = True):
@@ -411,6 +412,15 @@ class Attention:
         w = (self.i_weights_proj(x).astype(mx.float32) * (a.index_head_dim**-0.5 * a.index_n_heads**-0.5)).astype(mx.bfloat16)
         from .flash_indexer_mlx import flash_indexer_enabled, run_flash_indexer
 
+        # When every key fits in Top-K, exchanging winners cannot prune work.
+        if (self.index_mesh is not None and self.index_mesh.world > 1
+                and T >= self.index_mesh.world and T > a.index_topk):
+            from .flash_indexer_mlx import distributed_index_topk
+
+            mesh = self.index_mesh
+            lo = T * mesh.rank // mesh.world
+            hi = T * (mesh.rank + 1) // mesh.world
+            return distributed_index_topk(self, q, w, visible, index_k[lo:hi], lo, mesh)
         if flash_indexer_enabled() and T >= 2048:
             return run_flash_indexer(self, q, w, visible, index_k, T, sh)
         # query blocks keep the [rows, heads, T] score tensor near 512 MB at long context

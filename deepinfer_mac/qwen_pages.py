@@ -52,6 +52,7 @@ class PromptPages:
             self.next_id += 1
             self.pages[key] = self.next_id, page, nbytes
             self.used += nbytes
+        ids = tuple(self.pages[key][0] for key in keys)
         # Descendants are always older than their ancestors. Evicting the
         # oldest page cannot orphan a cached branch.
         for key in reversed(keys):
@@ -59,6 +60,7 @@ class PromptPages:
         while self.used > self.budget:
             _, (_, _, released) = self.pages.popitem(last=False)
             self.used -= released
+        return ids
 
     def restore(self, pages):
         def join(field):
