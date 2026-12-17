@@ -63,7 +63,8 @@ def test_resident_prefill_uses_only_its_layer_experts(tmp_path):
         model.close()
 
 
-def test_forked_resident_prefill_keeps_ragged_branches_private(tmp_path):
+@pytest.mark.parametrize("packed", [False, True])
+def test_forked_resident_prefill_keeps_ragged_branches_private(tmp_path, packed):
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
     model = qwen.QwenSlabModel(root, cache_gb=0.1, cold_start=False)
@@ -71,7 +72,7 @@ def test_forked_resident_prefill_keeps_ragged_branches_private(tmp_path):
         slots = model.resident_slot_table()
         _, prefix = qwen._extend_resident(model, slots, [3, 7, 4] * 22)
         suffixes = [[12], [15, 17, 21], [33, 23]]
-        h, branches = qwen._fork_resident(model, slots, prefix, suffixes)
+        h, branches = qwen._fork_resident(model, slots, prefix, suffixes, pack_shared_prefix=packed)
         for i, suffix in enumerate(suffixes):
             ref, standalone = qwen._extend_resident(model, slots, suffix, prefix)
             assert branches[i].base is prefix

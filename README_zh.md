@@ -264,6 +264,7 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 | 参数 | 默认 | 作用 |
 | :--- | :--- | :--- |
 | `--cache-gb` | 自动：min(空闲内存 − 稠密权重 − 4 GiB, 总内存 − 稠密权重 − 9 GiB)，最低为零 | 专家 slab 的严格预算；预算不足时在分配前报错。不代表进程 RSS 上限，也不保证系统实际空闲内存。 |
+| `--prefill-chunk N` | DeepSeek 单请求 4,096；驻留 Qwen 256 | 增大预填充块可减少重复权重读取，也会增加临时内存。[同机 16K DeepSeek 实测](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt)中，8,192 比 4,096 和 16,384 都快。 |
 | `--skip-miss 0.08` | 关闭 | 未命中缓存且路由权重占比 < 8% 的专家直接跳过。早期非交错测量：decode 快 19%；top-1 一致率 91.2% → 88.8%。 |
 | `--skip-miss 0.12` | 关闭 | decode 快 29%，一致率 88.8%，NLL +13%。 |
 | `--prefill-topk 4` | 关闭 | 最后 140 个 token 之外的 prompt token 只用 top-4 专家（有损；只对短到中等长度 prompt 有效）。 |

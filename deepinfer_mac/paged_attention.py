@@ -7,12 +7,23 @@ import numpy as np
 PAGE = 64
 
 
-@lru_cache(maxsize=1)
-def _attention():
+_PREFIX_ADDRESS = """
+inline size_t prefix_offset(int page, uint token, uint kv, uint channel,
+                            uint length, uint page_size, uint dim) {
+    uint index = uint(-page - 2) * page_size + token;
+    return (size_t(kv) * length + index) * dim + channel;
+}
+"""
+
+
+@lru_cache(maxsize=2)
+def _attention(borrowed=False):
     return mx.fast.metal_kernel(
-        name="qwen_paged_gqa",
-        input_names=["query", "keys", "values", "pages", "positions"],
+        name=f"qwen_paged_gqa_{int(borrowed)}",
+        input_names=["query", "keys", "values", "pages", "positions"]
+                    + (["prefix_keys", "prefix_values"] if borrowed else []),
         output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _PREFIX_ADDRESS,
         source="""
             uint row = threadgroup_position_in_grid.z;
             uint h = threadgroup_position_in_grid.y;
@@ -27,17 +38,26 @@ def _attention():
             float peak = -INFINITY, mass = 0;
             // Interleave whole pages across partitions, never across rows.
             for (uint p = part; p <= uint(positions[row]) / PAGE_SIZE; p += PARTS) {
-                uint page = pages[row * pages_shape[1] + p];
+                int page = pages[row * pages_shape[1] + p];
                 uint count = min(uint(PAGE_SIZE), uint(positions[row])+1 - p*PAGE_SIZE);
                 for (uint t = sg; t < count; t += 8) {
                     size_t offset = (((size_t(page)*PAGE_SIZE+t)*KV_HEADS+kv)*DIM) + lane*N;
+                    const device bfloat* read_k = keys;
+                    const device bfloat* read_v = values;
+                    #if BORROWED
+                    if (page < 0) {
+                        offset = prefix_offset(page, t, kv, lane*N, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                        read_k = prefix_keys;
+                        read_v = prefix_values;
+                    }
+                    #endif
                     float dotp = 0;
-                    for (uint j = 0; j < N; ++j) dotp += q[j] * float(keys[offset+j]);
+                    for (uint j = 0; j < N; ++j) dotp += q[j] * float(read_k[offset+j]);
                     float score = simd_sum(dotp) * rsqrt(float(DIM));
                     float top = max(peak, score);
                     float old = exp(peak-top), weight = exp(score-top);
                     for (uint j = 0; j < N; ++j)
-                        acc[j] = acc[j]*old + weight*float(values[offset+j]);
+                        acc[j] = acc[j]*old + weight*float(read_v[offset+j]);
                     mass = mass*old + weight;
                     peak = top;
                 }
@@ -63,13 +83,15 @@ def _attention():
         """)
 
 
-@lru_cache(maxsize=1)
-def _grouped_attention():
+@lru_cache(maxsize=2)
+def _grouped_attention(borrowed=False):
     """Reuse each page tile across the eight query heads of a KV head."""
     return mx.fast.metal_kernel(
-        name="qwen_paged_gqa_grouped",
-        input_names=["query", "keys", "values", "pages", "positions"],
+        name=f"qwen_paged_gqa_grouped_{int(borrowed)}",
+        input_names=["query", "keys", "values", "pages", "positions"]
+                    + (["prefix_keys", "prefix_values"] if borrowed else []),
         output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _PREFIX_ADDRESS,
         source="""
             uint row = threadgroup_position_in_grid.z, kv = threadgroup_position_in_grid.y;
             uint part = threadgroup_position_in_grid.x, tid = thread_position_in_threadgroup.x;
@@ -81,12 +103,20 @@ def _grouped_attention():
             for (uint j = 0; j < N; ++j) q[j] = float(query[(row * HEADS+h)*DIM+lane*N+j]);
             float peak = -INFINITY, mass = 0;
             for (uint p = part; p <= uint(positions[row])/PAGE_SIZE; p += PARTS) {
-                uint page = pages[row*pages_shape[1]+p];
+                int page = pages[row*pages_shape[1]+p];
                 uint count = min(uint(PAGE_SIZE), uint(positions[row])+1 - p*PAGE_SIZE);
                 for (uint base = 0; base < count; base += TILE) {
                     uint n = min(uint(TILE), count-base);
                     for (uint i = tid; i < n*DIM; i += GROUP*32) {
                         size_t offset = ((size_t(page)*PAGE_SIZE+base+i/DIM)*KV_HEADS+kv)*DIM+i%DIM;
+                        #if BORROWED
+                        if (page < 0) {
+                            offset = prefix_offset(page, base+i/DIM, kv, i%DIM, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                            k_tile[i] = prefix_keys[offset];
+                            v_tile[i] = prefix_values[offset];
+                            continue;
+                        }
+                        #endif
                         k_tile[i] = keys[offset];
                         v_tile[i] = values[offset];
                     }
@@ -147,7 +177,7 @@ class PageCursor:
         self.max_pos = int(positions.max())
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
 
-    def attend(self, q, k, v, keys, values):
+    def attend(self, q, k, v, keys, values, prefix=None):
         rows, heads, _, dim = q.shape
         keys[self.writes] = k.squeeze(2)
         values[self.writes] = v.squeeze(2)
@@ -159,9 +189,12 @@ class PageCursor:
         grouped = self.max_pos >= 4096 and dim == 128 and heads == 8 * n_kv
         if grouped:
             template += [("GROUP", 8), ("TILE", 32)]
-        kernel = _grouped_attention() if grouped else _attention()
+        kernel = _grouped_attention(prefix is not None) if grouped else _attention(prefix is not None)
+        inputs = [q, keys, values, self.table, self.offsets]
+        if prefix is not None:
+            inputs.extend(prefix)
         out, lse = kernel(
-            inputs=[q, keys, values, self.table, self.offsets], template=template,
+            inputs=inputs, template=template,
             grid=(256 * parts, n_kv if grouped else heads, rows), threadgroup=(256, 1, 1),
             output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
             output_dtypes=[out_dtype, mx.float32])
@@ -182,6 +215,7 @@ class PagedWave:
         self.k_cache, self.v_cache = {}, {}
         self.capacity = 0
         self.shared = 0
+        self.prefix = None
         self.prefix_tags = {}
         self.next_tag = 0
 
@@ -216,6 +250,8 @@ class PagedWave:
             if state.kv is None:
                 active.update(state.blocks)
                 prefixes.update(zip(state.page_ids, state.blocks))
+        if not any(block < 0 for block in active):
+            self.prefix = None
         free = (i for i in range(self.capacity) if i not in active)
         high = self.capacity
         uploads = []
@@ -223,6 +259,13 @@ class PagedWave:
             if state.kv is None:
                 continue
             state.page_ids = self._tag(state.prompt_tokens)
+            base = state.kv.base
+            if not active and not prefixes and base is not None and base.base is None and base.length >= 8192:
+                # Full borrowed pages are read in place, with a different
+                # stride from arena pages. The incomplete tail stays writable.
+                self.prefix = base
+                for p, tag in enumerate(state.page_ids[:base.length // PAGE]):
+                    prefixes.setdefault(tag, -p - 2)
             state.prompt_tokens = None
             state.blocks = []
             # Allocate the prompt and first write, not the full output budget.
@@ -272,6 +315,10 @@ class PagedWave:
         width = max(map(len, self.blocks))
         self.table = mx.array([blocks + [-1] * (width - len(blocks))
                                for blocks in self.blocks], mx.int32)
+
+    @property
+    def borrowed(self):
+        return self.prefix.length // PAGE if self.prefix is not None else 0
 
     @property
     def pos(self):

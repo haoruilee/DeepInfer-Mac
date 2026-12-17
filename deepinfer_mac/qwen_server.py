@@ -3,6 +3,7 @@ import asyncio
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from functools import partial
 import json
 from pathlib import Path
 from time import time
@@ -50,9 +51,11 @@ class ReplyQueue(asyncio.Queue):
 
 
 class Backend:
-    def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False):
+    def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False, *, prefill_chunk=None):
         self.paged = paged
+        self.prefill_chunk = prefill_chunk
         self.peak_shared_pages = 0
+        self.peak_borrowed_pages = 0
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
         self.eos = self.tokenizer.token_to_id("<|im_end|>")
         self.draft_tokens = draft_tokens
@@ -90,7 +93,7 @@ class Backend:
             if self.session is None:
                 self.pages = PromptPages()
             if self.session is None or self.system != system:
-                self.session = qwen.QwenSession(self.model, [])
+                self.session = qwen.QwenSession(self.model, [], prefill_chunk=self.prefill_chunk or 256)
                 self.system = system
             self.reused = self.session.reuse_prompt(ids)
             pages = self.pages.lookup(system, ids)
@@ -198,6 +201,7 @@ class RollingBatch:
             self.order = list(self.rows)
             self.wave.bind(list(self.rows.values()))
             self.backend.peak_shared_pages = max(self.backend.peak_shared_pages, self.wave.shared)
+            self.backend.peak_borrowed_pages = max(self.backend.peak_borrowed_pages, self.wave.borrowed)
         else:
             self.bind_contiguous(model)
         states = [self.rows[r] for r in self.order]
@@ -264,12 +268,13 @@ class RollingBatch:
                     break
             prompts.append(ids)
         suffixes = [ids[common:] for ids in prompts]
-        # Native GQA temporarily materializes B copies of each layer's K and V.
-        branch_kv_bytes = 4 * len(prompts) * common * model.a.n_kv_heads * model.a.head_dim
-        if common < 4096 or max(map(len, suffixes)) > 64 or branch_kv_bytes > 128 << 20:
+        if common < 4096 or max(map(len, suffixes)) > 64:
             return False
         prefix = session.kv.prefix(common)
-        hidden, copies = qwen._fork_resident(model, self.slots, prefix, suffixes)
+        # At shorter contexts native batched GQA is faster than carrying
+        # a custom branch mask. Long prefixes amortize that mask.
+        hidden, copies = qwen._fork_resident(model, self.slots, prefix, suffixes,
+                                             pack_shared_prefix=common >= 8192)
         logits = model.head(mx.fast.rms_norm(hidden, model.norm, model.a.rms_norm_eps))
         tokens = mx.argmax(logits, axis=-1).tolist()
         backend.reused = common
@@ -295,7 +300,7 @@ class RollingBatch:
                 state.suffix = backend.prepare(state.chat, encoded=encoded.get(row))
                 state.session = backend.session
             session = state.session
-            chunk = state.suffix[state.cursor:state.cursor + 256]
+            chunk = state.suffix[state.cursor:state.cursor + (backend.prefill_chunk or 256)]
             state.cursor += len(chunk)
             last = state.cursor == len(state.suffix)
             sample = [] if last and self.expert_affinity else None
@@ -326,7 +331,7 @@ class RollingBatch:
         model = backend.model
         pending = list(self.prefills.items())
         # Wide compact waves share one expert sweep across all pending rows.
-        limit = 512 if len(pending) > 4 else 256
+        limit = backend.prefill_chunk or (512 if len(pending) > 4 else 256)
         budget = max(1, limit // len(pending))
         ids, lengths, histories = [], [], []
         for _, state in pending:
@@ -428,7 +433,8 @@ def choose_request(backlog, history, active):
     return best
 
 
-def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False, paged=False):
+def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False,
+                    paged=False, prefill_chunk=None):
     root = Path(root)
     pending = asyncio.Queue()
     stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
@@ -437,7 +443,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
     async def lifespan(app):
         with ThreadPoolExecutor(1) as worker:
             loop = asyncio.get_running_loop()
-            backend = await loop.run_in_executor(worker, Backend, root, cache_gb, draft_tokens, draft_root, paged)
+            backend = await loop.run_in_executor(
+                worker, partial(Backend, root, cache_gb, draft_tokens, draft_root, paged, prefill_chunk=prefill_chunk))
             app.state.backend = backend
             pump = asyncio.create_task(dispatch(backend, worker))
             try:
@@ -454,7 +461,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         backend = app.state.backend
         stats["store_bytes"] = backend.model.store.stats["bytes"]
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
-                    paged=backend.paged, peak_shared_pages=backend.peak_shared_pages)
+                    paged=backend.paged, peak_shared_pages=backend.peak_shared_pages,
+                    peak_borrowed_pages=backend.peak_borrowed_pages)
 
     @app.get("/v1/models")
     async def models():

@@ -261,14 +261,16 @@ the same system message. The last input token is evaluated for fresh
 logits. Pages are shared in the prefix tree. Add `--paged-attention` for
 direct Metal reads from shared KV pages during resident greedy decode.
 The page table selects 64-token blocks. Full cached prefix blocks can be
-shared across active requests even beyond the persistent cache budget;
-each request has a private writable tail. Long 128-dimension GQA
-decode reuses each KV tile across its eight query heads.
-The GPU arena grows as tokens arrive and recycles released blocks.
-Prefill still uses contiguous KV. This mode changes softmax reduction
-order and may change tokens, so contiguous decode remains the default.
-`/stats` reports `paged` and the high-water mark of redundant pages
-avoided as `peak_shared_pages`. See the [30B shared-document replay](paper/logs/night18/#four-long-requests-with-a-shared-prefix).
+shared across active requests even beyond the persistent cache budget.
+When a warm prefix already has contiguous KV, read its full pages in
+place and keep only private tails in the growing GPU arena. Short
+branches of the same document can share a prefill pass. During decode,
+long 128-dimension GQA reuses each KV tile across its eight query heads.
+This mode changes softmax reduction order and may change tokens, so
+contiguous decode remains the default. `/stats` reports reused page
+references as `peak_shared_pages` and full prefix pages read in place
+as `peak_borrowed_pages`. See the
+[30B shared-document replays](paper/logs/night18/#batched-suffixes-of-a-warmed-document).
 
 When experts stream from SSD, the scheduler combines up to eight compact
 requests, or up to 16 when 16 compact requests are ready. A compact
@@ -363,6 +365,7 @@ How each optimization adds up. On the right, every configuration replays the sam
 | Flag | Default | Effect |
 | :--- | :--- | :--- |
 | `--cache-gb` | auto: min(free RAM − dense − 4 GiB, RAM − dense − 9 GiB), floored at zero | Hard expert-slab budget; too-small budgets fail before allocation. This is not a process RSS cap or a guarantee of free OS memory. |
+| `--prefill-chunk N` | 4,096 (DeepSeek single request), 256 (Qwen resident) | Wider chunks share more expert reads at the cost of temporary memory. The [16K DeepSeek replay](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt) found 8,192 faster than either 4,096 or 16,384 on a 24 GB M4 Air. |
 | `--skip-miss 0.08` | off | Skip an uncached expert carrying < 8% of a token's routing weight. Earlier, non-interleaved measurement: +19% decode speed; top-1 agreement 91.2% → 88.8%. |
 | `--skip-miss 0.12` | off | +29% decode speed, agreement 88.8%, NLL +13%. |
 | `--prefill-topk 4` | off | Route prompt tokens outside the last 140 to their top-4 experts (lossy; helps only short-to-medium prompts). |

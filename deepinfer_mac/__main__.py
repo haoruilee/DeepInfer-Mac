@@ -25,7 +25,7 @@ def _llm(a):
     MoE.LOOKAHEAD, MoE.LOOKAHEAD_K = a.lookahead > 0, a.lookahead
     MoE.SPEC_K = 0 if a.lookahead else a.spec_k
     return LLM(a.model, expert_cache_gb=a.cache_gb, speculative=a.spec or None,
-               moe_topk=a.moe_topk, packed_kv=a.packed_kv)
+               moe_topk=a.moe_topk, packed_kv=a.packed_kv, prefill_chunk=a.prefill_chunk or 4096)
 
 
 def chat(a):
@@ -86,7 +86,8 @@ def serve(a):
         if a.rows != 1:
             raise ValueError("Qwen chat manages batch size automatically; leave --rows at its default")
         width = a.spec_k if a.spec or a.draft_model else 0
-        app = create_qwen_app(a.model, a.cache_gb if a.cache_gb is not None else 4, width, a.draft_model, paged=a.paged_attention)
+        app = create_qwen_app(a.model, a.cache_gb if a.cache_gb is not None else 4, width, a.draft_model,
+                              paged=a.paged_attention, prefill_chunk=a.prefill_chunk)
         return uvicorn.run(app, host=a.host, port=a.port, log_level="info")
 
     from .server import create_app
@@ -99,7 +100,8 @@ def bench(a):
 
     llm = _llm(a)
     text = ("The history of computing is a story of abstraction layered on abstraction. " * 400)
-    ids = llm.encode(text)[: a.prompt_len]
+    ids = llm.encode(text)
+    ids = (ids * ((a.prompt_len + len(ids) - 1) // len(ids)))[:a.prompt_len]
     for rnd in range(a.rounds):
         llm.reset()
         t = time.perf_counter()
@@ -120,6 +122,8 @@ def main(argv=None):
         p.add_argument("--moe-topk", type=int, default=None, help="experts per token (model: 6); fewer = faster, lossy")
         p.add_argument("--skip-miss", type=float, default=0.0, help="skip a non-cached expert under this routing-weight share (e.g. 0.08); lossy")
         p.add_argument("--prefill-topk", type=int, default=0, help="experts per prompt token outside the last 140 (e.g. 4); faster TTFT, lossy")
+        p.add_argument("--prefill-chunk", type=int,
+                       help="prompt tokens per prefill chunk (DeepSeek single-request default: 4096, Qwen resident: 256)")
         p.add_argument("--lookahead", type=int, default=0, help="prefetch the k most confident next-layer experts (0 = off)")
         p.add_argument("--spec-k", type=int, default=3, help="idle-window speculation: read k guessed next-layer experts after each layer's misses, inserted cold (0 = off)")
         if name == "chat":
@@ -165,6 +169,8 @@ def main(argv=None):
     c.add_argument("--out", default=str(DEFAULT_MODEL_DIR))
     c.add_argument("--workers", type=int, default=6)
     a = ap.parse_args(argv)
+    if a.cmd in ("chat", "serve", "bench") and a.prefill_chunk is not None and a.prefill_chunk <= 0:
+        ap.error("--prefill-chunk must be positive")
     if a.cmd == "gateway":
         import uvicorn
         from .gateway import create_gateway

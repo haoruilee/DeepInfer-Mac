@@ -120,3 +120,44 @@ def test_paged_upload_crosses_the_retained_prefix_boundary():
     wave.bind([state])
     storage = wave.k_cache[0].reshape(-1, PAGE, 1, 32)[mx.array(state.blocks)]
     assert mx.array_equal(storage.reshape(-1, 32)[:n], x.reshape(n, 32)).item()
+
+
+@pytest.mark.parametrize("dim,heads", [(32, 4), (128, 16)])
+def test_paged_attention_borrows_full_prefix_pages(dim, heads):
+    kv_heads, n = 2, 8195
+    m = SimpleNamespace(lo=0, hi=1, a=SimpleNamespace(n_kv_heads=kv_heads, head_dim=dim))
+    base = SeqKV(n, {0: rand(1, kv_heads, n, dim)}, {0: rand(1, kv_heads, n, dim)})
+    states = []
+    for row in range(2):
+        length = row + 2
+        kv = SeqKV(n + length, {0: rand(1, kv_heads, length, dim)},
+                   {0: rand(1, kv_heads, length, dim)}, base=base)
+        states.append(SimpleNamespace(position=n + length, prompt_tokens=[42]*n + [row]*length, kv=kv))
+    wave = PagedWave(m)
+    wave.bind(states)
+    assert wave.prefix is base and wave.borrowed == 128
+    assert wave.capacity == 4 and len(wave.free) == 2
+    assert states[0].blocks[:-1] == states[1].blocks[:-1]
+    assert states[0].blocks[0] == -2 and states[0].blocks[-1] != states[1].blocks[-1]
+    q = rand(2, heads, 1, dim)
+    k, v = rand(2, kv_heads, 1, dim), rand(2, kv_heads, 1, dim)
+    o = wave.pos.attend(q, k, v, wave.k_cache[0], wave.v_cache[0], prefix=base.layer(0))
+    copied = PagedWave(m)
+    copied.bind([SimpleNamespace(position=st.position, prompt_tokens=[42]*n + [row]*(st.position-n),
+                                 kv=st.kv.span(0, st.position)) for row, st in enumerate(states)])
+    ref_copied = copied.pos.attend(q, k, v, copied.k_cache[0], copied.v_cache[0])
+    assert mx.array_equal(o, ref_copied).item()
+    for row, st in enumerate(states):
+        pk, pv = st.kv.layer(0)
+        ref = mx.fast.scaled_dot_product_attention(
+            q[row:row+1].astype(mx.float32), mx.concatenate([pk, k[row:row+1]], axis=2).astype(mx.float32),
+            mx.concatenate([pv, v[row:row+1]], axis=2).astype(mx.float32), scale=dim**-0.5)
+        np.testing.assert_allclose(np.asarray(o[row].astype(mx.float32)), np.asarray(ref[0]),
+                                   rtol=0.005, atol=1e-5)
+
+    states[0].kv = None
+    wave.bind(states[:1])
+    assert wave.prefix is base
+    fresh = SeqKV(9, {0: rand(1, kv_heads, 9, dim)}, {0: rand(1, kv_heads, 9, dim)})
+    wave.bind([SimpleNamespace(position=9, prompt_tokens=[1]*9, kv=fresh)])
+    assert wave.prefix is None

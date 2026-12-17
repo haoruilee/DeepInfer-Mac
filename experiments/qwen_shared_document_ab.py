@@ -4,6 +4,7 @@ import json
 from copy import copy
 from pathlib import Path
 from random import Random
+import subprocess
 from time import perf_counter
 
 import mlx.core as mx
@@ -44,6 +45,8 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
     results = [[] for _ in prompts]
     first = [None] * len(prompts)
     mx.set_cache_limit(128 << 20)
+    swap_before = subprocess.check_output(["sysctl", "-n", "vm.swapusage"], text=True).strip()
+    borrowed = 0
 
     def record(row, token):
         if first[row] is None:
@@ -150,6 +153,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
                 list(backend.batch(chats))
             seconds = perf_counter() - start
             shared = backend.peak_shared_pages
+            borrowed = backend.peak_borrowed_pages
         finally:
             Row.emit = emit
             backend.model.close()
@@ -161,9 +165,10 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
     matches = [a.split() == b.split() for a, b in zip(answers, expected, strict=True)]
     batch = mlx_width if mode == "mlx-batch" else 1 if mode in ("mlx-single", "serial") else 4
     return dict(mode=mode, rows=rows, task=task, max_batch=batch, kv_bits=kv_bits,
-                shared_prefix_tokens=len(prefix), shared_pages=shared,
+                shared_prefix_tokens=len(prefix), shared_pages=shared, borrowed_pages=borrowed,
                 prefill_chunk=prefill_chunk, prefix_build_s=prep_s, prefix_peak_mlx_bytes=prep_peak,
-                complete_s=seconds, first_s=first,
+                complete_s=seconds, first_s=first, swap_before=swap_before,
+                swap_after=subprocess.check_output(["sysctl", "-n", "vm.swapusage"], text=True).strip(),
                 correct=sum(matches), output=answers, ids=results, peak_mlx_bytes=mx.get_peak_memory())
 
 

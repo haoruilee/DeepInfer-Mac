@@ -218,8 +218,9 @@ per logical wave-step, not a count of physical SSD reads.
 
 Set `PIPE_SCHEDULE=cohort PIPE_COHORT=2` on all ranks for the
 equal-length fixed-stage runner; keep eight waves and the same cut
-points (0–11 / 12–22 / 23–32 / 33–39). Use the ordinary wave schedule
-for ragged admission and dynamic stage migration.
+points (0–11 / 12–22 / 23–32 / 33–39). For mixed prompts, see the
+[ragged cohort and stage balance replay](ragged-cohort.md).
+Dynamic stage migration still uses the ordinary wave schedule.
 
 ## Resident Qwen: route order and prompt reduction
 
@@ -339,3 +340,47 @@ with the same 1,024 generated IDs. An interleaved same-M4 MLX-LM
 repeat reached 94.21 tok/s (about 2.6% behind the new path). Both
 engines scored 8/8 on the short questions, but they produced the
 same ID in only 500 of the 1,024 continuation positions.
+
+## Prefill width on a 16K DeepSeek prompt
+
+[Real DeepSeek replay](deepseek-prefill-width.jsonl) on a 24 GiB M4 Air,
+3.4 GiB expert slab, packed KV and the same bounded replay policy.
+All arms use the same natural corpus and produce the same 16 IDs.
+
+| Chunk tokens | First token (s) | Expert payload (GB) | Peak MLX (GiB) |
+|---|---:|---:|---:|
+| 4,096 | 267.93 | 414.95 | 17.78 |
+| 8,192 | 237.00 / 247.03 | 248.14 | 19.11 |
+| 16,384 | 261.50 | 158.05 | 23.89 |
+
+The wider 16,384-token chunk saves more I/O but pushes the working
+set against physical memory. The 8,192-token setting is the useful
+first choice for prompts of this size on a 24 GiB Mac that can
+spare the extra prefill memory. The default remains 4,096. Set
+`--prefill-chunk 8192` for single-request DeepSeek chat or serving.
+The raw replay used `experiments/deepseek_prefill_width.py` with the
+corpus and model code from revision `1797bcc`.
+
+## Read Qwen prefix pages in place
+
+[Shared-document replay](qwen30-borrowed-prefix.jsonl), same Qwen3-30B
+weights and 24 GiB M4 Air as the previous document experiments.
+For long shared prompts, the suffix prefill packs branches along the
+query dimension and masks the other branches' private suffixes. This
+avoids replicating prefix KV while constructing the short suffixes.
+At decode, the page table reads full prefix pages directly from the
+contiguous prefill arrays. Only writable tails enter the growing arena.
+
+For the 25,776-token random table, this reduces the four-request warm
+completion time from 12.94 to 3.22 s and peak Metal allocation from
+21.36 to 19.06 GiB. The two arms have identical continuations and score
+three of four lookups. This is a single same-machine A/B pair on
+DeepInfer, not a comparison against another engine at this length.
+
+With the release selector, the 12,376-token lookups take 1.60 s with
+193 borrowed prefix pages and all 24 IDs matching the prior engines.
+The 6,140-token copying workload retains native batched prefill and
+arena pages, finishing in 4.53 s with all 158 IDs matching. Neither run
+increased host swap use. The borrowed and copied page kernels also
+produce bit-identical attention outputs on the same K/V and queries
+in the grouped and ordinary GQA regression tests.

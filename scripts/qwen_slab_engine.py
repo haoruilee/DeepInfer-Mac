@@ -220,7 +220,8 @@ class QwenGQA:
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
 
-    def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False) -> tuple[mx.array, mx.array, mx.array]:
+    def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False,
+                    fork_mask=None) -> tuple[mx.array, mx.array, mx.array]:
         """Causal prefill of equal-length sequences; only projections see flattened rows."""
         a = self.a
         L = x.shape[0] // rows
@@ -232,6 +233,18 @@ class QwenGQA:
         offset = 0 if past is None else past[0].shape[2]
         q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
         k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
+        if fork_mask is not None:
+            # Pack the query rows along time, not the batch axis: every
+            # branch can address the same prefix, with private causal tails.
+            def pack(t):
+                return t.transpose(1, 0, 2, 3).reshape(1, t.shape[1], rows * L, a.head_dim)
+
+            o = mx.fast.scaled_dot_product_attention(
+                pack(q), mx.concatenate((past[0], pack(k)), axis=2), mx.concatenate((past[1], pack(v)), axis=2),
+                scale=self.scale, mask=fork_mask)
+            o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
+            return self.o_proj(o), k, v
+
         append_k, append_v = k, v
         if past is not None:
             k = mx.concatenate([past[0], k], axis=2)
@@ -247,6 +260,8 @@ class QwenGQA:
         k_cache: mx.array,
         v_cache: mx.array,
         pos: int | np.ndarray | RaggedCursor | PageCursor,
+        *,
+        prefix=None,
     ) -> mx.array:
         """Batched 1-token decode across B rows: supports both uniform `int` pos and ragged `pos_vec [B]`."""
         a = self.a
@@ -260,7 +275,7 @@ class QwenGQA:
         if isinstance(pos, PageCursor):
             q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos.offsets)
             k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos.offsets)
-            o = pos.attend(q, k, v, k_cache, v_cache)
+            o = pos.attend(q, k, v, k_cache, v_cache, prefix=prefix)
         elif isinstance(pos, (int, np.integer)):
             p = int(pos)
             q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
@@ -1368,6 +1383,7 @@ def step_stage_wave(
         return ws.last_ids.get(layer.key, [0] if not a.is_moe else None)
 
     prev_h = None
+    prefix = ws.prefix if isinstance(pos, PageCursor) else None
     for i in range(model.lo, model.hi):
         lay = model.layers[i]
         if resident_slots is None:
@@ -1383,6 +1399,7 @@ def step_stage_wave(
             ws.k_cache[i],
             ws.v_cache[i],
             pos,
+            prefix=prefix.layer(i) if prefix is not None else None,
         )
         h = h + ao
         normed = mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps)
@@ -1549,7 +1566,7 @@ def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_p
     return h, kv
 
 
-def _fork_resident(model, slots, prefix, suffixes):
+def _fork_resident(model, slots, prefix, suffixes, *, pack_shared_prefix=False):
     """Prefill short branches together, keeping only their private append KV."""
     lengths = [len(s) for s in suffixes]
     width, rows = max(lengths), len(lengths)
@@ -1558,10 +1575,17 @@ def _fork_resident(model, slots, prefix, suffixes):
     blocks = [SeqKV(prefix.length + n, {}, {}, base=prefix) for n in lengths]
     eps = model.a.rms_norm_eps
     h = model.embed(ids)
+    mask = None
+    if pack_shared_prefix:
+        pos = mx.arange(rows * width)
+        tail = (pos[:, None] // width == pos[None, :] // width) & (pos[:, None] >= pos[None, :])
+        mask = mx.concatenate((mx.ones((rows * width, prefix.length), mx.bool_), tail), axis=1)
     for i, layer in model.layers.items():
-        history = tuple(mx.broadcast_to(x, (rows, *x.shape[1:])) for x in prefix.layer(i))
+        history = prefix.layer(i)
+        if mask is None:
+            history = tuple(mx.broadcast_to(x, (rows, *x.shape[1:])) for x in history)
         attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps), rows,
-                                                 past=history, keep_append=True)
+                                                 past=history, keep_append=True, fork_mask=mask)
         for row, n in enumerate(lengths):
             blocks[row].k[i] = key[row:row+1, :, :n].astype(mx.bfloat16)
             blocks[row].v[i] = value[row:row+1, :, :n].astype(mx.bfloat16)
@@ -1625,15 +1649,16 @@ class _ModelDraft:
 class QwenSession:
     """One resident MoE document, independent suffixes, optional greedy prompt lookup."""
 
-    def __init__(self, model, prefix_ids):
+    def __init__(self, model, prefix_ids, *, prefill_chunk=256):
         self.model = model
+        self.prefill_chunk = prefill_chunk
         self.prefix = list(prefix_ids)
         self.kv = None
         self.verified = self.accepted = self.blocks = 0
         if self.prefix:
             slots = model.resident_slot_table()
-            for start in range(0, len(self.prefix), 256):
-                _, self.kv = _extend_resident(model, slots, self.prefix[start:start + 256], self.kv)
+            for start in range(0, len(self.prefix), prefill_chunk):
+                _, self.kv = _extend_resident(model, slots, self.prefix[start:start + prefill_chunk], self.kv)
                 mx.eval(*self.kv.k.values(), *self.kv.v.values())
 
     def reuse_prompt(self, ids):
@@ -1657,8 +1682,8 @@ class QwenSession:
         model = self.model
         slots = model.resident_slot_table()
         kv = self.kv
-        for start in range(0, len(suffix), 256):
-            h, kv = _extend_resident(model, slots, suffix[start:start + 256], kv)
+        for start in range(0, len(suffix), self.prefill_chunk):
+            h, kv = _extend_resident(model, slots, suffix[start:start + self.prefill_chunk], kv)
         logits = model.head(mx.fast.rms_norm(h[-1:], model.norm, model.a.rms_norm_eps))
         token = mx.argmax(logits, axis=-1)
         first = token.item()
