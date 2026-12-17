@@ -117,7 +117,7 @@ async def run(url, tokenizer, args):
             raise RuntimeError(f"incomplete fixed-work rows: {counts}")
         first_all = max(r["first_s"] for r in data)
         return dict(slots=args.slots, task="fixed", kv=args.kv, output_per_row=args.tokens,
-                    completed_s=wall, first_all_s=first_all, generated_counts=counts,
+                    input_ids=ids, completed_s=wall, first_all_s=first_all, generated_counts=counts,
                     decode_tok_s=(args.tokens - 1) * args.slots / (wall - first_all),
                     results=data, scored=quality,
                     correct=sum(a["content"].strip().casefold() == b.casefold() for a, (_, b) in zip(quality, cases, strict=True)))
@@ -130,7 +130,8 @@ def main():
     p.add_argument("tokenizer", type=Path)
     p.add_argument("server_log", type=Path)
     p.add_argument("--tokens", type=int, default=128)
-    p.add_argument("--slots", type=int, choices=(1, 4, 8, 16), default=8)
+    p.add_argument("--slots", type=int, choices=(1, 4, 8, 16, 32), default=8)
+    p.add_argument("--context-per-slot", type=int, default=512, help="KV capacity for fixed-length runs")
     p.add_argument("--doc-rows", type=int)
     p.add_argument("--task", choices=("copy", "lookup"), default="lookup")
     p.add_argument("--kv", choices=("f16", "q8_0", "q4_0"), default="q8_0")
@@ -141,7 +142,7 @@ def main():
     if a.doc_rows and a.slots not in (1, 4):
         p.error("the document workloads are four requests with one or four slots")
     tokenizer = Tokenizer.from_file(str(a.tokenizer.expanduser()))
-    ctx = 512
+    ctx = a.context_per_slot
     if a.doc_rows:
         doc, _ = workload(a.doc_rows, a.task)
         longest = max(map(len, prompts(tokenizer, doc)))

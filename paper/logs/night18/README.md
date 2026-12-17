@@ -756,6 +756,17 @@ physical batch and takes 31.10 s. Those two native configurations and
 DeepInfer each answer 15/16 short questions; Q4 KV scores 16/16 at
 70.02 tokens/s. The two engines use different weight quantizations.
 
+With [32 requests](qwen30-llamacpp-b32.jsonl) on the same M4, DeepInfer
+processes 4,096 generated tokens in 30.29 s and delivers 143.26 tokens/s
+after all rows start. With Q4 KV, a 256-token microbatch, 256 KV
+positions per slot and a zero-MiB fitting margin, the same native
+configuration repeats at 87.12–94.28 tokens/s and 46.67–50.21 s.
+Both native runs score 16/16 on the separate short-answer test versus
+15/16 for DeepInfer. The repeated native run records all 32 input
+ID sequences; they agree with DeepInfer's. The F16 KV attempt did
+not finish within 155 seconds.
+
 ```sh
 PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama.log --slots 8 --fit-mib 0
+PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama32.log --slots 32 --context-per-slot 256 --ubatch 256 --kv q4_0 --fit-mib 0
 ```
