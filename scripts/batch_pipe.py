@@ -5,7 +5,8 @@ Usage: batch_pipe.py RANK HOST0,HOST1[,HOST2,...] STAGES ROWS WAVES STEPS
   STAGES e.g. 0-12,13-25,26-39, or "auto" / "auto:cold" / "auto:warm" (plan_thermal_io_stages)
   env PROMPTS=16 (distinct requests per wave; default 1), PIPE_AFFINITY=1 (pack WAVES*PROMPTS
   distinct requests into affinity-matched waves from prefill routing), CACHE_GB=4, PIPE_DYNAMIC=1,
-  PIPE_SCHEDULE=wave|flexgen|cohort (PIPE_COHORT=2 waves per cohort)
+  PIPE_SCHEDULE=wave|flexgen|cohort (PIPE_COHORT=2 waves per cohort),
+  PIPE_PACK_ACTIVATIONS=1 (lossless BF16 activation transport on bandwidth-limited links)
   PROMPT_FILE=x.jsonl (intact prompts from experiments/datasets.py, records PROMPT_OFFSET..; implies
   ragged; PROMPT_MAX_TOKENS truncates user text), PIPE_PREFILL_CHUNK=N (ragged prefill N prompts at
   a time), PIPE_TEMP=1.0 (0 = greedy), PIPE_TOKEN_DUMP=path (rank 0 and the last rank write
@@ -480,7 +481,8 @@ def _on_wave_step(w, k, toks):
 
 stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, SAMPLE,
                  make_state=_build_next_wave_state, ui_rank=UI_RANK, ui_indices=ui_indices if UI_RANK is not None else None,
-                 reserve_states=reserve_states, on_wave_step=_on_wave_step if (CONTINUOUS_EOS and RANK == 0) else None)
+                 reserve_states=reserve_states, on_wave_step=_on_wave_step if (CONTINUOUS_EOS and RANK == 0) else None,
+                 pack_activations=os.environ.get("PIPE_PACK_ACTIVATIONS", "0") == "1")
 raw_states.clear()
 gc.collect()
 mx.clear_cache()
@@ -502,6 +504,7 @@ def on_step(r):
 t0 = time.perf_counter()
 t0_decode_wall = t0
 wall_dec = time.time()
+prefill_wire_sent = mesh.sent
 showcase_fp = None
 ui_ts: list[float] = []
 if UI_RANK is not None and RANK == UI_RANK:
@@ -598,6 +601,8 @@ out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "pr
        "prompt_len_mean": round(float(np.mean(p_lens)), 2),
        "stage_s": float(np.mean([r["s"] for r in half])), "idle_s": float(np.mean([r["idle_s"] for r in half])),
        "GB_per_stage": float(np.mean([r["GB"] for r in half])), "ssd_wait_s": float(np.mean([r["ssd_wait_s"] for r in half])),
+       "decode_payload_bytes": mesh.sent - prefill_wire_sent, "activation_bytes": stage.activation_bytes,
+       "activation_wire_bytes": stage.activation_wire_bytes,
        "peak_GB": mx.get_peak_memory() / 2**30}
 if RAGGED or PADDED_MAX:
     out["ragged_mode"] = "ragged_continuous_eos" if CONTINUOUS_EOS else ("ragged_static" if RAGGED else "padded_max_static")

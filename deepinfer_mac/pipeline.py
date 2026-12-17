@@ -39,6 +39,7 @@ import mlx.core as mx
 import numpy as np
 
 from . import batch as BT
+from .activation_wire import pack_activation, unpack_activation
 from .model.model import Shared
 
 
@@ -85,10 +86,12 @@ def best_split(speed, base, fixed, bounds, skip=(), duty=None, alpha=None):
 class Stage:
     def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None,
                  ui_rank: int | None = None, ui_indices: list[int] | None = None,
-                 reserve_states=None, on_wave_step=None):
+                 reserve_states=None, on_wave_step=None, *, pack_activations=False):
         """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
         self.reserve_states, self.on_wave_step = reserve_states, on_wave_step
+        self.pack_activations = pack_activations
+        self.activation_bytes = self.activation_wire_bytes = 0
         self.rank, self.n = mesh.rank, mesh.world
         self.ui_rank = ui_rank
         self.ui_indices = np.asarray(ui_indices, dtype=np.int32) if ui_indices is not None else None
@@ -154,6 +157,9 @@ class Stage:
         try:
             while True:
                 m = self.mesh.recv(r)
+                if m[0][0] == "bf16_activation":
+                    _, header, shape, count = m[0]
+                    m = [header, unpack_activation(shape, m[1:1+count]), *m[1+count:]]
                 if m[0][0] == "stop":
                     # Rank 0 initiates the drain. Other stops only close
                     # their own FIFO receive streams.
@@ -171,6 +177,15 @@ class Stage:
                 items = self.outq[dst].get()
                 if items is None:
                     return
+                if items[0][0] in ("h", "fg_h", "cohort_h"):
+                    hidden = items[1]
+                    size = hidden.nbytes
+                    self.activation_bytes += size
+                    blocks = pack_activation(hidden) if self.pack_activations else None
+                    if blocks is not None:
+                        items = [("bf16_activation", items[0], hidden.shape, len(blocks)), *blocks, *items[2:]]
+                        size = sum(b.nbytes for b in blocks)
+                    self.activation_wire_bytes += size
                 self.mesh.send(dst, items)
         except BaseException as exc:  # noqa: BLE001
             self._err.append(exc)

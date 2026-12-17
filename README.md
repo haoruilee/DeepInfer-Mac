@@ -322,6 +322,12 @@ with `--shard-kv` to send the same compact values over TCP. The [8K
 four-Mac replay](paper/logs/night18/#four-macs-packed-compressed-kv) reports
 memory, wire bytes and latency separately.
 
+For a bandwidth-limited layer pipeline, set `PIPE_PACK_ACTIVATIONS=1`
+on every rank running `scripts/batch_pipe.py` to send BF16 stage
+activations losslessly in fewer bytes. The
+[512-row Wi-Fi replay](paper/logs/night18/#lossless-stage-activations-on-wi-fi)
+reduced total decode payload by 26.6% at roughly the same throughput.
+
 ## How it works
 
 Dense weights stay in memory; a routed expert is read from the SSD only when the router picks one that is not cached — one `preadv` (`F_NOCACHE`) straight into a preallocated MLX slab, no copy. A decode step is then a chain: attention → router → read the misses → compute the experts → next layer, so the SSD idles while the GPU works. **Idle-window speculation** fills that time: after a layer's misses land, the engine reads the next layer's three most likely experts (that layer's router applied to the current hidden state), inserted at the cold end of the cache. Details in [docs/architecture.md](docs/architecture.md) and the [technical report](paper/).

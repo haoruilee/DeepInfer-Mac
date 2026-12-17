@@ -127,6 +127,25 @@ waiting for the preceding stages took longer than the saved reads. This
 is a fixed-work ablation against two schedules of the same engine, not
 a comparison to another vendor or to 128 independent requests.
 
+## Lossless stage activations on Wi-Fi
+
+In the [three-M4 replay](deepseek-activation-wire.jsonl), four waves
+of 512 rows circulated through ranges 0–13, 14–27 and 28–39 for
+ten decode steps. Each wave had four distinct prompts with repeated
+greedy rows. The optional codec encodes each BF16 exponent as a
+three-bit offset, retaining an exact byte for outliers and preserving
+the sign and mantissa.
+
+| Transport | Activation payload | Total decode payload | Decode tok/s |
+|---|---:|---:|---:|
+| Raw BF16 | 1.678 GB | 1.809 GB | 104.55 |
+| Packed BF16 | 1.197 GB | 1.328 GB | 103.68 |
+
+All 20,480 IDs agree. Activation bytes fall 28.6%, total payload
+26.6%, and throughput is about 0.8% lower in the packed run. Use
+`PIPE_PACK_ACTIVATIONS=1` on all ranks when link traffic is the
+constraint; raw BF16 is the default.
+
 ## The warm document comparison uses the fastest viable MLX-LM path
 
 [Matched cached prefixes](qwen30-warm-document.jsonl): 6,140 prefix
