@@ -368,12 +368,13 @@ def _shared_gate_up(x, slots, projection):
         output_shapes=[(rows, 8, 1, hidden)], output_dtypes=[mx.bfloat16])[0]
 
 
-@lru_cache(maxsize=1)
-def _down_mix_kernel():
+@lru_cache(maxsize=2)
+def _down_mix_kernel(add_residual=False):
     """Eight SIMD groups share an output tile, one per routed expert."""
     return mx.fast.metal_kernel(
-        name="qwen_q4_down_mix",
-        input_names=["act", "slots", "weights", "packed", "scales", "biases"],
+        name="qwen_q4_down_mix_residual" if add_residual else "qwen_q4_down_mix",
+        input_names=["act", "slots", "weights", "packed", "scales", "biases"] + (["residual"] if add_residual else []),
+        header=f"#define ADD_RESIDUAL {int(add_residual)}\n",
         output_names=["mixed"],
         source="""
             uint row = threadgroup_position_in_grid.y;
@@ -408,16 +409,21 @@ def _down_mix_kernel():
             if (tid < TILE) {
                 float result = 0;
                 for (uint e = 0; e < 8; ++e) result += partial[e][tid];
-                mixed[row * DIM + col + tid] = bfloat(result);
+                uint dest = row * DIM + col + tid;
+                bfloat value = bfloat(result);
+                #if ADD_RESIDUAL
+                value = residual[dest] + value;
+                #endif
+                mixed[dest] = value;
             }
         """)
 
 
-def _single_down_mix(act, slots, weights, projection, tile=4):
+def _single_down_mix(act, slots, weights, projection, tile=4, *, residual=None):
     rows, hidden = act.shape[0], act.shape[-1]
     dim = projection[0].shape[1]
-    return _down_mix_kernel()(
-        inputs=[act, slots, weights, *projection[:3]],
+    return _down_mix_kernel(residual is not None)(
+        inputs=[act, slots, weights, *projection[:3]] + ([] if residual is None else [residual]),
         template=[("HIDDEN", hidden), ("DIM", dim), ("TILE", tile)],
         grid=(dim // tile * 256, rows, 1), threadgroup=(256, 1, 1),
         output_shapes=[(rows, dim)], output_dtypes=[mx.bfloat16])[0]
@@ -489,7 +495,7 @@ def _down_mix(act, slots, weights, projection, tile=8):
     return partial.sum(axis=1).astype(mx.bfloat16)
 
 
-def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True) -> mx.array:
+def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True, residual=None) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     if (not grouped and p3 is None and p1[3] == 4 and xr.dtype == mx.bfloat16
             and 1 <= rhs.shape[0] <= 4 and rhs.shape[1] == 8
@@ -505,7 +511,7 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
     if (not grouped and rhs.shape in ((1, 8), (4, 8)) and act.dtype == mx.bfloat16 and p2[3] == 4
             and act.shape[-1] == 768 and p2[0].shape[1] == 2048):
         if rhs.shape[0] == 1:
-            return _single_down_mix(act, rhs, wk, p2)
+            return _single_down_mix(act, rhs, wk, p2, residual=residual)
         return _down_mix(act, rhs, wk, p2)
     o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
@@ -559,7 +565,7 @@ def _route_slots_kernel():
         """)
 
 
-def _resident_ffn(h, logits, slots, k, normalize, projections):
+def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
     if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
         rows = h.shape[0]
         probs = mx.softmax(logits.astype(mx.float32), axis=-1)
@@ -568,7 +574,7 @@ def _resident_ffn(h, logits, slots, k, normalize, projections):
             output_shapes=[(rows, k), (rows, k)], output_dtypes=[mx.float32, mx.uint32])
         if normalize:
             w = w / mx.sum(w, axis=-1, keepdims=True)
-        return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections, grouped=False)
+        return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections, grouped=False, residual=residual)
     w, idx = _route_topk(logits, k, normalize)
     if h.shape[0] * k <= 64:
         # Broadcast each row inside gather_qmm, including short prefills.
@@ -616,12 +622,20 @@ class QwenSlabLayer:
         assert self.gate is not None
         return _route_topk(self.gate(h), self.a.top_k, self.a.norm_topk_prob)
 
-    def resident_ffn(self, h: mx.array, slots: mx.array, *, decode=False) -> mx.array:
+    def resident_ffn(self, h: mx.array, slots: mx.array, *, decode=False, residual=None) -> mx.array:
         """Keep top-k routing and physical slot grouping on device."""
         slab = self.store.slabs[self.key]
         projections = slab.moe_projections()
         run = _resident_decode if decode else _resident_ffn
-        return run(h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections)
+        args = h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections
+        if residual is None:
+            return run(*args)
+        down = projections[2]
+        if (h.shape == (1, 2048) and h.dtype == residual.dtype == mx.bfloat16
+                and self.a.n_experts == 128 and self.a.top_k == 8
+                and down[3] == 4 and down[0].shape[1:] == (2048, 96)):
+            return run(*args, residual)
+        return residual + run(*args)
 
     def issue_readahead(self, ids: list[int] | None) -> None:
         if self.readahead <= 0 or not ids or not hasattr(self.store, "prefetch"):
@@ -1143,10 +1157,10 @@ def step_stage_wave(
         h = h + ao
         normed = mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps)
         if resident_slots is not None:
-            fo = lay.resident_ffn(normed, resident_slots[i], decode=True)
+            h = lay.resident_ffn(normed, resident_slots[i], decode=True, residual=h)
         else:
             fo, _ = lay.ffn_forward(normed, last_ids=ws.last_ids, next_layer=nxt_lay, next_ids=nxt_ids)
-        h = h + fo
+            h = h + fo
         if not a.is_moe:
             if prev_h is not None:
                 mx.eval(prev_h)
@@ -1240,7 +1254,7 @@ def _decode_steps(model, ws, slots, token, count):
         yield pending[0].tolist(), pending[1]
 
 
-def _extend_resident(model, slots, ids, past=None):
+def _extend_resident(model, slots, ids, past=None, *, route_sample=None):
     """Append a causal block. Old KV arrays remain owned by the caller."""
     length = (past.length if past else 0) + len(ids)
     kv = SeqKV(length, {}, {})
@@ -1251,7 +1265,14 @@ def _extend_resident(model, slots, ids, past=None):
         attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps), past=history)
         kv.k[i], kv.v[i] = key.astype(mx.bfloat16), value.astype(mx.bfloat16)
         h = h + attn
-        h = h + layer.resident_ffn(mx.fast.rms_norm(h, layer.post_norm, eps), slots[i])
+        normed = mx.fast.rms_norm(h, layer.post_norm, eps)
+        if route_sample is not None and i in (0, 8, 16, 24):
+            logits = layer.gate(normed)
+            route_sample.append(_route_topk(logits[-16:], model.a.top_k, False)[1])
+            projections = layer.store.slabs[layer.key].moe_projections()
+            h = h + _resident_ffn(normed, logits, slots[i], model.a.top_k, model.a.norm_topk_prob, projections)
+        else:
+            h = h + layer.resident_ffn(normed, slots[i])
     return h, kv
 
 
@@ -1287,14 +1308,15 @@ class _ModelDraft:
         self.cache = make_prompt_cache(model)
         self.offset = 0
 
-    def propose(self, history, limit):
+    def trim_to(self, length):
         from mlx_lm.models.cache import trim_prompt_cache
-        # The correction at history[-1] must always be evaluated afresh.
-        extra = self.offset - (len(history) - 1)
+        extra = self.offset - length
         if extra > 0:
             if trim_prompt_cache(self.cache, extra) != extra:
                 raise ValueError("draft model requires a trimmable KV cache")
             self.offset -= extra
+
+    def propose(self, history, limit):
         x = mx.array([history[self.offset:]])
         tokens = []
         for _ in range(limit):
@@ -1363,7 +1385,11 @@ class QwenSession:
             return
 
         history = (self.prefix if retain_prompt else self.prefix + list(suffix)) + [first]
-        proposer = _ModelDraft(draft_model) if draft_model is not None else _LookupDraft()
+        lookup = _LookupDraft()
+        neural = _ModelDraft(draft_model) if draft_model is not None else None
+        direct_s = 0.0
+        neural_s = 0.0
+        neural_tokens = neural_blocks = 0
         window, misses = draft_tokens, 0
         while left:
             if left == 1 or misses >= 3:
@@ -1371,7 +1397,13 @@ class QwenSession:
                 for ids, _ in _decode_steps(model, ws, slots, mx.array([history[-1]]), left):
                     yield ids[0]
                 return
-            draft = proposer.propose(history, min(left - 1, window))
+            # Prefer free copying to a second model. Calibrate on a useful
+            # target token before spending any time on neural proposals.
+            draft = lookup.propose(history, min(left - 1, draft_tokens))
+            use_neural = neural is not None and not draft and direct_s > 0
+            start = time.perf_counter()
+            if use_neural:
+                draft = neural.propose(history, min(left - 1, window))
             h, candidate = _extend_resident(model, slots, [history[-1], *draft], kv)
             logits = model.head(mx.fast.rms_norm(h, model.norm, model.a.rms_norm_eps))
             target = mx.argmax(logits, axis=-1).tolist()
@@ -1381,8 +1413,23 @@ class QwenSession:
             misses = 0 if matched else misses + 1
             # A corrected field can re-anchor a long verbatim span immediately.
             # Only neural proposals pay one model pass per extra draft token.
-            if draft_model is not None and draft:
+            if not draft and neural is not None:
+                direct_s = time.perf_counter() - start
+                misses = 0
+            elif use_neural:
+                # A lookup can extend history before the next neural call.
+                # Discard rejected draft inputs before that length can hide them.
+                if matched < len(draft):
+                    neural.trim_to(len(history) + matched)
+                neural_s += time.perf_counter() - start
+                neural_tokens += matched + 1
+                neural_blocks += 1
                 window = min(window + 1, draft_tokens) if matched == len(draft) else max(1, matched + 1)
+                # Amortize the draft prompt fill across two blocks. A slow
+                # draft can still hand off to prompt lookup on a copy span.
+                if neural_blocks >= 2 and neural_s >= direct_s * neural_tokens:
+                    neural = None
+                    misses = max(misses, 2)
             self.blocks += 1
             self.verified += len(draft)
             self.accepted += matched

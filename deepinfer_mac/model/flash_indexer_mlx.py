@@ -2172,7 +2172,7 @@ def _dosa_slab(
     # HOT votes transfer poorly when queries point in unrelated directions.
     # The squared resultant gives mean pairwise cosine in O(R*H*D), with
     # no R x R matrix. This dispatch heuristic never masks a single key.
-    if T_s >= 131072 and carry_vote_ids is None:
+    if T_s >= 131072:
         sample_q = q[::max(1, R // 32)].astype(mx.float32)
         sample_w = w[::max(1, R // 32)].astype(mx.float32)
         vectors = (sample_q * mx.maximum(sample_w, 0)[..., None]).reshape(sample_q.shape[0], -1)
@@ -2476,9 +2476,8 @@ def run_flash_indexer(
                 a.candidate_block_size,
                 carry_votes, profile,
             )
-            if carry_votes is None:
-                # Slab-0 adaptive guard: high-survival flat-weight layer -> run remaining slabs with streaming dense!
-                use_dosa_call = False
+            # Re-evaluate coherence on the next slab. A dense decision
+            # invalidates the votes, not the remainder of this context.
         else:
             cand_slice = sh.candidates[b0:b1] if (attn.uses_candidates and sh.candidates is not None) else None
             idx, cb = _dense_slab(
@@ -2513,3 +2512,41 @@ def run_flash_indexer(
         sh.candidates = blocks_to_bool_mask(all_cb, T, a.candidate_block_size) if need_bool_mask else None
 
     return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
+
+
+def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
+    """Exact key-sharded Top-K for independent 32x128 index layers.
+
+    All ranks hold the same projected queries, in causal order. The key
+    shards partition the global key sequence; start is the first global
+    position of this rank. Only K (global ID, BF16 score) pairs per row
+    cross each directed link, irrespective of the local context length.
+    """
+    a = attn.a
+    if attn.uses_candidates or attn.is_candidate_source or (a.index_n_heads, a.index_head_dim) != (32, 128):
+        raise ValueError("key sharding requires an independent 32x128 index layer")
+    rows, k = q.shape[0], a.index_topk
+    vis = mx.clip(visible.astype(mx.int32) - start, 0, local_keys.shape[0])
+    q, w = q.astype(mx.bfloat16), w.astype(mx.bfloat16)
+    idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
+    # Score the compact selection, not the full local index. This keeps
+    # certified screening on the same path as unsharded index calls.
+    scores = _compact_refine_kernel(False)(
+        inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
+                mx.zeros((rows,), mx.int32), vis],
+        grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
+    ids = mx.where(idx < 0, -1, idx + start)
+    bits = scores.view(mx.uint16)
+    mx.eval(ids, bits)
+    import numpy as np
+
+    packet = [start, np.asarray(ids), np.asarray(bits)]
+    shards = [packet, *mesh.exchange({r: packet for r in mesh.peers}).values()]
+    # A global winner must be in its local top K. Ordering shards by
+    # global offset preserves the earlier-key tie rule for equal scores.
+    shards.sort(key=lambda x: x[0])
+    all_ids = mx.concatenate([mx.array(s[1]) for s in shards], axis=1)
+    all_scores = mx.concatenate([mx.array(s[2]) for s in shards], axis=1).view(mx.bfloat16)
+    positions = radix_topk_sorted(all_scores, mx.full((rows,), all_scores.shape[1], mx.int32), k)
+    return mx.where(positions < 0, -1, mx.take_along_axis(all_ids, mx.maximum(positions, 0), axis=1))

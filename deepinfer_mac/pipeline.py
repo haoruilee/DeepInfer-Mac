@@ -132,7 +132,10 @@ class Stage:
         self.trial = None  # (previous plan, its measured slowest stage): a move awaiting its verdict
         self.tabu: dict = {}  # boundaries that measured worse -> token index until which they are not retried
         self.inq: queue.Queue = queue.Queue()
-        self.outq: queue.Queue = queue.Queue(maxsize=16)
+        # A KV migration on one socket must not block activation, UI or plan
+        # traffic on another. Each link still has a single FIFO writer.
+        self.outq = {r: queue.Queue(maxsize=16) for r in mesh.peers}
+        self.senders = []
         self.log: list = []  # per processed wave-step: dict
         self.done_at: list = []  # last stage: (time, wave, token index)
         self.tokens: dict = {}  # last stage: (wave, k) -> sampled ids
@@ -140,7 +143,9 @@ class Stage:
         self._stopping = False
         for r in mesh.peers:
             threading.Thread(target=self._receiver, args=(r,), daemon=True).start()
-        threading.Thread(target=self._sender, daemon=True).start()
+            writer = threading.Thread(target=self._sender, args=(r,), daemon=True)
+            self.senders.append(writer)
+            writer.start()
 
     # -- transport threads: the compute thread never blocks on a socket
 
@@ -158,15 +163,24 @@ class Stage:
                 self._err.append(exc)
                 self.inq.put([("stop",)])
 
-    def _sender(self):
+    def _sender(self, dst):
         try:
             while True:
-                dst, items = self.outq.get()
-                if dst is None:
+                items = self.outq[dst].get()
+                if items is None:
                     return
                 self.mesh.send(dst, items)
         except BaseException as exc:  # noqa: BLE001
             self._err.append(exc)
+            self.inq.put([("stop",)])
+
+    def _drain(self):
+        for q in self.outq.values():
+            q.put(None)
+        for writer in self.senders:
+            writer.join()
+        if self._err:
+            raise self._err[0]
 
     # -- moving layers between machines
 
@@ -199,7 +213,7 @@ class Stage:
                             arrays.append(BT._np(c.ik[:, : c.ik_n]))
                     meta["comp"] = cm
                 metas.append(meta)
-            self.outq.put((r, [("pack", w, ver, metas)] + arrays))
+            self.outq[r].put([("pack", w, ver, metas)] + arrays)
         if lost:
             mx.clear_cache()
         self.rng[w], self.wplan[w], self.ver[w] = plan[self.rank], plan, ver
@@ -334,13 +348,13 @@ class Stage:
             self.tokens[(w, k)] = toks
             self.done_at.append((time.perf_counter(), w, k))
             full_stats = stats + [me]
-            self.outq.put((0, [("tok", w, k + 1, full_stats), toks]))
+            self.outq[0].put([("tok", w, k + 1, full_stats), toks])
             if self.ui_rank is not None:
                 sub = toks[self.ui_indices] if self.ui_indices is not None else toks[:64]
                 if self.ui_rank == self.rank:
                     self.inq.put([("ui_tok", w, k, full_stats), sub])
                 else:
-                    self.outq.put((self.ui_rank, [("ui_tok", w, k, full_stats), sub]))
+                    self.outq[self.ui_rank].put([("ui_tok", w, k, full_stats), sub])
         else:
             mine = [(L, bs.comp[L].new_kv, bs.comp[L].new_ik) for L in own_src]
             arrays = [BT._wire_view(h), np.asarray(pre_mix)]
@@ -373,7 +387,7 @@ class Stage:
                     ik_tag = False
                 flags["app"].append((L, kv_tag, ik_tag))
             flags["stats"] = stats + [{"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}]
-            self.outq.put((self.rank + 1, [("h", w, k, flags)] + arrays))
+            self.outq[self.rank + 1].put([("h", w, k, flags)] + arrays)
         s = st
         self.log.append({"wave": w, "k": k, "s": time.perf_counter() - t0 + t_fixed, "idle_s": t_wait, "GB": (s["bytes"] - s0["bytes"]) / 1e9,
                          "ssd_wait_s": s["wait_s"] - s0["wait_s"], "t": time.perf_counter(), "range": (lo, hi)})
@@ -417,6 +431,9 @@ class Stage:
             for w, toks in enumerate(first_tokens):
                 self._begin(w, 0, toks, 0.0)
         live, t_idle = len(self.states), 0.0
+        # UI and stop can now arrive over independent links in either order.
+        remaining_ui = live * steps if self.rank == self.ui_rank else 0
+        stopped = False
         while True:
             t0 = time.perf_counter()
             m = self.inq.get()
@@ -425,12 +442,18 @@ class Stage:
                 raise self._err[0]
             kind = m[0][0]
             if kind == "ui_tok":
+                remaining_ui -= 1
                 if on_tokens is not None:
                     _, uw, uk, ustats = m[0]
                     on_tokens(uw, uk, m[1], ustats)
+                if stopped and not remaining_ui:
+                    break
                 continue
             t_idle += dt_wait
             if kind == "stop":
+                stopped = True
+                if remaining_ui:
+                    continue
                 break
             if kind == "pack":
                 self._install(m)
@@ -446,13 +469,15 @@ class Stage:
                     if live == 0:
                         self._stopping = True
                         for r in self.mesh.peers:
-                            self.outq.put((r, [("stop",)]))
-                        break
+                            self.outq[r].put([("stop",)])
+                        stopped = True
+                        if not remaining_ui:
+                            break
                     continue
                 self._replan(k)
                 if self.ver[w] != self.plan_ver:
                     for r in self.mesh.peers:
-                        self.outq.put((r, [("plan", w, self.plan_ver, self.plan)]))
+                        self.outq[r].put([("plan", w, self.plan_ver, self.plan)])
                     self._apply_plan(w, self.plan, self.plan_ver)
                 self.held[w] = m
             else:
@@ -469,12 +494,7 @@ class Stage:
             t_idle = 0.0
             if on_step is not None:
                 on_step(self.log[-1])
-        self.outq.put((None, None))
-        while not self.outq.empty():  # let the sender flush the stop messages
-            time.sleep(0.01)
-        time.sleep(0.5)
-        if self._err:
-            raise self._err[0]
+        self._drain()
 
     def _run_flexgen_superbatch(self, k, hs, pre_mixes, hash_list, topks, cands, appends_list, t_wait, t_fixed=0.0):
         """FlexGen weight-major column sweep: sweep layers [lo, hi) in the outer loop and fuse all
@@ -553,7 +573,7 @@ class Stage:
             now = time.perf_counter()
             for w in range(w_cnt):
                 self.done_at.append((now, w, k))
-            self.outq.put((0, [("fg_tok", k + 1)] + tok_arrs))
+            self.outq[0].put([("fg_tok", k + 1)] + tok_arrs)
         else:
             arrays = [BT._wire_view(x_cat), np.asarray(pm_cat)]
             w_flags = []
@@ -573,7 +593,7 @@ class Stage:
                     fl["app"].append((L, kv is not None, ik is not None))
                     arrays += [v for v in (kv, ik) if v is not None]
                 w_flags.append(fl)
-            self.outq.put((self.rank + 1, [("fg_h", k, w_flags)] + arrays))
+            self.outq[self.rank + 1].put([("fg_h", k, w_flags)] + arrays)
         dt = time.perf_counter() - t0 + t_fixed
         gb = (st["bytes"] - s0["bytes"]) / 1e9
         wait_s = st["wait_s"] - s0["wait_s"]
@@ -609,7 +629,7 @@ class Stage:
                 if k >= steps:
                     self._stopping = True
                     for r in self.mesh.peers:
-                        self.outq.put((r, [("stop",)]))
+                        self.outq[r].put([("stop",)])
                     break
                 tok_arrs = m[1:]
                 tb = time.perf_counter()
@@ -635,9 +655,4 @@ class Stage:
             t_idle = 0.0
             if on_step is not None:
                 on_step(self.log[-1])
-        self.outq.put((None, None))
-        while not self.outq.empty():
-            time.sleep(0.01)
-        time.sleep(0.5)
-        if self._err:
-            raise self._err[0]
+        self._drain()

@@ -1,0 +1,70 @@
+"""Resident Qwen scheduling, page lifetime and fairness."""
+import asyncio
+
+import httpx
+import mlx.core as mx
+from tokenizers import Tokenizer, models, pre_tokenizers
+
+from test_cross_model_generality import _make_synthetic_qwen_checkpoint, convert_checkpoint
+from deepinfer_mac.qwen_pages import PromptPages
+from deepinfer_mac.qwen_server import Backend, Chat, ReplyQueue, choose_request, create_qwen_app, qwen
+
+
+def test_pages_share_ancestors_and_evict_leaves():
+    def kv(tokens):
+        x = mx.array(tokens).reshape(1, 1, -1, 1)
+        return qwen.SeqKV(len(tokens), {0: x}, {0: -x})
+
+    cache = PromptPages(page_size=2, budget=48)
+    for i in range(3):
+        tokens = [10, 11, i, i]
+        cache.store(None, tokens, kv(tokens))
+    assert len(cache.pages) == 3 and cache.used == 48
+    assert len(cache.lookup(None, [10, 11, 0, 0, 9])) == 1
+    assert not cache.lookup("other", [10, 11, 1, 1, 9])
+    for i in (1, 2):
+        tokens = [10, 11, i, i]
+        restored = cache.restore(cache.lookup(None, tokens + [9]))
+        assert restored.k[0].reshape(-1).tolist() == tokens
+        assert restored.v[0].reshape(-1).tolist() == [-t for t in tokens]
+
+
+def test_expert_affinity_has_bounded_bypass():
+    jobs = [(Chat(messages=[dict(role="user", content=str(n))]), ReplyQueue()) for n in range(3)]
+    history = {Backend.family(chat): {i} for i, (chat, _) in enumerate(jobs)}
+    assert [choose_request(jobs, history, {2}) for _ in range(3)] == [2, 2, 0]
+
+
+def test_online_refill_preserves_independent_streams(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    vocab = {str(i): i for i in range(255)}
+    vocab["unk"] = 255
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="unk"))
+    tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tok.save(str(root / "tokenizer.json"))
+    app = create_qwen_app(root, 0.01)
+
+    async def run():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            async def ask(n, limit, repeat=4):
+                content = (str(n) + " ") * repeat
+                response = await client.post("/v1/chat/completions", json={
+                    "messages": [dict(role="user", content=content)], "max_tokens": limit})
+                response.raise_for_status()
+                return response.json()["choices"][0]
+
+            jobs = [(1, 2), (2, 12), (3, 5), (4, 8), (5, 4), (6, 3, 268), (7, 1)]
+            expected = [await ask(*job) for job in jobs]
+            actual = await asyncio.gather(*(ask(*job) for job in jobs))
+            assert actual == expected
+            stats = (await client.get("/stats")).json()
+            assert stats["scheduler"]["refills"] >= 2
+            assert stats["scheduler"]["completed"] == 14
+            assert stats["prefix_bytes"] > 0
+            assert await ask(6, 3, 268) == expected[5]
+            assert (await client.get("/stats")).json()["reused_tokens"] >= 256
+
+    asyncio.run(run())

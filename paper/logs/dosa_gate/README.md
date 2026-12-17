@@ -114,3 +114,27 @@ The fixed groups balance work better. Fusion cost 2.5–3.2% on these
 slabs, so only use it if active MLX allocations plus the fixed scratch
 would exceed Metal's recommended working set. We tested dispatch with
 a simulated memory limit; the table does not measure paging speedups.
+
+### Re-entry and sharded Top-K
+
+A dense decision now drops only that slab's carried votes. Every subsequent
+large slab rechecks coherence, even after a successful screen. In the
+48-query regression with 131,072 keys and three 16-row slabs, low/high/low
+coherence switched dense → certified → dense with identical indices to
+tiled dense throughout. This tests dispatch, not a throughput improvement.
+
+`distributed_index_topk` in `deepinfer_mac/model/flash_indexer_mlx.py` is
+an explicit collective for independent 32×128 index layers. Each participant
+holds identical projected queries and one disjoint contiguous key shard.
+Local selection uses the same adaptive indexer. A winner must appear in
+its shard's Top-K, because K better local keys would also beat it globally.
+Rescore the winners and merge in ascending shard-offset order to preserve
+lower-position tie breaks. This collective does not distribute attention
+values or modify the pipeline's layer placement.
+
+The four-rank TCP loopback test uses six queries, 8,195 keys, K=64,
+out-of-order shards, empty and partial visibility, and cross-shard ties.
+Every rank matched the unsharded indices. Each rank sent 6,912 bytes of
+tensor payload (3 peers × 6 queries × 64 × 6 bytes), excluding headers.
+All-gathering all local BF16 scores instead would send at least 73,728
+bytes per rank. This is a byte calculation, not a physical-network timing.

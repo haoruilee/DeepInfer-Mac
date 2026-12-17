@@ -1,0 +1,80 @@
+"""Single-row Q4 residual, sampled routing, and hybrid draft policy."""
+from types import SimpleNamespace
+
+import mlx.core as mx
+
+from test_cross_model_generality import _make_synthetic_qwen_checkpoint, convert_checkpoint
+import qwen_slab_engine as q
+
+
+def test_down_residual_rounding():
+    mx.random.seed(133)
+    down = mx.random.normal((8, 2048, 768)).astype(mx.bfloat16) * 0.02
+    projection = (*mx.quantize(down, group_size=64, bits=4), 4)
+    x = mx.random.normal((1, 8, 1, 768)).astype(mx.bfloat16)
+    slots = mx.arange(8, dtype=mx.uint32)[None, :]
+    weights = mx.softmax(mx.random.normal((1, 8)))
+    residual = mx.random.normal((1, 2048)).astype(mx.bfloat16)
+    expected = residual + q._single_down_mix(x, slots, weights, projection)
+    got = q._single_down_mix(x, slots, weights, projection, residual=residual)
+    assert mx.array_equal(got, expected).item()
+
+
+def test_route_sample_and_cost_based_draft_exit(tmp_path, monkeypatch):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = q.QwenSlabModel(root, cache_gb=0.01)
+    try:
+        slots = model.resident_slot_table()
+        prompt = list(range(20))
+        samples = []
+        sampled, _ = q._extend_resident(model, slots, prompt, route_sample=samples)
+        normal, _ = q._extend_resident(model, slots, prompt)
+        assert mx.array_equal(sampled, normal).item()
+        assert [s.shape for s in samples] == [(16, 4)]
+
+        session = q.QwenSession(model, [])
+        expected = list(session.steps(prompt, 12))
+        clock = iter([0, 1, 1, 7, 7, 13, 13])
+        monkeypatch.setattr(q, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+        monkeypatch.setattr(q._LookupDraft, "propose", lambda self, history, limit: [])
+        calls = []
+
+        def costly_draft(history, limit):
+            calls.append(limit)
+            offset = len(history) - len(prompt)
+            return expected[offset:offset + limit]
+
+        monkeypatch.setattr(q, "_ModelDraft", lambda model: SimpleNamespace(propose=costly_draft))
+        got = list(session.steps(prompt, 12, draft_tokens=2, draft_model=object()))
+        assert got == expected
+        assert calls == [2, 2] and session.accepted == 4
+    finally:
+        model.close()
+
+
+def test_rejected_neural_inputs_trimmed_before_lookup(tmp_path, monkeypatch):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = q.QwenSlabModel(root, cache_gb=0.01)
+    try:
+        prompt = list(range(20))
+        session = q.QwenSession(model, [])
+        expected = list(session.steps(prompt, 8))
+        trims = []
+
+        def lookup(self, history, limit):
+            n = len(history) - len(prompt)
+            if n >= 3:
+                assert trims == [len(prompt) + 2]
+                return expected[n:n+limit]
+            return []
+
+        monkeypatch.setattr(q._LookupDraft, "propose", lookup)
+        monkeypatch.setattr(q, "_ModelDraft", lambda model: SimpleNamespace(
+            propose=lambda history, limit: [(expected[2] + 1) % 256] * limit,
+            trim_to=trims.append))
+        actual = list(session.steps(prompt, 8, draft_tokens=2, draft_model=object()))
+        assert actual == expected and trims == [22]
+    finally:
+        model.close()

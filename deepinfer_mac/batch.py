@@ -1239,13 +1239,15 @@ class Mesh:
             self._transfer(sk, buffers, sending=False)
         return items
 
-    def exchange(self, per_peer: dict) -> dict:
+    def exchange(self, per_peer: dict, *, overlap=None) -> dict:
         """Exchange full-duplex frames using the mesh's persistent I/O workers."""
         from concurrent.futures import wait
 
         t0 = time.perf_counter()
         sends = [self._io.submit(self.send, r, per_peer[r]) for r in self.peers]
         reads = {r: self._io.submit(self.recv, r) for r in self.peers}
+        if overlap is not None:
+            overlap()
         wait([*sends, *reads.values()])
         for task in sends:
             task.result()
@@ -1315,12 +1317,21 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
     machines: each machine runs its own experts for every machine's rows, then returns the
     other machines' shares."""
     w, idx, xq, y = ffn._rs_c(x, ffn._bias(x, None))
-    idx_np = np.array(idx).astype(np.int64)
     t = time.perf_counter()
     # xq is fp8-fake-quantized: it travels exactly as one byte per value plus scales
     codes, scales = _fp8_encode(xq)
-    msg = [np.array(codes), _np(scales), np.array(w.astype(mx.float32)), idx_np.astype(np.int16)]
-    theirs = mesh.exchange({r: msg for r in mesh.peers})
+    weights = w.astype(mx.float32)
+    mx.eval(idx, codes, scales, weights)
+    idx_np = np.asarray(idx, dtype=np.int64)
+    msg = [_wire_view(codes), _wire_view(scales), _wire_view(weights), idx_np.astype(np.int16)]
+
+    def prefetch_local():
+        # Schedule known local experts only after the full-duplex exchange
+        # is in flight, so CPU bucketing and SSD reads do not delay the sends.
+        local = idx_np[owner(idx_np, layer, mesh.world) == mesh.rank]
+        _issue_readahead(ffn.experts, ffn.key, np.unique(local).tolist())
+
+    theirs = mesh.exchange({r: msg for r in mesh.peers}, overlap=prefetch_local if READAHEAD else None)
     theirs = {r: [_fp8_decode(mx.array(v[0]), _mx(v[1], True)).astype(xq.dtype), v[2], v[3].astype(np.int64)] for r, v in theirs.items()}
     t = _timed("ep.exchange-in", t)
     order = [mesh.rank] + mesh.peers  # own rows first
@@ -1338,10 +1349,11 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
     mx.eval(y_all)
     mesh.expert_s += time.perf_counter() - t
     t = _timed("ep.own experts (all ranks' rows)", t)
+    output = _wire_view(y_all)
     back, o = {}, x.shape[0]
     for r in order[1:]:
         k = theirs[r][2].shape[0]
-        back[r] = [np.array(y_all[o : o + k])]
+        back[r] = [output[o : o + k]]
         o += k
     got = mesh.exchange(back)
     _timed("ep.exchange-out", t)

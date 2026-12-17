@@ -1,5 +1,6 @@
 """Single-owner Qwen3 greedy chat endpoint for converted Mac slabs."""
 import asyncio
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import json
@@ -13,6 +14,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from tokenizers import Tokenizer
 from tokenizers.decoders import DecodeStream
+
+from .qwen_pages import PromptPages
 
 try:
     import qwen_slab_engine as qwen
@@ -36,6 +39,7 @@ class Chat(BaseModel):
 
 class ReplyQueue(asyncio.Queue):
     cancelled = False
+    skips = 0
 
 
 class Backend:
@@ -44,6 +48,8 @@ class Backend:
         self.eos = self.tokenizer.token_to_id("<|im_end|>")
         self.draft_tokens = draft_tokens
         self.session = None
+        self.history = OrderedDict()
+        self.pages = PromptPages()
         self.draft = None
         self.reused = 0
         if draft_root:
@@ -66,11 +72,33 @@ class Backend:
         self.reused = 0
         if self.resident:
             system = turns[0] if chat.messages[0].role == "system" else None
+            if self.session is None:
+                self.pages = PromptPages()
             if self.session is None or self.system != system:
                 self.session = qwen.QwenSession(self.model, [])
                 self.system = system
             self.reused = self.session.reuse_prompt(ids)
+            pages = self.pages.lookup(system, ids)
+            if len(pages) * self.pages.size > self.reused:
+                self.session.kv = self.pages.restore(pages)
+                self.reused = self.session.kv.length
+                self.session.prefix = ids[:self.reused]
         return ids[self.reused:]
+
+    def save_prompt(self):
+        self.pages.store(self.system, self.session.prefix, self.session.kv)
+
+    @staticmethod
+    def family(chat):
+        # Templates often share an instruction and vary in the data that follows.
+        return (chat.messages[0].content[:64], chat.messages[-1].content[:64])
+
+    def remember(self, chat, signature):
+        key = self.family(chat)
+        self.history[key] = signature
+        self.history.move_to_end(key)
+        if len(self.history) > 256:
+            self.history.popitem(last=False)
 
     def generate(self, chat):
         suffix = self.prepare(chat)
@@ -81,7 +109,9 @@ class Backend:
             stream = (token for token, _ in qwen.slab_greedy_steps(self.model, suffix, chat.max_tokens))
         decoder = DecodeStream(skip_special_tokens=True)
         try:
-            for token in stream:
+            for i, token in enumerate(stream):
+                if self.resident and i == 0:
+                    self.save_prompt()
                 if token == self.eos:
                     yield "", "stop"
                     return
@@ -93,55 +123,191 @@ class Backend:
             stream.close()
 
     def batch(self, chats):
-        """Reuse prompt KV sequentially, then decode independent rows together."""
+        """Offline entry point using the same worker as the HTTP scheduler."""
         if len(chats) == 1:
             for text, finish in self.generate(chats[0]):
                 yield [(0, text, finish)]
             return
+        batch = RollingBatch(self)
+        additions = list(enumerate(chats))
+        try:
+            while additions or batch.rows or batch.prefills:
+                events = batch.advance(additions, [])
+                additions = []
+                if events:
+                    yield events
+        finally:
+            batch.close()
 
+
+class RollingBatch:
+    """Worker-owned state. Only committed positions survive a change of membership."""
+
+    def __init__(self, backend, expert_affinity=False):
+        self.expert_affinity = expert_affinity
+        self.backend = backend
+        self.slots = None
+        self.wave = self.stream = None
+        self.rows = {}
+        self.prefills = {}
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+
+    def detach(self):
+        # _decode_steps pipelines one token ahead. Slice to the number of
+        # inputs actually consumed, never to the speculative device cursor.
+        if self.wave is None:
+            return
+        self.close()
+        for index, row in enumerate(self.order):
+            if row not in self.rows or self.rows[row].kv is not None:
+                continue
+            state = self.rows[row]
+            n = state.position
+            state.kv = qwen.SeqKV(n, *(
+                {i: x[index:index+1, :, :n, :] for i, x in cache.items()}
+                for cache in (self.wave.k_cache, self.wave.v_cache)))
+        self.wave = None
+
+    def start_decode(self):
+        from mlx import core as mx
+        import numpy as np
+
+        model = self.backend.model
+
+        # Refill a vacant slot in place when the new sequence fits. Discard
+        # any device lookahead by restoring each committed input position.
+        if self.wave is not None:
+            self.close()
+            fits = set(self.order) == self.rows.keys() and all(
+                s.position + s.remaining <= self.wave.max_cap for s in self.rows.values())
+            if not fits:
+                self.detach()
+        if self.wave is None:
+            self.order = list(self.rows)
+            caches = [state.kv for state in self.rows.values()]
+            ragged = len({kv.length for kv in caches}) > 1
+            length = max(state.remaining for state in self.rows.values())
+            self.wave = qwen.WaveKVState(model.a, caches, [1] * len(caches), model.lo, model.hi,
+                                         max_new=length, ragged=ragged)
+        else:
+            self.wave.ragged = True
+            self.wave.pos = np.array([self.rows[r].position for r in self.order], dtype=np.int32)
+            for i, row in enumerate(self.order):
+                if self.rows[row].kv is not None:
+                    self.wave.swap_slot(i, 1, self.rows[row].kv, model.a)
+        states = [self.rows[r] for r in self.order]
+        length = max(state.remaining for state in states)
+        tokens = mx.array([state.token for state in states])
+        for state in states:
+            state.kv = None
+        self.stream = qwen._decode_steps(model, self.wave, self.slots, tokens, length)
+
+    def advance(self, additions, cancelled):
         from mlx import core as mx
 
-        caches, first = [], []
-        for chat in chats:
-            suffix = self.prepare(chat)
-            first.extend(self.session.steps(suffix, 1, retain_prompt=True))
-            caches.append(self.session.kv)
-        decoders = [DecodeStream(skip_special_tokens=True) for _ in chats]
-        live = set(range(len(chats)))
-        limit = max(chat.max_tokens for chat in chats)
+        backend = self.backend
+        if self.slots is None:
+            self.slots = backend.model.resident_slot_table()
+        for row in cancelled:
+            self.rows.pop(row, None)
+            self.prefills.pop(row, None)
+        for row, chat in additions:
+            self.prefills[row] = Row(chat)
+        events = []
+        continuing = bool(self.rows)
+        if self.wave is not None and any(r in cancelled for r in self.order):
+            self.close()
 
-        def tokens():
-            yield first
-            ragged = len({kv.length for kv in caches}) > 1
-            model = self.model
-            wave = qwen.WaveKVState(model.a, caches, [1] * len(chats), model.lo, model.hi,
-                                    max_new=limit, ragged=ragged)
-            slots = model.resident_slot_table()
-            for ids, _ in qwen._decode_steps(model, wave, slots, mx.array(first), limit - 1):
-                yield ids
+        # Interleave bounded prefill chunks with decode, so a long new
+        # prompt cannot monopolize the model until its final token.
+        for row, state in list(self.prefills.items()):
+            if state.suffix is None:
+                state.suffix = backend.prepare(state.chat)
+                state.session = backend.session
+            session = state.session
+            chunk = state.suffix[state.cursor:state.cursor + 256]
+            state.cursor += len(chunk)
+            last = state.cursor == len(state.suffix)
+            sample = [] if last and self.expert_affinity else None
+            h, session.kv = qwen._extend_resident(backend.model, self.slots, chunk, session.kv,
+                                                  route_sample=sample)
+            session.prefix.extend(chunk)
+            if not last:
+                mx.eval(*session.kv.k.values(), *session.kv.v.values())
+                break
+            model = backend.model
+            logits = model.head(mx.fast.rms_norm(h[-1:], model.norm, model.a.rms_norm_eps))
+            first = mx.argmax(logits, axis=-1)
+            if sample:
+                mx.eval(first, *sample)
+                state.signature = frozenset((layer, expert) for layer, a in enumerate(sample)
+                                            for ids in a.tolist() for expert in ids)
+                backend.remember(state.chat, state.signature)
+            backend.save_prompt()
+            state.kv = session.kv
+            state.position = session.kv.length
+            state.session = state.suffix = None
+            del self.prefills[row]
+            if state.emit(row, first.item(), backend, events):
+                self.close()
+                self.rows[row] = state
 
-        for step, ids in enumerate(tokens(), 1):
-            events = []
-            for row in tuple(live):
-                token = ids[row]
-                if token != self.eos:
-                    text = decoders[row].step(self.tokenizer, token)
-                    if text:
-                        events.append((row, text, None))
-                    if step < chats[row].max_tokens:
-                        continue
-                live.remove(row)
-                events.append((row, "", "stop" if token == self.eos else "length"))
-            if events:
-                yield events
-            if not live:
-                return
+        if self.rows and (continuing or not events):
+            if self.stream is None:
+                self.start_decode()
+            tokens, _ = next(self.stream)
+            for row, token in zip(self.order, tokens):
+                state = self.rows[row]
+                state.position += 1
+                if not state.emit(row, token, backend, events):
+                    del self.rows[row]
+            if len(self.rows) != len(self.order):
+                self.close()
+        return events
 
 
-def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None):
+class Row:
+    def __init__(self, chat):
+        self.chat = chat
+        self.remaining = chat.max_tokens
+        self.decoder = DecodeStream(skip_special_tokens=True)
+        self.suffix = None
+        self.cursor = 0
+
+    def emit(self, row, token, backend, events):
+        self.token = token
+        self.remaining -= 1
+        if token != backend.eos:
+            text = self.decoder.step(backend.tokenizer, token)
+            if text:
+                events.append((row, text, None))
+            if self.remaining:
+                return True
+        events.append((row, "", "stop" if token == backend.eos else "length"))
+        return False
+
+
+def choose_request(backlog, history, active):
+    """Prefer predicted expert overlap, allowing at most two bypasses."""
+    if len(backlog) < 2 or not active or backlog[0][1].skips >= 2:
+        return 0
+    def score(job):
+        predicted = history.get(Backend.family(job[0]))
+        return len(active & predicted) / len(predicted) if predicted else 0
+    best = max(range(len(backlog)), key=lambda i: score(backlog[i]))
+    if best:
+        backlog[0][1].skips += 1
+    return best
+
+
+def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False):
     root = Path(root)
     pending = asyncio.Queue()
-    stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0)
+    stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -163,7 +329,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None):
     async def metrics():
         backend = app.state.backend
         stats["store_bytes"] = backend.model.store.stats["bytes"]
-        return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused)
+        return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used)
 
     @app.get("/v1/models")
     async def models():
@@ -171,45 +337,84 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None):
 
     async def dispatch(backend, worker):
         loop = asyncio.get_running_loop()
-        capacity = 4 if backend.resident and not draft_tokens else 1
-        while True:
-            job = await pending.get()
-            if job is None:
-                return
-            jobs = [job]
-            if capacity > 1 and pending.empty():
-                await asyncio.sleep(0.002)
-            while len(jobs) < capacity and not pending.empty():
-                more = pending.get_nowait()
-                if more is None:
-                    pending.put_nowait(None)
-                    break
-                jobs.append(more)
-            stats["queued"] -= len(jobs)
-            jobs = [(chat, out) for chat, out in jobs if not out.cancelled]
-            if not jobs:
-                continue
-            stats["active"] = len(jobs)
-            stats["max_rows"] = max(stats["max_rows"], len(jobs))
+        rolling = backend.resident and not draft_tokens
+        capacity = 4 if rolling else 1
+        backlog = []
+        stopping = False
+        while not stopping or backlog:
+            if not backlog:
+                first = await pending.get()
+                if first is None:
+                    return
+                backlog.append(first)
+                if rolling and pending.empty():
+                    await asyncio.sleep(0.002)
+            batch = RollingBatch(backend, expert_affinity) if rolling else None
+            stream = None
+            jobs = {}
             stats["batches"] += 1
-            stream = backend.batch([chat for chat, _ in jobs])
             try:
-                while stats["active"] and any(not out.cancelled for _, out in jobs):
-                    events = await loop.run_in_executor(worker, next, stream, None)
-                    if events is None:
+                while True:
+                    while len(backlog) < 8 and not pending.empty():
+                        job = pending.get_nowait()
+                        if job is None:
+                            stopping = True
+                            break
+                        backlog.append(job)
+                    cancelled = [r for r, out in jobs.items() if out.cancelled]
+                    if cancelled and not rolling:
                         break
+                    for row in cancelled:
+                        del jobs[row]
+                    additions = []
+                    for row in range(capacity):
+                        if row in jobs:
+                            continue
+                        while backlog:
+                            pick = 0
+                            if rolling and expert_affinity and len(backlog) > 1:
+                                active = set()
+                                for i, state in batch.rows.items():
+                                    if i in jobs and i not in cancelled:
+                                        active.update(state.signature)
+                                pick = choose_request(backlog, backend.history, active)
+                                stats["affinity_picks"] += int(pick != 0)
+                            chat, out = backlog.pop(pick)
+                            stats["queued"] -= 1
+                            if not out.cancelled:
+                                jobs[row] = out
+                                additions.append((row, chat))
+                                break
+                    if not jobs:
+                        break
+                    if stats["active"]:
+                        stats["refills"] += len(additions)
+                    stats["active"] = len(jobs)
+                    stats["max_rows"] = max(stats["max_rows"], len(jobs))
+                    if rolling:
+                        events = await loop.run_in_executor(worker, batch.advance, additions, cancelled)
+                    else:
+                        if stream is None:
+                            stream = backend.generate(additions[0][1])
+                        text, finish = await loop.run_in_executor(worker, next, stream)
+                        events = [(0, text, finish)]
                     for row, text, finish in events:
-                        out = jobs[row][1]
+                        out = jobs[row]
                         if not out.cancelled:
                             out.put_nowait((text, finish))
                         if finish:
                             stats["completed"] += 1
-                            stats["active"] -= 1
+                            del jobs[row]
+                    stats["active"] = len(jobs)
+                    if not jobs or (not rolling and jobs[0].cancelled):
+                        break
             except Exception as exc:
-                for _, out in jobs:
+                for out in jobs.values():
                     out.put_nowait(exc)
             finally:
-                await loop.run_in_executor(worker, stream.close)
+                owner = batch if rolling else stream
+                if owner is not None:
+                    await loop.run_in_executor(worker, owner.close)
                 stats["active"] = 0
 
     async def pieces(chat):

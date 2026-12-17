@@ -245,16 +245,25 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 16
 ```
 
 This backend accepts greedy text chat at `/v1/chat/completions` (temperature
-zero, streaming or ordinary JSON). Resident greedy replicas collect up to
-four requests over a 2 ms window, prefill each prompt against the preceding
-KV cache, then decode the batch together. Each request has its own token
-limit and EOS. New arrivals wait for the next batch. Speculative and
-streamed-expert replicas process one request at a time. With all experts resident it reuses the longest matching token
-prefix of the previous prompt under the same system message, including
-documents in user turns. It reserves the last token for fresh logits. For copying, add `--spec --spec-k 12`. For an
-experimental neural draft, install the `draft` extra and supply
-`--draft-model PATH --spec-k 4`. Direct decoding is the default:
-[the 0.6B draft was slower and outputs differed](paper/logs/qwen_h2h/ordered/).
+zero, streaming or ordinary JSON). Resident greedy replicas start with a
+2 ms collection window and decode up to four requests together. A new
+request can join as soon as a slot opens. Prefill runs in chunks of at
+most 256 tokens, interleaved with the active rows. The scheduler reuses a
+vacant KV slot when the new request fits and rebuilds the wave otherwise.
+`/stats` reports admissions into a running batch as `scheduler.refills`.
+
+Resident replicas reuse the previous prompt's exact matching prefix and
+keep up to 256 MiB of immutable 64-token pages for earlier prompts with
+the same system message. The last input token is evaluated for fresh
+logits. Pages are shared in the prefix tree; active decode still uses
+contiguous KV. See the [mixed-length and multi-document replay](paper/logs/qwen_h2h/online/).
+
+Speculative and streamed-expert replicas process one request at a time.
+For copying, add `--spec --spec-k 12`. For an experimental neural draft,
+install the `draft` extra and supply `--draft-model PATH --spec-k 4`.
+The hybrid policy tries prompt lookup before neural proposals and retires
+a slow draft. Direct decoding remains the default because
+[verification can change outputs](paper/logs/qwen_h2h/online/).
 See [document sessions](paper/logs/qwen_h2h/session/) for Python usage.
 
 For document Q&A, keep the directory or document first and put the changing question last.

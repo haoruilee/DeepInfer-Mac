@@ -6,8 +6,6 @@ import mlx.core as mx
 import numpy as np
 
 from deepinfer_mac.model.flash_indexer_mlx import (
-    _dosa_slab,
-    _key_l2_norm_kernel,
     blocks_to_bool_mask,
     radix_topk_sorted,
     run_flash_indexer,
@@ -18,8 +16,6 @@ from deepinfer_mac.model.model import (
     Args,
     Attention,
     Shared,
-    Transformer,
-    select_candidate_blocks,
     topk_positions,
 )
 from deepinfer_mac.model.ops import fp4_act_quant
@@ -340,3 +336,65 @@ def test_fused_refine_dense_empty_and_partial_tiles():
     assert ids.tolist() == [list(range(4096)) + [8192, 8194]]
     expected = index_head_sum(mx.einsum("lhd,td->lht", q, k), w)
     assert mx.array_equal(scores, expected[:, ids[0]]).item()
+
+
+def test_distributed_index_topk():
+    from concurrent.futures import ThreadPoolExecutor
+    from deepinfer_mac.batch import Mesh
+    from deepinfer_mac.model.flash_indexer_mlx import distributed_index_topk
+
+    a = _tiny_indexer_args()
+    a.index_topk = 64
+    attn = _make_dummy_attn(a, 1)
+    rng = np.random.default_rng(37)
+
+    def sample(shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w, keys = sample((6, 32, 128)), sample((6, 32)), sample((8195, 128))
+    w[-1] = 0  # all scores tied across shards
+    vis = mx.array([0, 13, 2049, 5031, 8195, 8195])
+    ref = run_flash_indexer(attn, q, w, vis, keys, len(keys), None)
+    spans = [(4096, 6144), (0, 2048), (6144, 8195), (2048, 4096)]
+    mx.eval(q, w, keys, ref)
+
+    def rank(i):
+        mesh = Mesh(i, ["127.0.0.1"] * 4, 19613)
+        try:
+            start, end = spans[i]
+            got = distributed_index_topk(attn, q, w, vis, keys[start:end], start, mesh)
+            assert mesh.sent == 3 * len(q) * a.index_topk * 6
+            return np.array(got)
+        finally:
+            for sock in mesh.socks.values():
+                sock.close()
+
+    with ThreadPoolExecutor(4) as pool:
+        for out in pool.map(rank, range(4)):
+            np.testing.assert_array_equal(out, np.array(ref))
+
+
+def test_dosa_reenters_after_low_overlap(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setattr(flash, "SLAB_QUERIES", 16)
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "131072")
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+    rng = np.random.default_rng(73)
+
+    def sample(shape):
+        return fp4_act_quant(mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16))
+
+    keys = sample((131072, 128))
+    q0 = sample((16, 32, 128))
+    w = mx.broadcast_to(sample((1, 32)), (48, 32))
+    q = mx.concatenate([q0, mx.broadcast_to(q0[:1], q0.shape), q0])
+    vis = mx.full((48,), len(keys), mx.int32)
+    profile = {}
+    got = run_flash_indexer(attn, q, w, vis, keys, len(keys), Shared(), profile=profile)
+    assert [c > .6 for c in profile["query_cosine"]] == [False, True, False]
+    assert len(profile["slabs"]) == 1
+    expected = flash._dense_slab(q, w, vis, keys, 512, False, 2048, 8, False, None)[0]
+    np.testing.assert_array_equal(np.array(got), np.array(expected))
