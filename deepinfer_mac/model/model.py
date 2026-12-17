@@ -1022,7 +1022,17 @@ class Block:
     def hc_mixes(self, x, kind):
         a = self.a
         fn, sc, base = self.hc[f"{kind}_fn"], self.hc[f"{kind}_scale"], self.hc[f"{kind}_base"]
-        return _hc_mixes_c(x, fn, sc, base, mx.array(a.norm_eps, dtype=mx.float32))
+        eps = mx.array(a.norm_eps, dtype=mx.float32)
+        if len(x) < 8192:
+            return _hc_mixes_c(x, fn, sc, base, eps)
+        # Only the small mix coefficients survive each tile. Release the FP32
+        # residual conversion before constructing the next tile's graph.
+        mixes = []
+        for start in range(0, len(x), 2048):
+            part = _hc_mixes_c(x[start:start + 2048], fn, sc, base, eps)
+            mx.eval(*part)
+            mixes.append(part)
+        return tuple(mx.concatenate(parts, axis=0) for parts in zip(*mixes, strict=True))
 
     @staticmethod
     def hc_pre(x, pre):

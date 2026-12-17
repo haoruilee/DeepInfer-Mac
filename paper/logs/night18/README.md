@@ -503,6 +503,15 @@ chunk configurations; the repeated kernels do not multiply their wins.
 Use `--corpus-root` on `experiments/deepseek_prefill_width.py` to keep
 the source text fixed when comparing versions of the execution code.
 
+[Tiled coefficient projection](deepseek-mhc-mix-tiled.jsonl) splits
+the preceding FP32 residual conversion and mHC coefficient projection
+into 2,048-row tiles. The same 16,384-token replay falls from 22.30 to
+20.89 GiB at peak, with 226.42 versus 227.25 s to first output and
+all 16 IDs unchanged. The 8,192-chunk control peaks at 17.24 GiB in both
+arms; the gain comes from the larger live projection temporary on wide
+prefills. A single 24,576-token tile run reaches the first output but
+peaks above the machine's 24 GiB physical RAM.
+
 ## Resident 16-row decode: plan expert reads once per layer
 
 [Same-checkpoint M4 replay](qwen30-resident-batch16.jsonl) compares
