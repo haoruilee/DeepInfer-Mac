@@ -222,6 +222,26 @@ points (0–11 / 12–22 / 23–32 / 33–39). For mixed prompts, see the
 [ragged cohort and stage balance replay](ragged-cohort.md).
 Dynamic stage migration still uses the ordinary wave schedule.
 
+## Four physical Macs with live slot replacements
+
+[The matched Wi-Fi runs](deepseek-four-live-refills.jsonl) use the same
+338 GiB checkpoint and balanced stage cuts. They prepare 32 initial
+prompts and 24 reserves across the four machines, with four greedy
+rows per prompt. The initial prompts range from 24 to 192 tokens.
+Both arms assign every replacement to the same wave, slot and step.
+
+| Schedule | Subsequent tok/s | Last half tok/s | Expert GB per logical wave-step |
+|---|---:|---:|---:|
+| Eight individual waves | 9.91 | 8.95 | 15.30 |
+| Four two-wave cohorts | 11.18 | 10.74 | 13.48 |
+
+Each arm makes all 24 replacements and returns the same 1,280 IDs.
+The timed decode links carry 170.90 MB across all ranks in both arms.
+Use `PIPE_RAGGED=1 PIPE_DISTINCT_WAVES=1 PIPE_CONTINUOUS_EOS=1
+PIPE_SHARDED_PREFILL=1 PIPE_FIXED_REFILLS=1` with 16 rows, eight
+waves, four prompts per wave and ten decode steps; change only
+`PIPE_SCHEDULE=wave` versus `PIPE_SCHEDULE=cohort PIPE_COHORT=2`.
+
 ## Resident Qwen: route order and prompt reduction
 
 An [eight-row resident replay](qwen30-router8.jsonl) fused physical

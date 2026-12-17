@@ -10,8 +10,9 @@ Usage: batch_pipe.py RANK HOST0,HOST1[,HOST2,...] STAGES ROWS WAVES STEPS
   ragged; PROMPT_MAX_TOKENS truncates user text), PIPE_PREFILL_CHUNK=N (ragged prefill N prompts at
   a time), PIPE_TEMP=1.0 (0 = greedy), PIPE_TOKEN_DUMP=path (rank 0 and the last rank write
   path.rR.npz), PIPE_ROUTE_TRACE=path (every rank writes path.rR.npz, scripts/routing_trace.py),
-  PIPE_SHARDED_PREFILL=1 (ragged: rank r prefills prompts r, r + N, ... and the ranks swap window KV,
-  instead of every rank prefilling every prompt), PIPE_ALLOC_STEPS=0 (ragged: size the KV state for
+  PIPE_SHARDED_PREFILL=1 (ragged: rank r prefills prompts and reserves r, r + N, ... and ranks exchange
+  their stage KV), PIPE_FIXED_REFILLS=1 (keep the same scheduled reserve per wave and slot in a comparison),
+  PIPE_ALLOC_STEPS=0 (ragged: size the KV state for
   this many steps when larger than STEPS, to measure a long run's memory in a short one)
 """
 
@@ -52,6 +53,7 @@ SHARDED_PREFILL = os.environ.get("PIPE_SHARDED_PREFILL", "0") == "1"
 PADDED_MAX = os.environ.get("PIPE_PADDED_MAX", "0") == "1" and not RAGGED
 CONTINUOUS_EOS = RAGGED and os.environ.get("PIPE_CONTINUOUS_EOS", "0") == "1"
 POISSON_LAMBDA = float(os.environ.get("PIPE_POISSON_LAMBDA", "0.0")) if CONTINUOUS_EOS else 0.0
+FIXED_REFILLS = CONTINUOUS_EOS and POISSON_LAMBDA <= 0.0 and os.environ.get("PIPE_FIXED_REFILLS", "0") == "1"
 EOS_CYCLE = (4, 6, 8, 10, 12, 14, 18, 22)
 ALLOC_STEPS = max(STEPS, int(os.environ.get("PIPE_ALLOC_STEPS", "0")))  # KV sized for a longer run (E0 limits)
 assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen", "cohort")
@@ -59,7 +61,7 @@ assert SCHEDULE != "cohort" or (1 < COHORT < WAVES and WAVES % COHORT == 0 and n
     SHOWCASE_FILE or PL.DYNAMIC or PL.FORCE
 )), "cohort requires fixed stages and a divisor of the wave count"
 assert not (PROMPT_FILE and CONTINUOUS_EOS), "PROMPT_FILE runs decode a fixed STEPS budget; no synthetic EOS schedule"
-assert not SHARDED_PREFILL or (RAGGED and not CONTINUOUS_EOS), "PIPE_SHARDED_PREFILL needs ragged prompts without reserves"
+assert not SHARDED_PREFILL or RAGGED, "PIPE_SHARDED_PREFILL needs ragged prompts"
 
 
 def SAMPLE(logits):
@@ -131,11 +133,12 @@ reserve_states = None
 reserve_first_toks: list[int] = []
 
 
-def _prefill_ragged_drawn(prompts, want_first: bool, keep=keep_rings):
+def _prefill_ragged_drawn(prompts, want_first: bool, keep=keep_rings, *, reserve=False):
     """prefill_ragged_prompts over PIPE_PREFILL_CHUNK prompts at a time (all at once if 0), drawing each
     prompt's first tokens (one draw of ROWS // NP ids per wave it occupies) before its logits are freed.
     -> (states, draws[prompt][draw] or [], signatures)"""
-    n_draws = 1 if DISTINCT_WAVES else WAVES
+    n_draws = 1 if DISTINCT_WAVES or reserve else WAVES
+    draw_rows = 1 if reserve else ROWS // NP
     step = PREFILL_CHUNK if PREFILL_CHUNK > 0 else len(prompts)
     sts, draws, sigs = [], [], []
     for i in range(0, len(prompts), step):
@@ -145,7 +148,7 @@ def _prefill_ragged_drawn(prompts, want_first: bool, keep=keep_rings):
         if want_first:
             for pi in range(lg.shape[0]):
                 row = lg[pi : pi + 1]
-                draws.append([np.array(SAMPLE(mx.broadcast_to(row, (ROWS // NP, row.shape[-1])))).tolist() for _ in range(n_draws)])
+                draws.append([np.array(SAMPLE(mx.broadcast_to(row, (draw_rows, row.shape[-1])))).tolist() for _ in range(n_draws)])
         del lg
         if step < len(prompts):
             gc.collect()
@@ -205,10 +208,11 @@ def _unpack_state(hdr, arrs):
     return st
 
 
-def _prefill_sharded(prompts):
+def _prefill_sharded(prompts, *, reserve=False):
     """-> what _prefill_ragged_drawn(prompts, RANK == 0) returns, each rank prefilling 1/N of them."""
     mine = list(range(RANK, len(prompts), len(HOSTS)))
-    sts, draws, sigs = _prefill_ragged_drawn([prompts[i] for i in mine], True, keep=None) if mine else ([], [], [])
+    sts, draws, sigs = _prefill_ragged_drawn([prompts[i] for i in mine], True, keep=None,
+                                            reserve=reserve) if mine else ([], [], [])
     t_x = time.perf_counter()
     per_peer = {}
     for q in mesh.peers:
@@ -255,14 +259,19 @@ if RAGGED:
             prefilled_first = [[tok for d in draws for tok in d[w]] for w in range(WAVES)]
     del draws
     if CONTINUOUS_EOS and reserve_prompt_list:
-        reserve_states, res_logits, _ = BT.prefill_ragged_prompts(
-            llm.model, reserve_prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
-        )
-        if RANK == 0:
-            for ri in range(len(reserve_prompt_list)):
-                lg_r = res_logits[ri : ri + 1]
-                reserve_first_toks.append(int(SAMPLE(lg_r)[0].item()))
-        del res_logits
+        if SHARDED_PREFILL and len(HOSTS) > 1:
+            reserve_states, draws, _ = _prefill_sharded(reserve_prompt_list, reserve=True)
+            reserve_first_toks = [d[0][0] for d in draws] if RANK == 0 else []
+            del draws
+        else:
+            reserve_states, res_logits, _ = BT.prefill_ragged_prompts(
+                llm.model, reserve_prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
+            )
+            if RANK == 0:
+                for ri in range(len(reserve_prompt_list)):
+                    lg_r = res_logits[ri : ri + 1]
+                    reserve_first_toks.append(int(SAMPLE(lg_r)[0].item()))
+            del res_logits
 elif BATCH_PREFILL and n_total_prompts > 1:
     raw_states, logits_all, signatures = BT.prefill_equal_prompts(
         llm.model, prompt_list, keep_rings=keep_rings, want_logits=(RANK == 0)
@@ -384,6 +393,11 @@ def _build_next_wave_state(layers):
 
 swaps_executed = 0
 reserve_cursor = 0
+if FIXED_REFILLS:
+    replacements = sorted((EOS_CYCLE[slot % len(EOS_CYCLE)], wave, slot)
+                          for wave in range(WAVES) for slot in range(NP)
+                          if EOS_CYCLE[slot % len(EOS_CYCLE)] < STEPS)
+    fixed_refills = {(wave, slot): i for i, (_, wave, slot) in enumerate(replacements)}
 group_rows = ROWS // NP
 t0_decode_wall = 0.0
 poisson_rng = np.random.default_rng(PIPE_SEED + 2026)
@@ -413,8 +427,8 @@ def _on_wave_step(w, k, toks):
     if POISSON_LAMBDA <= 0.0:
         for slot_p in range(NP):
             budget = EOS_CYCLE[slot_p % len(EOS_CYCLE)]
-            if k == budget and reserve_cursor < len(reserve_states):
-                rid = reserve_cursor
+            if k == budget and reserve_cursor < len(reserve_states) and (not FIXED_REFILLS or budget < STEPS):
+                rid = fixed_refills[(w, slot_p)] if FIXED_REFILLS else reserve_cursor
                 reserve_cursor += 1
                 r0 = slot_p * group_rows
                 swaps.append((r0, group_rows, rid))
@@ -588,6 +602,7 @@ out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "pr
 if RAGGED or PADDED_MAX:
     out["ragged_mode"] = "ragged_continuous_eos" if CONTINUOUS_EOS else ("ragged_static" if RAGGED else "padded_max_static")
     n_swaps_expected = WAVES * sum(1 for p in range(NP) if EOS_CYCLE[p % len(EOS_CYCLE)] < STEPS) if CONTINUOUS_EOS else 0
+    out["fixed_refills"] = FIXED_REFILLS
     out["swaps_executed"] = int(swaps_executed if (RANK == 0 or POISSON_LAMBDA > 0.0) else n_swaps_expected)
     out["completed_requests_groups"] = int(
         (len(completed_req_records) if RANK == 0 else poisson_done_cnt)
