@@ -63,6 +63,27 @@ Schedule & Tokens/s & \shortstack{Relative\\time} & \shortstack{Expert payload\\
 
 This is the central scheduling tradeoff on the laptop. A cache hit eliminates a necessary transfer. A speculative read instead places a bet that the transfer will be useful soon enough to repay its bandwidth and residency cost. Therefore, keeping the SSD occupied is an incomplete objective. The useful quantity is the time removed from the token's critical path after accounting for that additional work.
 
+\paragraph{Prefill: lease current experts before reading ahead.}
+When a layer touches more experts than its slab can hold, the former
+schedule could prefetch group $i+1$ before reading group $i$, evicting
+resident experts it was about to use. The revised schedule atomically
+leases all of group $i$'s slots before admitting group $i+1$. Compute
+takes ownership via two consecutive pin sets: the graph for group $i$
+is complete before any allocation can reuse its slots. With complete
+overlap, the per-group critical path approaches the greater of GPU
+time and the next group's I/O time, with startup and drain at the ends.
+
+On a 24\,GB M4 Air with a 3\,GiB expert cache, the same 4,096-token
+prompt and 16-token continuation ran both schedules in ABBA order with
+bounded replay and packed KV. Mean first-token latency fell from
+124.96 to 71.54\,s, with requested expert payload of 207.37 and
+115.66\,GB, respectively. Leasing without double buffering requested
+the same 115.66\,GB and took 79.24\,s in an additional isolated run.
+All output IDs matched; the 15 subsequent tokens took 14.71 versus
+14.76\,s. The evidence separates avoided reads from overlap and
+prefill latency from decode throughput
+(\path{paper/logs/night18/deepseek-prefill-demand.jsonl}).
+
 \subsection{What the correctness evidence covers}
 \label{sec:quality}
 The regression suite covers operator comparisons on small configurations, cache and buffer lifetime, sampling, state restoration and serving behavior. The matched runs add a check that scheduling changes preserve the measured tokens on the full checkpoint. Neither check establishes the quality loss introduced by converting the original weights.

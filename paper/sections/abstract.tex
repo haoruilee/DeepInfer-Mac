@@ -1,3 +1,21 @@
 \begin{abstract}
-A 338\,GiB language model fits on a 24\,GB laptop when the SSD holds the experts and memory holds only the current working set. DeepInfer-Mac keeps 7.6\,GiB of DeepSeek-V4.1-Flash weights resident and streams the rest on demand. For one sequence, prefetching the next layer's experts improves matched throughput by \SpeculationGain{}\%. For four concurrent clients querying separate packing lists, batching reduces median expert payload by 79\% and raises correct answers per hour by 4.08--4.42x over serial service on the same laptop. For many samples of one prompt, we identify two different sources of reuse: distinct prefixes can share expert reads, while identical prefixes can also share computation. We execute one transformer row per live prefix and factor categorical sampling into a group draw and a conditional token draw. This preserves independent sampling while reducing the per-sibling sampling problem from 129,280 scores to 761. An occupancy bound relates this saving to prefix diversity. On four MacBook Airs, 4,096 twelve-token continuations of a single prompt take 132.63 instead of 260.44 seconds (1.96x). The advantage depends on how quickly samples diverge: two paired 24-token trials yield 2.51--2.65x for code openings but only 1.00--1.05x for high-temperature creative writing. A separate four-stage pipeline generates 1,024,000 tokens across 64 prompts at \ScaleMarathonTokS{} tokens/s, falling to 90.6 in the second half. For long prompts, tiled sparse indexing accelerates the eight-layer indexer benchmark by \IdxSpdTwoM{}x at two million tokens with no Top-K mismatches in \IdxTotalConfigs{} tested configurations. The results separate three limits on local inference: expert traffic, prefix diversity and attention indexing.
+DeepInfer-Mac runs a 338\,GiB DeepSeek-V4.1-Flash checkpoint on a single
+24\,GB MacBook Air by holding 7.6\,GiB of weights resident and streaming
+experts from the SSD. For a matched 4,096-token prefill, leasing demand
+before reading ahead and overlapping two expert groups reduces time to
+first token from 125.0 to 71.5 seconds. Four concurrent clients querying
+separate packing lists achieve 4.08--4.42 times the correct answers per
+hour of serial service. Distinct prefixes can share expert reads;
+identical prefixes can also share forward passes. We execute one row per
+live prefix, preserve independent sampling with a two-stage categorical
+draw, and relate the saving to prefix diversity with an occupancy
+bound. Across four MacBook Airs, this runs 4,096 twelve-token
+continuations in 132.63 instead of 260.44 seconds. For diverse prompts,
+circulating two-wave cohorts nearly double throughput over ordinary
+waves while preserving all 2,048 output IDs. In a same-checkpoint Qwen3-30B
+comparison against MLX-LM, four lookups of a cached 12K-token document
+finish in 1.89 instead of 2.17 seconds with identical continuations.
+For long contexts, the combined sparse indexer is \IdxSpdTwoM{} times
+faster than exhaustive scoring in a two-million-token indexer replay,
+with no Top-K mismatches in \IdxTotalConfigs{} tested configurations.
 \end{abstract}
