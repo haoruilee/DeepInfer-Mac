@@ -3,6 +3,7 @@ import argparse
 import json
 from copy import copy
 from pathlib import Path
+from random import Random
 from time import perf_counter
 
 import mlx.core as mx
@@ -11,7 +12,15 @@ from tokenizers import Tokenizer
 from deepinfer_mac.qwen_server import Backend, Chat, Row, qwen
 
 
-def workload(rows):
+def workload(rows, task):
+    if task == "lookup":
+        rng = Random(874)
+        values = rng.sample(range(10000, 99999), rows)
+        doc = "".join(f"Order {i}: {value}.\n" for i, value in enumerate(values))
+        queries = (rows // 13, rows // 3, 2 * rows // 3, rows - 3)
+        return ([doc + f"Find Order {i} above. Return only its recorded number." for i in queries],
+                [str(values[i]) for i in queries])
+
     doc = "".join(f"Order {i}: {17230+i}.\n" for i in range(rows))
     answers = [" ".join(str(i + j) for j in range(16)) for i in range(4)]
     texts = [doc + "Copy only the following numbers: " + answer for answer in answers]
@@ -23,8 +32,8 @@ def common_prefix(prompts):
     return prompts[0][:min(end, min(map(len, prompts)) - 1)]
 
 
-def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256):
-    texts, expected = workload(rows)
+def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy"):
+    texts, expected = workload(rows, task)
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
     chats = [Chat(messages=[dict(role="user", content=text)], max_tokens=64) for text in texts]
@@ -137,7 +146,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256):
     answers = [decode(ids) for ids in results]
     matches = [a.split() == b.split() for a, b in zip(answers, expected, strict=True)]
     batch = mlx_width if mode == "mlx-batch" else 1 if mode == "mlx-single" else 4
-    return dict(mode=mode, rows=rows, max_batch=batch, kv_bits=kv_bits,
+    return dict(mode=mode, rows=rows, task=task, max_batch=batch, kv_bits=kv_bits,
                 shared_prefix_tokens=len(prefix), shared_pages=shared,
                 prefill_chunk=prefill_chunk, prefix_build_s=prep_s, prefix_peak_mlx_bytes=prep_peak,
                 complete_s=seconds, first_s=first,
@@ -152,8 +161,9 @@ if __name__ == "__main__":
     p.add_argument("--mlx-width", type=int, choices=(1, 2, 4), default=4)
     p.add_argument("--kv-bits", type=int, choices=(4, 8), help="MLX-LM single-stream KV precision")
     p.add_argument("--prefill-chunk", type=int, default=256)
+    p.add_argument("--task", choices=("copy", "lookup"), default="copy")
     a = p.parse_args()
     if a.kv_bits is not None and a.mode != "mlx-single":
         p.error("--kv-bits requires mlx-single")
     print(json.dumps(run(a.model.expanduser(), a.mode, a.document_rows, a.mlx_width,
-                         a.kv_bits, a.prefill_chunk)), flush=True)
+                         a.kv_bits, a.prefill_chunk, a.task)), flush=True)

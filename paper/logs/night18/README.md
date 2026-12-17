@@ -236,3 +236,26 @@ scattering FP32 pairs reduced 6,140-token prefix build time from
 44.96/45.15 s to 43.28/43.36 s on the same M4 Air (about 3.9%).
 All four tasks and 158 generated IDs agreed across both arms. MLX-LM
 still builds this prefix appreciably faster.
+
+## Layer-local views restore resident prefill's matrix path
+
+[Qwen same-M4 replay](qwen30-layer-view.jsonl): the weights of each
+layer are a contiguous interval in the expert slab. A view of that
+interval exposes 128 experts to the matrix kernel instead of all
+6,144 physical slots. No weights are moved or copied. At a 256-token
+chunk there are 2,048 routes: the routes-per-expert ratio becomes
+16 rather than one third. MLX 0.32.4 uses its sorted matrix path
+when that ratio is at least four.
+
+On 6,140 cached-prefix tokens, the earlier fused prefill took 43.23 s;
+the layer-local view took 19.77/20.30 s (**2.16×**), preserving all
+158 IDs and all four answers. At the same 256-token chunk size,
+MLX-LM had taken 20.16/20.76 s. This isolates the view change and
+does not rank other chunk sizes.
+
+On a separate 12,376-token randomized table, both engines returned
+the same IDs and answered three of four retrieval questions correctly.
+At 512-token chunks DeepInfer built the prefix in 49.79 s versus
+51.46 s for MLX-LM, but the warmed four short replies took 4.89 s
+in DeepInfer versus 2.27 s in the serial MLX-LM path. Long-document
+copying and brief retrieval therefore favor different schedules.

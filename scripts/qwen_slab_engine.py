@@ -704,6 +704,7 @@ class QwenSlabLayer:
         self.hit_first = hit_first
         self.readahead = readahead
         self.routing_counts = np.zeros(a.n_experts, dtype=np.int64) if a.is_moe else None
+        self.prefill_slots = None
 
     def route(self, h: mx.array) -> tuple[mx.array, mx.array]:
         assert self.gate is not None
@@ -711,7 +712,7 @@ class QwenSlabLayer:
 
     def resident_ffn(self, h: mx.array, slots: mx.array, *, decode=False, residual=None) -> mx.array:
         """Keep top-k routing and physical slot grouping on device."""
-        projections = self.store.slabs[self.key].moe_projections()
+        slots, projections = self.resident_projections(h, slots, decode)
         run = _resident_decode if decode else _resident_ffn
         args = h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections
         if residual is None:
@@ -725,6 +726,19 @@ class QwenSlabLayer:
                 and down[3] == 4 and down[0].shape[1:] == (2048, 96)):
             return run(*args, residual)
         return residual + run(*args)
+
+    def resident_projections(self, h, slots, decode=False):
+        projections = self.store.slabs[self.key].moe_projections()
+        if not decode and h.shape[0] >= 64 and self.prefill_slots is not None:
+            bound, local, lo, hi = self.prefill_slots
+            if slots is bound:
+                # Large sorted gathers use the layer's expert count to
+                # choose a GEMM. Expose its contiguous run, not all layers.
+                projections = tuple(
+                    None if p is None else (*(x[lo:hi] for x in p[:3]), p[3])
+                    for p in projections)
+                return local, projections
+        return slots, projections
 
     def issue_readahead(self, ids: list[int] | None) -> None:
         if self.readahead <= 0 or not ids or not hasattr(self.store, "prefetch"):
@@ -988,7 +1002,11 @@ class QwenSlabModel:
             if any((layer.key, e) not in slab.lru or (layer.key, e) in self.store.inflight for e in ids):
                 for start in range(0, len(ids), slab.request_limit):
                     self.store.get_slots(layer.key, ids[start:start + slab.request_limit])
-            table[i] = mx.array([slab.lru[layer.key, e] for e in ids], dtype=mx.uint32)
+            physical = [slab.lru[layer.key, e] for e in ids]
+            table[i] = mx.array(physical, dtype=mx.uint32)
+            lo, hi = min(physical), max(physical) + 1
+            layer.prefill_slots = ((table[i], mx.array([slot - lo for slot in physical], dtype=mx.uint32), lo, hi)
+                                   if hi - lo == len(physical) else None)
         return table
 
     def close(self) -> None:
@@ -1452,8 +1470,8 @@ def _extend_resident(model, slots, ids, past=None, *, route_sample=None):
         if route_sample is not None and i in (0, 8, 16, 24):
             logits = layer.gate(normed)
             route_sample.append(_route_topk(logits[-16:], model.a.top_k, False)[1])
-            projections = layer.store.slabs[layer.key].moe_projections()
-            h = h + _resident_ffn(normed, logits, slots[i], model.a.top_k, model.a.norm_topk_prob, projections)
+            indices, projections = layer.resident_projections(normed, slots[i])
+            h = h + _resident_ffn(normed, logits, indices, model.a.top_k, model.a.norm_topk_prob, projections)
         else:
             h = h + layer.resident_ffn(normed, slots[i])
     return h, kv

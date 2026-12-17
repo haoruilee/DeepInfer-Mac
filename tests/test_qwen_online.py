@@ -47,6 +47,22 @@ def test_eight_row_router_coalesces_experts_without_changing_weights():
     assert mx.array_equal(owners[inverse], mx.arange(64, dtype=mx.uint32) // 8).item()
 
 
+def test_resident_prefill_uses_only_its_layer_experts(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = qwen.QwenSlabModel(root, cache_gb=0.1, cold_start=False)
+    try:
+        slots = model.resident_slot_table()
+        for i, layer in model.layers.items():
+            dim = model.a.dim
+            compact, local = layer.resident_projections(mx.zeros((128, dim)), slots[i])
+            physical, full = layer.resident_projections(mx.zeros((1, dim)), slots[i], True)
+            assert local[0][0].shape[0] == model.a.n_experts
+            assert mx.array_equal(local[0][0][compact], full[0][0][physical]).item()
+    finally:
+        model.close()
+
+
 @pytest.mark.parametrize("paged,streamed", [(False, False), (True, False), (False, True)])
 def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
     root = tmp_path / "slab"
