@@ -102,3 +102,27 @@ PYTHONPATH=. python experiments/qwen_streamed_online.py "$SLAB" --mixed 16
 PYTHONPATH=. python experiments/qwen_wide_replay.py "$SLAB" --width 8
 PYTHONPATH=. python experiments/qwen_wide_replay.py "$SLAB" --width 16
 ```
+
+## Four physical Macs: split the slow stage before changing the schedule
+
+[Layer layout and schedule replay](deepseek-pipeline-layout.jsonl) used
+a 748.5B, 338 GiB SSD checkpoint, one M3 and three M4 Airs over the
+same local Wi-Fi network, and a 3 GiB expert budget per rank.
+The four 32-row waves duplicate four distinct prompts and generate
+16 tokens each. The rates time generation after the first wave or
+weight-major sweep; startup and prefill are separate. Greedy decoding
+used the same checkpoints and first inputs in all arms. All four
+processes completed each arm with the per-link shutdown fix.
+
+| Schedule and layer ranges | Subsequent tokens/s | Last half tokens/s | IDs matching original |
+|---|---:|---:|---:|
+| Circulating waves: 0–9 / 10–19 / 20–29 / 30–39 | 18.90 | 18.67 | 2,048/2,048 |
+| Circulating waves: 0–11 / 12–22 / 23–32 / 33–39 | 22.33 | 22.30 | 2,048/2,048 |
+| Weight-major synchronized: same balanced stages | 17.90 | 17.57 | 1,504/2,048 |
+
+Balancing improved throughput **18.1%**. The slowest mean stage in the
+last half fell from 1.71 s on the final rank to 1.38 s on the first.
+Weight-major grouping reduced the reported expert payload per wave, but
+waiting for the preceding stages took longer than the saved reads. This
+is a fixed-work ablation against two schedules of the same engine, not
+a comparison to another vendor or to 128 independent requests.
