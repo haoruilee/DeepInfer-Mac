@@ -45,3 +45,18 @@ M3 trace with 256 queries and 65,664 compressed keys, this takes
 allocation of 53 instead of 1,163\,MB. The memory-aware dispatcher
 keeps the faster tiled path when its working set fits
 (\path{paper/logs/night18/deepseek-low-memory-index.jsonl}).
+
+\paragraph{Check the score and the forward pass separately.}
+On an actual 131,072-token M3 checkpoint, we compared dense and
+forced certified scoring on the same queries and keys at every
+index layer of a 256-token append. Top-$K$ and source candidate
+blocks agree. Whole-forward logits can still differ across
+expert-cache states: a repeated tiled replay agrees with the forced
+replay while differing from the first tiled replay by up to 2.26
+logit units. All select the same final greedy ID. On a real
+262,144-token M4 prefix, the two complete append replays agree
+in logits and index IDs; measured query coherence falls below
+the screen's admission threshold, so the dense path does the
+scoring. The longer prefix contains successive volumes of a
+technical corpus, rather than synthetic KV history
+(\path{paper/logs/night18/deepseek-real-index-diagonal.jsonl}).

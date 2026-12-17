@@ -474,7 +474,7 @@ At most four routed rows share a tile. The output preserves their
 original router order. Recomputing votes per tile was only about
 0.5% faster; sharing the plan improves 104.68–105.01 to 111.11 tok/s,
 with all 2,048 IDs identical. MLX-LM 0.32.2 reaches 107.49 tok/s on
-the same converted checkpoint. Each engine answers 15/16 short
+the same 4-bit checkpoint. Each engine answers 15/16 short
 questions correctly; output sequences differ across engines.
 
 At the default resident prefill limit, time until all sixteen start
@@ -501,3 +501,31 @@ All score bits match at both lengths. Short partial tiles still use
 the existing masked path. The DoSA planner now specializes its anchor
 storage to the selected screen width, so wider certified screens do
 not reuse arrays sized for the default width.
+
+## Same-M4 Qwen3-30B check against llama.cpp
+
+[Raw fixed-work and cached-document runs](qwen30-llamacpp.jsonl) use
+[llama.cpp b13418](https://github.com/ggml-org/llama.cpp/releases/tag/b13418)
+and the [official Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen3-30B-A3B-GGUF/blob/dae61f032d7880e6effe712505db4de5d06d6549/Qwen3-30B-A3B-Q4_K_M.gguf).
+Both paths receive the same Qwen3-30B-A3B input IDs. Q4_K_M and the
+4-bit MLX weights have different representations.
+
+Eight 128-token continuations take 11.22 s with DeepInfer and
+14.33–14.92 s in the best repeated llama.cpp configuration:
+95.38 versus 73.60–75.09 tokens/s after all rows begin, 8/8 short
+answers in both. The fastest native settings use automatic device
+fitting, a zero-MiB fitting margin, buffered loading, flash attention,
+128-token physical batches and Q8 KV. An earlier forced-GPU attempt with
+mmap hit Metal's memory limit and is excluded from the performance ratio.
+The stored native token counts come from the server timings; streaming
+UTF-8 text may not carry every generated ID.
+
+With a cached 6,140-token document, the fastest measured llama.cpp
+configuration (one slot, Q8 KV) finishes four copy requests in 8.57 s
+after building the prefix in 26.31 s. DeepInfer finishes in 6.27 s
+after building the prefix in 18.93 s. Both answer all four correctly.
+The four-slot native run preloads a separate prefix in every slot.
+
+```sh
+PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama.log --slots 8 --fit-mib 0
+```
