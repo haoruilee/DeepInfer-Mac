@@ -346,3 +346,24 @@ def test_direct_ring_links_and_live_ui_tap(setup, tmp_path):
 
 
 
+
+
+def test_mesh_scatter_gather_partial_frames():
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    sender = BT.Mesh(0, ["localhost"])
+    receiver = BT.Mesh(0, ["localhost"])
+    left, right = socket.socketpair()
+    with left, right, ThreadPoolExecutor(1) as worker:
+        left.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        sender.socks[1], receiver.socks[0] = left, right
+        data = np.arange(128 * 1024, dtype=np.uint16)
+        arrays = [data, data[::3], data[:0]] + [data[:i] for i in range(1, 70)]
+        task = worker.submit(sender.send, 1, ["wave", *arrays])
+        tag, *got = receiver.recv(0)
+        task.result()
+        assert tag == "wave" and len(got) == len(arrays)
+        assert sender.sent == sum(x.nbytes for x in arrays)
+        for original, received in zip(arrays, got):
+            np.testing.assert_array_equal(original, received)

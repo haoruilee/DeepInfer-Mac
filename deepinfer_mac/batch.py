@@ -1172,6 +1172,9 @@ class Mesh:
             for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
                 sk.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
         self.peers = sorted(self.socks)
+        # Both directions must progress even when every peer fills its send buffer.
+        from concurrent.futures import ThreadPoolExecutor
+        self._io = ThreadPoolExecutor(max_workers=max(1, 2 * len(self.peers)))
 
     @staticmethod
     def _recv_exact(sk, n):
@@ -1193,11 +1196,29 @@ class Mesh:
         arrs = [np.ascontiguousarray(v) if isinstance(v, np.ndarray) else v for v in items]
         head = pickle.dumps([(v.dtype.str, v.shape) if isinstance(v, np.ndarray) else ("obj", v) for v in arrs])
         sk = self.socks[r]
-        sk.sendall(struct.pack("!Q", len(head)) + head)
-        for v in arrs:
-            if isinstance(v, np.ndarray) and v.size:
-                sk.sendall(memoryview(v).cast("B"))
-                self.sent += v.nbytes
+        buffers = [memoryview(struct.pack("!Q", len(head)) + head)]
+        buffers.extend(memoryview(v).cast("B") for v in arrs if isinstance(v, np.ndarray) and v.size)
+        total = sum(v.nbytes for v in buffers[1:])
+        self._transfer(sk, buffers, sending=True)
+        self.sent += total
+
+    @staticmethod
+    def _transfer(sk, buffers, *, sending):
+        """Scatter/gather one frame without concatenating tensor storage."""
+        transfer = sk.sendmsg if sending else sk.recvmsg_into
+        i = 0
+        while i < len(buffers):
+            result = transfer(buffers[i:i + 64])
+            n = result if sending else result[0]
+            if not n:
+                raise ConnectionError("peer closed")
+            while n >= len(buffers[i]):
+                n -= len(buffers[i])
+                i += 1
+                if not n:
+                    break
+            if n:
+                buffers[i] = buffers[i][n:]
 
     def recv(self, r: int) -> list:
         import pickle
@@ -1205,51 +1226,36 @@ class Mesh:
 
         sk = self.socks[r]
         head = pickle.loads(self._recv_exact(sk, struct.unpack("!Q", self._recv_exact(sk, 8))[0]))
-        items = []
-        for kind, val in head:
-            if kind == "obj":
-                items.append(val)
-                continue
-            arr = np.empty(val, dtype=np.dtype(kind))
-            view, got = memoryview(arr).cast("B") if arr.size else None, 0
-            while got < arr.nbytes:
-                k = sk.recv_into(view[got:], arr.nbytes - got)
-                if not k:
+        items = [val if kind == "obj" else np.empty(val, dtype=np.dtype(kind)) for kind, val in head]
+        buffers = [memoryview(v).cast("B") for v in items if isinstance(v, np.ndarray) and v.size]
+        if len(buffers) == 1:
+            view = buffers[0]
+            while view:
+                n = sk.recv_into(view)
+                if not n:
                     raise ConnectionError("peer closed")
-                got += k
-            items.append(arr)
+                view = view[n:]
+        elif buffers:
+            self._transfer(sk, buffers, sending=False)
         return items
 
     def exchange(self, per_peer: dict) -> dict:
-        """per_peer: {rank: [numpy arrays or floats]}. Arrays travel as raw buffers after a small
-        pickled header (no copy on send; one recv_into per array on receipt)."""
-        import threading
+        """Exchange full-duplex frames using the mesh's persistent I/O workers."""
+        from concurrent.futures import wait
 
         t0 = time.perf_counter()
-        out, threads, errors = {}, [], []
-
-        def send(r):
-            try:
-                self.send(r, per_peer[r])
-            except BaseException as exc:  # noqa: BLE001
-                errors.append(exc)
-
-        def recv(r):
-            try:
-                out[r] = self.recv(r)
-            except BaseException as exc:  # noqa: BLE001
-                errors.append(exc)
-
-        for r in self.peers:
-            threads += [threading.Thread(target=send, args=(r,)), threading.Thread(target=recv, args=(r,))]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        if errors:
-            raise errors[0]
+        sends = [self._io.submit(self.send, r, per_peer[r]) for r in self.peers]
+        reads = {r: self._io.submit(self.recv, r) for r in self.peers}
+        wait([*sends, *reads.values()])
+        for task in sends:
+            task.result()
         self.recv_s += time.perf_counter() - t0
-        return out
+        return {r: task.result() for r, task in reads.items()}
+
+
+def _wire_view(a: mx.array) -> np.ndarray:
+    """Pin an immutable stage output through its NumPy view until send completes."""
+    return np.asarray(a.view(mx.uint16) if a.dtype == mx.bfloat16 else a)
 
 
 def _np(a: mx.array) -> np.ndarray:

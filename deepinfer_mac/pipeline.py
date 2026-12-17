@@ -343,7 +343,7 @@ class Stage:
                     self.outq.put((self.ui_rank, [("ui_tok", w, k, full_stats), sub]))
         else:
             mine = [(L, bs.comp[L].new_kv, bs.comp[L].new_ik) for L in own_src]
-            arrays = [BT._np(h), np.array(pre_mix)]
+            arrays = [BT._wire_view(h), np.asarray(pre_mix)]
             flags = {"hash": hash_ids is not None, "topk": sh.topk is not None, "cand": sh.candidates is not None, "app": [],
                      "ver": self.ver[w]}
             if swaps:
@@ -555,7 +555,7 @@ class Stage:
                 self.done_at.append((now, w, k))
             self.outq.put((0, [("fg_tok", k + 1)] + tok_arrs))
         else:
-            arrays = [BT._np(x_cat), np.array(pm_cat)]
+            arrays = [BT._wire_view(x_cat), np.asarray(pm_cat)]
             w_flags = []
             for w in range(w_cnt):
                 bs, sh, hm = self.states[w], shs[w], hash_list[w]

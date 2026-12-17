@@ -136,3 +136,33 @@ depends on overlap: with four rows on synthetic 2048→768 inputs, the
 isolated gate/up stage took 557 → 449 µs for identical sets but
 560 → 592 µs for disjoint sets. A single row cannot share weights;
 a 3 × 128-token A/B/B/A trial gave no gain, so it keeps MLX.
+
+### Extending sharing through Down and reducing Q4 unpack work
+
+Compare against b97f264 on the same 24 GiB M4 Air. The Q4 kernels
+multiply four activation lanes by 1, 1/16, 1/256 and 1/4096 once,
+then mask corresponding nibbles in place. The bias still uses the
+unscaled sum. Four-row Down reuses each physical slot across matches
+and emits route-weighted FP32 partials for reduction. Single-row
+Down reduces eight experts inside the threadgroup, avoiding the
+global [8,2048] BF16 intermediate (32 KiB write and read per layer).
+This is logical traffic, not a DRAM counter.
+
+Same four copy requests and timing boundary as above. With one warmup
+per path, A/B/B/A gave 1.5983, 1.3212, 1.3243, 1.5978 seconds:
+**77.60 → 93.74 aggregate tok/s (1.208×)** with identical decoded strings.
+The first shared Down implementation, before rescaling activations,
+was essentially flat (3.3222 vs 3.3246 s across the two measured passes).
+
+For a single request, three timed 128-token prompts from
+experiments/qwen_head_to_head.py, A/B/B/A excluding first tokens,
+gave 48.17 vs 48.54 tok/s (762 timed tokens each). All token IDs
+matched. The difference is too small to establish a single-stream win.
+
+A second four-row test batched all four different-length prompts from
+experiments/qwen_head_to_head.py together via slab_greedy_batch_steps,
+64 tokens each. Only the compiled resident decode FFN changed. After
+one warmup per path, A/B/B/A took 3.4624, 3.1893, 3.1241, 3.4336 s
+after the first tokens (504 timed tokens per path). Aggregate decode
+rose **73.09 → 79.83 tok/s (1.092×)**. All 256 IDs in every pass
+matched the first batch.

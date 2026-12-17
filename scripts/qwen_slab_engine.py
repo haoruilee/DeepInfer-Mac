@@ -325,9 +325,12 @@ def _shared_gate_up_kernel():
                     for (uint g = 0; g < 4; ++g) {
                         float4 v = float4(reinterpret_cast<const device bfloat4*>(x)[r * (DIM / 4) + d / 4 + g]);
                         sum += v.x + v.y + v.z + v.w;
+                        // Scale the activation once instead of shifting every weight nibble.
+                        // The affine bias above uses the original, unscaled sum.
+                        v *= float4(1.0f, 1.0f/16, 1.0f/256, 1.0f/4096);
                         for (uint j = 0; j < 4; ++j) {
                             uint word = bits[j][g >> 1] >> (16 * (g & 1));
-                            float4 q = float4((uint4(word) >> uint4(0, 4, 8, 12)) & 15u);
+                            float4 q = float4(uint4(word) & uint4(15, 240, 3840, 61440));
                             sums[j] += dot(v, q);
                         }
                     }
@@ -365,10 +368,131 @@ def _shared_gate_up(x, slots, projection):
         output_shapes=[(rows, 8, 1, hidden)], output_dtypes=[mx.bfloat16])[0]
 
 
+@lru_cache(maxsize=1)
+def _down_mix_kernel():
+    """Eight SIMD groups share an output tile, one per routed expert."""
+    return mx.fast.metal_kernel(
+        name="qwen_q4_down_mix",
+        input_names=["act", "slots", "weights", "packed", "scales", "biases"],
+        output_names=["mixed"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint tid = thread_position_in_threadgroup.x;
+            uint expert = tid >> 5, lane = tid & 31;
+            uint pair = row * 8 + expert;
+            uint col = threadgroup_position_in_grid.x * TILE;
+            size_t start = size_t(slots[pair]) * DIM + col;
+            float acc[TILE] = {};
+            for (uint d = lane * 8; d < HIDDEN; d += 256) {
+                uint offset = (pair * HIDDEN + d) / 4;
+                float4 a = float4(reinterpret_cast<const device bfloat4*>(act)[offset]);
+                float4 b = float4(reinterpret_cast<const device bfloat4*>(act)[offset + 1]);
+                float sum = (a.x+a.y+a.z+a.w) + (b.x+b.y+b.z+b.w);
+                a *= float4(1.0f, 1.0f/16, 1.0f/256, 1.0f/4096);
+                b *= float4(1.0f, 1.0f/16, 1.0f/256, 1.0f/4096);
+                for (uint j = 0; j < TILE; ++j) {
+                    uint word = packed[(start+j) * (HIDDEN/8) + d/8];
+                    uint4 lo = uint4(word) & uint4(15,240,3840,61440);
+                    uint4 hi = uint4(word >> 16) & uint4(15,240,3840,61440);
+                    size_t group = (start+j) * (HIDDEN/64) + d/64;
+                    float dotp = dot(a,float4(lo)) + dot(b,float4(hi));
+                    acc[j] += dotp * float(scales[group]) + sum * float(biases[group]);
+                }
+            }
+            threadgroup float partial[8][TILE];
+            for (uint j = 0; j < TILE; ++j) {
+                bfloat value = bfloat(simd_sum(acc[j]));
+                if (lane == j) partial[expert][j] = float(value) * weights[pair];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < TILE) {
+                float result = 0;
+                for (uint e = 0; e < 8; ++e) result += partial[e][tid];
+                mixed[row * DIM + col + tid] = bfloat(result);
+            }
+        """)
+
+
+def _single_down_mix(act, slots, weights, projection, tile=4):
+    rows, hidden = act.shape[0], act.shape[-1]
+    dim = projection[0].shape[1]
+    return _down_mix_kernel()(
+        inputs=[act, slots, weights, *projection[:3]],
+        template=[("HIDDEN", hidden), ("DIM", dim), ("TILE", tile)],
+        grid=(dim // tile * 256, rows, 1), threadgroup=(256, 1, 1),
+        output_shapes=[(rows, dim)], output_dtypes=[mx.bfloat16])[0]
+
+
+@lru_cache(maxsize=1)
+def _shared_down_kernel():
+    """Load each selected Q4 down tile once, then weight each routed output."""
+    return mx.fast.metal_kernel(
+        name="qwen_shared_down",
+        input_names=["act", "slots", "weights", "packed", "scales", "biases"],
+        output_names=["partial"],
+        source="""
+            uint pair = threadgroup_position_in_grid.y;
+            uint lane = thread_position_in_threadgroup.x & 31;
+            uint slot = slots[pair];
+            uint other = lane < ROWS * 8 ? slots[lane] : ~0u;
+            uint mask = uint(simd_vote::vote_t(simd_ballot(other == slot)));
+            if (ctz(mask) != pair) return;
+            uint col = (thread_position_in_grid.x >> 5) * TILE;
+            size_t start = size_t(slot) * DIM + col;
+            float acc[ROWS][TILE] = {};
+            for (uint d = lane * 8; d < HIDDEN; d += 256) {
+                uint words[TILE];
+                float scale[TILE], bias[TILE];
+                for (uint j = 0; j < TILE; ++j) {
+                    words[j] = packed[(start+j) * (HIDDEN/8) + d/8];
+                    size_t group = (start+j) * (HIDDEN/64) + d/64;
+                    scale[j] = float(scales[group]);
+                    bias[j] = float(biases[group]);
+                }
+                uint remaining = mask;
+                for (uint i = 0; i < ROWS && remaining; ++i) {
+                    uint offset = (ctz(remaining) * HIDDEN + d) / 4;
+                    remaining &= remaining - 1;
+                    float4 a = float4(reinterpret_cast<const device bfloat4*>(act)[offset]);
+                    float4 b = float4(reinterpret_cast<const device bfloat4*>(act)[offset + 1]);
+                    float sum = (a.x+a.y+a.z+a.w) + (b.x+b.y+b.z+b.w);
+                    a *= float4(1.0f, 1.0f/16, 1.0f/256, 1.0f/4096);
+                    b *= float4(1.0f, 1.0f/16, 1.0f/256, 1.0f/4096);
+                    for (uint j = 0; j < TILE; ++j) {
+                        uint4 lo = uint4(words[j]) & uint4(15,240,3840,61440);
+                        uint4 hi = uint4(words[j] >> 16) & uint4(15,240,3840,61440);
+                        float dotp = dot(a,float4(lo)) + dot(b,float4(hi));
+                        acc[i][j] += dotp * scale[j] + sum * bias[j];
+                    }
+                }
+            }
+            for (uint i = 0; i < ROWS && mask; ++i) {
+                uint dest = ctz(mask);
+                mask &= mask - 1;
+                for (uint j = 0; j < TILE; ++j) {
+                    bfloat value = bfloat(simd_sum(acc[i][j]));
+                    if (lane == 0)
+                        partial[dest * DIM + col + j] = float(value) * weights[dest];
+                }
+            }
+        """)
+
+
+def _down_mix(act, slots, weights, projection, tile=8):
+    rows, hidden = act.shape[0], act.shape[-1]
+    dim = projection[0].shape[1]
+    partial = _shared_down_kernel()(
+        inputs=[act, slots, weights, *projection[:3]],
+        template=[("HIDDEN", hidden), ("DIM", dim), ("TILE", tile), ("ROWS", rows)],
+        grid=(dim // tile * 32, rows * 8, 1), threadgroup=(64, 1, 1),
+        output_shapes=[(rows, 8, dim)], output_dtypes=[mx.float32])[0]
+    return partial.sum(axis=1).astype(mx.bfloat16)
+
+
 def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     if (not grouped and p3 is None and p1[3] == 4 and xr.dtype == mx.bfloat16
-            and 2 <= rhs.shape[0] <= 4 and rhs.shape[1] == 8
+            and 1 <= rhs.shape[0] <= 4 and rhs.shape[1] == 8
             and xr.shape[-1] % 512 == 0 and p1[0].shape[1] % 8 == 0):
         act = _shared_gate_up(xr, rhs, p1)
     else:
@@ -378,6 +502,11 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         else:
             u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
         act = (nn.silu(g) * u).astype(xr.dtype)
+    if (not grouped and rhs.shape in ((1, 8), (4, 8)) and act.dtype == mx.bfloat16 and p2[3] == 4
+            and act.shape[-1] == 768 and p2[0].shape[1] == 2048):
+        if rhs.shape[0] == 1:
+            return _single_down_mix(act, rhs, wk, p2)
+        return _down_mix(act, rhs, wk, p2)
     o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
     if grouped:
@@ -1942,7 +2071,7 @@ def cmd_pipe(args) -> dict:
                 else:
                     outq.put((0, ["stop"]))
             else:
-                outq.put((next_peer, ["hs", *[BT._np(x.astype(mx.bfloat16)) for x in hs]]))
+                outq.put((next_peer, ["hs", *[BT._wire_view(x.astype(mx.bfloat16)) for x in hs]]))
 
             st_dt = time.perf_counter() - t_s0
             step_logs.append(
@@ -2011,7 +2140,7 @@ def cmd_pipe(args) -> dict:
                     outq.put((0, ["seed", w, k + 1, sampled]))
             else:
                 mx.eval(h)
-                outq.put((next_peer, ["wave", w, k, swaps, BT._np(h.astype(mx.bfloat16))]))
+                outq.put((next_peer, ["wave", w, k, swaps, BT._wire_view(h.astype(mx.bfloat16))]))
 
             st_dt = time.perf_counter() - t_s0
             gb = (model.store.stats["bytes"] - b0) / 1e9

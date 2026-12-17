@@ -422,3 +422,22 @@ def test_shared_q4_gate_up_preserves_router_order():
         gate, up = mx.split(both, 2, axis=-1)
         actual = q._shared_gate_up(x, slots, (*packed, 4))
         assert mx.array_equal(actual, q.nn.silu(gate) * up).item()
+
+
+def test_shared_down_weighting_matches_gather_mix():
+    import qwen_slab_engine as q
+
+    mx.random.seed(19)
+    down = mx.random.normal((32, 2048, 768)).astype(mx.bfloat16) * 0.02
+    packed = mx.quantize(down, group_size=64, bits=4)
+    x = mx.random.normal((4, 8, 1, 768)).astype(mx.bfloat16)
+    w = mx.softmax(mx.random.normal((4, 8)), axis=-1)
+    for stride in (0, 4, 8):
+        slots = mx.array([[i * stride + (i + j) % 8 for j in range(8)] for i in range(4)], mx.uint32)
+        o = mx.gather_qmm(x, *packed, rhs_indices=slots, transpose=True, group_size=64, bits=4)
+        expected = q._moe_mix_kernel()(
+            inputs=[o.reshape(4, 8, 2048), w], grid=(2048, 4, 1),
+            threadgroup=(256, 1, 1), output_shapes=[(4, 2048)], output_dtypes=[mx.bfloat16])[0]
+        assert mx.array_equal(q._down_mix(x, slots, w, (*packed, 4)), expected).item()
+        single = q._single_down_mix(x[:1], slots[:1], w[:1], (*packed, 4))
+        assert mx.array_equal(single, expected[:1]).item()
