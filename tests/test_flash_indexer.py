@@ -466,3 +466,25 @@ def test_partitioned_decode_matches_dense_across_boundaries():
     # Five rows force the unpartitioned reference, with identical scores.
     reference = radix_topk_sorted(mx.concatenate([scores, raw]), mx.concatenate([vis, vis[:1]]), 512, pad_to=520)
     assert mx.array_equal(winners, reference[:4]).item()
+
+
+def test_parallel_merge_preserves_global_ties_and_tail():
+    from deepinfer_mac.model.flash_indexer_mlx import _merge_hot_and_surv_topk_kernel
+
+    # More than K equal scores on both sides of the merge, then strict
+    # winners beyond the first 512 positions. Last row is mostly padding.
+    width, k = 1031, 512
+    ids = np.arange(2 * width, dtype=np.int32)
+    scores = np.ones((3, len(ids)), dtype=np.float32)
+    scores[1, -37:] = 2
+    visible = [len(ids), len(ids) - 3, 129]
+    hot = mx.array(scores[:, ::2]).astype(mx.bfloat16)
+    surv = mx.array(scores[:, 1::2]).astype(mx.bfloat16)
+    got = _merge_hot_and_surv_topk_kernel()(
+        inputs=[hot, mx.array(ids[::2]), surv, mx.array(np.tile(ids[1::2], (3, 1))),
+                mx.full((3,), width, mx.int32), mx.zeros((3,), mx.int32), mx.array(visible), mx.array([k])],
+        grid=(3 * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(3, k)], output_dtypes=[mx.int32])[0]
+    for row, limit in enumerate(visible):
+        selected = np.argsort(-scores[row, :limit], kind="stable")[:k]
+        assert got[row].tolist() == sorted(selected.tolist()) + [-1] * (k - len(selected))

@@ -61,3 +61,31 @@ whole-batch cosine threshold of 0.9999. For 1/2/1/2 the whole-batch cosine
 was 0.999816, also reproduced without TCP by splitting the local run into
 those same sizes. The partition-matched comparison passed 0.9999.
 Singleton versus batched numerical differences remain unresolved.
+
+## Follow-up against 8fa3733
+
+The exact selector now scans descending 32-bin histogram stripes and
+compacts strict winners and ties with a packed SIMD prefix sum.
+The same ordered compaction handles the two certified DoSA streams.
+A tile has at most 128 elements, so a 16-bit count cannot carry into
+the adjacent field. Strict winners consume no tie budget. Each stream
+can discard ties past the global budget before merging by global ID.
+
+[index_followup.jsonl](index_followup.jsonl) uses the same local
+experiments/dosa_decode.py protocol, in A / prefix-only / B / B /
+prefix-only / A order. A is 8fa3733. Each pair of lines contains
+131072 then 524288 keys. All 512 IDs matched in each comparison.
+
+| Keys | A medians (ms) | B medians (ms) | Ratio of means |
+|---:|---:|---:|---:|
+| 131072 | 4.497 / 2.682 | 1.291 / 1.259 | 2.81x |
+| 524288 | 5.780 / 5.778 | 2.965 / 2.984 | 1.94x |
+
+[stream_followup.json](stream_followup.json) uses the same 512 MiB
+streaming protocol above. A / B / B / A compares 8fa3733 with direct
+router-order Q4 mixing and no speculative reads after only one observation.
+Mean ExpertStore requests fell from 42.94 to 41.97 GB; three-request time
+was 15.97 vs 15.85 s. The time ranges overlap. All output IDs matched.
+C additionally issued demand reads before anchor updates; D disabled
+lookahead altogether. Neither improved measured time over B. D requested
+only 40.67 GB but spent more time waiting. We kept B.

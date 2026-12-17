@@ -736,6 +736,17 @@ class QwenSlabLayer:
                 st.reserve_add(early.key, next_ids[:early.readahead])
 
         grp_sz = st.batch_size(self.key, 16)
+        if (h.shape == (1, 2048) and h.dtype == mx.bfloat16 and self.a.top_k == 8
+                and grp_sz >= 8 and isinstance(st, ExpertStore)):
+            # Eight distinct routes fit in one lease. Bind slots in router
+            # order; avoid the pair-slot sort, activation gather and output scatter.
+            if next_layer is not None:
+                next_layer.issue_readahead(next_ids)
+            slab, physical = st.get_slots(self.key, flat_e)
+            rhs = mx.array(physical, mx.uint32)[None, :]
+            out = _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.astype(mx.float32).reshape(-1, 1),
+                                      *slab.moe_projections(), grouped=False)
+            return out, idx_np
         groups = [ids[i : i + grp_sz] for i in range(0, len(ids), grp_sz)]
         topk = idx_np.shape[1]
         slot_lut = np.empty(max_eid, dtype=np.uint32)
@@ -1167,8 +1178,9 @@ def step_stage_wave(
                < len(model.layers) * min(a.n_experts, h.shape[0] * a.top_k))
 
     def hints(layer):
-        if predict and layer.key in ws.recurrent:
-            return ws.recurrent[layer.key]
+        if predict:
+            # One observation is not evidence of reuse. Wait for a repeat.
+            return ws.recurrent.get(layer.key)
         return ws.last_ids.get(layer.key, [0] if not a.is_moe else None)
 
     prev_h = None

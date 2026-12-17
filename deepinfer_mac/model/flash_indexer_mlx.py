@@ -69,6 +69,32 @@ inline float prev_bf16_pre_threshold_metal(ushort u) {
     bits = (mid > 0.0f) ? (bits - 2u) : (bits + 2u);
     return as_type<float>(bits);
 }
+
+// One thread per position; low 16 bits count strict winners, high bits ties.
+// All 128 threads maintain the same stream cursor and remaining tie budget.
+inline int ordered_slot(uint flag, uint tid, threadgroup uint* counts,
+                        thread uint& written, thread uint& ties) {
+    uint sg = tid >> 5;
+    uint prefix = simd_prefix_exclusive_sum(flag);
+    uint count = simd_sum(flag);
+    if ((tid & 31) == 0) counts[sg] = count;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint total = 0;
+    for (uint g = 0; g < 4; ++g) {
+        uint v = counts[g];
+        if (g < sg) prefix += v;
+        total += v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint tie_rank = prefix >> 16;
+    int dest = -1;
+    if (flag == 1u || (flag && tie_rank < ties))
+        dest = int(written + (prefix & 65535u) + min(ties, tie_rank));
+    uint used = min(ties, total >> 16);
+    written += (total & 65535u) + used;
+    ties -= used;
+    return dest;
+}
 """
 
 
@@ -88,10 +114,8 @@ def _radix_topk_kernel():
         int K = K_param[0];
 
         threadgroup uint whist[4][256];
-        threadgroup uint hist[256];
-        threadgroup uint sc[8];
-        threadgroup uint sg_flags[4];
-        threadgroup uchar take_flag[128];
+        threadgroup uint sc[3];
+        threadgroup uint sg_counts[4];
 
         if (T <= 0) {
             for (int i = (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
@@ -136,20 +160,19 @@ def _radix_topk_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        for (uint i = tid; i < 256; i += 128) {
-            hist[i] = whist[0][i] + whist[1][i] + whist[2][i] + whist[3][i];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        if (tid == 0) {
-            uint cum = 0, hi_star = 0;
-            for (int h = 255; h >= 0; h--) {
-                uint c = hist[h];
-                if (cum + c >= (uint)K) { hi_star = (uint)h; break; }
-                cum += c;
+        // One SIMD group scans descending bins in 32-bin stripes.
+        if (sg == 0) {
+            uint skipped = 0;
+            for (uint stripe = 0; stripe < 8; ++stripe) {
+                uint bin = 255 - stripe * 32 - tid;
+                uint n = whist[0][bin] + whist[1][bin] + whist[2][bin] + whist[3][bin];
+                uint before = skipped + simd_prefix_exclusive_sum(n);
+                if (before < (uint)K && before + n >= (uint)K) {
+                    sc[0] = bin; sc[1] = before;
+                }
+                skipped += simd_sum(n);
+                if (skipped >= (uint)K) break;
             }
-            sc[0] = hi_star;
-            sc[1] = cum;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -178,21 +201,19 @@ def _radix_topk_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        for (uint i = tid; i < 256; i += 128) {
-            hist[i] = whist[0][i] + whist[1][i] + whist[2][i] + whist[3][i];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        if (tid == 0) {
-            uint cum = gt_hi, lo_star = 0;
-            for (int l = 255; l >= 0; l--) {
-                uint c = hist[l];
-                if (cum + c >= (uint)K) { lo_star = (uint)l; break; }
-                cum += c;
+        // One SIMD group scans descending bins in 32-bin stripes.
+        if (sg == 0) {
+            uint skipped = gt_hi;
+            for (uint stripe = 0; stripe < 8; ++stripe) {
+                uint bin = 255 - stripe * 32 - tid;
+                uint n = whist[0][bin] + whist[1][bin] + whist[2][bin] + whist[3][bin];
+                uint before = skipped + simd_prefix_exclusive_sum(n);
+                if (before < (uint)K && before + n >= (uint)K) {
+                    sc[2] = (hi_star << 8) | bin; sc[1] = (uint)K - before;
+                }
+                skipped += simd_sum(n);
+                if (skipped >= (uint)K) break;
             }
-            sc[2] = (hi_star << 8) | lo_star;
-            sc[4] = 0;
-            sc[5] = (uint)K - cum;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -200,44 +221,19 @@ def _radix_topk_kernel():
         ushort neg_inf_key = 0x007F;
         int scan_limit = (key_star > neg_inf_key) ? vis : max(vis, K);
 
+        // Pack strict winners and ties into separate 16-bit counters.
+        // Each tile has at most 128 entries, so neither field can carry.
+        uint written = 0, ties = sc[1];
         for (int base = 0; base < scan_limit; base += 128) {
             int j = base + (int)tid;
-            uchar state = 0;
-            if (j < scan_limit) {
-                ushort key = neg_inf_key;
-                if (j < vis) key = bf16_to_monotone_key(as_type<ushort>(row[j]));
-                uchar valid_bit = (j < vis && key > neg_inf_key) ? 4 : 0;
-                if (key > key_star) state = 2 | valid_bit;
-                else if (key == key_star) state = 1 | valid_bit;
-            }
-            take_flag[tid] = state;
-            bool sg_any = simd_any((state & 3) != 0);
-            if ((tid & 31) == 0) sg_flags[sg] = sg_any ? 1u : 0u;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            if (sg_flags[0] | sg_flags[1] | sg_flags[2] | sg_flags[3]) {
-                if (tid == 0) {
-                    uint pos = sc[4], tie_rem = sc[5];
-                    for (int t = 0; t < 128; t++) {
-                        uchar st = take_flag[t];
-                        uchar kind = st & 3;
-                        int emit_val = (st & 4) ? (base + t) : -1;
-                        if (kind == 2) {
-                            if (pos < (uint)K) out[(size_t)r * K + pos++] = emit_val;
-                        } else if (kind == 1 && tie_rem > 0) {
-                            if (pos < (uint)K) out[(size_t)r * K + pos++] = emit_val;
-                            tie_rem--;
-                        }
-                    }
-                    sc[4] = pos;
-                    sc[5] = tie_rem;
-                }
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (sc[4] >= (uint)K) break;
+            ushort key = j < vis ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+            uint flag = j >= scan_limit ? 0u : key > key_star ? 1u : key == key_star ? 65536u : 0u;
+            int dest = ordered_slot(flag, tid, sg_counts, written, ties);
+            if (dest >= 0 && dest < K)
+                out[(size_t)r * K + dest] = key > neg_inf_key ? j : -1;
+            if (written >= (uint)K) break;
         }
-        int written = (int)sc[4];
-        if (written < K) {
+        if (written < (uint)K) {
             for (int i = written + (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
         }
     """
@@ -1558,9 +1554,7 @@ def _merge_hot_and_surv_topk_kernel():
         threadgroup uint whist[4][256];
         threadgroup uint hist[256];
         threadgroup uint sc[8];
-        threadgroup uint sg_flags[4];
-        threadgroup uchar take_flag[128];
-        threadgroup int take_gid[128];
+        threadgroup uint sg_counts[4];
 
         for (uint i = tid; i < 256; i += 128) {
             whist[0][i] = 0u; whist[1][i] = 0u; whist[2][i] = 0u; whist[3][i] = 0u;
@@ -1663,22 +1657,8 @@ def _merge_hot_and_surv_topk_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // Collect all items strictly > key_star and all ties == key_star from both sorted streams!
-        // Since both hot_keys and surv_ids are sorted strictly ascending and disjoint, a 2-pointer merge
-        // on thread 0 over ONLY the matched candidates (first collecting matched (gid, kind) from each stream!)
-        // takes < 1000 cycles and emits exact sorted ascending global IDs with exact earlier-gid tie-breaking!
-        // Even better: collect HOT matches (<= K + ties) and Surv matches into small threadgroup buffers?
-        // Wait: there can be > K ties on artificial constant inputs! So collect strictly-gt (at most k_eff - 1 <= 2048)
-        // and the FIRST `tie_need` ties in merged global-ID order via parallel tile scan + 2-stream merge!
-        // Look how clean 2-pointer merge over pre-filtered compact lists in global/threadgroup memory is:
-        // Threadgroup buffers: hot_cand_gid[512] / surv_cand_gid... K <= 512 (for topk=512)!
-        // For general K <= 2048: thread 0 walks the 2 sorted streams? Walking S=2048 + cnt=4096 in 1 thread is only 6000 ints,
-        // OR parallel filter first into `gt` and `first K ties` per stream (`<= K` from HOT + `<= K` from Surv = at most 2*K entries total!!)!
-        // BINGO!! Think about that mathematical fact:
-        //   From ANY sorted stream, you NEVER need more than `tie_need` ties from THAT stream!
-        //   So HOT contributes at most `k_eff` candidates (all its `> key_star` + its first `tie_need` `== key_star`),
-        //   and SURV contributes at most `k_eff` candidates (all its `> key_star` + its first `tie_need` `== key_star`)!
-        //   For K = 512, 2 * 512 = 1024 candidates (`4 KB` threadgroup SRAM: `int cand_h[512], cand_s[512]`)!!
+        // Both streams are disjoint and sorted. Each needs at most the
+        // global tie budget; the final merge resolves cross-stream ties.
         threadgroup int cand_h[512];
         threadgroup uchar kind_h[512];
         threadgroup int cand_s[512];
@@ -1687,93 +1667,35 @@ def _merge_hot_and_surv_topk_kernel():
         ushort key_star = (ushort)sc[2];
         uint tie_need = k_eff - sc[3];
 
-        if (tid == 0) {
-            sc[4] = 0; // nh
-            sc[5] = 0; // tie_h_rem = tie_need
-            sc[7] = tie_need;
+        uint lengths[2];
+        for (uint stream = 0; stream < 2; ++stream) {
+            uint used = 0, ties = tie_need;
+            int length = stream ? cnt : S;
+            for (int base = 0; base < length; base += 128) {
+                int j = base + (int)tid;
+                int gid = -1;
+                uint flag = 0;
+                if (j < length) {
+                    gid = stream ? surv_ids[(size_t)r * Cap + j] : hot_keys[j];
+                    if (gid >= 0 && gid < vis) {
+                        ushort mk = bf16_to_monotone_key(stream ? s_row[j] : h_row[j]);
+                        if (mk > 0x007F)
+                            flag = mk > key_star ? 1u : mk == key_star ? 65536u : 0u;
+                    }
+                }
+                int dest = ordered_slot(flag, tid, sg_counts, used, ties);
+                if (dest >= 0) {
+                    uchar kind = flag == 1u ? 2 : 1;
+                    if (stream) { cand_s[dest] = gid; kind_s[dest] = kind; }
+                    else { cand_h[dest] = gid; kind_h[dest] = kind; }
+                }
+                if (used >= k_eff) break;
+            }
+            lengths[stream] = used;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // Filter HOT stream in 128-wide ordered tiles
-        for (int base = 0; base < S; base += 128) {
-            int j = base + (int)tid;
-            uchar st = 0;
-            int gid = -1;
-            if (j < S) {
-                gid = hot_keys[j];
-                if (gid >= 0 && gid < vis) {
-                    ushort mk = bf16_to_monotone_key(h_row[j]);
-                    if (mk > 0x007F) {
-                        if (mk > key_star) st = 2;
-                        else if (mk == key_star) st = 1;
-                    }
-                }
-            }
-            take_flag[tid] = st;
-            take_gid[tid] = gid;
-            bool any_sg = simd_any(st != 0);
-            if ((tid & 31) == 0) sg_flags[sg] = any_sg ? 1u : 0u;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (sg_flags[0] | sg_flags[1] | sg_flags[2] | sg_flags[3]) {
-                if (tid == 0) {
-                    uint nh = sc[4], th_rem = sc[7];
-                    for (int t = 0; t < 128; t++) {
-                        uchar s_t = take_flag[t];
-                        if (s_t == 2 && nh < 512u) {
-                            cand_h[nh] = take_gid[t]; kind_h[nh] = 2; nh++;
-                        } else if (s_t == 1 && th_rem > 0u && nh < 512u) {
-                            cand_h[nh] = take_gid[t]; kind_h[nh] = 1; nh++; th_rem--;
-                        }
-                    }
-                    sc[4] = nh; sc[7] = th_rem;
-                }
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
-
-        if (tid == 0) sc[7] = tie_need;
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // Filter SURV stream in 128-wide ordered tiles
-        for (int base = 0; base < cnt; base += 128) {
-            int j = base + (int)tid;
-            uchar st = 0;
-            int gid = -1;
-            if (j < cnt) {
-                gid = surv_ids[(size_t)r * Cap + j];
-                if (gid >= 0 && gid < vis) {
-                    ushort mk = bf16_to_monotone_key(s_row[j]);
-                    if (mk > 0x007F) {
-                        if (mk > key_star) st = 2;
-                        else if (mk == key_star) st = 1;
-                    }
-                }
-            }
-            take_flag[tid] = st;
-            take_gid[tid] = gid;
-            bool any_sg = simd_any(st != 0);
-            if ((tid & 31) == 0) sg_flags[sg] = any_sg ? 1u : 0u;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (sg_flags[0] | sg_flags[1] | sg_flags[2] | sg_flags[3]) {
-                if (tid == 0) {
-                    uint ns = sc[5], ts_rem = sc[7];
-                    for (int t = 0; t < 128; t++) {
-                        uchar s_t = take_flag[t];
-                        if (s_t == 2 && ns < 512u) {
-                            cand_s[ns] = take_gid[t]; kind_s[ns] = 2; ns++;
-                        } else if (s_t == 1 && ts_rem > 0u && ns < 512u) {
-                            cand_s[ns] = take_gid[t]; kind_s[ns] = 1; ns++; ts_rem--;
-                        }
-                    }
-                    sc[5] = ns; sc[7] = ts_rem;
-                }
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
-
-        // Exact 2-pointer merge in ascending global ID order on thread 0 (<= 1024 iterations total!)
         if (tid == 0) {
-            uint nh = sc[4], ns = sc[5];
+            uint nh = lengths[0], ns = lengths[1];
             uint ih = 0, is_i = 0, pos = 0, rem_tie = tie_need;
             while ((ih < nh || is_i < ns) && pos < k_eff) {
                 bool take_h;
