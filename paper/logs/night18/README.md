@@ -813,6 +813,10 @@ KV and reconstructs up to two layers at a time. It completes the
 warm burst in 14.17 s at 19.67 GiB, versus 83.44 s and 20.60 GiB
 unpacked, with all 48 IDs unchanged and the same 4/8 score. The
 cold seed including packing takes 387.50 s instead of 368.62 s.
+Doubling the prototype's prefill chunk from 1,024 to 2,048 tokens
+reduces seed and warm times to 380.20 and 11.67 s, but changes one
+lookup and scores 3/8 instead of 4/8. The comparisons here use the
+1,024-token setting.
 The [lossless experiment patch](qwen-lossless-kv-experiment.patch)
 reproduces the packed-root path in a temporary checkout:
 
@@ -886,6 +890,11 @@ The first complete short reply takes 36.97 versus 79.45 s; 511 texts and
 finish reasons agree, and exact answers move from 506 to 505. Every
 explanation reaches 32 output tokens, and 351 full texts agree. The
 first complete explanation takes 188.35 versus 230.98 s.
+
+A follow-up at width 512 lets each explanation generate 64 tokens.
+All 512 reach the limit (32,768 tokens in 440.71 s), with peak Metal
+allocation of 6.89 GiB. This run extends the sustained workload at
+width 512; the width comparison above uses 32 tokens.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" long --requests 512 --compact-rows 512 --long-tokens 32
