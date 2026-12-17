@@ -45,3 +45,60 @@ general quality evaluation.
 PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB"
 PYTHONPATH=. python experiments/qwen_resident_batch_ab.py mlx-lm "$RAW"
 ```
+
+## Four long requests with a shared prefix
+
+[30B shared-prefix replay](qwen30-paged-6k.jsonl) on the 24 GiB M4 Air:
+four copy tasks shared a roughly 6.1K-token document. Both paths used the
+same resident 4-bit Qwen3-30B-A3B weights, 256-token prefill chunks and a
+64-token output limit; each request emitted EOS before that limit.
+ABABBA ran in one process, resetting the prompt cache before each arm.
+The first A and B exercised compilation; the remaining runs were:
+
+| Resident decode | After first response (s) | All requests (s) | Peak MLX (GiB) |
+|---|---:|---:|---:|
+| A: contiguous | 14.54 / 18.12 | 61.80 / 66.70 | 20.82 |
+| B: paged, shared prefix + grouped GQA | 3.41 / 3.49 | 50.68 / 51.48 | 18.73 |
+
+Reduced duplicate allocation by 285 pages at peak. From the mean times,
+the post-first phase was **4.73× faster** and the whole burst **1.26×
+faster**. Every generated ID matched in all six runs. The raw samples
+also report system-wide swap at the start and end of each arm. These are
+not per-process swap bytes. Paging remains opt-in; other prompts and
+shapes need not produce identical greedy output.
+
+```sh
+PYTHONPATH=. python experiments/qwen_paged_replay.py "$SLAB" --document-rows 480 --max-tokens 64
+```
+
+## Streaming 30B with a 512 MiB expert cache
+
+[Sixteen-request HTTP workload through ASGI](qwen30-streamed-http.jsonl)
+on a separate 24 GiB M4 Air: 16 different short questions arrive together,
+up to eight output tokens each. Two fresh runs each of the original
+eight-row scheduler and the new 16-row scheduler in ABBA order.
+
+| Maximum compact wave | Burst completion (s) | Expert-store bytes (GB) |
+|---|---:|---:|
+| 8 | 19.05 / 18.99 | 47.36 |
+| 16 | 9.61 / 9.21 | 23.27 |
+
+The wider wave cut mean completion time **2.02×** and expert bytes by
+**50.9%**. The earliest completed request moved from roughly 6.04 s to
+6.75 s. All texts and finish reasons agreed. The strict check scores
+15/16 in both arms because it expects ASCII `H2O` and both return `H₂O`.
+
+[Sustained generation](qwen30-streamed-sustained.jsonl) measured the
+same snapshot at width eight and 16 via the rolling worker: 16 different
+prompts, 64 greedy tokens each. The mean wall time moved from 223.63 s
+to 154.13 s (**1.45×**), with 587.34 to 412.39 GB of expert-store
+requests, and the mean demand wait from 170.20 s to 108.54 s. Each
+width reproduced all its IDs on repeat; across widths, 750/1,024
+matched. This is a fixed-output throughput comparison, not an
+output-equivalence result for arbitrary requests.
+
+```sh
+PYTHONPATH=. python experiments/qwen_streamed_online.py "$SLAB" --mixed 16
+PYTHONPATH=. python experiments/qwen_wide_replay.py "$SLAB" --width 8
+PYTHONPATH=. python experiments/qwen_wide_replay.py "$SLAB" --width 16
+```

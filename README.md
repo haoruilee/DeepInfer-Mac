@@ -257,24 +257,27 @@ the same system message. The last input token is evaluated for fresh
 logits. Pages are shared in the prefix tree. Add `--paged-attention` for
 direct Metal reads from shared KV pages during resident greedy decode.
 The page table selects 64-token blocks. Full cached prefix blocks can be
-shared across active requests; each request has a private writable tail.
+shared across active requests even beyond the persistent cache budget;
+each request has a private writable tail. Long 128-dimension GQA
+decode reuses each KV tile across its eight query heads.
 The GPU arena grows as tokens arrive and recycles released blocks.
 Prefill still uses contiguous KV. This mode changes softmax reduction
 order and may change tokens, so contiguous decode remains the default.
 `/stats` reports `paged` and the high-water mark of redundant pages
-avoided as `peak_shared_pages`. See the [mixed-length and multi-document replay](paper/logs/qwen_h2h/online/).
+avoided as `peak_shared_pages`. See the [30B shared-document replay](paper/logs/night18/#four-long-requests-with-a-shared-prefix).
 
-When experts stream from SSD, the scheduler can admit eight requests if
-each active and queued request in the admission window has one message
-of at most 256 UTF-8 bytes and requests at most 128 output tokens. Longer
-requests wait until fewer than four rows remain. Prefill shares a budget
+When experts stream from SSD, the scheduler combines up to eight compact
+requests, or up to 16 when 16 compact requests are ready. A compact
+request has one message of at most 256 UTF-8 bytes and requests at most
+128 output tokens. A longer request drains the compact wave to fewer
+than four rows before admission. Prefill shares a budget
 of 256 tokens per iteration, or 512 when more than four prompts are
 pending in the batch. Each row keeps its own
 causal KV. Prompt and decode rows share expert reads within their respective
 passes. Refill favors requests with previously observed expert overlap;
 the oldest request may be bypassed twice. This improves aggregate throughput
 but can increase first-request latency. See the
-[512 MiB HTTP replay](paper/logs/qwen_h2h/online/streamed.md).
+[512 MiB burst and sustained replays](paper/logs/night18/#streaming-30b-with-a-512-mib-expert-cache).
 
 Speculative and dense replicas process one request at a time.
 For copying, add `--spec --spec-k 12`. For an experimental neural draft,

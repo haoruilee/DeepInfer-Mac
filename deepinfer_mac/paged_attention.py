@@ -64,6 +64,59 @@ def _attention():
 
 
 @lru_cache(maxsize=1)
+def _grouped_attention():
+    """Reuse each page tile across the eight query heads of a KV head."""
+    return mx.fast.metal_kernel(
+        name="qwen_paged_gqa_grouped",
+        input_names=["query", "keys", "values", "pages", "positions"],
+        output_names=["result", "lse"],
+        source="""
+            uint row = threadgroup_position_in_grid.z, kv = threadgroup_position_in_grid.y;
+            uint part = threadgroup_position_in_grid.x, tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint h = kv * GROUP + sg;
+            constexpr uint N = DIM / 32;
+            threadgroup bfloat k_tile[TILE*DIM], v_tile[TILE*DIM];
+            float q[N], acc[N] = {};
+            for (uint j = 0; j < N; ++j) q[j] = float(query[(row * HEADS+h)*DIM+lane*N+j]);
+            float peak = -INFINITY, mass = 0;
+            for (uint p = part; p <= uint(positions[row])/PAGE_SIZE; p += PARTS) {
+                uint page = pages[row*pages_shape[1]+p];
+                uint count = min(uint(PAGE_SIZE), uint(positions[row])+1 - p*PAGE_SIZE);
+                for (uint base = 0; base < count; base += TILE) {
+                    uint n = min(uint(TILE), count-base);
+                    for (uint i = tid; i < n*DIM; i += GROUP*32) {
+                        size_t offset = ((size_t(page)*PAGE_SIZE+base+i/DIM)*KV_HEADS+kv)*DIM+i%DIM;
+                        k_tile[i] = keys[offset];
+                        v_tile[i] = values[offset];
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    for (uint i = 0; i < n; ++i) {
+                        uint off = i*DIM+lane*N;
+                        float dotp = 0;
+                        for (uint j = 0; j < N; ++j) dotp += q[j]*float(k_tile[off+j]);
+                        float score = simd_sum(dotp)*rsqrt(float(DIM));
+                        if (score > peak) {
+                            float decay=exp(peak-score);
+                            for (uint j=0; j<N; ++j) acc[j]=acc[j]*decay+float(v_tile[off+j]);
+                            mass=mass*decay+1;
+                            peak=score;
+                        } else {
+                            float weight=exp(score-peak);
+                            for (uint j=0; j<N; ++j) acc[j]+=weight*float(v_tile[off+j]);
+                            mass+=weight;
+                        }
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
+            }
+            uint dst=(row*HEADS+h)*PARTS+part;
+            for (uint j=0; j<N; ++j) result[dst*DIM+lane*N+j]=mass>0 ? acc[j]/mass : 0;
+            if (!lane) lse[dst]=mass>0 ? peak+log(mass) : -INFINITY;
+        """)
+
+
+@lru_cache(maxsize=1)
 def _merge_parts():
     """One SIMD group per 32 output channels; no expanded weighted tensor."""
     return mx.fast.metal_kernel(
@@ -91,20 +144,27 @@ class PageCursor:
         self.offsets = mx.array(positions, mx.int32)
         self.table = table
         self.writes = table[mx.arange(len(positions)), self.offsets // PAGE] * PAGE + self.offsets % PAGE
-        self.parts = min(32, int(positions.max()) // (PAGE * 4) + 1)
+        self.max_pos = int(positions.max())
+        self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
 
     def attend(self, q, k, v, keys, values):
         rows, heads, _, dim = q.shape
         keys[self.writes] = k.squeeze(2)
         values[self.writes] = v.squeeze(2)
         parts = self.parts
-        out, lse = _attention()(
-            inputs=[q, keys, values, self.table, self.offsets],
-            template=[("HEADS", heads), ("KV_HEADS", keys.shape[1]), ("DIM", dim),
-                      ("PAGE_SIZE", PAGE), ("PARTS", parts), ("OUT", mx.float32 if parts > 1 else q.dtype)],
-            grid=(256 * parts, heads, rows), threadgroup=(256, 1, 1),
+        n_kv = keys.shape[1]
+        out_dtype = mx.float32 if parts > 1 else q.dtype
+        template = [("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
+                    ("PAGE_SIZE", PAGE), ("PARTS", parts), ("OUT", out_dtype)]
+        grouped = self.max_pos >= 4096 and dim == 128 and heads == 8 * n_kv
+        if grouped:
+            template += [("GROUP", 8), ("TILE", 32)]
+        kernel = _grouped_attention() if grouped else _attention()
+        out, lse = kernel(
+            inputs=[q, keys, values, self.table, self.offsets], template=template,
+            grid=(256 * parts, n_kv if grouped else heads, rows), threadgroup=(256, 1, 1),
             output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
-            output_dtypes=[mx.float32 if parts > 1 else q.dtype, mx.float32])
+            output_dtypes=[out_dtype, mx.float32])
         if parts == 1:
             return out
         return _merge_parts()(
@@ -122,6 +182,20 @@ class PagedWave:
         self.k_cache, self.v_cache = {}, {}
         self.capacity = 0
         self.shared = 0
+        self.prefix_tags = {}
+        self.next_tag = 0
+
+    def _tag(self, tokens):
+        parent = 0
+        tags = []
+        for end in range(PAGE, len(tokens) + 1, PAGE):
+            key = parent, tuple(tokens[end-PAGE:end])
+            if key not in self.prefix_tags:
+                self.next_tag += 1
+                self.prefix_tags[key] = self.next_tag
+            parent = self.prefix_tags[key]
+            tags.append(parent)
+        return tags
 
     def _grow(self, required):
         if required <= self.capacity:
@@ -148,6 +222,8 @@ class PagedWave:
         for state in states:
             if state.kv is None:
                 continue
+            state.page_ids = self._tag(state.prompt_tokens)
+            state.prompt_tokens = None
             state.blocks = []
             # Allocate the prompt and first write, not the full output budget.
             count = state.position // PAGE + 1
@@ -184,6 +260,7 @@ class PagedWave:
         self._update_table()
         self.positions = np.array([s.position for s in states], dtype=np.int32)
         self.shared = sum(len(s.page_ids) for s in states) - len(prefixes)
+        self.prefix_tags = {key: tag for key, tag in self.prefix_tags.items() if tag in prefixes}
         self._cursor = None
 
     def _update_table(self):

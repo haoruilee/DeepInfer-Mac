@@ -256,7 +256,9 @@ class RollingBatch:
                 state.signature = frozenset((layer, expert) for layer, a in enumerate(sample)
                                             for ids in a.tolist() for expert in ids)
                 backend.remember(state.chat, state.signature)
-            state.page_ids = backend.save_prompt()
+            backend.save_prompt()
+            if backend.paged:
+                state.prompt_tokens = tuple(session.prefix)
             state.kv = session.kv
             state.position = session.kv.length
             state.session = state.suffix = None
@@ -272,7 +274,7 @@ class RollingBatch:
         backend = self.backend
         model = backend.model
         pending = list(self.prefills.items())
-        # Eight short prompts can share one expert sweep instead of two.
+        # Wide compact waves share one expert sweep across all pending rows.
         limit = 512 if len(pending) > 4 else 256
         budget = max(1, limit // len(pending))
         ids, lengths, histories = [], [], []
@@ -412,6 +414,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         rolling = backend.model.a.is_moe and not draft_tokens
         affinity = rolling and (expert_affinity or not backend.resident)
         capacity = 4 if rolling else 1
+        queued_cap = 16 if rolling and not backend.resident else 8
         backlog = []
         stopping = False
         while not stopping or backlog:
@@ -428,7 +431,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
             stats["batches"] += 1
             try:
                 while True:
-                    while len(backlog) < 8 and not pending.empty():
+                    while len(backlog) < queued_cap and not pending.empty():
                         job = pending.get_nowait()
                         if job is None:
                             stopping = True
@@ -443,27 +446,34 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                     # Drain a wide wave to fewer than four active rows before
                     # admitting a long prompt. Live slot IDs need not be dense.
                     limit = capacity
-                    if (rolling and not backend.resident
-                            and all(out.compact for out in jobs.values())
-                            and all(out.compact for _, out in backlog)):
-                        limit = 8
+                    compact_pending = next((i for i, (_, out) in enumerate(backlog)
+                                            if not out.compact), len(backlog))
+                    ready_short = len(jobs) + compact_pending
+                    if (rolling and not backend.resident and all(out.compact for out in jobs.values())
+                            and (compact_pending == len(backlog) or ready_short >= 8)):
+                        limit = 16 if ready_short >= 16 else 8
                     for row in range(limit):
                         if len(jobs) >= limit:
                             break
                         if row in jobs:
                             continue
                         while backlog:
+                            eligible = compact_pending if limit > 4 else len(backlog)
+                            if not eligible:
+                                break
                             pick = 0
-                            if affinity and len(backlog) > 1:
+                            if affinity and eligible > 1:
                                 active = set()
                                 for i, state in batch.rows.items():
                                     if i in jobs and i not in cancelled:
                                         active.update(state.signature)
                                 for _, admitted in additions:
                                     active.update(backend.history.get(Backend.family(admitted), ()))
-                                pick = choose_request(backlog, backend.history, active)
+                                pick = choose_request(backlog[:eligible], backend.history, active)
                                 stats["affinity_picks"] += int(pick != 0)
                             chat, out = backlog.pop(pick)
+                            if limit > 4:
+                                compact_pending -= 1
                             stats["queued"] -= 1
                             if not out.cancelled:
                                 jobs[row] = out

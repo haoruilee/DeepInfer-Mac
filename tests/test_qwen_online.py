@@ -77,6 +77,10 @@ def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
                 actual = await asyncio.gather(*(ask(*job) for job in short))
                 assert actual == expected
                 assert (await client.get("/stats")).json()["scheduler"]["max_rows"] == 8
+                expected = [await ask(n, 4) for n in range(16)]
+                actual = await asyncio.gather(*(ask(n, 4) for n in range(16)))
+                assert actual == expected
+                assert (await client.get("/stats")).json()["scheduler"]["max_rows"] == 16
                 return
             assert stats["prefix_bytes"] > 0
             assert await ask(6, 3, 268) == expected[5]
