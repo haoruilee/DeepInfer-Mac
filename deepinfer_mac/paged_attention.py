@@ -63,6 +63,27 @@ def _attention():
         """)
 
 
+@lru_cache(maxsize=1)
+def _merge_parts():
+    """One SIMD group per 32 output channels; no expanded weighted tensor."""
+    return mx.fast.metal_kernel(
+        name="qwen_merge_parts",
+        input_names=["partial", "lse"],
+        output_names=["result"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            float z = lane < PARTS ? lse[row*PARTS+lane] : -INFINITY;
+            float weight = exp(z - simd_max(z));
+            weight /= simd_sum(weight);
+            float acc = 0;
+            for (uint i = 0; i < PARTS; ++i)
+                acc += simd_shuffle(weight, ushort(i)) * partial[(row*PARTS+i)*DIM+d];
+            result[row*DIM+d] = OUT(acc);
+        """)
+
+
 class PageCursor:
     """Shared per-step RoPE offsets, physical write locations and read table."""
 
@@ -86,8 +107,10 @@ class PageCursor:
             output_dtypes=[mx.float32 if parts > 1 else q.dtype, mx.float32])
         if parts == 1:
             return out
-        weights = mx.softmax(lse, axis=-1)
-        return (weights[..., None] * out).sum(axis=2, keepdims=True).astype(q.dtype)
+        return _merge_parts()(
+            inputs=[out, lse], template=[("PARTS", parts), ("DIM", dim), ("OUT", q.dtype)],
+            grid=(dim, rows * heads, 1), threadgroup=(dim, 1, 1),
+            output_shapes=[q.shape], output_dtypes=[q.dtype])[0]
 
 
 class PagedWave:

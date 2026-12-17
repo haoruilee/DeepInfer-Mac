@@ -66,9 +66,17 @@ def test_striped_kv_rollback_and_sparse_transfer():
             got = sh.gather(sh.topk)
             assert sh.gather(sh.topk) is got
             expected = data[sh.topk[:, :-1]]
-            assert mx.array_equal(got[:, :-1], expected).item()
+            tile, valid = sh.attention_tile(data, mx.array([[2, -1]]), sh.topk)
+            assert valid.tolist() == [[True, False, True, True, True, True, True, False]]
+            assert mx.array_equal(tile[:, 2:-1], expected).item()
             assert kv.local.buf.shape == (2048, 128)
             assert mesh.kv_sent == 3 * (4 + 128 * 2)
+            before = mesh.kv_sent
+            sh.collective = True
+            sh.topk = mx.array([[0, 16, 32, 8191, 8191, -1]])
+            tile, _ = sh.attention_tile(data, mx.array([[2]]), sh.topk)
+            assert mx.array_equal(tile[:, 1:-1], data[sh.topk[:, :-1]]).item()
+            assert mesh.kv_sent - before == 3 * 128 * 2
         finally:
             for sock in mesh.socks.values():
                 sock.close()

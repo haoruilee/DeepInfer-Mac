@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from contextlib import nullcontext
+from functools import lru_cache
 from dataclasses import dataclass, field
 
 import mlx.core as mx
@@ -303,7 +304,7 @@ class StripedKV:
         self.n = min(self.n, n)
         self.local.truncate(self._count(self.n))
 
-    def gather(self, ci):
+    def gather(self, ci, collective=False):
         # Candidate layers can select different rows. Request exact local slots,
         # deduplicated across the query block, then restore order on device.
         mesh = self.mesh
@@ -313,12 +314,19 @@ class StripedKV:
         owners = page % mesh.world
         slots = page // mesh.world * self.PAGE + offset
         where = [np.flatnonzero((owners == r) & (ids >= 0)) for r in range(mesh.world)]
-        requests = mesh.exchange({r: [slots[where[r]]] for r in mesh.peers})
         buf = self.local.buf
-        replies = {}
-        for r, (wanted,) in requests.items():
-            replies[r] = [np.asarray(buf[mx.array(wanted)].view(mx.uint16))] if wanted.size else []
-        received = mesh.exchange(replies)
+        if collective:
+            # Global winners are identical: each owner can push its rows directly.
+            mine = where[mesh.rank]
+            values = buf[mx.array(slots[mine])] if mine.size else None
+            packet = [np.asarray(values.view(mx.uint16))] if mine.size else []
+            received = mesh.exchange({r: packet for r in mesh.peers})
+        else:
+            requests = mesh.exchange({r: [slots[where[r]]] for r in mesh.peers})
+            replies = {}
+            for r, (wanted,) in requests.items():
+                replies[r] = [np.asarray(buf[mx.array(wanted)].view(mx.uint16))] if wanted.size else []
+            received = mesh.exchange(replies)
         mesh.kv_sent += mesh.sent - before
         rows = mx.zeros((ids.size, buf.shape[1]), dtype=buf.dtype)
         for r, idx in enumerate(where):
@@ -326,7 +334,9 @@ class StripedKV:
                 values = (buf[mx.array(slots[idx])] if r == mesh.rank
                           else mx.array(received[r][0]).view(mx.bfloat16))
                 rows[mx.array(idx.astype(np.int32))] = values
-        return rows[mx.array(inverse.astype(np.int32).reshape(ci.shape))]
+        remap = inverse.astype(np.int32)
+        remap[ids[remap] < 0] = -1
+        return rows, mx.array(remap.reshape(ci.shape))
 
 
 @dataclass
@@ -376,12 +386,33 @@ class SeqState:
         self.pos = snap["pos"]
 
 
+@lru_cache(maxsize=1)
+def _sparse_pages():
+    """Read window and selected compressed slots into the attention tile in one pass."""
+    return mx.fast.metal_kernel(
+        name="dosa_page_tile",
+        input_names=["window", "wi", "pool", "slots"],
+        output_names=["tile", "valid"],
+        source="""
+            uint i = thread_position_in_grid.x;
+            uint j = i / DIM, d = i % DIM;
+            uint r = j / (W + K), col = j % (W + K);
+            int slot = col < W ? wi[r*W+col] : slots[r*K+col-W];
+            if (!d) valid[j] = slot >= 0;
+            size_t src = size_t(max(slot, 0)) * DIM + d;
+            if (slot < 0) tile[i] = 0;
+            else if (col < W) tile[i] = window[src];
+            else tile[i] = pool[src];
+        """)
+
+
 class Shared:
     """What attention layers hand down the stack within one forward (SharedAttentionRuntime)."""
 
     def __init__(self):
         self.initial_kv = None
         self.cached_selection = None
+        self.collective = False
         self.comp: CompressorState | None = None
         self.index_k: Growable | None = None
         self.topk: mx.array | None = None
@@ -392,15 +423,28 @@ class Shared:
         kv = self.comp.kv
         if isinstance(kv, StripedKV):
             if self.initial_kv is not None:
-                return self.initial_kv[mx.maximum(ci, 0)]
+                return self.initial_kv, ci
             # Reuse a single query block across layers sharing both KV and Top-K.
             if ci.shape == self.topk.shape:
                 cached = self.cached_selection
                 if cached is None or cached[0] is not kv or cached[1] is not self.topk:
-                    self.cached_selection = (kv, self.topk, kv.gather(ci))
+                    self.cached_selection = (kv, self.topk, kv.gather(ci, self.collective))
                 return self.cached_selection[2]
-            return kv.gather(ci)
-        return kv.buf[mx.maximum(ci, 0)]
+            return kv.gather(ci, self.collective)
+        return kv.buf, ci
+
+    def attention_tile(self, window, wi, ci):
+        if ci is None:
+            return window[mx.maximum(wi, 0)], wi >= 0
+        pool, slots = self.gather(ci)
+        rows, width = wi.shape
+        k, dim = ci.shape[1], window.shape[1]
+        return _sparse_pages()(
+            inputs=[window, wi, pool, slots],
+            template=[("W", width), ("K", k), ("DIM", dim)],
+            grid=(rows * (width + k) * dim, 1, 1), threadgroup=(256, 1, 1),
+            output_shapes=[(rows, width + k, dim), (rows, width + k)],
+            output_dtypes=[window.dtype, mx.bool_])
 
 
 # ------------------------------------------------------------------------------ attention
@@ -476,6 +520,7 @@ class Attention:
                 c.index_k.append(k)
             sh.index_k = c.index_k
         L = x.shape[0]
+        sh.collective = False
         q = self.i_wq_b(qr).reshape(L, a.index_n_heads, a.index_head_dim)
         q = fp4_act_quant(rope_tail(q, self.rope.cos_sin(positions), rd))
         visible = (positions + 1) // r  # compressed positions each query may see
@@ -487,11 +532,11 @@ class Attention:
         # When every key fits in Top-K, exchanging winners cannot prune work.
         if (self.index_mesh is not None and self.index_mesh.world > 1
                 and T >= self.index_mesh.world and T > a.index_topk):
-            from .flash_indexer_mlx import distributed_index_topk
+            from .flash_indexer_mlx import distributed_index_topk, index_span
 
             mesh = self.index_mesh
-            lo = T * mesh.rank // mesh.world
-            hi = T * (mesh.rank + 1) // mesh.world
+            lo, hi = index_span(mesh, T)
+            sh.collective = True
             return distributed_index_topk(self, q, w, visible, index_k[lo:hi], lo, mesh)
         if flash_indexer_enabled() and T >= 2048:
             return run_flash_indexer(self, q, w, visible, index_k, T, sh)
@@ -608,12 +653,8 @@ class Attention:
         outs = []
         for b0 in range(0, L, self.Q_BLOCK):
             b1 = min(L, b0 + self.Q_BLOCK)
-            wi = widx[b0:b1]
-            g, valid = wsrc[mx.maximum(wi, 0)], wi >= 0
-            if cidx is not None:
-                ci = cidx[b0:b1]
-                g = mx.concatenate([g, sh.gather(ci)], axis=1)
-                valid = mx.concatenate([valid, ci >= 0], axis=1)
+            ci = None if cidx is None else cidx[b0:b1]
+            g, valid = sh.attention_tile(wsrc, widx[b0:b1], ci)
             outs.append(core(q[b0:b1], g, valid, cos[b0:b1], sin[b0:b1]))
         out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
 
@@ -693,12 +734,8 @@ class Attention:
             outs = []
             for b0 in range(0, L_rep, self.Q_BLOCK):
                 b1 = min(L_rep, b0 + self.Q_BLOCK)
-                wi = widx[b0:b1]
-                g, valid = wsrc[mx.maximum(wi, 0)], wi >= 0
-                if cidx is not None:
-                    ci = cidx[b0:b1]
-                    g = mx.concatenate([g, sh.gather(ci)], axis=1)
-                    valid = mx.concatenate([valid, ci >= 0], axis=1)
+                ci = None if cidx is None else cidx[b0:b1]
+                g, valid = sh.attention_tile(wsrc, widx[b0:b1], ci)
                 outs.append(core(q_r[b0:b1], g, valid, cos_r[b0:b1], sin_r[b0:b1]))
             out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
 

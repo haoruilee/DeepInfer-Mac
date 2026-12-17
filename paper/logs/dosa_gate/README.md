@@ -173,8 +173,12 @@ Ranks stripe compressed BF16 values in 16-row pages. The initial chunk uses
 the values already computed locally. Subsequent query blocks request unique
 selected rows from their owners and restore Top-K order, reusing the result
 across layers sharing a single block. `kv_payload_bytes` counts outbound
-slot IDs and values separately from index scoring. This trades two TCP
-exchanges per uncached gather for lower persistent storage. Weights, index
+slot IDs and values separately from index scoring. When all ranks share the global Top-K,
+owners push selected rows in one exchange. Candidate-dependent selections
+still use two exchanges (request then reply). Long single-token index
+scans with at least 4,096 keys per rank piggyback measured key rates on
+the existing winner exchange. Each rank updates its scoring boundaries
+with 25% weight on the latest rate shares. KV page ownership stays fixed. Weights, index
 keys and sliding windows remain replicated.
 
 In the four-rank loopback test with 8,192 rows of width 128, each value

@@ -341,7 +341,7 @@ def test_fused_refine_dense_empty_and_partial_tiles():
 def test_distributed_index_topk():
     from concurrent.futures import ThreadPoolExecutor
     from deepinfer_mac.batch import Mesh
-    from deepinfer_mac.model.flash_indexer_mlx import distributed_index_topk
+    from deepinfer_mac.model.flash_indexer_mlx import distributed_index_topk, index_span
 
     a = _tiny_indexer_args()
     a.index_topk = 64
@@ -355,6 +355,11 @@ def test_distributed_index_topk():
     w[-1] = 0  # all scores tied across shards
     vis = mx.array([0, 13, 2049, 5031, 8195, 8195])
     ref = run_flash_indexer(attn, q, w, vis, keys, len(keys), None)
+
+    long_keys = sample((20003, 128))
+    full = mx.array([len(long_keys)])
+    expected = run_flash_indexer(attn, q[:1], w[:1], full, long_keys, len(long_keys), None)
+    mx.eval(long_keys, expected)
     spans = [(4096, 6144), (0, 2048), (6144, 8195), (2048, 4096)]
     mx.eval(q, w, keys, ref)
 
@@ -364,14 +369,20 @@ def test_distributed_index_topk():
             start, end = spans[i]
             got = distributed_index_topk(attn, q, w, vis, keys[start:end], start, mesh)
             assert mesh.sent == 3 * len(q) * a.index_topk * 4
-            return np.array(got)
+            for _ in range(2):
+                lo, hi = index_span(mesh, len(long_keys))
+                chosen = distributed_index_topk(attn, q[:1], w[:1], full, long_keys[lo:hi], lo, mesh)
+                np.testing.assert_array_equal(np.array(chosen), np.array(expected))
+            return np.array(got), mesh.index_cuts
         finally:
             for sock in mesh.socks.values():
                 sock.close()
 
     with ThreadPoolExecutor(4) as pool:
-        for out in pool.map(rank, range(4)):
+        results = list(pool.map(rank, range(4)))
+        for out, cuts in results:
             np.testing.assert_array_equal(out, np.array(ref))
+            assert cuts == results[0][1]
 
 
 def test_dosa_reenters_after_low_overlap(monkeypatch):
@@ -418,3 +429,21 @@ def test_shard_id_exceeds_uint16():
     ids = distributed_index_topk(attn, mx.ones((1, 32, 128)), mx.ones((1, 32)),
                                  mx.array([165537]), keys, 100000, Local())
     assert ids.tolist() == [[165535, 165536]]
+
+
+def test_index_balance_tracks_speed_without_gaps():
+    from types import SimpleNamespace
+    from deepinfer_mac.model.flash_indexer_mlx import _balance_index, index_span
+
+    mesh = SimpleNamespace(world=4)
+    for _ in range(20):
+        _balance_index(mesh, [1, 3, 2, 2])
+    for n in (4, 65537):
+        spans = []
+        for mesh.rank in range(4):
+            spans.append(index_span(mesh, n))
+        assert spans[0][0] == 0 and spans[-1][1] == n
+        assert all(lo < hi for lo, hi in spans)
+        assert all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+    lengths = [hi - lo for lo, hi in spans]
+    assert 2.9 < lengths[1] / lengths[0] < 3.1

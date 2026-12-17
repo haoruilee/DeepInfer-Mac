@@ -27,6 +27,7 @@ Metal `simdgroup_matrix` kernels here are clean-room implementations for DeepInf
 from __future__ import annotations
 
 import os
+import time
 from functools import lru_cache
 
 import mlx.core as mx
@@ -458,6 +459,25 @@ def _score_blocks_kernel():
     )
 
 
+@lru_cache(maxsize=1)
+def _candidate_positions():
+    """Map compact winners to global keys without intermediate block/offset arrays."""
+    return mx.fast.metal_kernel(
+        name="dosa_candidate_positions",
+        input_names=["blocks", "local_ids"],
+        output_names=["positions"],
+        source="""
+            uint i = thread_position_in_grid.x;
+            int key = local_ids[i];
+            if (key < 0) positions[i] = -1;
+            else {
+                uint row = i / local_ids_shape[1];
+                int block = blocks[row * blocks_shape[1] + (key >> 3)];
+                positions[i] = block * 8 + (key & 7);
+            }
+        """)
+
+
 def score_candidate_blocks_topk(
     q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array, topk: int
 ) -> mx.array:
@@ -475,11 +495,9 @@ def score_candidate_blocks_topk(
     )[0]
     vis_local = mx.full((R,), NB * 8, dtype=mx.int32)
     local_idx = radix_topk_sorted(sc_local, vis_local, topk, pad_to=topk)
-    safe = mx.maximum(local_idx, 0)
-    blk_slot = safe >> 3
-    off_slot = safe & 7
-    global_idx = mx.take_along_axis(blocks, blk_slot, axis=-1) * 8 + off_slot
-    return mx.where(local_idx >= 0, global_idx, -1).astype(mx.int32)
+    return _candidate_positions()(
+        inputs=[blocks, local_idx], grid=(R * topk, 1, 1), threadgroup=(256, 1, 1),
+        output_shapes=[local_idx.shape], output_dtypes=[mx.int32])[0]
 
 
 # ------------------------------------------------------------------------------
@@ -2153,13 +2171,13 @@ def _dosa_slab(
     cand_topk_blocks: int,
     cand_block_size: int,
     carry_vote_ids: mx.array | None,
+    common_vis: int,
     profile=None,
 ) -> tuple[mx.array, mx.array | None, mx.array | None]:
     """Run GPU Certified DoSA-Metal on one causal query slab `[R, 32, 128]` over `k_slab [T_s, 128]`.
     Returns `(topk_idx, cand_blocks_or_None, next_vote_ids)`."""
     R = q.shape[0]
     T_s = k_slab.shape[0]
-    common_vis = int(vis[0].item())
 
     # If common prefix is too small for HOT seed, fall back cleanly to exact dense SLC scan
     min_common = (cand_topk_blocks + 512) * 8 if is_candidate_source else 4096
@@ -2433,8 +2451,10 @@ def run_flash_indexer(
         return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
 
     # Precompute per-key L2 norm rho [T] and 64 sampled keys ONCE per layer call if DoSA will activate!
-    mx.eval(vis32)
-    max_vis_call = min(T, max(0, int(vis32[-1].item()))) if L > 0 else 0
+    import numpy as np
+
+    host_vis = np.asarray(vis32)
+    max_vis_call = min(T, max(0, int(host_vis[-1]))) if L > 0 else 0
     min_keys_dosa = _dosa_min_keys(attn.is_candidate_source)
     use_dosa_call = is_full_shape and (not attn.uses_candidates) and (max_vis_call >= min_keys_dosa) and (L >= 16)
 
@@ -2460,7 +2480,7 @@ def run_flash_indexer(
     for b0 in range(0, L, SLAB_QUERIES):
         b1 = min(L, b0 + SLAB_QUERIES)
         vis_slab = vis32[b0:b1]
-        T_slab = min(T, max(0, int(vis_slab[-1].item())))
+        T_slab = min(T, max(0, int(host_vis[b1 - 1])))
 
         if use_dosa_call and T_slab >= min_keys_dosa and (b1 - b0) >= 16:
             idx, cb, carry_votes = _dosa_slab(
@@ -2474,7 +2494,7 @@ def run_flash_indexer(
                 attn.is_candidate_source,
                 a.candidate_topk_blocks,
                 a.candidate_block_size,
-                carry_votes, profile,
+                carry_votes, int(host_vis[b0]), profile,
             )
             # Re-evaluate coherence on the next slab. A dense decision
             # invalidates the votes, not the remainder of this context.
@@ -2514,6 +2534,25 @@ def run_flash_indexer(
     return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
 
 
+def index_span(mesh, length):
+    """Reserve one key per rank and divide the remainder by measured throughput."""
+    cuts = getattr(mesh, "index_cuts", None)
+    if cuts is None:
+        return length * mesh.rank // mesh.world, length * (mesh.rank + 1) // mesh.world
+    i = mesh.rank
+    remaining = length - mesh.world
+    return i + int(remaining * cuts[i]), i + 1 + int(remaining * cuts[i + 1])
+
+
+def _balance_index(mesh, rates):
+    # Rank order is identical everywhere. Damp transient differences in GPU load.
+    old = getattr(mesh, "index_cuts", [i / mesh.world for i in range(mesh.world + 1)])
+    total = sum(rates)
+    mesh.index_cuts = [0.0] + [
+        0.75 * old[i] + 0.25 * sum(rates[:i]) / total for i in range(1, mesh.world)
+    ] + [1.0]
+
+
 def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     """Exact key-sharded Top-K for independent 32x128 index layers.
 
@@ -2528,6 +2567,7 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     rows, k = q.shape[0], a.index_topk
     vis = mx.clip(visible.astype(mx.int32) - start, 0, local_keys.shape[0])
     q, w = q.astype(mx.bfloat16), w.astype(mx.bfloat16)
+    begin = time.perf_counter()
     idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
     # Score the compact selection, not the full local index. This keeps
     # certified screening on the same path as unsharded index calls.
@@ -2545,13 +2585,20 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     mx.eval(ids, bits)
     import numpy as np
 
-    packet = [start, np.asarray(ids), np.asarray(bits)]
-    shards = [packet, *mesh.exchange({r: packet for r in mesh.peers}).values()]
+    elapsed = time.perf_counter() - begin
+    rate = local_keys.shape[0] / elapsed
+    packet = [start, np.asarray(ids), np.asarray(bits), rate, local_keys.shape[0]]
+    received = mesh.exchange({r: packet for r in mesh.peers})
+    shards = [packet, *received.values()]
+    # Only near-fully-visible long decode shards have comparable work per key.
+    if rows == 1 and len(shards) > 1 and min(s[4] for s in shards) >= 4096:
+        received[mesh.rank] = packet
+        _balance_index(mesh, [received[i][3] for i in range(mesh.world)])
     # A global winner must be in its local top K. Ordering shards by
     # global offset preserves the earlier-key tie rule for equal scores.
     shards.sort(key=lambda x: x[0])
     global_ids = []
-    for offset, local, _ in shards:
+    for offset, local, _, _, _ in shards:
         encoded = mx.array(local).astype(mx.int32)
         global_ids.append(mx.where(encoded == 0, -1, encoded + offset - 1))
     all_ids = mx.concatenate(global_ids, axis=1)
