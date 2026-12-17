@@ -68,3 +68,43 @@ A [single serial replay](mixed8_serial.json) on cdf607c after ABBA took
 26.80 s for the same eight correct answers and requested 72.32 GB. The
 new mean rate is 3.61x that single observation. This is a separate
 baseline, not a product of speedups from different prompt sets.
+
+## Sustained decode on eight streams
+
+Run this revision's script in a fresh process, with PYTHONPATH pointing
+at the revision under test:
+
+```sh
+PYTHONPATH=. python experiments/qwen_sustained.py "$SLAB"
+```
+
+This replay calls the online worker directly, without HTTP or queueing.
+After a separate warmup, eight unrelated explanation prompts run together
+with a 32-token cap. The timer starts after each row has its first token.
+The numerator is the number of later tokens across all rows. This
+measures aggregate decode throughput, not single-user speed.
+
+With streamed experts, the first group of known misses now enters the
+SSD queue before subsequent groups. For cache-constrained decode the
+worker estimates queue pressure from the number of token–expert pairs.
+At three group widths or more, it suppresses last-step predictions
+across layers while retaining lookahead for known groups within the
+current layer. Pair count is an upper bound on unique experts; a batch
+with unusually high route overlap can have less work than estimated.
+
+[ABBA replay and token IDs](sustained.jsonl), comparing a1e1d47 with
+the combined scheduling change on the same M4 Air and 512 MiB expert
+budget. All 256 IDs matched across all runs. The two measured runs per
+revision each yielded 248 tokens after prefill.
+
+| Decode metric | Baseline | Demand first |
+|---|---:|---:|
+| Seconds per run | 54.72 / 54.34 | 51.32 / 50.57 |
+| Aggregate tokens/s (pooled) | 4.55 | 4.87 |
+| Mean requested expert GB | 148.29 | 136.90 |
+| Mean demand wait (s) | 43.26 | 40.15 |
+
+Throughput rose 7.0% and requested bytes fell 7.7%. Demand wait still
+accounted for about 79% of decode time. These are logical expert reads
+and host wait timers, not drive-level measurements. This is a different
+workload from the short-answer replay; the speedups do not multiply.

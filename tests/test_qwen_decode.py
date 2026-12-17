@@ -90,3 +90,30 @@ def test_fused_normalized_routes_and_recurrent_priority():
         assert mx.array_equal(weights, ref).item()
     recurrent = q._predict_routes([7, 3, 2], [1, 2, 4, 7])
     assert recurrent == [2, 7]
+
+
+def test_streamed_demand_precedes_lookahead(tmp_path, monkeypatch):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = q.QwenSlabModel(root, cache_gb=262144 / 2**30)
+    try:
+        store = model.store
+        requests = []
+        prefetch = store.prefetch
+
+        def record(key, ids, optional=False, cold=False):
+            requests.append((list(ids), optional))
+            prefetch(key, ids, optional, cold)
+
+        monkeypatch.setattr(store, "prefetch", record)
+        layer = model.layers[0]
+        h = model.embed(list(range(32)))
+        result, routes = layer.ffn_forward(h)
+        mx.eval(result)
+        width = store.batch_size(layer.key, 16)
+        ordered = sorted(set(routes.flatten().tolist()))
+        assert len(ordered) > width
+        assert requests[0] == (ordered[:width], False)
+        assert requests[1] == (ordered[width:2 * width], True)
+    finally:
+        model.close()

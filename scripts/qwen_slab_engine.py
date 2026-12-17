@@ -748,6 +748,10 @@ class QwenSlabLayer:
                                       *slab.moe_projections(), grouped=False)
             return out, idx_np
         groups = [ids[i : i + grp_sz] for i in range(0, len(ids), grp_sz)]
+        # Start the first demand before later groups can fill the SSD queue.
+        # The reservation above keeps its slots live until get_slots pins them.
+        if len(groups) > 1 and isinstance(st, ExpertStore):
+            st.prefetch(self.key, groups[0])
         topk = idx_np.shape[1]
         slot_lut = np.empty(max_eid, dtype=np.uint32)
         # A single group already contains every routed pair, even when cache
@@ -1183,7 +1187,14 @@ def step_stage_wave(
                and model.store.slabs[model.layers[model.lo].key].slots
                < len(model.layers) * min(a.n_experts, h.shape[0] * a.top_k))
 
+    # Estimate queue pressure from route pairs before deduplication. With
+    # three groups of work, prioritize this layer over cross-layer guesses.
+    saturated = (predict and h.shape[0] * a.top_k >=
+                 3 * model.store.batch_size(model.layers[model.lo].key, 16))
+
     def hints(layer):
+        if saturated:
+            return None
         if predict:
             # One observation is not evidence of reuse. Wait for a repeat.
             return ws.recurrent.get(layer.key)
@@ -1214,7 +1225,7 @@ def step_stage_wave(
             previous = ws.last_ids.get(lay.key)
             fo, _ = lay.ffn_forward(normed, last_ids=ws.last_ids, next_layer=nxt_lay, next_ids=nxt_ids)
             h = h + fo
-            if predict and lay.readahead:
+            if predict and not saturated and lay.readahead:
                 # Promote experts repeated on consecutive steps. Only these
                 # high-confidence predictions get a two-layer head start.
                 if previous:
