@@ -322,7 +322,43 @@ def _route_topk(logits, k, normalize):
     return w, idx
 
 
+@lru_cache(maxsize=1)
+def _route_slots_kernel():
+    """One SIMD group per row; keep four probabilities per lane in registers."""
+    return mx.fast.metal_kernel(
+        name="qwen_route_slots", input_names=["probs", "slots"], output_names=["weights", "physical"],
+        source="""
+            uint row = threadgroup_position_in_grid.x;
+            uint lane = thread_position_in_threadgroup.x;
+            float p[4];
+            for (uint j = 0; j < 4; ++j)
+                p[j] = probs[row * 128 + j * 32 + lane];
+            for (uint i = 0; i < 8; ++i) {
+                float best = simd_max(max(max(p[0], p[1]), max(p[2], p[3])));
+                uint id = 128;
+                for (uint j = 0; j < 4; ++j)
+                    if (p[j] == best) id = min(id, j * 32 + lane);
+                id = simd_min(id);
+                if (lane == i) {
+                    weights[row * 8 + i] = best;
+                    physical[row * 8 + i] = slots[id];
+                }
+                for (uint j = 0; j < 4; ++j)
+                    if (j * 32 + lane == id) p[j] = -INFINITY;
+            }
+        """)
+
+
 def _resident_ffn(h, logits, slots, k, normalize, projections):
+    if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
+        rows = h.shape[0]
+        probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+        w, rhs = _route_slots_kernel()(
+            inputs=[probs, slots], grid=(rows * 32, 1, 1), threadgroup=(32, 1, 1),
+            output_shapes=[(rows, k), (rows, k)], output_dtypes=[mx.float32, mx.uint32])
+        if normalize:
+            w = w / mx.sum(w, axis=-1, keepdims=True)
+        return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections, grouped=False)
     w, idx = _route_topk(logits, k, normalize)
     if h.shape[0] * k <= 64:
         # Broadcast each row inside gather_qmm, including short prefills.

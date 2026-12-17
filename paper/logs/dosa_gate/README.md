@@ -77,3 +77,16 @@ PYTHONPATH=. python experiments/dosa_crossover.py held.json
 python scripts/bench_flash_indexer.py --contexts 524288,1048576 --chunk 128 \
   --capture paper/logs/real_indexer_subspace_compact.npz --out replay.json
 ```
+
+### Pilot reuse vs 1991425
+
+The midpoint pilot now counts set bits directly and reuses its 4,096
+decisions per row in the full screen. Exact gathered refinement remains a
+separate kernel: it needs the complete survivor counts and overflow flags.
+On the 1M trace-derived replay above (128 rows), alternating old/new/new/old
+after warming both paths gave L08 220/218/217/220 ms and L14
+208/205/208/209 ms. Summed times: 857 vs 848 ms (1.011×); too close to
+infer a robust gain. All selections matched tiled dense. A separate
+[all-layer replay](pilot_reuse.json) matched exhaustive Top-K in every
+layer, 7500.2 vs 1185.0 ms. This 6.33× includes candidate pruning and
+radix selection, not just the pilot change.

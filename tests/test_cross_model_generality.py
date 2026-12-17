@@ -362,3 +362,47 @@ def test_qwen_chat_prefix_and_stream(tmp_path):
         body["messages"][0]["content"] = "9 8 7"
         assert client.post("/v1/chat/completions", json=body).status_code == 200
         assert client.get("/stats").json()["reused_tokens"] == 0
+
+
+def test_route_slots_matches_topk_with_ties():
+    import qwen_slab_engine as q
+
+    logits = mx.arange(4 * 128).reshape(4, 128) % 11
+    slots = mx.arange(127, -1, -1).astype(mx.uint32)
+    probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+    w, physical = q._route_slots_kernel()(
+        inputs=[probs, slots], grid=(128, 1, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(4, 8), (4, 8)], output_dtypes=[mx.float32, mx.uint32])
+    expected, idx = q._route_topk(logits, 8, False)
+    assert mx.array_equal(w, expected).item()
+    assert mx.array_equal(physical, slots[idx]).item()
+
+
+def test_qwen_ragged_chat_batch(tmp_path):
+    import asyncio
+    import httpx
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from deepinfer_mac.qwen_server import create_qwen_app
+
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    tok = Tokenizer(models.WordLevel({"1": 1, "2": 2, "unk": 3}, unk_token="unk"))
+    tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tok.save(str(root / "tokenizer.json"))
+    app = create_qwen_app(root, 0.01)
+
+    async def run():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            async def ask(n):
+                body = dict(messages=[dict(role="user", content="1 " * n + "2")], max_tokens=n)
+                response = await client.post("/v1/chat/completions", json=body)
+                return response.json()["choices"][0]
+
+            expected = [await ask(n) for n in (1, 3, 5)]
+            assert await asyncio.gather(*(ask(n) for n in (1, 3, 5))) == expected
+            stats = (await client.get("/stats")).json()["scheduler"]
+            assert (stats["max_rows"], stats["completed"], stats["batches"]) == (3, 6, 4)
+
+    asyncio.run(run())

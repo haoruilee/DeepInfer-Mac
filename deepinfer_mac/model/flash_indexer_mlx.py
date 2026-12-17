@@ -1274,6 +1274,22 @@ def _screen_bitmask_simd_kernel():
 
 
 @lru_cache(maxsize=None)
+def _pilot_count_kernel():
+    """Count a 4096-key pilot in one SIMD group per row."""
+    return mx.fast.metal_kernel(
+        name="flash_pilot_count", input_names=["words"], output_names=["counts"],
+        source="""
+            uint r = threadgroup_position_in_grid.x;
+            uint lane = thread_position_in_threadgroup.x;
+            uint n = 0;
+            for (uint j = 0; j < 128; j += 32)
+                n += popcount(words[r * 128 + j + lane]);
+            n = simd_sum(n);
+            if (lane == 0) counts[r] = n;
+        """)
+
+
+@lru_cache(maxsize=None)
 def _compact_bitmask_kernel():
     """Compact `keep_words [R, NW]` uint32 bitmasks into sorted ascending `surv_ids [R, Cap]` + `counts [R]` + `overflow [R]`!"""
     src = """
@@ -2222,12 +2238,11 @@ def _dosa_slab(
         start = (common_vis // 2 // 32) * 32
         pilot = screen(start, start + sample)
         limit = max(1, (cap * sample + T_s - 1) // T_s)
-        failed = _compact_bitmask_kernel()(
-            inputs=[pilot, admit, mx.array([limit], dtype=mx.int32)],
-            grid=(R * 128, 1, 1), threadgroup=(128, 1, 1),
-            output_shapes=[(R, limit), (R,), (R,)],
-            output_dtypes=[mx.int32, mx.int32, mx.int32],
-        )[2]
+        # Count directly from ballot words; the pilot needs no survivor IDs.
+        pilot_counts = _pilot_count_kernel()(
+            inputs=[pilot], grid=(R * 32, 1, 1), threadgroup=(32, 1, 1),
+            output_shapes=[(R,)], output_dtypes=[mx.int32])[0]
+        failed = (pilot_counts > limit) | (admit == 0)
         rejected = int(mx.sum(failed).item())
         if profile is not None:
             profile.setdefault("pilot_failed_rows", []).append(rejected)
@@ -2237,7 +2252,14 @@ def _dosa_slab(
             return idx, cb, None
 
     screen_kt = 32768
-    word_chunks = [screen(t, min(T_s, t + screen_kt)) for t in range(0, T_s, screen_kt)]
+    # Both pilot boundaries are word aligned. Reuse its decisions in place.
+    def tiles(lo, hi):
+        return [screen(t, min(hi, t + screen_kt)) for t in range(lo, hi, screen_kt)]
+
+    if T_s >= 131072:
+        word_chunks = tiles(0, start) + [pilot] + tiles(start + sample, T_s)
+    else:
+        word_chunks = tiles(0, T_s)
     keep_words = word_chunks[0] if len(word_chunks) == 1 else mx.concatenate(word_chunks, axis=-1)
 
     # 5. Compact certified survivors, with exact dense recovery below.

@@ -245,8 +245,11 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 16
 ```
 
 This backend accepts greedy text chat at `/v1/chat/completions` (temperature
-zero, streaming or ordinary JSON), one active request per replica. A smaller
-budget streams experts. With all experts resident it reuses the longest matching token
+zero, streaming or ordinary JSON). Resident greedy replicas collect up to
+four requests over a 2 ms window, prefill each prompt against the preceding
+KV cache, then decode the batch together. Each request has its own token
+limit and EOS. New arrivals wait for the next batch. Speculative and
+streamed-expert replicas process one request at a time. With all experts resident it reuses the longest matching token
 prefix of the previous prompt under the same system message, including
 documents in user turns. It reserves the last token for fresh logits. For copying, add `--spec --spec-k 12`. For an
 experimental neural draft, install the `draft` extra and supply

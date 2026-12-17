@@ -75,3 +75,38 @@ Summed reset / hit time across three pairs: 56.06× to first visible
 text and 27.69× to completion. Counting the initial warmup once on both
 sides gives 2.31× for four answers. This isolates avoided prefill, not
 faster decoding or a comparison with another engine.
+
+### Resident decode and request batching vs serial execution
+
+M4 Air, same 16 GiB slab budget. [Batch replay](../../../../experiments/qwen_batch_replay.py):
+four different 24-token copy requests through the in-process chat endpoint
+after warmup. Each row is one process; times in seconds. Concurrent clients
+use the same replica as serial requests. Completions matched across modes.
+
+| Serial | Concurrent | Concurrent | Serial | Throughput ratio |
+|---:|---:|---:|---:|---:|
+| 3.204 | 2.478 | 2.599 | 3.249 | 1.27× |
+| 3.093 | 2.457 | 2.608 | 3.049 | 1.21× |
+
+The last concurrent group split into two batches; the other three each
+ran as one batch. The pooled speedup is 1.24×. This measures four-request
+makespan, not per-client latency. Run from the repository root:
+
+    PYTHONPATH=. python experiments/qwen_batch_replay.py ~/models/qwen3-30b-a3b-slab
+
+Separately, alternating the compiled resident decode function from 1991425
+(A) and fused Top-8/slot mapping (B) on the same loaded model gave the
+following post-first-token seconds for the three 128-token timed prompts
+in experiments/qwen_head_to_head.py. The four complete passes preceded
+a separate workload; later overlapping runs are excluded.
+
+| Pass | Math | Chinese | Hash table |
+|---|---:|---:|---:|
+| A | 2.7757 | 2.7408 | 2.7710 |
+| B | 2.6934 | 2.7646 | 2.9079 |
+| B | 2.7064 | 2.9092 | 2.7722 |
+| A | 2.7544 | 2.9088 | 2.9141 |
+
+All outputs matched the original. 762 timed tokens per implementation
+gave 45.18 vs 45.48 tok/s, within run variation. A separate packed QKV
+trial fell to 42.92 tok/s and matched only 182/384 tokens; it was discarded.
