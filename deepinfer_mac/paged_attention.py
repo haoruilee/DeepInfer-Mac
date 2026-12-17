@@ -250,10 +250,15 @@ class PagedWave:
             # Transfer only prompt tokens not already present in the arena.
             src = np.concatenate([np.arange(p*PAGE, min(kv.length, (p+1)*PAGE)) for p, _ in fresh])
             dst = np.concatenate([b*PAGE + np.arange(min(PAGE, kv.length-p*PAGE)) for p, b in fresh])
-            src, dst = mx.array(src, mx.int32), mx.array(dst, mx.int32)
-            for pool, cache in ((self.k_cache, kv.k), (self.v_cache, kv.v)):
-                for i in self.layers:
-                    pool[i][dst] = cache[i][0].transpose(1, 0, 2)[src]
+            for lo, hi, keys, values in kv.segments():
+                begin, end = np.searchsorted(src, [lo, hi])
+                if begin == end:
+                    continue
+                reads = mx.array(src[begin:end] - lo, mx.int32)
+                writes = mx.array(dst[begin:end], mx.int32)
+                for pool, cache in ((self.k_cache, keys), (self.v_cache, values)):
+                    for i in self.layers:
+                        pool[i][writes] = cache[i][0].transpose(1, 0, 2)[reads]
         self.blocks = [s.blocks for s in states]
         occupied = {b for blocks in self.blocks for b in blocks}
         self.free = [i for i in reversed(range(self.capacity)) if i not in occupied]

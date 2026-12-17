@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from deepinfer_mac.paged_attention import PAGE, PageCursor, PagedWave
+from scripts.qwen_slab_engine import SeqKV
 
 
 def rand(*shape):
@@ -42,8 +43,8 @@ def test_growth_refill_and_lookahead_rollback():
     wave = PagedWave(model)
 
     def state(key, n):
-        kv = SimpleNamespace(length=n, k={i: rand(1, 2, n, 32) for i in range(2)},
-                             v={i: rand(1, 2, n, 32) for i in range(2)})
+        kv = SeqKV(n, {i: rand(1, 2, n, 32) for i in range(2)},
+                   {i: rand(1, 2, n, 32) for i in range(2)})
         return SimpleNamespace(position=n, prompt_tokens=[key] * n, kv=kv, remaining=1000000)
 
     a, b = state(1, 127), state(1, 127)
@@ -91,7 +92,7 @@ def test_page_sharing_does_not_depend_on_prefix_cache_budget():
     wave = PagedWave(model)
     n = 6 * PAGE + 9
     x = rand(1, 1, n, 32)
-    kv = SimpleNamespace(length=n, k={0: x}, v={0: -x})
+    kv = SeqKV(n, {0: x}, {0: -x})
     a = SimpleNamespace(position=n, prompt_tokens=[3] * n, kv=kv)
     b = SimpleNamespace(position=n, prompt_tokens=[3] * (5 * PAGE) + [7] * (PAGE + 9), kv=kv)
     wave.bind([a, b])
@@ -100,3 +101,22 @@ def test_page_sharing_does_not_depend_on_prefix_cache_budget():
     a.kv = None
     wave.bind([a])
     assert len(wave.prefix_tags) == 6
+
+
+def test_paged_upload_crosses_the_retained_prefix_boundary():
+    model = SimpleNamespace(lo=0, hi=1, a=SimpleNamespace(n_kv_heads=1, head_dim=32))
+    n = 2 * PAGE + 4
+    x = rand(1, 1, n, 32)
+    cached = x[:, :, :PAGE + 3]
+    suffix = x[:, :, PAGE + 3:]
+    base = SeqKV(PAGE + 3, {0: cached}, {0: -cached})
+    split = SeqKV(n, {0: suffix}, {0: -suffix}, base=base)
+    assert split.prefix(base.length) is base
+    assert mx.array_equal(split.prefix(n - 1).layer(0)[0], x[:, :, :n-1]).item()
+    assert mx.array_equal(split.span(PAGE, 2 * PAGE).k[0], x[:, :, PAGE:2 * PAGE]).item()
+
+    wave = PagedWave(model)
+    state = SimpleNamespace(kv=split, position=n, prompt_tokens=list(range(n)))
+    wave.bind([state])
+    storage = wave.k_cache[0].reshape(-1, PAGE, 1, 32)[mx.array(state.blocks)]
+    assert mx.array_equal(storage.reshape(-1, 32)[:n], x.reshape(n, 32)).item()

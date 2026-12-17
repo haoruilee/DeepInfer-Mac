@@ -234,8 +234,7 @@ For [building the shared document](qwen30-prefill-reduction.jsonl),
 fusing SwiGLU and directly gathering the ordered mixture instead of
 scattering FP32 pairs reduced 6,140-token prefix build time from
 44.96/45.15 s to 43.28/43.36 s on the same M4 Air (about 3.9%).
-All four tasks and 158 generated IDs agreed across both arms. MLX-LM
-still builds this prefix appreciably faster.
+All four tasks and 158 generated IDs agreed across both arms. The layer-local changes measured below supersede these timings.
 
 ## Layer-local views restore resident prefill's matrix path
 
@@ -278,5 +277,32 @@ the current expert group before reading ahead, and keeping two compute
 groups in flight, reduced it from 124.30/125.62 s to 69.85/73.22 s
 (**1.75×**). The store requested 115.66 GB instead of 207.37 GB of
 expert payload during prefill (44.2% fewer bytes). Decode after the first
-token was essentially unchanged (14.69 s mean vs. 14.76 s on the control).
+token was essentially unchanged (14.71 s mean vs. 14.76 s on the control).
 All 16 greedy IDs matched across both ABBA trials.
+
+## Segmented prefix retention during a paged request
+
+[Same-M4 segment replay](qwen30-segmented-prefix.jsonl): keep the
+pre-existing prefix immutable when extending a warmed request. Native
+prefill still reads contiguous per-layer attention inputs. Only each new
+suffix is retained, and paged decode reads the pieces directly when it
+uploads new pages to the arena. This avoids retaining an entire copy of
+the long prefix for every pending branch.
+
+The four warm replies on the 12,376-token random table went from
+4.57 s to 2.46/2.47 s, and peak Metal allocation from 22.21 to 18.80 GiB.
+All 24 IDs matched and all runs answered three of four lookups
+correctly. At the same context, warmed MLX-LM remained faster (2.27 s).
+For the 6,140-token copying workload with 1,024-token chunks, DeepInfer
+built the prefix in 18.55 s and completed four warm replies in 5.41 s.
+MLX-LM built it in 19.09 s at chunk size 1,024 and 18.84 s at 2,048;
+warm serial completion took 6.16 s at either size. All 158 IDs matched
+the 2,048-token run; the 1,024-token run produced different spaces in
+one answer and still scored four of four.
+
+```sh
+PYTHONPATH=. python experiments/qwen_shared_document_ab.py paged "$SLAB" \
+  --document-rows 960 --task lookup --prefill-chunk 512
+PYTHONPATH=. python experiments/qwen_shared_document_ab.py mlx-single "$RAW" \
+  --document-rows 480 --prefill-chunk 2048
+```

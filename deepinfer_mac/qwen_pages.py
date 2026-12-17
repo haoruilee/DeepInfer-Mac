@@ -41,10 +41,10 @@ class PromptPages:
             if key in self.pages:
                 continue
             start = end - self.size
-            matrices = [{i: mx.contiguous(x[:, :, start:end, :]) for i, x in cache.items()}
-                        for cache in (kv.k, kv.v)]
-            page = type(kv)(self.size, *matrices)
-            nbytes = sum(x.nbytes for cache in matrices for x in cache.values())
+            page = kv.span(start, end)
+            page.k = {i: mx.contiguous(x) for i, x in page.k.items()}
+            page.v = {i: mx.contiguous(x) for i, x in page.v.items()}
+            nbytes = sum(x.nbytes for cache in (page.k, page.v) for x in cache.values())
             if end // self.size * nbytes > self.budget:
                 keys.pop()
                 break

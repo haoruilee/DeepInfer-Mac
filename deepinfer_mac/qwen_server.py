@@ -242,8 +242,11 @@ class RollingBatch:
             state.cursor += len(chunk)
             last = state.cursor == len(state.suffix)
             sample = [] if last and self.expert_affinity else None
+            past = session.kv
+            split = (backend.paged and last and past is not None and past.base is None
+                     and past.length >= 4096)
             h, session.kv = qwen._extend_resident(backend.model, self.slots, chunk, session.kv,
-                                                  route_sample=sample)
+                                                  route_sample=sample, split_prefix=split)
             session.prefix.extend(chunk)
             if not last:
                 mx.eval(*session.kv.k.values(), *session.kv.v.values())

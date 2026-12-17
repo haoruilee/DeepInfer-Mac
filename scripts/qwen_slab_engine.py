@@ -220,7 +220,7 @@ class QwenGQA:
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
 
-    def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None) -> tuple[mx.array, mx.array, mx.array]:
+    def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False) -> tuple[mx.array, mx.array, mx.array]:
         """Causal prefill of equal-length sequences; only projections see flattened rows."""
         a = self.a
         L = x.shape[0] // rows
@@ -232,13 +232,14 @@ class QwenGQA:
         offset = 0 if past is None else past[0].shape[2]
         q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
         k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
+        append_k, append_v = k, v
         if past is not None:
             k = mx.concatenate([past[0], k], axis=2)
             v = mx.concatenate([past[1], v], axis=2)
         mask = "causal" if L > 1 else None
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
         o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
-        return self.o_proj(o), k, v
+        return self.o_proj(o), append_k if keep_append else k, append_v if keep_append else v
 
     def decode_step(
         self,
@@ -1134,6 +1135,45 @@ class SeqKV:
     length: int
     k: dict[int, mx.array]  # layer_id -> [1 or group width, Hkv, L, D] bf16
     v: dict[int, mx.array]
+    base: SeqKV | None = None
+
+    def layer(self, i):
+        """Contiguous views for native prefill attention."""
+        if self.base is None:
+            return self.k[i], self.v[i]
+        return tuple(mx.concatenate([head, tail], axis=2) for head, tail in
+                     zip(self.base.layer(i), (self.k[i], self.v[i]), strict=True))
+
+    def segments(self):
+        """Half-open token bounds and the K/V views stored in each segment."""
+        if self.base is None:
+            yield 0, self.length, self.k, self.v
+        else:
+            yield from self.base.segments()
+            yield self.base.length, self.length, self.k, self.v
+
+    def prefix(self, length):
+        if length == self.length:
+            return self
+        if self.base is not None and length <= self.base.length:
+            return self.base.prefix(length)
+        kept = length - (self.base.length if self.base is not None else 0)
+        caches = [{i: x[:, :, :kept] for i,x in cache.items()} for cache in (self.k, self.v)]
+        return SeqKV(length, *caches, base=self.base)
+
+    def span(self, start, stop):
+        """A standalone token range; concatenate only if it crosses the base boundary."""
+        parts = [(k, v, max(lo, start)-lo, min(hi, stop)-lo)
+                 for lo, hi, k, v in self.segments() if lo < stop and start < hi]
+        caches = []
+        for j in range(2):
+            slices = []
+            for k, v, lo, hi in parts:
+                cache = k if j == 0 else v
+                slices.append({i: x[:, :, lo:hi] for i, x in cache.items()})
+            caches.append(slices[0] if len(slices) == 1 else {
+                i: mx.concatenate([s[i] for s in slices], axis=2) for i in slices[0]})
+        return SeqKV(stop - start, *caches)
 
 
 class WaveKVState:
@@ -1455,15 +1495,16 @@ def _decode_steps(model, ws, slots, token, count):
         yield pending[0].tolist(), pending[1]
 
 
-def _extend_resident(model, slots, ids, past=None, *, route_sample=None):
+def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_prefix=False):
     """Append a causal block. Old KV arrays remain owned by the caller."""
     length = (past.length if past else 0) + len(ids)
-    kv = SeqKV(length, {}, {})
+    kv = SeqKV(length, {}, {}, base=past if split_prefix else None)
     h = model.embed(ids)
     eps = model.a.rms_norm_eps
     for i, layer in model.layers.items():
-        history = (past.k[i], past.v[i]) if past else None
-        attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps), past=history)
+        history = past.layer(i) if past else None
+        attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps),
+                                                 past=history, keep_append=split_prefix)
         kv.k[i], kv.v[i] = key.astype(mx.bfloat16), value.astype(mx.bfloat16)
         h = h + attn
         normed = mx.fast.rms_norm(h, layer.post_norm, eps)
@@ -1549,11 +1590,7 @@ class QwenSession:
             n += 1
         if n != len(self.prefix):
             self.prefix = self.prefix[:n]
-            if n:
-                self.kv = SeqKV(n, *({i: x[:, :, :n, :] for i, x in cache.items()}
-                                     for cache in (self.kv.k, self.kv.v)))
-            else:
-                self.kv = None
+            self.kv = self.kv.prefix(n) if n else None
         return n
 
     def steps(self, suffix, max_new, *, draft_tokens=0, draft_model=None, retain_prompt=False):

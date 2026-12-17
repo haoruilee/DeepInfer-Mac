@@ -131,9 +131,23 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             prep_peak = mx.get_peak_memory()
             mx.clear_cache()
             mx.reset_peak_memory()
-            Row.emit = capture
             start = perf_counter()
-            list(backend.batch(chats))
+            if mode == "serial":
+                for row, chat in enumerate(chats):
+                    suffix = backend.prepare(chat)
+                    stream = backend.session.steps(suffix, chat.max_tokens, retain_prompt=True)
+                    try:
+                        for token in stream:
+                            if not results[row]:
+                                backend.save_prompt()
+                            record(row, token)
+                            if token == eos:
+                                break
+                    finally:
+                        stream.close()
+            else:
+                Row.emit = capture
+                list(backend.batch(chats))
             seconds = perf_counter() - start
             shared = backend.peak_shared_pages
         finally:
@@ -145,7 +159,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
 
     answers = [decode(ids) for ids in results]
     matches = [a.split() == b.split() for a, b in zip(answers, expected, strict=True)]
-    batch = mlx_width if mode == "mlx-batch" else 1 if mode == "mlx-single" else 4
+    batch = mlx_width if mode == "mlx-batch" else 1 if mode in ("mlx-single", "serial") else 4
     return dict(mode=mode, rows=rows, task=task, max_batch=batch, kv_bits=kv_bits,
                 shared_prefix_tokens=len(prefix), shared_pages=shared,
                 prefill_chunk=prefill_chunk, prefix_build_s=prep_s, prefix_peak_mlx_bytes=prep_peak,
@@ -155,7 +169,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=("mlx-batch", "mlx-single", "contiguous", "paged"))
+    p.add_argument("mode", choices=("mlx-batch", "mlx-single", "contiguous", "paged", "serial"))
     p.add_argument("model", type=Path)
     p.add_argument("--document-rows", type=int, default=480)
     p.add_argument("--mlx-width", type=int, choices=(1, 2, 4), default=4)
