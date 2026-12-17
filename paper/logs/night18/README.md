@@ -580,6 +580,25 @@ the existing masked path. The DoSA planner now specializes its anchor
 storage to the selected screen width, so wider certified screens do
 not reuse arrays sized for the default width.
 
+## Parallel DoSA seed selection on a real index trace
+
+The [matched seed and scan replays](deepseek-parallel-hot-seed.jsonl)
+use 196,736 compressed keys from the Layer-2 append at a real
+393,216-token DeepSeek prefix. The parallel selector accumulates a
+vote histogram on Metal, caps each key's votes at 64 as before, and
+breaks ties by the lower key position. It returns exactly the same
+sorted HOT keys and bitmask. On an M4 an eight-anchor seed fell from
+16.63 to 0.70–0.76 ms; carry votes from 8.49–8.51 to 0.68–0.80 ms.
+
+In interleaved forced screening runs with 256 queries, P=22 and eight
+anchors, the entire index slab fell from 154.08 to 144.78 ms with zero
+Top-K differences. A separate, coherent 16-query group drawn from the
+same capture (mean cosine 0.641) fell from 23.44 to 15.87 ms with the
+default screen width and four anchors; aligned dense scoring still
+took 11.19 ms. The default admission geometry is unchanged. The full
+256-query slab has mean cosine 0.361 and normally bypasses screening;
+forced default-width runs incur dense recovery.
+
 ## Same-M4 Qwen3-30B check against llama.cpp
 
 [Raw fixed-work and cached-document runs](qwen30-llamacpp.jsonl) use

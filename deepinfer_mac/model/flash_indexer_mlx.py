@@ -1881,6 +1881,23 @@ def _vote_hot_keys_kernel():
     )
 
 
+def _parallel_hot_keys(vote_ids, visible, hot_count, total_keys, sink=128, recent=896):
+    """Choose the same saturated vote buckets and break ties by lower key ID."""
+    ids = vote_ids.reshape(-1)
+    valid = (ids >= 0) & (ids < visible)
+    counts = mx.zeros((visible,), mx.int32).at[mx.where(valid, ids, 0)].add(valid.astype(mx.int32))
+    keys = mx.arange(visible, dtype=mx.int32)
+    pinned = (keys < sink) | (keys >= visible - recent)
+    votes = mx.where(pinned, 64, mx.minimum(counts, 64))
+    # A single vote outranks any ID difference. The dispatcher bounds the
+    # span so these composite priorities fit in a signed 32-bit integer.
+    priority = keys - votes * visible
+    hot = mx.sort(mx.argpartition(priority, hot_count - 1)[:hot_count]).astype(mx.int32)
+    is_hot = mx.zeros((total_keys,), mx.uint8)
+    is_hot[hot] = mx.array(1, mx.uint8)
+    return hot, is_hot
+
+
 @lru_cache(maxsize=None)
 def _l20_sparse_blockmax_mono_kernel():
     src = """
@@ -2240,14 +2257,17 @@ def _dosa_slab(
         S_hot = min(4096, max(2048, ((common_vis // 128 + 127) // 128) * 128))
         S_hot = min(S_hot, common_vis)
         K_tau = topk  # 512
-        params = mx.array([common_vis, S_hot, 128, 896], dtype=mx.int32)
-        hot_keys, is_hot, _ = _vote_hot_keys_kernel()(
-            inputs=[vote_ids, params, k_rho_slab],
-            grid=(128, 1, 1),
-            threadgroup=(128, 1, 1),
-            output_shapes=[(S_hot,), (T_s,), (common_vis,)],
-            output_dtypes=[mx.int32, mx.uint8, mx.uint32],
-        )
+        if 65536 <= common_vis < (1 << 25):
+            hot_keys, is_hot = _parallel_hot_keys(vote_ids, common_vis, S_hot, T_s)
+        else:
+            params = mx.array([common_vis, S_hot, 128, 896], dtype=mx.int32)
+            hot_keys, is_hot, _ = _vote_hot_keys_kernel()(
+                inputs=[vote_ids, params, k_rho_slab],
+                grid=(128, 1, 1),
+                threadgroup=(128, 1, 1),
+                output_shapes=[(S_hot,), (T_s,), (common_vis,)],
+                output_dtypes=[mx.int32, mx.uint8, mx.uint32],
+            )
 
     # 2. Score HOT keys exactly -> extract certified pre-rounding threshold tau_pre [R]
     k_hot = k_slab[mx.maximum(hot_keys, 0)]

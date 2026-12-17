@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from deepinfer_mac.model.flash_indexer_mlx import (
+    _parallel_hot_keys,
     blocks_to_bool_mask,
     radix_topk_sorted,
     run_flash_indexer,
@@ -20,6 +21,21 @@ from deepinfer_mac.model.model import (
     topk_positions,
 )
 from deepinfer_mac.model.ops import fp4_act_quant
+
+
+@pytest.mark.parametrize("hot_count", [768, 2048])
+def test_parallel_hot_keys_preserves_vote_priority_and_causal_cutoff(hot_count):
+    visible, total = 8192, 8448
+    rng = np.random.default_rng(4)
+    ids = rng.integers(-24, total, (128, 64), dtype=np.int32)
+    ids[:, :4] = [129, 140, 201, 1024]  # saturate to the pinned bucket
+    valid = ids[(ids >= 0) & (ids < visible)]
+    counts = np.minimum(np.bincount(valid, minlength=visible), 64)
+    counts[:128] = counts[-896:] = 64
+    expected = sorted(np.argsort(-counts, kind="stable")[:hot_count].tolist())
+    hot, mask = _parallel_hot_keys(mx.array(ids), visible, hot_count, total)
+    assert hot.tolist() == expected
+    assert np.flatnonzero(np.asarray(mask)).tolist() == expected
 
 
 def _tiny_indexer_args() -> Args:
