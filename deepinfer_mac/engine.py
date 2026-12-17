@@ -234,6 +234,7 @@ class LLM:
         moe_topk: int | None = None,
         shared_prefix: bool = True,
         index_mesh=None,
+        shard_kv: bool = False,
     ):
         self.root = root = Path(model).expanduser()
         mx.set_cache_limit(1 << 30)  # freed buffers go back to macOS instead of MLX's cache
@@ -252,6 +253,10 @@ class LLM:
                                    max_request=max(args.n_activated_experts, args.dspark_n_activated_experts))
         hasher = NgramHasher.load(args, root, cfg["engram_vocab_size"]) if args.engram_layer_ids else None
         self.model = Transformer(args, self.weights, hasher)
+        if shard_kv:
+            if index_mesh is None:
+                raise ValueError("shard_kv requires index_mesh")
+            self.model.kv_mesh = index_mesh
         if index_mesh is not None:
             for block in self.model.layers:
                 attn = block.attn

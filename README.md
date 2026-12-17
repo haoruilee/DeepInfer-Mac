@@ -281,7 +281,7 @@ the third. See `/stats` for `reused_tokens` and `prefill_expert_bytes`. Use
 ### Distributed index scoring
 
 DeepSeek replicas can [split independent index scoring across a trusted TCP mesh](paper/logs/dosa_gate/README.md#replicated-deepseek-generation-with-key-sharded-index-scoring).
-Use `python -m deepinfer_mac.distributed_index --help` for the rank launcher.
+Use `python -m deepinfer_mac.distributed_index --help` for the rank launcher. Add `--shard-kv` on all ranks to trade network round trips for lower compressed KV storage.
 All ranks need the complete checkpoint. This mode splits index computation,
 not weights or KV storage.
 

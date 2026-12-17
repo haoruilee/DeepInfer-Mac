@@ -12,8 +12,8 @@ import tiny_ckpt  # noqa: E402
 from deepinfer_mac.engine import LLM, SamplingParams  # noqa: E402
 
 
-@pytest.mark.parametrize("world", [2, 4])
-def test_distributed_generation(tmp_path, world):
+@pytest.mark.parametrize("world,shard", [(2, False), (2, True), (4, True)])
+def test_distributed_generation(tmp_path, world, shard):
     config = dict(index_n_heads=32, index_head_dim=128)
     model, _ = T.build(**config)
     root = tiny_ckpt.write(model, T.tiny_args(**config), tmp_path, T.TOKENIZER, bits=(8, 8, 8))
@@ -28,7 +28,7 @@ def test_distributed_generation(tmp_path, world):
     workers = [subprocess.Popen(
         [sys.executable, "-m", "deepinfer_mac.distributed_index", "--model", str(root),
          "--cache-gb", "0.01", "--rank", str(rank), "--hosts", ",".join(["127.0.0.1"] * world),
-         "--port", "19631", "--max-tokens", "5", prompt], stdout=subprocess.PIPE, text=True)
+         "--port", "19631", "--max-tokens", "5", *(["--shard-kv"] if shard else []), prompt], stdout=subprocess.PIPE, text=True)
         for rank in range(world)]
     try:
         for worker in workers:
@@ -37,8 +37,41 @@ def test_distributed_generation(tmp_path, world):
             result = json.loads(stdout.strip().splitlines()[-1])
             assert result["ids"] == expected
             assert result["index_payload_bytes"] > 0
+            assert (result["kv_payload_bytes"] > 0) == shard
     finally:
         for worker in workers:
             if worker.poll() is None:
                 worker.kill()
                 worker.wait()
+
+
+def test_striped_kv_rollback_and_sparse_transfer():
+    from concurrent.futures import ThreadPoolExecutor
+    import mlx.core as mx
+    from deepinfer_mac.batch import Mesh
+    from deepinfer_mac.model.model import CompressorState, Shared, StripedKV
+
+    def run(rank):
+        mesh = Mesh(rank, ["127.0.0.1"] * 4, 19633)
+        try:
+            kv = StripedKV(128, mesh)
+            data = mx.arange(8192 * 128).reshape(8192, 128).astype(mx.bfloat16)
+            kv.append(data[:17])
+            kv.append(-data[17:128])
+            kv.truncate(17)
+            kv.append(data[17:])
+            sh = Shared()
+            sh.comp = CompressorState(2, kv, None)
+            sh.topk = mx.array([[rank, 16 + rank, 32 + rank, 8191, 8191, -1]])
+            got = sh.gather(sh.topk)
+            assert sh.gather(sh.topk) is got
+            expected = data[sh.topk[:, :-1]]
+            assert mx.array_equal(got[:, :-1], expected).item()
+            assert kv.local.buf.shape == (2048, 128)
+            assert mesh.kv_sent == 3 * (4 + 128 * 2)
+        finally:
+            for sock in mesh.socks.values():
+                sock.close()
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(run, range(4)))

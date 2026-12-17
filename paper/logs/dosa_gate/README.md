@@ -163,8 +163,21 @@ broadcasts the next token. The reported index payload counts array bytes,
 not headers or control messages. Independent 32×128 index layers shard
 scoring by compressed-key range during prefill and decode. Prefixes where all keys fit in Top-K,
 prefixes with fewer keys than ranks and candidate-producing/consuming
-layers stay local. Weights, attention values and KV storage are replicated;
-this path distributes computation, not model capacity. Each rank needs
+layers stay local. By default all KV storage is replicated. Each rank needs
 the same checkpoint. Two and four local TCP processes generating from a tiny
 converted model matched single-process greedy IDs in
 `tests/test_distributed_index.py`; this does not establish a multi-host speedup.
+
+For long contexts, add `--shard-kv` on every rank (Python: `shard_kv=True`).
+Ranks stripe compressed BF16 values in 16-row pages. The initial chunk uses
+the values already computed locally. Subsequent query blocks request unique
+selected rows from their owners and restore Top-K order, reusing the result
+across layers sharing a single block. `kv_payload_bytes` counts outbound
+slot IDs and values separately from index scoring. This trades two TCP
+exchanges per uncached gather for lower persistent storage. Weights, index
+keys and sliding windows remain replicated.
+
+In the four-rank loopback test with 8,192 rows of width 128, each value
+buffer holds 2,048 rows (512 KiB instead of 2 MiB). For four distinct
+selections spanning all owners plus a duplicate and padding, each rank
+sends 12 bytes of requests and 768 bytes of responses.

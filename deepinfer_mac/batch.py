@@ -1171,6 +1171,7 @@ class Mesh:
             sk.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
                 sk.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
+        self.kv_sent = 0
         self.peers = sorted(self.socks)
         # Both directions must progress even when every peer fills its send buffer.
         from concurrent.futures import ThreadPoolExecutor

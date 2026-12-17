@@ -273,10 +273,66 @@ class Growable:
         self.n = min(self.n, n)
 
 
+class StripedKV:
+    """Global compressed positions, physically striped in pages across ranks."""
+
+    PAGE = 16
+
+    def __init__(self, dim, mesh):
+        self.mesh = mesh
+        self.local = Growable(dim)
+        self.local.STEP = max(self.PAGE, Growable.STEP // mesh.world)
+        self.n = 0
+
+    def _count(self, n):
+        cycles, tail = divmod(n, self.PAGE * self.mesh.world)
+        return cycles * self.PAGE + min(self.PAGE, max(0, tail - self.mesh.rank * self.PAGE))
+
+    def append(self, x):
+        end = self.n + x.shape[0]
+        if self._count(end) > self.local.n:
+            slots = np.arange(self.local.n, self._count(end), dtype=np.int32)
+            page, offset = divmod(slots, self.PAGE)
+            ids = (page * self.mesh.world + self.mesh.rank) * self.PAGE + offset
+            self.local.append(x[mx.array(ids - self.n)])
+            # Materialize the shard so the lazy graph can release the full chunk.
+            mx.async_eval(self.local.buf)
+        self.n = end
+
+    def truncate(self, n):
+        self.n = min(self.n, n)
+        self.local.truncate(self._count(self.n))
+
+    def gather(self, ci):
+        # Candidate layers can select different rows. Request exact local slots,
+        # deduplicated across the query block, then restore order on device.
+        mesh = self.mesh
+        before = mesh.sent
+        ids, inverse = np.unique(np.asarray(ci).reshape(-1), return_inverse=True)
+        page, offset = divmod(ids, self.PAGE)
+        owners = page % mesh.world
+        slots = page // mesh.world * self.PAGE + offset
+        where = [np.flatnonzero((owners == r) & (ids >= 0)) for r in range(mesh.world)]
+        requests = mesh.exchange({r: [slots[where[r]]] for r in mesh.peers})
+        buf = self.local.buf
+        replies = {}
+        for r, (wanted,) in requests.items():
+            replies[r] = [np.asarray(buf[mx.array(wanted)].view(mx.uint16))] if wanted.size else []
+        received = mesh.exchange(replies)
+        mesh.kv_sent += mesh.sent - before
+        rows = mx.zeros((ids.size, buf.shape[1]), dtype=buf.dtype)
+        for r, idx in enumerate(where):
+            if idx.size:
+                values = (buf[mx.array(slots[idx])] if r == mesh.rank
+                          else mx.array(received[r][0]).view(mx.bfloat16))
+                rows[mx.array(idx.astype(np.int32))] = values
+        return rows[mx.array(inverse.astype(np.int32).reshape(ci.shape))]
+
+
 @dataclass
 class CompressorState:
     ratio: int
-    kv: Growable  # RoPE'd, fp4-fake-quantized compressed latents
+    kv: Growable | StripedKV  # RoPE'd, fp4-fake-quantized compressed latents
     index_k: Growable | None  # indexer keys derived from the same latents
     tail_kv: mx.array | None = None  # incomplete group carried over (fp32, pre-pool)
     tail_score: mx.array | None = None
@@ -324,11 +380,27 @@ class Shared:
     """What attention layers hand down the stack within one forward (SharedAttentionRuntime)."""
 
     def __init__(self):
+        self.initial_kv = None
+        self.cached_selection = None
         self.comp: CompressorState | None = None
         self.index_k: Growable | None = None
         self.topk: mx.array | None = None
         self.candidates: mx.array | None = None
         self.candidate_blocks: mx.array | None = None
+
+    def gather(self, ci):
+        kv = self.comp.kv
+        if isinstance(kv, StripedKV):
+            if self.initial_kv is not None:
+                return self.initial_kv[mx.maximum(ci, 0)]
+            # Reuse a single query block across layers sharing both KV and Top-K.
+            if ci.shape == self.topk.shape:
+                cached = self.cached_selection
+                if cached is None or cached[0] is not kv or cached[1] is not self.topk:
+                    self.cached_selection = (kv, self.topk, kv.gather(ci))
+                return self.cached_selection[2]
+            return kv.gather(ci)
+        return kv.buf[mx.maximum(ci, 0)]
 
 
 # ------------------------------------------------------------------------------ attention
@@ -519,6 +591,7 @@ class Attention:
             latent = self._compress(x, c) if self.is_kv_source else None
             if self.is_kv_source:
                 sh.comp = c
+                sh.initial_kv = None
             if self.is_index_source:
                 if (start + L) // self.ratio == 0:
                     sh.topk = mx.full((L, a.index_topk), -1, dtype=mx.int32)
@@ -528,6 +601,8 @@ class Attention:
                 gpos = mx.arange(first_group, first_group + latent.shape[0]) * self.ratio
                 latent = fp4_act_quant(rope_tail(latent, self.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True)
                 c.kv.append(latent)
+                if isinstance(c.kv, StripedKV) and first_group == 0:
+                    sh.initial_kv = latent.astype(mx.bfloat16)
             cidx = sh.topk
 
         outs = []
@@ -537,7 +612,7 @@ class Attention:
             g, valid = wsrc[mx.maximum(wi, 0)], wi >= 0
             if cidx is not None:
                 ci = cidx[b0:b1]
-                g = mx.concatenate([g, sh.comp.kv.buf[mx.maximum(ci, 0)]], axis=1)
+                g = mx.concatenate([g, sh.gather(ci)], axis=1)
                 valid = mx.concatenate([valid, ci >= 0], axis=1)
             outs.append(core(q[b0:b1], g, valid, cos[b0:b1], sin[b0:b1]))
         out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
@@ -568,6 +643,7 @@ class Attention:
         first_group = c.kv.n
         latent = self._compress(x_all, c)
         sh.comp = c
+        sh.initial_kv = None
         if self.owns_index_k:
             if latent is not None:
                 gpos = mx.arange(first_group, first_group + latent.shape[0]) * r
@@ -579,6 +655,8 @@ class Attention:
             gpos = mx.arange(first_group, first_group + latent.shape[0]) * r
             lat_q = fp4_act_quant(rope_tail(latent, self.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True)
             c.kv.append(lat_q)
+            if isinstance(c.kv, StripedKV) and first_group == 0:
+                sh.initial_kv = lat_q.astype(mx.bfloat16)
 
         keep = min(L, win)
         kv_start = (L - keep) if replay_from >= L else max(0, min(replay_from - win + 1, L - keep))
@@ -619,7 +697,7 @@ class Attention:
                 g, valid = wsrc[mx.maximum(wi, 0)], wi >= 0
                 if cidx is not None:
                     ci = cidx[b0:b1]
-                    g = mx.concatenate([g, sh.comp.kv.buf[mx.maximum(ci, 0)]], axis=1)
+                    g = mx.concatenate([g, sh.gather(ci)], axis=1)
                     valid = mx.concatenate([valid, ci >= 0], axis=1)
                 outs.append(core(q_r[b0:b1], g, valid, cos_r[b0:b1], sin_r[b0:b1]))
             out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
@@ -999,12 +1077,15 @@ class Transformer:
             self._vision = VisionTower(self.a, self.w.vision())
         return self._vision
 
+    kv_mesh = None
+
     def new_state(self) -> SeqState:
         a = self.a
         comp = {}
         for i in a.kv_source_layers:
             r = a.compress_ratios[i]
-            comp[i] = CompressorState(r, Growable(a.head_dim), Growable(a.index_head_dim) if i in a.index_source_layers else None)
+            kv = StripedKV(a.head_dim, self.kv_mesh) if self.kv_mesh else Growable(a.head_dim)
+            comp[i] = CompressorState(r, kv, Growable(a.index_head_dim) if i in a.index_source_layers else None)
         return SeqState(rings=[Ring(a.window_size, a.head_dim) for _ in range(a.n_layers)], comp=comp)
 
     def embed_tokens(self, tokens: list[int]) -> mx.array:
