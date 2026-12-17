@@ -276,6 +276,8 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 
 各组件如何协同见 [docs/architecture.md](docs/architecture.md)。
 
+Qwen3-30B 驻留服务可用 `--paged-attention` 在已缓存的长文档上合并最多八个短追问。用 SSD 流式加载专家时，可用 `--compact-rows 32` 或 `--compact-rows 64` 扩大短请求批次（默认 16 路），共享专家读取。见[同机实测](paper/logs/night18/)。
+
 ## 验证
 
 **对齐 DeepSeek 官方 API。** 用 DeepSeek 官方 API（`deepseek-flash`）采样的续写（[antirez/ds4](https://github.com/antirez/ds4) 公开的 V4.1 测试向量），在转换后的模型上 teacher forcing（[`scripts/score_api.py`](scripts/score_api.py)）：

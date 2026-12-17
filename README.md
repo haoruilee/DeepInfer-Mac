@@ -263,8 +263,8 @@ direct Metal reads from shared KV pages during resident greedy decode.
 The page table selects 64-token blocks. Full cached prefix blocks can be
 shared across active requests even beyond the persistent cache budget.
 When a warm prefix already has contiguous KV, read its full pages in
-place and keep only private tails in the growing GPU arena. Short
-branches of the same document can share a prefill pass. During decode,
+place and keep only private tails in the growing GPU arena. Up to eight
+short branches of the same warmed long document can share a prefill pass. During decode,
 long 128-dimension GQA reuses each KV tile across its eight query heads.
 This mode changes softmax reduction order and may change tokens, so
 contiguous decode remains the default. `/stats` reports reused page
@@ -272,17 +272,18 @@ references as `peak_shared_pages` and full prefix pages read in place
 as `peak_borrowed_pages`. See the
 [30B shared-document replays](paper/logs/night18/#batched-suffixes-of-a-warmed-document).
 
-When experts stream from SSD, the scheduler combines up to eight compact
-requests, or up to 16 when 16 compact requests are ready. A compact
+When experts stream from SSD, the scheduler combines compact requests
+in waves of up to 16. For larger bursts, set `--compact-rows 32` or
+`--compact-rows 64`. A compact
 request has one message of at most 256 UTF-8 bytes and requests at most
 128 output tokens. A longer request drains the compact wave to fewer
-than four rows before admission. Prefill shares a budget
-of 256 tokens per iteration, or 512 when more than four prompts are
-pending in the batch. Each row keeps its own
+than four rows before admission. Each prefill iteration shares 256
+tokens across pending prompts, 512 with more than four, 1,024 with
+more than 16, or 2,048 with more than 32. Each row keeps its own
 causal KV. Prompt and decode rows share expert reads within their respective
 passes. Refill favors requests with previously observed expert overlap;
-the oldest request may be bypassed twice. This improves aggregate throughput
-but can increase first-request latency. See the
+the oldest request may be bypassed twice. Wider waves improve aggregate throughput
+but can increase first-request latency and change greedy continuations. See the
 [512 MiB burst and sustained replays](paper/logs/night18/#streaming-30b-with-a-512-mib-expert-cache).
 
 Speculative and dense replicas process one request at a time.

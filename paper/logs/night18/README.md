@@ -416,3 +416,29 @@ baseline.
 ```sh
 PYTHONPATH=.:experiments python experiments/qwen_document_http.py "$SLAB"
 ```
+
+## Opt-in 32- and 64-row SSD waves
+
+[Compact burst replay](qwen30-streamed-32-64.jsonl) keeps a 512 MiB
+expert slab on the same M4 and drives the HTTP handler through ASGI.
+At 32 distinct short requests, width 16 takes 24.75 s and requests
+67.02 GB of expert weights; width 32 takes 11.15 s and 28.47 GB
+(**2.22×** faster, all 32 texts and finish reasons equal, 29/32 exact
+short answers at both widths). The earliest full reply moves from
+6.26 to 7.42 s. At 32 different explanation prompts, each reaches its
+48-token limit. Width 32 takes 139.40 rather than 219.80 s
+(**1.58×**), requests 392.18 instead of 612.33 GB, and reproduces
+18 of 32 full texts.
+
+In the separate 64-question ABBA, two 32-row waves take 24.84/26.38 s
+and 59.24 GB. One 64-row wave takes 14.11/13.76 s and 29.30 GB
+(**1.84×** at the mean). All 64 texts agree and all arms score 61/64.
+The earliest full reply moves from about 7.63 to 8.76–9.48 s.
+Using 1,024 instead of 2,048 prompt tokens per wide prefill sweep
+increases completion time to 16.81 s. Larger waves are opt-in
+because wider numerical kernels can change greedy continuations and
+because short jobs trade first-reply latency for higher burst throughput.
+
+```sh
+PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 64 --compact-rows 64
+```

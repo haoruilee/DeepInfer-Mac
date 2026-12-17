@@ -361,7 +361,8 @@ class RollingBatch:
         model = backend.model
         pending = list(self.prefills.items())
         # Wide compact waves share one expert sweep across all pending rows.
-        limit = backend.prefill_chunk or (512 if len(pending) > 4 else 256)
+        width = len(pending)
+        limit = backend.prefill_chunk or (2048 if width > 32 else 1024 if width > 16 else 512 if width > 4 else 256)
         budget = max(1, limit // len(pending))
         ids, lengths, histories = [], [], []
         for _, state in pending:
@@ -464,7 +465,7 @@ def choose_request(backlog, history, active):
 
 
 def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False,
-                    paged=False, prefill_chunk=None):
+                    paged=False, prefill_chunk=None, compact_rows=16):
     root = Path(root)
     pending = asyncio.Queue()
     stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
@@ -503,7 +504,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         rolling = backend.model.a.is_moe and not draft_tokens
         affinity = rolling and (expert_affinity or not backend.resident)
         capacity = 4 if rolling else 1
-        queued_cap = 16 if rolling and not backend.resident else 8
+        queued_cap = compact_rows if rolling and not backend.resident else _WIDE_FORK_ROWS
         backlog = []
         stopping = False
         while not stopping or backlog:
@@ -558,7 +559,9 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                     ready_short = len(jobs) + compact_pending
                     if (rolling and not backend.resident and all(out.compact for out in jobs.values())
                             and (compact_pending == len(backlog) or ready_short >= 8)):
-                        limit = 16 if ready_short >= 16 else 8
+                        # Open a larger wave only when enough compact requests are ready.
+                        full_width = 1 << (max(ready_short, 1).bit_length() - 1)
+                        limit = max(8, min(compact_rows, full_width))
                     elif rolling and not affinity and not jobs and backend.has_long_prefix():
                         front = backlog[:_WIDE_FORK_ROWS]
                         if len(front) == _WIDE_FORK_ROWS and not any(out.cancelled for _, out in front):
