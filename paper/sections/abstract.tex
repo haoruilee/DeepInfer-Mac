@@ -1,26 +1,22 @@
 \begin{abstract}
-DeepInfer-Mac runs a 338\,GiB DeepSeek-V4.1-Flash checkpoint on a single
+DeepInfer-Mac runs a 338\,GiB DeepSeek-V4.1-Flash checkpoint on one
 24\,GB MacBook Air by holding 7.6\,GiB of weights resident and streaming
-experts from the SSD. For a matched 4,096-token prefill, leasing demand
-before reading ahead and overlapping two expert groups reduces time to
-first token from 125.0 to 71.5 seconds. Four concurrent clients querying
-separate packing lists achieve 4.08--4.42 times the correct answers per
-hour of serial service. Distinct prefixes can share expert reads;
-identical prefixes can also share forward passes. We execute one row per
-live prefix, preserve independent sampling with a two-stage categorical
-draw, and relate the saving to prefix diversity with an occupancy
-bound. Across four MacBook Airs, this runs 4,096 twelve-token
-continuations in 132.63 instead of 260.44 seconds. For diverse prompts,
-circulating two-wave cohorts nearly double throughput over ordinary
-waves while preserving all 2,048 output IDs. In a same-checkpoint Qwen3-30B
-comparison against MLX-LM, four lookups of a cached 12K-token document
-finish in 1.60--1.61 instead of 2.17 seconds with identical continuations.
-With a 512\,MiB expert slab, 128 Qwen requests complete in 17.15 seconds,
-versus 176.99 with the original eight-row scheduler, with identical
-replies. With resident experts, sixteen-request decode reaches 110.81
-versus 72.15 tokens/s for tuned llama.cpp on the same M4, using each
-engine's weight quantization.
-For long contexts, the combined sparse indexer is \IdxSpdTwoM{} times
-faster than exhaustive scoring in a two-million-token indexer replay,
-with no Top-K mismatches in \IdxTotalConfigs{} tested configurations.
+experts from SSD. Leasing demand before read-ahead reduces time to first
+token from 125.0 to 71.5 seconds at 4,096 input tokens. The engine shares
+expert reads across distinct requests, executes one transformer row per
+identical live prefix, and draws independent continuations from that
+row. An occupancy bound predicts when the latter saving disappears.
+On four MacBook Airs, prefix sharing completes 4,096 twelve-token
+continuations in 132.63 instead of 260.44 seconds. On a separate live
+workload, two-wave cohorts raise late decode throughput from 8.95 to
+10.74 tokens/s with the same 24 replacements and all 1,280 IDs unchanged.
+With a 512\,MiB expert cache, increasing the Qwen3-30B wave width
+from 16 to 128 cuts a short burst from 99.01 to 17.15 seconds, with
+identical replies. With resident weights, 32 concurrent continuations
+reach 143.86 versus MLX-LM's 130.07 tokens/s on the same M4 and
+checkpoint. The real DeepSeek model prefills 524,288 tokens and verifies
+all eight sparse layers and the final logits of a 256-token append at
+16.52\,GiB peak Metal allocation. In a separate two-million-token
+indexer replay, the combined sparse index is \IdxSpdTwoM{} times faster
+than exhaustive scoring with identical Top-$K$ selections.
 \end{abstract}

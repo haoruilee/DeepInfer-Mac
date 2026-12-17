@@ -204,6 +204,50 @@ can also propagate individual slot replacements; the measured
 throughput here uses fixed decode lengths
 (\path{paper/logs/night18/ragged-cohort.md}).
 
+On four physical Macs, we then replayed 32 mixed-length initial
+prompts and 24 scheduled replacements in eight 16-row waves.
+Each prompt has four greedy rows. We shard prompt preparation,
+including the reserves, and fix each replacement to the same wave,
+slot and decode step in both arms. With paired waves, overall
+decode rises from 9.91 to 11.18 tokens/s and the second half from
+8.95 to 10.74 tokens/s, with all 1,280 IDs unchanged. The matched
+last-half expert payload per logical wave-step falls from 15.30 to
+13.48\,GB; the decode links carry the same 171\,MB total in both
+arms (\path{paper/logs/night18/deepseek-four-live-refills.jsonl}).
+
+For larger transfers, an optional codec packs BF16 stage-activation
+exponents as local three-bit offsets with exact exceptions. On three
+24\,GB M4s over Wi-Fi, four waves of 512 rows reduce activation
+traffic from 1.678 to 1.197\,GB and total decode payload from 1.809
+to 1.328\,GB. All 20,480 output IDs match. Decode throughput is
+104.55 tokens/s raw and 103.68 packed on this link
+(\path{paper/logs/night18/deepseek-activation-wire.jsonl}).
+
+On an M4--M3 pair with both links available, the same mesh carries
+8\,MiB in each direction at about 42\,MB/s per direction over Wi-Fi
+and 2.17--2.19\,GB/s across its Thunderbolt bridge. The link rate
+isolates communication; the full pipeline also waits for expert reads
+and stage compute (\path{paper/logs/night18/mesh-wifi-bridge-link.jsonl}).
+
+With the same unpacked traffic and stage split, leasing the current
+expert group before optional reads lifts late decode from 100.86
+to 120.95 tokens/s. Per-stage foreground SSD wait in the second
+half falls from 1.74 to 0.89 seconds on average. The sum of the
+stages' expert payloads per wave-step changes by less than one
+percent, and all 20,480 output IDs match. Read order, rather than
+read volume, explains the reduction in exposed I/O
+(\path{paper/logs/night18/deepseek-pipeline-demand.jsonl}).
+
+The same lease policy on the four-Mac live workload raises late
+decode to 13.96 tokens/s, but changes 28 of 1,280 IDs. On two M4s,
+fixing expert groups and reducing the routed projections in FP32
+router order preserves all 1,152 IDs in a separate nine-step
+replay with 24 replacements. Late decode moves only from 6.45
+to 6.62 tokens/s, with equal whole-run time to within one second.
+The exact three-Mac result above does not imply the same tradeoff
+under live replacement
+(\path{paper/logs/night18/deepseek-stable-group-lease.jsonl}).
+
 \subsection{De-confounded ablation waterfall and Apple Silicon unified-memory mechanisms}
 \label{sec:apple-mechanisms}
 Because several comparisons in Table~\ref{tab:scaling} span distinct batch sizes ($B\in\{2048,2560,3328\}$) or cooling epochs, we execute a back-to-back single-variable cumulative ablation waterfall on the identical four laptops at fixed per-wave batch $B=2560$, fixed slab budget ($4.0\,\mathrm{GiB}$ with stage-scoped replanning held constant so slot counts $S$ never change across cache policies), identical 64-request prompt pool, identical 16-step trajectory horizon ($163{,}840$ generated tokens per $W=4$ run) and identical forced-convection cooling, paired with targeted micro-benchmarks of our four low-level Apple Silicon mechanisms (Table~\ref{tab:ablation-waterfall} and Figure~\ref{fig:ablation}).

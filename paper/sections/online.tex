@@ -46,6 +46,16 @@ questions, the wider path finishes in 1.84 versus 3.54\,s, with all
 texts matching and 15 correct. The first full reply takes 1.39 versus
 0.79\,s (\path{paper/logs/night18/qwen30-resident-http-bursts.jsonl}).
 
+At 32 rows, a four-column down-projection tile and a shared expert
+plan raise fixed-work decode from 127.12 to 143.86 tokens/s, with
+all 4,096 IDs unchanged. On the same weights, hardware and inputs,
+MLX-LM reaches 130.07 tokens/s. Both answer 15 of 16 short
+questions on a separate check. Peak Metal allocation is 16.57
+versus 17.20\,GiB. On the streaming endpoint, 32-row versus 16-row
+limits reduce the wall time of 64 staggered requests from 33.70
+to 26.65\,s, with 56 admissions into live waves and 50 matching
+full texts (\path{paper/logs/night18/qwen30-resident-32.jsonl}).
+
 \paragraph{A GGUF comparison with llama.cpp.}
 On another 24\,GB M4 Air, we ran the same eight input ID sequences
 through llama.cpp b13418 with the official Q4\_K\_M GGUF. The
@@ -68,6 +78,17 @@ fastest whole-burst times are 19.36 and 31.10\,s, both with 15 of
 to Q4 KV scores 16/16 and delivers 70.02 tokens/s. The best native
 decode and whole-burst rates use different physical batch sizes
 (\path{paper/logs/night18/qwen30-llamacpp-b16.jsonl}).
+
+At 32 concurrent requests, both engines stream 4,096 generated
+tokens over loopback HTTP. DeepInfer completes the burst in
+30.05--30.20\,s across two runs, versus 46.67--50.21\,s for llama.cpp
+with Q4 KV and a 256-token microbatch, the fastest native setting
+tested. Measured after all streams begin, the respective rates are
+145.96--146.37 and 87.12--94.28 tokens/s. In the separate short-answer
+test DeepInfer scores 15/16 and both native runs score 16/16. The
+input IDs and output counts match; the engines use different
+weight quantizations
+(\path{paper/logs/night18/qwen30-llamacpp-b32.jsonl}).
 
 \paragraph{Where paging pays.}
 Four concurrent requests copied different sequences of numbers from prompts sharing a 6.1K-token document. With cold prompts, sharing immutable KV pages beyond the persistent cache's capacity and reading each long KV tile once per eight query heads cut time after the first response from 14.54--18.12 to 3.41--3.49\,s. Total burst time fell from 61.80--66.70 to 50.68--51.48\,s and peak Metal allocation from 20.82 to 18.73\,GiB. These trials isolate paging within one engine.
@@ -125,8 +146,29 @@ The released path also completes eight HTTP replies against a
 25,776-token cached document in 4.98\,s, borrowing 400 full prefix
 pages and using 19.02\,GiB at peak on that run; seven answers are correct.
 
+At 41,904 shared tokens, reusing private prefill storage layer by
+layer lets the cold HTTP seed finish at 20.11\,GiB peak. The eight
+warm lookups score two of eight without position scaling and four
+with static YaRN factor two; the latter take 83.44\,s. The native
+Qwen3 context is 32,768 tokens. With the same YaRN configuration,
+quantizing the borrowed KV root to eight bits shortens the warm burst
+to 10.21--10.55\,s and reduces peak Metal allocation from 20.60
+to 18.94--19.06\,GiB, but only three answers remain correct.
+A lossless prototype instead codes the most frequent BF16 exponents
+in three or four bits and stores exact escapes for the rest. It
+unpacks two layers at a time for decode. The warm burst takes
+14.17\,s at 19.67\,GiB, with all 48 output IDs and four correct
+answers unchanged. The cold seed, including packing, increases
+from 368.62 to 387.50\,s. On the same M4, checkpoint and YaRN
+configuration, MLX-LM with 8-bit KV builds the prefix in 879.02\,s
+and answers the eight serial lookups in 24.78\,s with one correct.
+That comparison times MLX-LM's library rather than an HTTP server.
+The 25K native run above has both lower latency and higher accuracy
+on this lookup task
+(\path{paper/logs/night18/qwen30-long-prefill.jsonl}).
+
 \paragraph{Where batching pays.}
-With only 512\,MiB for experts, combining 16 compact requests instead of eight cut a short-answer burst from 19.02 to 9.41\,s and the requested expert payload from 47.36 to 23.27\,GB. The earliest answer finished about 0.7\,s later. A separate 16-request, 64-token test improved 1.45$\times$, from 223.63 to 154.13\,s, with 29.8\% fewer expert bytes. All runs repeated exactly at the same width; changing width matched 750 of 1,024 generated IDs. These results identify two different constraints: SSD traffic for compact out-of-core requests and KV duplication for resident requests with a shared document. Protocols and raw timings are in \path{paper/logs/night18/}.
+With only 512\,MiB for experts, combining 16 compact requests instead of eight cut a short-answer burst from 19.02 to 9.41\,s and the requested expert payload from 47.36 to 23.27\,GB. The earliest answer finished about 0.7\,s later. A separate 16-request, 64-token test improved 1.45$\times$, from 223.63 to 154.13\,s, with 29.8\% fewer expert bytes. All runs repeated exactly at the same width; changing width matched 750 of 1,024 generated IDs.
 
 With 32 different explanation prompts and a 48-token limit, one
 32-row wave takes 139.40 instead of 219.80\,s, with 392.18 instead
@@ -163,3 +205,27 @@ $B=2.66$\,GB/s. At width 128 it predicts 17.53\,s, versus
 18.06--18.09\,s before grouping attention. The fit describes service
 time at a given traffic volume; $B$ is an effective rate for requested
 expert bytes, not the SSD's physical bandwidth.
+
+With 256 requests and the same slab size, using one 256-row wave
+instead of two 128-row waves finishes the short-answer burst in
+50.88 rather than 71.49\,s, with all replies unchanged and 251 correct.
+The first complete answer moves from 23.29 to 41.16\,s. With 32-token
+explanations the larger wave takes 192.16 rather than 326.34\,s and
+requests 374.26 rather than 658.10\,GB of expert data. All requests
+reach the output cap, and 165 of 256 full texts match across widths
+(\path{paper/logs/night18/qwen30-streamed-256.jsonl}).
+
+Keeping the routed projections in BF16 before applying FP32 weights
+in router order further reduces the 256-row bursts to 43.64 and
+187.22\,s, respectively. These comparisons hold the width fixed;
+every text and finish reason agrees, and expert bytes are unchanged
+(\path{paper/logs/night18/qwen30-streamed-pair-reduction.jsonl}).
+
+With 512 queued requests, a single 512-row wave instead of the
+256-row limit cuts the 32-token burst from 406.03 to 231.02\,s
+and expert payload from 756.67 to 406.43\,GB. Every request reaches
+32 tokens; 351 full texts match. The first full reply moves from
+188.35 to 230.98\,s. The separate short-answer burst falls from
+116.52 to 92.45\,s, changing one reply and scoring 505/512 instead
+of 506/512. This width is intended for queued jobs
+(\path{paper/logs/night18/qwen30-streamed-512.jsonl}).

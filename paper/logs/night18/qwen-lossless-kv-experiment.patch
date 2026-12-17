@@ -1,0 +1,194 @@
+diff --git a/scripts/qwen_slab_engine.py b/scripts/qwen_slab_engine.py
+--- a/scripts/qwen_slab_engine.py
++++ b/scripts/qwen_slab_engine.py
+@@ -24,6 +24,7 @@
+ import sys
+ import threading
+ import time
++from collections.abc import Mapping
+ from dataclasses import dataclass
+ from functools import cached_property, lru_cache, partial
+ from pathlib import Path
+@@ -41,6 +42,7 @@
+ from deepinfer_mac.model.ops import rope_table
+ from deepinfer_mac.paged_attention import PageCursor
+ from deepinfer_mac.store import ExpertStore  # noqa: E402
++from bf16_prefix_pack import PackedBF16
+ from hw_profiler import HardwareProfiler, analyze_moe_routing_histogram, flush_apfs_vnode_ubc  # noqa: E402
+
+
+@@ -1358,6 +1360,46 @@
+         return SeqKV(stop - start, *caches)
+
+
++class _PackedPrefixLayers(Mapping):
++    def __init__(self, layers):
++        self.layers = layers
++
++    def __getitem__(self, layer):
++        return self.layers[layer].expand()
++
++    def __iter__(self):
++        return iter(self.layers)
++
++    def __len__(self):
++        return len(self.layers)
++
++
++class LosslessBF16Prefix(SeqKV):
++    """An experimental immutable root, expanded one layer at a time."""
++    def __init__(self, length, packed_k, packed_v):
++        super().__init__(length, _PackedPrefixLayers(packed_k), _PackedPrefixLayers(packed_v))
++
++    @classmethod
++    def consume(cls, root):
++        packed_k, packed_v = {}, {}
++        for layer in list(root.k):
++            packed_k[layer] = PackedBF16(root.k[layer])
++            packed_v[layer] = PackedBF16(root.v[layer])
++            del root.k[layer], root.v[layer]
++        packed_bytes = sum(v.nbytes for v in (*packed_k.values(), *packed_v.values()))
++        print(f"total packed prefix bytes={packed_bytes}", file=sys.stderr, flush=True)
++        return cls(root.length, packed_k, packed_v)
++
++    def prefix(self, length):
++        if length == self.length:
++            return self
++        return self.span(0, length)
++
++
++def _attention_prefix(prefix, i):
++    return prefix.layer(i) if prefix is not None else None
++
++
+ class WaveKVState:
+     """Batched GQA KV state for one wave of B rows across layers `[lo, hi)`, supporting both
+     uniform-length lockstep decode and zero-padding ragged decode + in-flight EOS hot-swapping."""
+@@ -1577,6 +1619,8 @@
+                     hot = ws.recurrent.get(ahead.key)
+                     if hot:
+                         lay.store.prefetch(ahead.key, hot[:ahead.readahead], optional=True, cold=True)
++        if isinstance(prefix, LosslessBF16Prefix) and i % 2 == 1:
++            mx.eval(h)
+         if not a.is_moe:
+             if prev_h is not None:
+                 mx.eval(prev_h)
+@@ -1670,9 +1714,11 @@
+     for i, layer, slots, projections in plan:
+         h = h + layer.attn.decode_step(mx.fast.rms_norm(h, layer.in_norm, a.rms_norm_eps),
+                                       ws.k_cache[i], ws.v_cache[i], pos,
+-                                      prefix=prefix.layer(i) if prefix is not None else None)
++                                      prefix=_attention_prefix(prefix, i))
+         normed = mx.fast.rms_norm(h, layer.post_norm, a.rms_norm_eps)
+         h = _resident_decode(normed, layer.gate(normed), slots, 8, a.norm_topk_prob, projections, h)
++        if isinstance(prefix, LosslessBF16Prefix) and i % 2 == 1:
++            mx.eval(h)
+     ws.advance()
+     return h
+
+@@ -1748,6 +1794,8 @@
+         pos = mx.arange(rows * width)
+         tail = (pos[:, None] // width == pos[None, :] // width) & (pos[:, None] >= pos[None, :])
+         mask = mx.concatenate((mx.ones((rows * width, prefix.length), mx.bool_), tail), axis=1)
++    root = next(prefix.segments())[2]
++    packed_root = isinstance(root, _PackedPrefixLayers)
+     for i, layer in model.layers.items():
+         history = prefix.layer(i)
+         if mask is None:
+diff --git a/deepinfer_mac/qwen_server.py b/deepinfer_mac/qwen_server.py
+--- a/deepinfer_mac/qwen_server.py
++++ b/deepinfer_mac/qwen_server.py
+@@ -147,7 +147,19 @@
+         return ids[self.reused:]
+
+     def save_prompt(self):
+-        return self.pages.store(self.system, self.session.prefix, self.session.kv)
++        kv = self.session.kv
++        page_ids = self.pages.store(self.system, self.session.prefix, kv)
++        if self.paged and kv.length >= 32768:
++            holder, root = None, kv
++            while root.base is not None:
++                holder, root = root, root.base
++            if root.length >= 32768 and not isinstance(root, qwen.LosslessBF16Prefix):
++                packed = qwen.LosslessBF16Prefix.consume(root)
++                if holder is None:
++                    self.session.kv = packed
++                else:
++                    holder.base = packed
++        return page_ids
+
+     @staticmethod
+     def family(chat):
+diff --git a/scripts/bf16_prefix_pack.py b/scripts/bf16_prefix_pack.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/bf16_prefix_pack.py
+@@ -0,0 +1,68 @@
++"""Lossless static BF16 KV, with exact escape exponents and group prefix offsets."""
++from functools import lru_cache
++from math import prod
++
++import mlx.core as mx
++import numpy as np
++
++
++@lru_cache(maxsize=1)
++def unpack_kernel():
++    return mx.fast.metal_kernel(
++        name="qwen_prefix_decompress_bf16", input_names=["sign_mantissa", "words", "palette", "offsets", "escapes"],
++        output_names=["bits"], source="""
++            uint i = thread_position_in_grid.x;
++            uint tid = thread_position_in_threadgroup.x, lane = tid & 31;
++            uint sg = tid >> 5, q = lane * WIDTH;
++            device const uint* packed = words + (i >> 5) * WIDTH;
++            uint index = packed[q >> 5] >> (q & 31);
++            if ((q & 31) + WIDTH > 32) index |= packed[(q >> 5) + 1] << (32 - (q & 31));
++            index &= (1u << WIDTH) - 1;
++            uint rare = index == (1u << WIDTH) - 1;
++            threadgroup uint totals[4];
++            uint prior = simd_prefix_exclusive_sum(rare);
++            uint all = simd_sum(rare);
++            if (lane == 0) totals[sg] = all;
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            for (uint g = 0; g < sg; ++g) prior += totals[g];
++            uint e = rare ? escapes[offsets[i >> 7] + prior] : palette[index];
++            uint low = sign_mantissa[i];
++            bits[i] = ushort(((low & 128u) << 8) | (e << 7) | (low & 127u));
++        """)
++
++
++class PackedBF16:
++    def __init__(self, x):
++        self.shape = x.shape
++        bits = np.array(x.view(mx.uint16)).reshape(-1)
++        assert len(bits) % 128 == 0
++        exp = ((bits >> 7) & 255).astype(np.uint8)
++        counts = np.bincount(exp, minlength=256)
++        rank = np.argsort(-counts, kind="stable")
++        n = len(bits)
++        self.width = min((3,4), key=lambda width: n*width//8+n-counts[rank[:(1<<width)-1]].sum())
++        palette = rank[:(1<<self.width)-1].astype(np.uint8)
++        table = np.full((256,), len(palette), dtype=np.uint8)
++        table[palette] = np.arange(len(palette), dtype=np.uint8)
++        ids = table[exp]
++        rare = ids==len(palette)
++        offsets = np.zeros(n//128, dtype=np.uint32)
++        np.cumsum(rare.reshape(-1,128)[:-1].sum(axis=1),out=offsets[1:])
++        grouped = ids.reshape(-1,32)
++        words = np.zeros((n//32,self.width),dtype=np.uint32)
++        for i in range(32):
++            word, shift = divmod(i*self.width,32)
++            value=grouped[:,i].astype(np.uint32)
++            words[:,word] |= value << shift
++            if shift+self.width>32:
++                words[:,word+1] |= value >> (32-shift)
++        mantissa = ((bits&127)|((bits>>8)&128)).astype(np.uint8)
++        data = [mantissa,words,palette,offsets,exp[rare]]
++        self.arrays = tuple(mx.array(x) for x in data)
++        mx.eval(*self.arrays)
++        self.nbytes = sum(x.nbytes for x in self.arrays)
++
++    def expand(self):
++        n=prod(self.shape)
++        return unpack_kernel()(inputs=self.arrays, template=[('WIDTH',self.width)],
++            grid=(n,1,1),threadgroup=(128,1,1),output_shapes=[self.shape],output_dtypes=[mx.uint16])[0].view(mx.bfloat16)

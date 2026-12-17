@@ -81,13 +81,25 @@ s_ℓ 是该层一个专家的字节数（3/3/3-bit 为 15,482,880 B，2/2/3-bit
 T = t_{\text{fix}} + t_c + \max\bigl(0,\; R / BW - o_v \, t_c\bigr),
 \]
 
-o_v 是能被计算掩盖的 SSD 读取比例。
+o_v·t_c 是计算覆盖的读盘时间。它随调度变化，不能只用读取字节数推断。
+例如，设当前必读组耗时 d，队列中排在它前面的可选读耗时 g，距 GPU 用到本组还有 e 秒。
+在单队列、已有读不抢占的近似下，将必读组先提交，把暴露的等待从
+\([g+d-e]_+\) 降为 \([d-e]_+\)，即使两组最终都读完、总字节不变。
+三台 M4 的 [固定 512 行流水线实测](../paper/logs/night18/deepseek-pipeline-demand.jsonl)
+中，请求字节仅下降 0.8%，后半程每阶段的平均读盘等待却从 1.74 降到 0.89 秒，
+持续解码由 100.86 提升到 120.95 tok/s，20,480 个 token ID 全同。
 
 ### 2.4 拓扑
 
 - dp：每台 T_dp，吞吐 C / T_dp（异构集群里按每台自己的 T 求和）。
 - pp：周期 = max(W·max_s T_s, Σ_s T_s + comm)，吞吐 C / 周期，TPOT = 周期。
 - hybrid：N/2 条两机流水线各 2 个 wave，吞吐相加。
+
+链路压缩也遵循同一个原则。若编解码不能和传输重叠，单次发送只有在
+\((V_{\mathrm{raw}}-V_{\mathrm{packed}})/BW_{\mathrm{link}} > t_{\mathrm{enc}}+t_{\mathrm{dec}}\)
+时才会变快。即便单次发送变快，只有通信位于关键路径才能加速整步。
+三台 M4 的 [BF16 激活](../paper/logs/night18/deepseek-activation-wire.jsonl) 和两台 M4 的
+[索引 ID](../paper/logs/night18/deepseek-query-id-packets.jsonl) 分别少传约 27% 和 50%，吞吐没有相应提升。
 
 **主机系数。** E0 让 4 台同时跑同一个作业，得到每台的整步时间相对中位数的倍数 f_h（`results/e0_hosts.json`）。
 一个形状的测量分不清是 SSD 慢还是 GPU 慢，所以模型把 f_h 乘在整个 stage 时间上，这是数据能支持的唯一假设。

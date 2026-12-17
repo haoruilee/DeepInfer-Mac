@@ -19,5 +19,10 @@ prefill, first-token latency drops from 261.50 to 227.25\,s and peak
 Metal allocation from 23.89 to 22.30\,GiB. It reads the same
 158.05\,GB of expert payload and produces all 16 reference IDs
 (\path{paper/logs/night18/deepseek-mhc-prefill.jsonl}).
+The preceding coefficient projection only needs its FP32 residual
+conversion for a tile of rows. Evaluating 2,048 rows at a time
+further reduces peak allocation to 20.89\,GiB at 226.42\,s, with
+the same 16 IDs
+(\path{paper/logs/night18/deepseek-mhc-mix-tiled.jsonl}).
 
 Correctness checks follow the boundaries of the implementation. Specifically, small configurations are compared with the official PyTorch reference to test attention, routing, state updates and the vision encoder. Other tests force buffer eviction races, unfinished reads and repeated state restoration. These checks establish behavior for the exercised cases; they do not make the quantized checkpoint equivalent to the release. English, Chinese, code and retrieval requests supply complementary evidence that the complete text path runs with real weights. Additional interfaces and the speculative decoder are available in the repository, but are not required for the central result.

@@ -37,6 +37,15 @@ about 15\,s with either schedule. A two-Mac 4,096-token replay
 similarly reduces index payload from 50.52 to 12.78\,MB
 (\path{paper/logs/night18/deepseek-query-axis.jsonl}).
 
+Sorted, one-based Top-$K$ IDs admit a second reduction: transmit
+gaps at half width and store full-width values for outliers. Use the
+raw rows if the exception payload erases the saving. On two M4s
+with 16,384 input tokens, index bytes fall from 50.48 to 25.31,MB
+with the same twelve IDs. Mean time to first token is 222.36,s
+raw and 224.08,s packed; the shorter message does not reduce the
+critical path in this run
+(\path{paper/logs/night18/deepseek-query-id-packets.jsonl}).
+
 If the tiled scorer's temporaries would crowd out the model, a
 key-major Metal scorer reduces the heads in each threadgroup and
 writes only the final BF16 score per query--key pair. On a real
@@ -69,8 +78,33 @@ expert-cache states: a repeated tiled replay agrees with the forced
 replay while differing from the first tiled replay by up to 2.26
 logit units. All select the same final greedy ID. On a real
 262,144-token M4 prefix, the two complete append replays agree
-in logits and index IDs; measured query coherence falls below
-the screen's admission threshold, so the dense path does the
-scoring. The longer prefix contains successive volumes of a
-technical corpus, rather than synthetic KV history
-(\path{paper/logs/night18/deepseek-real-index-diagonal.jsonl}).
+in logits and index IDs. The same result holds at 393,216 tokens
+and at 524,288 tokens, where we include the default dispatcher
+as a third arm. These checkpoints use one technical corpus and
+bounded replay from 4,096-token blocks; peak Metal allocation is
+16.52\,GiB. Each 256-token append agrees at all eight index layers
+and in the final logit vector. Measured query coherence falls
+below the screen's admission threshold, so the default uses
+dense tiles (\path{paper/logs/night18/deepseek-real-long-frontier.jsonl}).
+
+In a separate control, we force both scorers on the same captured
+Layer-2 inputs at 524,288 tokens. With 262,272 visible compressed
+keys, eight anchor queries and 4,096 HOT keys reduce the exact slab
+from 226.31 to 193.03\,ms relative to the aligned dense scorer.
+The 20-head plus two-term geometry retains every Top-$K$ position
+(\path{paper/logs/night18/deepseek-real-hot-seed-sweep.jsonl}).
+In an interleaved repeat on that capture, choosing anchors by local
+centroid, greedy total similarity, or farthest-query coverage still
+returns the same Top-$K$, but takes 197.34--201.99\,ms versus
+195.68\,ms for equally spaced anchors. The extra anchor selection
+does not pay at this length
+(\path{paper/logs/night18/deepseek-real-anchor-selection.jsonl}).
+
+In the certificate planner, accumulating both center norms in one
+reduction keeps the rounding-error estimate distinct from the
+vector magnitude. Only negative-weight heads need sign votes.
+At the default 20 projections, omitting the unused votes cuts
+planner time from 8.50 to 8.00\,ms on the 524,288-token capture.
+At 22 projections the complete certified scan retains identical
+Top-$K$ IDs in approximately the same time
+(\path{paper/logs/night18/deepseek-dosa-sign-votes.jsonl}).

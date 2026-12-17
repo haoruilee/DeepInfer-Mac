@@ -296,6 +296,15 @@ PIPE_SHARDED_PREFILL=1 PIPE_FIXED_REFILLS=1` with 16 rows, eight
 waves, four prompts per wave and ten decode steps; change only
 `PIPE_SCHEDULE=wave` versus `PIPE_SCHEDULE=cohort PIPE_COHORT=2`.
 
+Giving current expert reads priority during live replacement raises
+last-half decode to 13.96 tok/s on the four-Mac setup, with 28 different
+IDs. In a separate [two-M4 replay](deepseek-stable-group-lease.jsonl)
+with fixed expert groups and a FP32 router-order reduction, both arms
+perform 24 replacements and return the same 1,152 IDs. Demand-first
+raises last-half decode from 6.45 to 6.62 tok/s but does not change
+the 333 s whole-run time. The three-M4 fixed-wave speedup therefore
+does not predict the gain on live queues.
+
 ## Resident Qwen: route order and prompt reduction
 
 An [eight-row resident replay](qwen30-router8.jsonl) fused physical
@@ -768,11 +777,13 @@ physical batch and takes 31.10 s. Those two native configurations and
 DeepInfer each answer 15/16 short questions; Q4 KV scores 16/16 at
 70.02 tokens/s. The two engines use different weight quantizations.
 
-With [32 requests](qwen30-llamacpp-b32.jsonl) on the same M4, DeepInfer
-processes 4,096 generated tokens in 30.29 s and delivers 143.26 tokens/s
-after all rows start. With Q4 KV, a 256-token microbatch, 256 KV
-positions per slot and a zero-MiB fitting margin, the same native
-configuration repeats at 87.12–94.28 tokens/s and 46.67–50.21 s.
+With [32 requests](qwen30-llamacpp-b32.jsonl) on the same M4, both
+engines stream 4,096 generated tokens over loopback HTTP. DeepInfer
+completes in 30.05–30.20 s across two runs, with all 32 texts matching.
+With Q4 KV, a 256-token microbatch, 256 KV positions per slot and
+a zero-MiB fitting margin, the fastest native configuration repeats
+at 46.67–50.21 s. From the last row's first event to burst completion,
+the rates are 145.96–146.37 and 87.12–94.28 tokens/s, respectively.
 Both native runs score 16/16 on the separate short-answer test versus
 15/16 for DeepInfer. The repeated native run records all 32 input
 ID sequences; they agree with DeepInfer's. The F16 KV attempt did
@@ -781,6 +792,7 @@ not finish within 155 seconds.
 ```sh
 PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama.log --slots 8 --fit-mib 0
 PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama32.log --slots 32 --context-per-slot 256 --ubatch 256 --kv q4_0 --fit-mib 0
+PYTHONPATH=. python experiments/qwen_resident_http_burst.py "$SLAB" long --requests 32 --resident-rows 32
 ```
 
 ## Qwen 41K context
@@ -793,11 +805,35 @@ allocation. With no RoPE scaling, the lookups take 164.19 s and score
 2/8. The same engine with static YaRN factor 2 and original context
 32,768 takes 83.44 s and scores 4/8; both cold seeds take about 369 s.
 
-MLX-LM 0.32.2 with 8-bit KV and no RoPE scaling builds the shared
-prefix in 820.17 s and answers the eight lookups serially in 23.17 s
-with 1/8 correct. That timing uses the generation library rather than
-HTTP. The 41K runs test long-context behavior outside the model's
-native context; they do not establish a serving lead there.
+With the same YaRN configuration, group-64 and group-32 8-bit KV
+shorten the warm burst to 10.55 and 10.21 s, respectively, and both
+score 3/8. A lossless BF16 prototype codes exponents without dropping
+any mantissa or sign bits. It retains 2.73 GiB of packed root
+KV and reconstructs up to two layers at a time. It completes the
+warm burst in 14.17 s at 19.67 GiB, versus 83.44 s and 20.60 GiB
+unpacked, with all 48 IDs unchanged and the same 4/8 score. The
+cold seed including packing takes 387.50 s instead of 368.62 s.
+The [lossless experiment patch](qwen-lossless-kv-experiment.patch)
+reproduces the packed-root path in a temporary checkout:
+
+```sh
+git worktree add --detach "$TRIAL" 31b6374
+git -C "$TRIAL" apply "$PWD/paper/logs/night18/qwen-lossless-kv-experiment.patch"
+cd "$TRIAL"
+PYTHONPATH=scripts:. python experiments/qwen_document_http.py "$YARN2_SLAB" --document-rows 3072 --prefill-chunk 1024 --timeout 730
+```
+
+Use a copy of the slab config with static YaRN `factor: 2` and
+`original_max_position_embeddings: 32768`. The patch exercises a
+single retained document root, rather than the release cache lifecycle.
+
+On the same M4 and 4-bit checkpoint, MLX-LM 0.32.2 with 8-bit KV
+and the same static YaRN configuration builds the shared prefix in
+879.02 s and answers the eight lookups serially in 24.78 s, with
+1/8 correct. Its first response begins at 7.97 s versus 8.96 s with
+the lossless HTTP prototype. Without scaling, MLX-LM takes 820.17 s
+to build and 23.17 s to complete the same queries, also scoring 1/8.
+Its measurements use the generation library, not a serving endpoint.
 
 At 25,776 tokens with the original RoPE configuration, the updated
 server repeats its earlier warm result: 4.98 s, 19.02 GiB peak Metal
@@ -831,4 +867,26 @@ of the short burst falls from 3.34 to 3.25 GiB.
 ```sh
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 256 --compact-rows 256
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" long --requests 256 --compact-rows 256 --long-tokens 32
+```
+
+## 512 streamed Qwen requests
+
+The [512-request replay](qwen30-streamed-512.jsonl) extends that workload
+with 256 additional prompts for each task. It keeps the same 512 MiB
+expert cache, BF16 routed projections and ASGI entry point. The 256-row
+limit allows live refills in the short burst; the 512-row limit admits
+the burst in one wave.
+
+| Requests | Completion, 256 → 512 | Expert traffic, 256 → 512 | Peak Metal, 256 → 512 |
+|---|---:|---:|---:|
+| 512 questions, up to 8 tokens | 116.52 → 92.45 s | 81.10 → 32.60 GB | 3.64 → 5.21 GiB |
+| 512 explanations, 32 tokens | 406.03 → 231.02 s | 756.67 → 406.43 GB | 4.73 → 5.39 GiB |
+
+The first complete short reply takes 36.97 versus 79.45 s; 511 texts and
+finish reasons agree, and exact answers move from 506 to 505. Every
+explanation reaches 32 output tokens, and 351 full texts agree. The
+first complete explanation takes 188.35 versus 230.98 s.
+
+```sh
+PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" long --requests 512 --compact-rows 512 --long-tokens 32
 ```
