@@ -161,7 +161,7 @@ Five findings emerge from Table~\ref{tab:scaling} and Figure~\ref{fig:scaling}:
 \label{eq:scaling-law}
 \Theta(N,B,P,\rho) \;\approx\; N \cdot \min\!\left(\frac{B\,\nu_0}{W_{\mathrm{tot}}}\left(\frac{P_{\mathrm{th}}(T_{\mathrm{amb}})}{P_0}\right)^{\!1/\alpha},\; \frac{B\,\beta}{(1-\rho)\,D_{\mathrm{model}}(P_{\mathrm{eff}})}\right),
 \end{equation}
-for $1\le N\le L$ stages in one pipeline pod, and $K\,\Theta(L,\dots)$ across $K$ data-parallel pods of $L=40$ laptops, where $\rho$ now combines intra-wave affinity deduplication and cross-wave loop-cut anchoring. Every added fanless laptop contributes both passive chassis area ($+P_{\mathrm{th}}$) and an independent NVMe SSD ($+\beta$) at near-constant per-node memory. Having crossed $130\times$ empirically on shared prompts (\ScaleFourVFourSameAll{}\,tok/s) and $100\times$ sustained across 64 distinct prompts (\ScaleFourVFourMixUltraAll{}\,tok/s, \ScaleFourVFourMixUltraMult$\times$) on $N=4$ laptops, a full 40-laptop pod (one layer per laptop) projects \ScalePodFortySame{}\,tok/s (\ScalePodFortySameMult$\times$, crossing $1{,}000\times$) in the compute-thermal regime and \ScalePodFortyAff{}\,tok/s (\ScalePodFortyAffMult$\times$) under affinity-grouped mixed serving, while \ScalePodsTenThousand{} data-parallel pods (\ScaleNodesTenThousand{} laptops) cross $10{,}000\times$ with zero cross-pod synchronization.
+for $1\le N\le L$ stages in one pipeline pod, and $K\,\Theta(L,\dots)$ across $K$ data-parallel pods of $L=40$ laptops, where $\rho$ now combines intra-wave affinity deduplication and cross-wave loop-cut anchoring. Every added fanless laptop contributes both passive chassis area ($+P_{\mathrm{th}}$) and an independent NVMe SSD ($+\beta$) at near-constant per-node memory. The model curve beyond four nodes isolates the assumed compute, thermal and I/O scaling; it does not measure the network, placement or service overhead of a larger cluster. We use only the one- to four-Mac observations for throughput claims.
 
 \begin{figure}[htbp]
 \centering
@@ -169,6 +169,28 @@ for $1\le N\le L$ stages in one pipeline pod, and $K\,\Theta(L,\dots)$ across $K
 \caption{(a) Burst GPU power ($p_{90}$) versus active GPU clock across \ScaleThermSamples{} \texttt{powermetrics} samples on M4 and M3 MacBook Airs; removing idle slack ($u\!:\!0.68\to 1.0$) forces DVFS down the $f^{1.88}$ curve to meet the passive thermal budget $P_{\mathrm{th}}$. (b) Measured aggregate decode throughput across 1--4 24\,GB MacBook Airs for wave pipelining (\texttt{v5} fan-cooled and \texttt{v4} passive) against Expert Parallelism, conventional LRU+FIFO MoE offloading, a FlexGen four-stage weight-major sweep and an Exo-style 1-wave ring. (c) Multi-regime scaling law across a single 40-stage wave-pipeline pod ($N\le 40$) and data-parallel pods ($N>40$), overlaid with measured $N=1$--$4$ points.}
 \label{fig:scaling}
 \end{figure}
+
+\paragraph{Matching the work on a local Wi-Fi mesh.}
+Four 24\,GB Airs (one M3 and three M4s) ran the same 338\,GiB checkpoint, with four waves of 32 rows, four distinct prompts and 16 greedy steps. Moving the cuts from $(10,20,30)$ to $(12,23,33)$ lowered the slowest mean stage time from 1.71 to 1.38\,s and lifted throughput from 18.90 to 22.33 tokens/s, with all 2,048 output IDs unchanged. With the same balanced cuts, the synchronized weight-major sweep issued fewer expert reads but achieved only 17.90 tokens/s and matched 1,504 output IDs. These small-wave runs measure the effect of balancing and circulation, separate from the earlier high-row Thunderbolt experiments. Stage and payload measurements are in \path{paper/logs/night18/deepseek-pipeline-layout.jsonl}.
+
+\paragraph{Circulating cohorts.}
+Group $g$ logical waves of $B$ rows into one weight-major pass without
+waiting for all $W$ waves. For fixed per-cohort service times $t_s(g)$
+and otherwise idle round-trip time $L(g)\ge\sum_s t_s(g)$, the closed
+pipeline has a rate bound
+\[
+\Theta_g \;\le\; gB\min\left\{\frac{1}{\max_s t_s(g)},\,
+                         \frac{W/g}{L(g)}\right\}.
+\]
+The first term is the slowest stage's capacity. The second follows
+because only $W/g$ cohorts can be in flight and each takes at least
+$L(g)$ to return. Grouping is most useful when it saves expert reads
+and still leaves enough independent cohorts to occupy the stages.
+At $B=16$, $W=8$ on the four Macs, $g=2$ cut requested expert bytes per
+logical wave-step from 10.55 to 4.85\,GB and lifted throughput from 12.00
+to 23.72 tokens/s. It matched all 2,048 IDs, including those from the
+four 32-row wave run after aligning the repeated prompts. The cohort
+path uses fixed stages and equal-length requests in this experiment.
 
 \subsection{De-confounded ablation waterfall and Apple Silicon unified-memory mechanisms}
 \label{sec:apple-mechanisms}
