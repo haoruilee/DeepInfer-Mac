@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 from pathlib import Path
 
 import mlx.core as mx
@@ -669,7 +669,7 @@ def _prefill_swiglu():
     return mx.compile(lambda g, u: nn.silu(g) * u, shapeless=True)
 
 
-def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *,
+def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array | None, p1, p3, p2, *,
                        grouped=True, residual=None, inverse=None, decode=False) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     plan = None
@@ -701,7 +701,7 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
     if grouped and inverse is None:
-        return wk * values.astype(mx.float32)
+        return values if wk is None else wk * values.astype(mx.float32)
 
     rows, k = rhs.shape if inverse is None else wk.shape
     width = values.shape[-1]
@@ -850,6 +850,11 @@ def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *,
 @mx.compile
 def _resident_decode(h, logits, slots, k, normalize, projections, residual=None):
     return _resident_ffn(h, logits, slots, k, normalize, projections, residual, decode=True)
+
+
+@partial(mx.compile, shapeless=True)
+def _reduce_streamed_pairs(pairs, weights):
+    return (pairs.astype(mx.float32) * weights[..., None]).sum(axis=1).astype(pairs.dtype)
 
 
 class QwenSlabLayer:
@@ -1025,7 +1030,10 @@ class QwenSlabLayer:
             e_end[uniq_e] = bounds[1:]
         # One unique destination per route; reduction order must not
         # depend on SSD completion order, physical slots or hits-first.
-        pairs = mx.zeros((flat_e.size, h.shape[1]), dtype=mx.float32)
+        # On wide prefills, keep the native BF16 projections until the
+        # final router-ordered reduction applies the FP32 weights.
+        compact_pairs = h.dtype == mx.bfloat16 and h.shape[0] >= 128
+        pairs = mx.zeros((flat_e.size, h.shape[1]), dtype=h.dtype if compact_pairs else mx.float32)
         next_queued = False
         prev_y = None
 
@@ -1064,11 +1072,13 @@ class QwenSlabLayer:
                 pair_pos = pair_pos[s_ord]
                 pair_slots = pair_slots[s_ord]
             rows_np = (pair_pos // topk).astype(np.int32)
-            cols_np = (pair_pos % topk).astype(np.int32)
             r = mx.array(rows_np)
             rhs = mx.array(pair_slots)
             xr = h[r][:, None, :]
-            wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None]
+            wk = None
+            if not compact_pairs:
+                cols_np = (pair_pos % topk).astype(np.int32)
+                wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None]
             o = _qwen_moe_group_ffn(xr, rhs, wk, p1, p3, p2)
             pairs[mx.array(pair_pos.astype(np.int32))] = o
             if gi + 1 < len(groups):
@@ -1078,7 +1088,9 @@ class QwenSlabLayer:
                 prev_y = pairs
         if prev_y is not None:
             mx.eval(pairs)
-        return pairs.reshape(h.shape[0], topk, -1).sum(axis=1).astype(h.dtype), idx_np
+        values = pairs.reshape(h.shape[0], topk, -1)
+        y = _reduce_streamed_pairs(values, w) if compact_pairs else values.sum(axis=1).astype(h.dtype)
+        return y, idx_np
 
 
 class QwenSlabModel:

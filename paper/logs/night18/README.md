@@ -821,6 +821,13 @@ All short texts and finish reasons agree; both runs score 251/256.
 The earliest complete short reply goes from 23.29 to 41.16 s. All
 explanations reach 32 tokens; 165 full texts agree across widths.
 
+At width 256, [keeping each routed projection in BF16](qwen30-streamed-pair-reduction.jsonl)
+until the final FP32 weighted reduction further improves the short
+burst from 50.88 to 43.64 s and the 32-token burst from 192.16 to
+187.22 s. Expert bytes, all 256 texts and finish reasons agree
+with the previous 256-row path in each burst. Peak Metal allocation
+of the short burst falls from 3.34 to 3.25 GiB.
+
 ```sh
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 256 --compact-rows 256
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" long --requests 256 --compact-rows 256 --long-tokens 32

@@ -22,6 +22,14 @@ def test_down_residual_rounding():
     assert mx.array_equal(got, expected).item()
 
 
+def test_streamed_pair_reduction_keeps_fp32_router_weights():
+    values = mx.random.normal((256, 8, 128), key=mx.random.key(819)).astype(mx.bfloat16)
+    weights = mx.softmax(mx.random.normal((256, 8), key=mx.random.key(203)))
+    weighted = weights[..., None] * values.astype(mx.float32)
+    expected = weighted.sum(axis=1).astype(mx.bfloat16)
+    assert mx.array_equal(q._reduce_streamed_pairs(values, weights), expected).item()
+
+
 @pytest.mark.parametrize("rows", [12, 16, 24, 32])
 def test_q4_decode_plan_splits_expert_fanout_without_changing_products(rows):
     slots = mx.broadcast_to(mx.arange(8, dtype=mx.uint32)[None, :], (rows, 8))
