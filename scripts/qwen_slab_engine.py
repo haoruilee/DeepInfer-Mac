@@ -196,6 +196,17 @@ class MmapExpertReader:
         self._fds.clear()
 
 
+class RaggedCursor:
+    """Shared write indices, RoPE offsets and causal mask for one ragged decode step."""
+
+    def __init__(self, positions, n_kv_heads):
+        self.offsets = mx.array(positions, mx.int32)
+        self.limit = int(np.max(positions)) + 1
+        self.write = (mx.arange(len(positions), dtype=mx.int32)[:, None],
+                      mx.arange(n_kv_heads, dtype=mx.int32)[None, :], self.offsets[:, None])
+        self.mask = mx.arange(self.limit, dtype=mx.int32)[None, None, None, :] <= self.offsets[:, None, None, None]
+
+
 class QwenGQA:
     """Standard Grouped-Query Attention with Qwen3 per-head RMSNorm (`q_norm`, `k_norm`) and RoPE."""
 
@@ -234,7 +245,7 @@ class QwenGQA:
         x: mx.array,
         k_cache: mx.array,
         v_cache: mx.array,
-        pos: int | np.ndarray | PageCursor,
+        pos: int | np.ndarray | RaggedCursor | PageCursor,
     ) -> mx.array:
         """Batched 1-token decode across B rows: supports both uniform `int` pos and ragged `pos_vec [B]`."""
         a = self.a
@@ -259,39 +270,40 @@ class QwenGQA:
                 q, k_cache[:, :, : p + 1, :], v_cache[:, :, : p + 1, :], scale=self.scale
             )
         else:
-            pos_np = np.asarray(pos, dtype=np.int32)
-            pos_mx = mx.array(pos_np, dtype=mx.int32)
-            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos_mx)
-            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos_mx)
-            b_mx = mx.arange(B, dtype=mx.int32)[:, None]
-            h_mx = mx.arange(a.n_kv_heads, dtype=mx.int32)[None, :]
-            p_mx = pos_mx[:, None]
-            k_cache[b_mx, h_mx, p_mx, :] = k.squeeze(2).astype(mx.bfloat16)
-            v_cache[b_mx, h_mx, p_mx, :] = v.squeeze(2).astype(mx.bfloat16)
-            max_len = int(pos_np.max()) + 1
-            mask = mx.arange(max_len, dtype=mx.int32)[None, None, None, :] <= pos_mx[:, None, None, None]
+            cursor = pos if isinstance(pos, RaggedCursor) else RaggedCursor(pos, a.n_kv_heads)
+            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=cursor.offsets)
+            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=cursor.offsets)
+            k_cache[cursor.write] = k.squeeze(2).astype(mx.bfloat16)
+            v_cache[cursor.write] = v.squeeze(2).astype(mx.bfloat16)
             o = mx.fast.scaled_dot_product_attention(
-                q, k_cache[:, :, :max_len, :], v_cache[:, :, :max_len, :], scale=self.scale, mask=mask
+                q, k_cache[:, :, :cursor.limit, :], v_cache[:, :, :cursor.limit, :],
+                scale=self.scale, mask=cursor.mask
             )
         o = o.transpose(0, 2, 1, 3).reshape(B, a.n_heads * a.head_dim)
         return self.o_proj(o)
 
 
-@lru_cache(maxsize=1)
-def _moe_mix_kernel():
+@lru_cache(maxsize=2)
+def _moe_mix_kernel(ordered=False):
     """Fuse FP32 route weighting, ordered top-k reduction and BF16 output."""
     return mx.fast.metal_kernel(
-        name="qwen_route_mix", input_names=["values", "weights"], output_names=["mixed"],
+        name="qwen_route_mix_ordered" if ordered else "qwen_route_mix",
+        input_names=["values", "weights"] + (["inverse"] if ordered else []), output_names=["mixed"],
         source="""
             uint d = thread_position_in_grid.x, row = thread_position_in_grid.y;
             uint width = values_shape[2], k = values_shape[1];
             float acc = 0.0f;
             for (uint j = 0; j < k; ++j) {
                 uint pair = row * k + j;
-                acc += float(values[pair * width + d]) * weights[pair];
+                #if REORDER
+                uint src = inverse[pair];
+                #else
+                uint src = pair;
+                #endif
+                acc += float(values[src * width + d]) * weights[pair];
             }
             mixed[row * width + d] = bfloat16_t(acc);
-        """, header="#pragma clang fp contract(off)\n")
+        """, header=f"#define REORDER {int(ordered)}\n#pragma clang fp contract(off)\n")
 
 
 @lru_cache(maxsize=1)
@@ -500,7 +512,8 @@ def _down_mix(act, slots, weights, projection, tile=8):
     return partial.sum(axis=1).astype(mx.bfloat16)
 
 
-def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True, residual=None) -> mx.array:
+def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *,
+                       grouped=True, residual=None, inverse=None) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     if (not grouped and p3 is None and p1[3] == 4 and xr.dtype == mx.bfloat16
             and 1 <= rhs.shape[0] <= 4 and rhs.shape[1] == 8
@@ -520,14 +533,17 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         return _down_mix(act, rhs, wk, p2)
     o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
-    if grouped:
+    if grouped and inverse is None:
         return wk * values.astype(mx.float32)
 
-    rows, k = rhs.shape
+    rows, k = rhs.shape if inverse is None else wk.shape
     width = values.shape[-1]
     if xr.dtype == mx.bfloat16:
-        return _moe_mix_kernel()(
-            inputs=[values.reshape(rows, k, width), wk], grid=(width, rows, 1),
+        inputs = [values.reshape(rows, k, width), wk]
+        if inverse is not None:
+            inputs.append(inverse)
+        return _moe_mix_kernel(inverse is not None)(
+            inputs=inputs, grid=(width, rows, 1),
             threadgroup=(min(width, 256), 1, 1), output_shapes=[(rows, width)],
             output_dtypes=[mx.bfloat16])[0]
     weighted = wk * values.astype(mx.float32)
@@ -588,14 +604,27 @@ def _route_eight(logits, slots, normalize):
 def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
     if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
         w, rhs = _route_eight(logits, slots, normalize)
-        return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections, grouped=False, residual=residual)
-    w, idx = _route_topk(logits, k, normalize)
-    if h.shape[0] * k <= 64:
-        # Broadcast each row inside gather_qmm, including short prefills.
-        return _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w.reshape(-1, 1), *projections, grouped=False)
-    rhs = slots[idx.reshape(-1)]
+        if h.shape[0] < 8:
+            return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections,
+                                      grouped=False, residual=residual)
+        # Eight rows already have 64 routes: coalesce duplicate expert slots
+        # so both quantized projections can reuse the same weight tiles.
+        rhs = rhs.reshape(-1)
+    else:
+        w, idx = _route_topk(logits, k, normalize)
+        if h.shape[0] * k <= 64:
+            # Broadcast each row inside gather_qmm, including short prefills.
+            return _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w.reshape(-1, 1), *projections,
+                                      grouped=False)
+        rhs = slots[idx.reshape(-1)]
     order = mx.argsort(rhs)
     xr = h[order // k][:, None, :]
+    if h.dtype == mx.bfloat16 and h.shape[0] == 8 and k == 8:
+        inverse = mx.zeros_like(order)
+        inverse[order] = mx.arange(order.size, dtype=order.dtype)
+        # Read the sorted projections in router order, weighting and reducing
+        # directly to [rows, hidden] instead of scattering the FP32 pairs.
+        return _qwen_moe_group_ffn(xr, rhs[order], w, *projections, inverse=inverse)
     grouped = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
     # Restore router order: repeated-index atomic adds can round
     # differently on each prefill and change later greedy tokens.
@@ -1182,6 +1211,8 @@ def step_stage_wave(
     a = model.a
     # Resolve page growth before taking any layer cache references.
     pos = ws.pos
+    if isinstance(pos, np.ndarray):
+        pos = RaggedCursor(pos, a.n_kv_heads)
     # Use two-step prediction only if one decode sweep can exceed the slab.
     predict = (resident_slots is None and a.is_moe and isinstance(model.store, ExpertStore)
                and model.store.slabs[model.layers[model.lo].key].slots
@@ -1321,6 +1352,8 @@ def _bind_single(model, slots, token):
 
 def _single_step(plan, ws, h, a):
     pos = ws.pos
+    if isinstance(pos, np.ndarray):
+        pos = RaggedCursor(pos, a.n_kv_heads)
     for i, layer, slots, projections in plan:
         h = h + layer.attn.decode_step(mx.fast.rms_norm(h, layer.in_norm, a.rms_norm_eps),
                                       ws.k_cache[i], ws.v_cache[i], pos)

@@ -117,3 +117,21 @@ def test_streamed_demand_precedes_lookahead(tmp_path, monkeypatch):
         assert requests[1] == (ordered[width:2 * width], True)
     finally:
         model.close()
+
+
+
+def test_sorted_expert_mix_restores_router_order():
+    mx.random.seed(97)
+    rows, k, dim = 8, 8, 128
+    values = mx.random.normal((rows * k, dim)).astype(mx.bfloat16)
+    weights = mx.softmax(mx.random.normal((rows, k)), axis=-1)
+    order = mx.argsort(mx.random.uniform(shape=(rows * k,)))
+    inverse = mx.zeros_like(order)
+    inverse[order] = mx.arange(order.size, dtype=order.dtype)
+    expected = (values[inverse].reshape(rows, k, dim).astype(mx.float32) * weights[..., None])
+    expected = expected.sum(axis=1).astype(mx.bfloat16)
+    mixed = q._moe_mix_kernel(True)(
+        inputs=[values.reshape(rows, k, dim), weights, inverse],
+        grid=(dim, rows, 1), threadgroup=(dim, 1, 1),
+        output_shapes=[(rows, dim)], output_dtypes=[mx.bfloat16])[0]
+    assert mx.array_equal(mixed, expected).item()
