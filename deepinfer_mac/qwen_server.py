@@ -122,9 +122,10 @@ class Backend:
         if common:
             return encoded, common
 
-    def fresh_batch(self, rows):
+    def fresh_batch(self, rows, width):
         encoded = {row: self.encode(chat) for row, chat in rows}
-        if sum(len(ids) for _, ids in encoded.values()) <= (self.prefill_chunk or 512):
+        limit = self.prefill_chunk or (1024 if width > 16 else 512)
+        if sum(len(ids) for _, ids in encoded.values()) <= limit:
             return encoded
 
     def prepare(self, chat, *, encoded=None):
@@ -612,7 +613,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                         front = backlog[:min(vacancies, compact_pending)]
                         if front and not any(out.cancelled for _, out in front):
                             inputs = [(row, chat) for row, (chat, _) in zip(slots, front)]
-                            fresh = await loop.run_in_executor(worker, backend.fresh_batch, inputs)
+                            fresh = await loop.run_in_executor(worker, backend.fresh_batch, inputs, width)
                             if fresh is not None and not any(out.cancelled for _, out in front):
                                 limit = width
                             else:

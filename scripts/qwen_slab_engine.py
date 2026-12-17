@@ -356,8 +356,9 @@ def _q4_decode_plan_kernel():
             uint pair = threadgroup_position_in_grid.x;
             uint lane = thread_position_in_threadgroup.x;
             uint expert = slots[pair];
-            uint4 mask;
-            for (uint i = 0; i < 4; ++i) {
+            constexpr uint WORDS = (PAIRS + 31) / 32;
+            uint mask[WORDS];
+            for (uint i = 0; i < WORDS; ++i) {
                 uint candidate = i * 32 + lane;
                 bool same = candidate < PAIRS && slots[candidate] == expert;
                 mask[i] = uint(simd_vote::vote_t(simd_ballot(same)));
@@ -370,16 +371,16 @@ def _q4_decode_plan_kernel():
                     mask[i] = 0;
                 }
                 mask[word] &= ~0u << bit;
-                uint4 group(128);
+                device uint* group = plan + pair * 4;
+                for (uint i = 0; i < 4; ++i) group[i] = PAIRS;
                 if (before % 4 == 0) {
                     for (uint i = 0; i < 4; ++i) {
-                        while (word < 4 && !mask[word]) ++word;
-                        if (word == 4) break;
+                        while (word < WORDS && !mask[word]) ++word;
+                        if (word == WORDS) break;
                         group[i] = word * 32 + ctz(mask[word]);
                         mask[word] &= mask[word] - 1;
                     }
                 }
-                reinterpret_cast<device uint4*>(plan)[pair] = group;
             }
         """)
 
@@ -404,8 +405,8 @@ def _shared_gate_up_kernel(planned=False):
             uint lane = thread_position_in_threadgroup.x & 31;
             uint expert = slots[pair];
             #if PLANNED
-            uint4 recorded = reinterpret_cast<const device uint4*>(plan)[pair];
-            if (recorded[0] >= 128) return;
+            const device uint* recorded = plan + pair * 4;
+            if (recorded[0] >= ROWS * 8) return;
             constexpr uint FANOUT = 4;
             #else
             ulong mask = expert_votes(slots, expert, lane, ROWS * 8);
@@ -425,7 +426,7 @@ def _shared_gate_up_kernel(planned=False):
                     bias[j] = float(biases[row * (DIM / 64) + d / 64]);
                 }
                 #if PLANNED
-                for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+                for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
                     uint r = recorded[i] / 8;
                 #else
                 ulong remaining = mask;
@@ -452,7 +453,7 @@ def _shared_gate_up_kernel(planned=False):
                 }
             }
             #if PLANNED
-            for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+            for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
                 uint dest = recorded[i];
             #else
             for (uint i = 0; i < FANOUT && mask; ++i) {
@@ -561,8 +562,8 @@ def _shared_down_kernel(weighted, planned=False):
             uint lane = thread_position_in_threadgroup.x & 31;
             uint slot = slots[pair];
             #if PLANNED
-            uint4 recorded = reinterpret_cast<const device uint4*>(plan)[pair];
-            if (recorded[0] >= 128) return;
+            const device uint* recorded = plan + pair * 4;
+            if (recorded[0] >= ROWS * 8) return;
             constexpr uint FANOUT = 4;
             #else
             ulong mask = expert_votes(slots, slot, lane, ROWS * 8);
@@ -582,7 +583,7 @@ def _shared_down_kernel(weighted, planned=False):
                     bias[j] = float(biases[group]);
                 }
                 #if PLANNED
-                for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+                for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
                     uint offset = (recorded[i] * HIDDEN + d) / 4;
                 #else
                 ulong remaining = mask;
@@ -604,7 +605,7 @@ def _shared_down_kernel(weighted, planned=False):
                 }
             }
             #if PLANNED
-            for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+            for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
                 uint dest = recorded[i];
             #else
             for (uint i = 0; i < FANOUT && mask; ++i) {
@@ -647,7 +648,7 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     plan = None
     if (not grouped and p3 is None and p1[3] == 4 and xr.dtype == mx.bfloat16
-            and (rhs.shape[0] in (1, 2, 3, 4, 8, 16) or (decode and 5 <= rhs.shape[0] <= 16))
+            and (rhs.shape[0] in (1, 2, 3, 4, 8, 16) or (decode and 5 <= rhs.shape[0] <= 32))
             and rhs.shape[1] == 8
             and xr.shape[-1] % 512 == 0 and p1[0].shape[1] % 8 == 0):
         plan = _q4_decode_plan(rhs) if rhs.shape[0] > 8 else None
@@ -664,10 +665,12 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         if rhs.shape[0] == 1:
             return _single_down_mix(act, rhs, wk, p2, residual=residual)
         return _down_mix(act, rhs, wk, p2)
-    if (not grouped and (rhs.shape[0] in (8, 16) or (decode and 5 <= rhs.shape[0] <= 16))
+    if (not grouped and (rhs.shape[0] in (8, 16) or (decode and 5 <= rhs.shape[0] <= 32))
             and rhs.shape[1] == 8 and act.dtype == mx.bfloat16
             and act.shape[-1] == 768 and p2[0].shape[1] == 2048 and p2[3] == 4):
-        o = _down_mix(act, rhs, None, p2, plan=plan)
+        # Four columns leave more active threadgroups in flight on wide waves.
+        tile = 4 if rhs.shape[0] > 16 else 8
+        o = _down_mix(act, rhs, None, p2, tile=tile, plan=plan)
     else:
         o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
@@ -771,7 +774,7 @@ def _route_sorted_eight(logits, slots, normalize):
 
 
 def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *, decode=False):
-    if ((h.shape[0] == 16 or (decode and 9 <= h.shape[0] < 16))
+    if ((h.shape[0] == 16 or (decode and 9 <= h.shape[0] <= 32))
             and h.shape[1] == 2048 and h.dtype == mx.bfloat16 and k == 8 and logits.shape[-1] == 128):
         gate, up, down = projections
         if up is None and gate[3] == down[3] == 4 and down[0].shape[1:] == (2048, 96):

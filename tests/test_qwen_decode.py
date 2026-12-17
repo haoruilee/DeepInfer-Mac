@@ -22,7 +22,7 @@ def test_down_residual_rounding():
     assert mx.array_equal(got, expected).item()
 
 
-@pytest.mark.parametrize("rows", [12, 16])
+@pytest.mark.parametrize("rows", [12, 16, 24, 32])
 def test_q4_decode_plan_splits_expert_fanout_without_changing_products(rows):
     slots = mx.broadcast_to(mx.arange(8, dtype=mx.uint32)[None, :], (rows, 8))
     plan = q._q4_decode_plan(slots)
@@ -30,7 +30,7 @@ def test_q4_decode_plan_splits_expert_fanout_without_changing_products(rows):
         for row in range(0, rows, 4):
             first = row * 8 + expert
             assert plan[first].tolist() == [first + step * 8 for step in range(4)]
-    assert int(mx.sum(plan < 128).item()) == rows * 8
+    assert int(mx.sum(plan < rows * 8).item()) == rows * 8
 
     def projection(shape, seed):
         values = mx.random.normal(shape, key=mx.random.key(seed)).astype(mx.bfloat16) * 0.02
@@ -39,7 +39,7 @@ def test_q4_decode_plan_splits_expert_fanout_without_changing_products(rows):
     x = mx.random.normal((rows, 512), key=mx.random.key(4)).astype(mx.bfloat16)
     gate_up, down = projection((8, 1536, 512), 8), projection((8, 2048, 768), 9)
     full = q._shared_gate_up(x, slots, gate_up, plan=plan)
-    parts = [q._shared_gate_up(x[i:i+8], slots[i:i+8], gate_up) for i in (0, 8)]
+    parts = [q._shared_gate_up(x[i:i+8], slots[i:i+8], gate_up) for i in range(0, rows, 8)]
     assert mx.array_equal(full, mx.concatenate(parts)).item()
     actual = q._down_mix(full, slots, None, down, plan=plan)
     expected = mx.concatenate([q._down_mix(part, slots[:part.shape[0]], None, down) for part in parts])

@@ -577,6 +577,28 @@ PYTHONPATH=. python experiments/qwen_resident_http_burst.py "$SLAB" mixed --resi
 PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --rows 6
 ```
 
+## A 32-row resident wave with smaller down-projection tiles
+
+In the [same-checkpoint M4 replay](qwen30-resident-32.jsonl), DeepInfer
+increases 32 concurrent 128-token continuations from 127.12 to
+143.86 tokens/s. The previous DeepInfer path and the new kernel return
+all 4,096 IDs in common. MLX-LM 0.32.2 reaches 130.07 tokens/s;
+both engines answer 15 of the 16 short questions. Peak Metal use is
+16.57 versus 17.20 GiB. The faster path shares Q4 weight reads in
+groups of four routed rows and uses four output columns per down tile.
+
+On streaming HTTP, raising the resident compact limit from 16 to 32
+finishes 32 short requests in 3.50 versus 4.06 s (all replies match,
+29 correct). For 32 fixed 128-token continuations, the whole burst
+falls from 38.84 to 30.84 s, and 20 full texts match. For 64 staggered
+requests with 8–128 output tokens, the wide path finishes in 26.65
+instead of 33.70 s, with 56 admissions into live waves and 50 matching
+texts. All rows in the latter two workloads reach their output caps.
+
+```sh
+PYTHONPATH=. python experiments/qwen_resident_http_burst.py "$SLAB" mixed --requests 32 --resident-rows 32
+```
+
 ## Aligned exact index tiles
 
 [Real-input replay](deepseek-aligned-score.jsonl): a 24 GiB M3 scores

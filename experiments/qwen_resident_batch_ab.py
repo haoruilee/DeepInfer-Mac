@@ -93,7 +93,7 @@ if __name__ == "__main__":
     p.add_argument("engine", choices=("resident", "mlx-lm"))
     p.add_argument("model", type=Path)
     p.add_argument("--tokens", type=int, default=128)
-    p.add_argument("--rows", type=int, choices=range(1, 17), default=8)
+    p.add_argument("--rows", type=int, choices=range(1, 33), default=8)
     p.add_argument("--resident-prefill-tokens", type=int, default=256,
                    help="use the resident prefill kernel up to this total prompt length")
     args = p.parse_args()

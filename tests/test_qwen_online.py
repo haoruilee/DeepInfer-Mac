@@ -198,9 +198,10 @@ def test_online_wider_streamed_wave_drains_for_long_prompt(tokenized_slab, width
     asyncio.run(run())
 
 
-def test_resident_compact_wave_refills_and_drains_for_long_prompt(tokenized_slab):
-    app = create_qwen_app(tokenized_slab, 0.01, resident_compact_rows=16)
-    jobs = [(n, 3 + n % 5, 1 + n % 8) for n in range(24)]
+@pytest.mark.parametrize("width", [16, 32])
+def test_resident_compact_wave_refills_and_drains_for_long_prompt(tokenized_slab, width):
+    app = create_qwen_app(tokenized_slab, 0.01, resident_compact_rows=width)
+    jobs = [(n, 3 + n % 5, 1 + n % 8) for n in range(width + 8)]
     jobs.append((100, 140, 3))
 
     async def run():
@@ -219,7 +220,7 @@ def test_resident_compact_wave_refills_and_drains_for_long_prompt(tokenized_slab
             assert first == second
             assert first[-1] == expected
             stats = (await client.get("/stats")).json()["scheduler"]
-            assert stats["max_rows"] == 16
+            assert stats["max_rows"] == width
             assert stats["refills"] >= 2
             assert stats["completed"] == 2 * len(jobs) + 1
 

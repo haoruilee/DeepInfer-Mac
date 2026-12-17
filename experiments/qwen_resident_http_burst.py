@@ -11,8 +11,7 @@ import mlx.core as mx
 import uvicorn
 
 from deepinfer_mac.qwen_server import create_qwen_app
-from qwen_streamed_burst import TOPICS
-from qwen_streamed_online import MIXED
+from qwen_streamed_burst import QUESTIONS, TOPICS
 
 
 async def replay(model, mode, count, resident_rows):
@@ -20,8 +19,8 @@ async def replay(model, mode, count, resident_rows):
     prompts = [f"Explain {topic} in five detailed paragraphs." for topic in topics[:count]]
     answers = []
     if mode == "short":
-        prompts = [q + " Return only the answer." for q, _ in MIXED[:count]]
-        answers = [a for _, a in MIXED[:count]]
+        prompts = [q + " Return only the answer." for q, _ in QUESTIONS[:count]]
+        answers = [a for _, a in QUESTIONS[:count]]
     limit = 8 if mode == "short" else 128
     work = [(prompt, limit, 0.) for prompt in prompts]
     if mode == "mixed":
@@ -88,7 +87,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("mode", choices=("short", "long", "mixed"))
-    p.add_argument("--requests", type=int, choices=(8, 16), default=16)
-    p.add_argument("--resident-rows", type=int, choices=(4, 8, 16), default=4)
+    p.add_argument("--requests", type=int, choices=(8, 16, 32), default=16)
+    p.add_argument("--resident-rows", type=int, choices=(4, 8, 16, 32), default=4)
     args = p.parse_args()
     print(json.dumps(asyncio.run(replay(args.model.expanduser(), args.mode, args.requests, args.resident_rows))))

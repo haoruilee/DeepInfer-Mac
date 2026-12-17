@@ -276,7 +276,7 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 
 各组件如何协同见 [docs/architecture.md](docs/architecture.md)。
 
-Qwen3-30B 驻留服务可用 `--paged-attention` 在已缓存的长文档上合并最多八个短追问。大量独立短请求排队时，可用 `--resident-compact-rows 8` 或 `16` 提高吞吐（默认 4 路）；30B 专家驻留可用 `--cache-gb 16`。用 SSD 流式加载专家时，可把 `--compact-rows` 设为 32、64 或 128（默认 16 路），让更多短请求共享专家读取。见[同机实测](paper/logs/night18/)。
+Qwen3-30B 驻留服务可用 `--paged-attention` 在已缓存的长文档上合并最多八个短追问。大量独立短请求排队时，可用 `--resident-compact-rows 8`、`16` 或 `32` 提高吞吐（默认 4 路）；30B 专家驻留可用 `--cache-gb 16`。用 SSD 流式加载专家时，可把 `--compact-rows` 设为 32、64 或 128（默认 16 路），让更多短请求共享专家读取。见[同机实测](paper/logs/night18/)。
 
 ## 验证
 
