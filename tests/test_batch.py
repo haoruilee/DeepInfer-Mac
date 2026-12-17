@@ -80,14 +80,33 @@ def test_rows_are_independent(setup):
     assert _cos(full[:, :3], half) > 0.9999
 
 
-@pytest.mark.parametrize("rows,dynamic", [([3, 3], "0"), ([2, 3, 1], "0"), ([2, 3, 1], "1")])
+@pytest.mark.parametrize("rows,dynamic", [([3, 3], "0"), ([2, 3, 1], "0"), ([2, 3, 1], "1"), ([2, 2, 2, 3], "1")])
 def test_expert_parallel_matches_one_machine(setup, tmp_path, rows, dynamic):
-    """2 and 3 local processes (unequal row counts) reproduce the one-process batch, also when
+    """Two to four local processes (unequal row counts) reproduce the one-process batch, also when
     the expert shares are rebalanced after every step."""
     root, llm = setup
     n = sum(rows)
     steps = _tokens(n, llm.args.vocab_size)
     want, _ = _local(llm, steps, n)
+    got = _run_ep(root, tmp_path, rows, steps, dynamic)
+    assert got.shape == want.shape
+    assert _cos(got, want) > 0.9999
+
+
+def test_ep_singleton_shards_match_local_partitions(setup, tmp_path):
+    # B=1 uses different projection kernels. Isolate transport error by
+    # holding the local batch shapes fixed across both sides.
+    root, llm = setup
+    rows = [1, 2, 1, 2]
+    steps = _tokens(sum(rows), llm.args.vocab_size)
+    cuts = np.cumsum([0] + rows)
+    parts = [_local(llm, [step[a:b] for step in steps], b-a)[0]
+             for a, b in zip(cuts, cuts[1:])]
+    got = _run_ep(root, tmp_path, rows, steps, "1")
+    assert _cos(got, np.concatenate(parts, axis=1)) > 0.9999
+
+
+def _run_ep(root, tmp_path, rows, steps, dynamic):
     job = json.dumps({"prompt": PROMPT, "steps": steps, "rows": rows})
     port = 5700 + 10 * len(rows) + 40 * int(dynamic)
     env = dict(os.environ, EP_DYNAMIC=dynamic)
@@ -95,9 +114,7 @@ def test_expert_parallel_matches_one_machine(setup, tmp_path, rows, dynamic):
     procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(len(rows)), str(port), str(tmp_path / f"r{r}.npy"), job], env=env)
              for r in range(len(rows))]
     assert all(p.wait(timeout=300) == 0 for p in procs)
-    got = np.concatenate([np.load(tmp_path / f"r{r}.npy") for r in range(len(rows))], axis=1)
-    assert got.shape == want.shape
-    assert _cos(got, want) > 0.9999
+    return np.concatenate([np.load(tmp_path / f"r{r}.npy") for r in range(len(rows))], axis=1)
 
 
 @pytest.mark.parametrize(

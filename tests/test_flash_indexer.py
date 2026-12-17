@@ -447,3 +447,22 @@ def test_index_balance_tracks_speed_without_gaps():
         assert all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
     lengths = [hi - lo for lo, hi in spans]
     assert 2.9 < lengths[1] / lengths[0] < 3.1
+
+
+def test_partitioned_decode_matches_dense_across_boundaries():
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_slc_scores
+    from deepinfer_mac.model.ops import index_head_sum
+
+    n = 65539
+    mx.random.seed(201)
+    q = fp4_act_quant(mx.random.normal((1, 32, 128)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.random.normal((n, 128)).astype(mx.bfloat16))
+    w = mx.random.normal((1, 32)).astype(mx.bfloat16)
+    raw = index_head_sum(mx.einsum("lhd,td->lht", q, k), w)
+    assert mx.array_equal(_dense_slc_scores(q, w, k), raw).item()
+    scores = mx.concatenate([raw, raw, raw, mx.zeros_like(raw)])
+    vis = mx.array([0, 37, n - 1, n + 5])
+    winners = radix_topk_sorted(scores, vis, 512, pad_to=520)
+    # Five rows force the unpartitioned reference, with identical scores.
+    reference = radix_topk_sorted(mx.concatenate([scores, raw]), mx.concatenate([vis, vis[:1]]), 512, pad_to=520)
+    assert mx.array_equal(winners, reference[:4]).item()

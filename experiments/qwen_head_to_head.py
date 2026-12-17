@@ -80,6 +80,8 @@ def main():
         seconds = perf_counter() - start
         assert len(tokens) == count or args.orders and tokens[-1] == eos
         row = dict(warmup=not args.orders and i == 0, input_ids=ids, output_ids=tokens, first_s=ttft, total_s=seconds)
+        if args.engine == "slab":
+            row.update(store_bytes=model.store.stats["bytes"], store_wait_s=model.store.stats["wait_s"])
         if args.orders:
             answer = tokenizer.decode(tokens).strip()
             row.update(id=400 + i, expected=expected, answer=answer, correct=answer == expected)

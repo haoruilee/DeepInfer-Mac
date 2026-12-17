@@ -1317,7 +1317,10 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
     """MoE.__call__ for this machine's rows when the routed experts are split between the
     machines: each machine runs its own experts for every machine's rows, then returns the
     other machines' shares."""
-    w, idx, xq, y = ffn._rs_c(x, ffn._bias(x, None))
+    if not hasattr(ffn, "_ep_route"):
+        ffn._ep_route = mx.compile(ffn._route_inputs)
+        ffn._ep_shared = mx.compile(ffn._shared_output)
+    w, idx, xq = ffn._ep_route(x, ffn._bias(x, None))
     t = time.perf_counter()
     # xq is fp8-fake-quantized: it travels exactly as one byte per value plus scales
     codes, scales = _fp8_encode(xq)
@@ -1326,13 +1329,19 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
     idx_np = np.asarray(idx, dtype=np.int64)
     msg = [_wire_view(codes), _wire_view(scales), _wire_view(weights), idx_np.astype(np.int16)]
 
-    def prefetch_local():
+    y = ffn._ep_shared(x)
+
+    def overlap_local():
+        # Issue the independent shared expert while peers exchange routes.
+        mx.async_eval(y)
+        if not READAHEAD:
+            return
         # Schedule known local experts only after the full-duplex exchange
         # is in flight, so CPU bucketing and SSD reads do not delay the sends.
         local = idx_np[owner(idx_np, layer, mesh.world) == mesh.rank]
         _issue_readahead(ffn.experts, ffn.key, np.unique(local).tolist())
 
-    theirs = mesh.exchange({r: msg for r in mesh.peers}, overlap=prefetch_local if READAHEAD else None)
+    theirs = mesh.exchange({r: msg for r in mesh.peers}, overlap=overlap_local)
     theirs = {r: [_fp8_decode(mx.array(v[0]), _mx(v[1], True)).astype(xq.dtype), v[2], v[3].astype(np.int64)] for r, v in theirs.items()}
     t = _timed("ep.exchange-in", t)
     order = [mesh.rank] + mesh.peers  # own rows first
@@ -1356,9 +1365,9 @@ def moe_ep(ffn, x: mx.array, mesh: Mesh, layer: int) -> mx.array:
         k = theirs[r][2].shape[0]
         back[r] = [output[o : o + k]]
         o += k
-    got = mesh.exchange(back)
-    _timed("ep.exchange-out", t)
     y = y + y_all[: x.shape[0]]
+    got = mesh.exchange(back, overlap=lambda: mx.async_eval(y))
+    _timed("ep.exchange-out", t)
     for r in mesh.peers:
         y = y + mx.array(got[r][0])
     return y.astype(x.dtype)

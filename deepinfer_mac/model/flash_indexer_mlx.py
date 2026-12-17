@@ -257,6 +257,22 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     k_eff = min(k, T)
     if k_eff <= 0:
         return mx.full((R, target_w), -1, dtype=mx.int32)
+    if R <= 4 and T >= 32768 and k_eff <= 512:
+        # A single long row otherwise serializes both histogram passes and
+        # the ordered scan on one threadgroup. A global winner must survive
+        # its contiguous partition. Concatenate in position order for ties.
+        parts = min(32, (T + 8191) // 8192)
+        width = (T + parts - 1) // parts
+        offsets = mx.arange(parts, dtype=mx.int32) * width
+        limits = mx.clip(mx.minimum(visible.astype(mx.int32), T)[:, None] - offsets, 0, width)
+        padded = mx.pad(scores_bf16, [(0, 0), (0, parts * width - T)]) if T % parts else scores_bf16
+        local = radix_topk_sorted(padded.reshape(R * parts, width), limits.reshape(-1), k_eff)
+        local = local.reshape(R, parts, k_eff)
+        ids = mx.where(local < 0, -1, local + offsets[None, :, None]).reshape(R, -1)
+        winners = mx.take_along_axis(scores_bf16, mx.maximum(ids, 0), axis=1)
+        winners = mx.where(ids < 0, mx.array(-mx.inf, mx.bfloat16), winners)
+        selected = radix_topk_sorted(winners, mx.full((R,), parts * k_eff, mx.int32), k_eff, target_w)
+        return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
     idx = _radix_topk_kernel()(
         inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
         grid=(R * 128, 1, 1),
@@ -2119,6 +2135,16 @@ def flash_indexer_enabled() -> bool:
 def _dense_slc_scores(q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE) -> mx.array:
     """Exact BF16 scores `[R, T_slab]` computed in SLC-sized key slabs without `[R, 32, T]` DRAM spill."""
     T_s = k_slab.shape[0]
+    if (T_s >= 32768 and q.shape == (1, 32, 128)
+            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16):
+        # The candidate kernel also supports the full contiguous block range.
+        # Accumulate the 32 heads in place instead of spilling a [32,T] tensor.
+        nb = (T_s + 7) // 8
+        blocks = mx.arange(nb, dtype=mx.int32)[None, :]
+        return _score_blocks_kernel()(
+            inputs=[q, w, k_slab, blocks, mx.array([T_s], mx.int32)],
+            grid=(((nb + 31) // 32) * 128, 1, 1), threadgroup=(128, 1, 1),
+            output_shapes=[(1, nb * 8)], output_dtypes=[mx.bfloat16])[0][:, :T_s]
     if T_s <= kt:
         return index_head_sum(mx.einsum("lhd,td->lht", q, k_slab), w)
     parts = []
@@ -2159,6 +2185,24 @@ def _dense_slab(
     return idx, cand_blocks
 
 
+def _slab_cosines(q, w, visibility, threshold):
+    """Read all long-slab admission decisions with one GPU fence per layer."""
+    starts, scores = [], []
+    for lo in range(0, len(q), SLAB_QUERIES):
+        hi = min(len(q), lo + SLAB_QUERIES)
+        if hi - lo < 16 or visibility[hi - 1] < max(threshold, 131072):
+            continue
+        stride = max(1, (hi - lo) // 32)
+        queries = q[lo:hi:stride].astype(mx.float32)
+        weights = w[lo:hi:stride].astype(mx.float32)
+        n = queries.shape[0]
+        vectors = (queries * mx.maximum(weights, 0)[..., None]).reshape(n, -1)
+        vectors = vectors / mx.maximum(mx.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+        scores.append((mx.sum(mx.square(vectors.sum(axis=0))) - n) / (n * (n - 1)))
+        starts.append(lo)
+    return dict(zip(starts, mx.stack(scores).tolist())) if scores else {}
+
+
 def _dosa_slab(
     q: mx.array,
     w: mx.array,
@@ -2172,6 +2216,7 @@ def _dosa_slab(
     cand_block_size: int,
     carry_vote_ids: mx.array | None,
     common_vis: int,
+    cosine: float | None,
     profile=None,
 ) -> tuple[mx.array, mx.array | None, mx.array | None]:
     """Run GPU Certified DoSA-Metal on one causal query slab `[R, 32, 128]` over `k_slab [T_s, 128]`.
@@ -2191,12 +2236,6 @@ def _dosa_slab(
     # The squared resultant gives mean pairwise cosine in O(R*H*D), with
     # no R x R matrix. This dispatch heuristic never masks a single key.
     if T_s >= 131072:
-        sample_q = q[::max(1, R // 32)].astype(mx.float32)
-        sample_w = w[::max(1, R // 32)].astype(mx.float32)
-        vectors = (sample_q * mx.maximum(sample_w, 0)[..., None]).reshape(sample_q.shape[0], -1)
-        vectors = vectors / mx.maximum(mx.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
-        n = vectors.shape[0]
-        cosine = ((mx.sum(mx.square(vectors.sum(axis=0))) - n) / (n * (n - 1))).item()
         if profile is not None:
             profile.setdefault("query_cosine", []).append(cosine)
         # Smaller scans have less work to amortize seed and planner costs.
@@ -2461,6 +2500,7 @@ def run_flash_indexer(
     k_rho_all = None
     k_sample = None
     if use_dosa_call:
+        cosines = _slab_cosines(q_bf, w_bf, host_vis, min_keys_dosa)
         k_rho_all = _key_l2_norm_kernel()(
             inputs=[index_k[:max_vis_call]],
             grid=(max_vis_call, 1, 1),
@@ -2494,7 +2534,7 @@ def run_flash_indexer(
                 attn.is_candidate_source,
                 a.candidate_topk_blocks,
                 a.candidate_block_size,
-                carry_votes, int(host_vis[b0]), profile,
+                carry_votes, int(host_vis[b0]), cosines.get(b0), profile,
             )
             # Re-evaluate coherence on the next slab. A dense decision
             # invalidates the votes, not the remainder of this context.
@@ -2568,14 +2608,22 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     vis = mx.clip(visible.astype(mx.int32) - start, 0, local_keys.shape[0])
     q, w = q.astype(mx.bfloat16), w.astype(mx.bfloat16)
     begin = time.perf_counter()
-    idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
-    # Score the compact selection, not the full local index. This keeps
-    # certified screening on the same path as unsharded index calls.
-    scores = _compact_refine_kernel(False)(
-        inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
-                mx.zeros((rows,), mx.int32), vis],
-        grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
-        output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
+    if rows == 1:
+        # Single-token scans already have exact BF16 scores. Keep them on
+        # device until the winners are gathered instead of refining twice.
+        dense = _dense_slc_scores(q, w, local_keys)
+        idx = radix_topk_sorted(dense, vis, k, pad_to=k)
+        scores = mx.where(idx < 0, mx.array(-mx.inf, mx.bfloat16),
+                          mx.take_along_axis(dense, mx.maximum(idx, 0), axis=1))
+    else:
+        idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
+        # Score the compact selection, not the full local index. This keeps
+        # certified screening on the same path as unsharded index calls.
+        scores = _compact_refine_kernel(False)(
+            inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
+                    mx.zeros((rows,), mx.int32), vis],
+            grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
+            output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
     # Local ID + 1 leaves zero for padding, including fully invisible rows.
     # Large shards retain the 32-bit path; never truncate a global position.
     width = min(k, local_keys.shape[0])

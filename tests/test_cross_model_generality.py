@@ -438,6 +438,7 @@ def test_shared_down_weighting_matches_gather_mix():
         expected = q._moe_mix_kernel()(
             inputs=[o.reshape(4, 8, 2048), w], grid=(2048, 4, 1),
             threadgroup=(256, 1, 1), output_shapes=[(4, 2048)], output_dtypes=[mx.bfloat16])[0]
-        assert mx.array_equal(q._down_mix(x, slots, w, (*packed, 4)), expected).item()
+        for n in (2, 3, 4):
+            assert mx.array_equal(q._down_mix(x[:n], slots[:n], w[:n], (*packed, 4)), expected[:n]).item()
         single = q._single_down_mix(x[:1], slots[:1], w[:1], (*packed, 4))
         assert mx.array_equal(single, expected[:1]).item()

@@ -513,7 +513,7 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         else:
             u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
         act = (nn.silu(g) * u).astype(xr.dtype)
-    if (not grouped and rhs.shape in ((1, 8), (4, 8)) and act.dtype == mx.bfloat16 and p2[3] == 4
+    if (not grouped and 1 <= rhs.shape[0] <= 4 and rhs.shape[1] == 8 and act.dtype == mx.bfloat16 and p2[3] == 4
             and act.shape[-1] == 768 and p2[0].shape[1] == 2048):
         if rhs.shape[0] == 1:
             return _single_down_mix(act, rhs, wk, p2, residual=residual)
@@ -543,42 +543,51 @@ def _route_topk(logits, k, normalize):
     return w, idx
 
 
-@lru_cache(maxsize=1)
-def _route_slots_kernel():
+@lru_cache(maxsize=2)
+def _route_slots_kernel(normalize=False):
     """One SIMD group per row; keep four probabilities per lane in registers."""
     return mx.fast.metal_kernel(
-        name="qwen_route_slots", input_names=["probs", "slots"], output_names=["weights", "physical"],
+        name="qwen_route_slots_norm" if normalize else "qwen_route_slots",
+        header=f"#define NORMALIZE {int(normalize)}\n",
+        input_names=["probs", "slots"], output_names=["weights", "physical"],
         source="""
             uint row = threadgroup_position_in_grid.x;
             uint lane = thread_position_in_threadgroup.x;
-            float p[4];
+            float p[4], selected = 0, total = 0;
             for (uint j = 0; j < 4; ++j)
                 p[j] = probs[row * 128 + j * 32 + lane];
             for (uint i = 0; i < 8; ++i) {
                 float best = simd_max(max(max(p[0], p[1]), max(p[2], p[3])));
+                total += best;
                 uint id = 128;
                 for (uint j = 0; j < 4; ++j)
                     if (p[j] == best) id = min(id, j * 32 + lane);
                 id = simd_min(id);
                 if (lane == i) {
-                    weights[row * 8 + i] = best;
+                    selected = best;
                     physical[row * 8 + i] = slots[id];
                 }
                 for (uint j = 0; j < 4; ++j)
                     if (j * 32 + lane == id) p[j] = -INFINITY;
             }
+            #if NORMALIZE
+            selected /= total;
+            #endif
+            if (lane < 8) weights[row * 8 + lane] = selected;
         """)
+
+
+def _route_eight(logits, slots, normalize):
+    rows = logits.shape[0]
+    probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+    return _route_slots_kernel(normalize)(
+        inputs=[probs, slots], grid=(rows * 32, 1, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(rows, 8), (rows, 8)], output_dtypes=[mx.float32, mx.uint32])
 
 
 def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
     if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
-        rows = h.shape[0]
-        probs = mx.softmax(logits.astype(mx.float32), axis=-1)
-        w, rhs = _route_slots_kernel()(
-            inputs=[probs, slots], grid=(rows * 32, 1, 1), threadgroup=(32, 1, 1),
-            output_shapes=[(rows, k), (rows, k)], output_dtypes=[mx.float32, mx.uint32])
-        if normalize:
-            w = w / mx.sum(w, axis=-1, keepdims=True)
+        w, rhs = _route_eight(logits, slots, normalize)
         return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections, grouped=False, residual=residual)
     w, idx = _route_topk(logits, k, normalize)
     if h.shape[0] * k <= 64:
@@ -629,8 +638,7 @@ class QwenSlabLayer:
 
     def resident_ffn(self, h: mx.array, slots: mx.array, *, decode=False, residual=None) -> mx.array:
         """Keep top-k routing and physical slot grouping on device."""
-        slab = self.store.slabs[self.key]
-        projections = slab.moe_projections()
+        projections = self.store.slabs[self.key].moe_projections()
         run = _resident_decode if decode else _resident_ffn
         args = h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections
         if residual is None:
@@ -1066,10 +1074,13 @@ class WaveKVState:
             assert all(sk.length == seq_kvs[0].length for sk in seq_kvs)
             self.pos = int(seq_kvs[0].length)
         self.last_ids: dict[str, list[int]] = {}
+        self.recurrent: dict[str, list[int]] = {}
         mx.eval(*self.k_cache.values(), *self.v_cache.values())
 
     def swap_slot(self, r0: int, count: int, sk: SeqKV, a: QwenArgs) -> None:
         assert self.ragged and isinstance(self.pos, np.ndarray)
+        self.recurrent.clear()
+        self.last_ids.clear()
         L = sk.length
         r1 = r0 + count
         for i in range(self.lo, self.hi):
@@ -1126,6 +1137,12 @@ def prefill_stage_batch(
     return h_cat, seq_kvs, sigs
 
 
+def _predict_routes(previous, current):
+    """Only recurrent experts earn speculative I/O under cache pressure."""
+    prior = set(previous)
+    return [e for e in current if e in prior]
+
+
 def step_stage_wave(
     model: QwenSlabModel,
     ws: WaveKVState,
@@ -1144,14 +1161,24 @@ def step_stage_wave(
     a = model.a
     # Resolve page growth before taking any layer cache references.
     pos = ws.pos
+    # Use two-step prediction only if one decode sweep can exceed the slab.
+    predict = (resident_slots is None and a.is_moe and isinstance(model.store, ExpertStore)
+               and model.store.slabs[model.layers[model.lo].key].slots
+               < len(model.layers) * min(a.n_experts, h.shape[0] * a.top_k))
+
+    def hints(layer):
+        if predict and layer.key in ws.recurrent:
+            return ws.recurrent[layer.key]
+        return ws.last_ids.get(layer.key, [0] if not a.is_moe else None)
+
     prev_h = None
     for i in range(model.lo, model.hi):
         lay = model.layers[i]
         if resident_slots is None:
-            lay.issue_readahead(ws.last_ids.get(lay.key, [0] if not a.is_moe else None))
+            lay.issue_readahead(hints(lay))
             if i + 1 < model.hi:
                 nxt_lay = model.layers[i + 1]
-                nxt_ids = ws.last_ids.get(nxt_lay.key, [0] if not a.is_moe else None)
+                nxt_ids = hints(nxt_lay)
             else:
                 nxt_lay = model.layers[model.lo]
                 nxt_ids = next_wave_first_ids
@@ -1166,8 +1193,19 @@ def step_stage_wave(
         if resident_slots is not None:
             h = lay.resident_ffn(normed, resident_slots[i], decode=True, residual=h)
         else:
+            previous = ws.last_ids.get(lay.key)
             fo, _ = lay.ffn_forward(normed, last_ids=ws.last_ids, next_layer=nxt_lay, next_ids=nxt_ids)
             h = h + fo
+            if predict and lay.readahead:
+                # Promote experts repeated on consecutive steps. Only these
+                # high-confidence predictions get a two-layer head start.
+                if previous:
+                    ws.recurrent[lay.key] = _predict_routes(previous, ws.last_ids[lay.key])
+                if i + 2 < model.hi:
+                    ahead = model.layers[i + 2]
+                    hot = ws.recurrent.get(ahead.key)
+                    if hot:
+                        lay.store.prefetch(ahead.key, hot[:ahead.readahead], optional=True, cold=True)
         if not a.is_moe:
             if prev_h is not None:
                 mx.eval(prev_h)
@@ -1237,10 +1275,39 @@ def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_
     yield from _decode_steps(model, ws, slots, token, max_new - 1)
 
 
+def _bind_single(model, slots, token):
+    """Bind immutable Q4 projections for a single decode stream, not KV arena pointers."""
+    a = model.a
+    if slots is None or token.size != 1 or (a.dim, a.n_experts, a.top_k) != (2048, 128, 8):
+        return None
+    plan = []
+    for i, layer in model.layers.items():
+        projections = layer.store.slabs[layer.key].moe_projections()
+        down = projections[2]
+        if down[3] != 4 or down[0].shape[1:] != (2048, 96) or layer.in_norm.dtype != mx.bfloat16:
+            return None
+        plan.append((i, layer, slots[i], projections))
+    return plan
+
+
+def _single_step(plan, ws, h, a):
+    pos = ws.pos
+    for i, layer, slots, projections in plan:
+        h = h + layer.attn.decode_step(mx.fast.rms_norm(h, layer.in_norm, a.rms_norm_eps),
+                                      ws.k_cache[i], ws.v_cache[i], pos)
+        normed = mx.fast.rms_norm(h, layer.post_norm, a.rms_norm_eps)
+        h = _resident_decode(normed, layer.gate(normed), slots, 8, a.norm_topk_prob, projections, h)
+    ws.advance()
+    return h
+
+
 def _decode_steps(model, ws, slots, token, count):
+    plan = _bind_single(model, slots, token)
     pending = None
     for _ in range(count):
-        hd = step_stage_wave(model, ws, model.embed(token), resident_slots=slots)
+        h = model.embed(token)
+        hd = (_single_step(plan, ws, h, model.a) if plan and h.dtype == mx.bfloat16
+              else step_stage_wave(model, ws, h, resident_slots=slots))
         logits = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
         token = mx.argmax(logits, axis=-1)
         if slots is None:

@@ -78,3 +78,15 @@ def test_rejected_neural_inputs_trimmed_before_lookup(tmp_path, monkeypatch):
         assert actual == expected and trims == [22]
     finally:
         model.close()
+
+
+def test_fused_normalized_routes_and_recurrent_priority():
+    mx.random.seed(291)
+    slots = mx.arange(127, -1, -1).astype(mx.uint32)
+    for logits in (mx.random.normal((8, 128)), mx.zeros((1, 128))):
+        weights, physical = q._route_eight(logits, slots, True)
+        ref, idx = q._route_topk(logits, 8, True)
+        assert mx.array_equal(physical, slots[idx]).item()
+        assert mx.array_equal(weights, ref).item()
+    recurrent = q._predict_routes([7, 3, 2], [1, 2, 4, 7])
+    assert recurrent == [2, 7]

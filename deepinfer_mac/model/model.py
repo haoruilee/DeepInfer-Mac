@@ -807,17 +807,21 @@ class MoE:
         self.bias_vl = d.get("ffn.gate.bias_vl")
         self.shared = [Linear(d, f"ffn.shared_experts.{w}") for w in ("w1", "w2", "w3")]
 
-    def _route_shared(self, x, bias):
-        """Gate (sqrt-softplus scores, bias picks, raw scores weigh) and the shared expert."""
+    def _route_inputs(self, x, bias):
+        """Gate with biased selection but unbiased mixture weights."""
         scores = mx.sqrt(mx.logaddexp(x.astype(mx.float32) @ self.gate_w.T, 0.0))
         idx = mx.argpartition(-(scores + bias), kth=self.topk - 1, axis=-1)[:, : self.topk]
         w = mx.take_along_axis(scores, idx, axis=-1)
         if self.topk > 1:
             w = w / (w.sum(-1, keepdims=True) + 1e-20)
+        return w * self.a.route_scale, idx, act_quant(x)
+
+    def _shared_output(self, x):
         w1, w2, w3 = self.shared
-        xq = act_quant(x)
-        y = w2(swiglu(w1(x), w3(x), self.a.swiglu_limit).astype(x.dtype)).astype(mx.float32)
-        return w * self.a.route_scale, idx, xq, y
+        return w2(swiglu(w1(x), w3(x), self.a.swiglu_limit).astype(x.dtype)).astype(mx.float32)
+
+    def _route_shared(self, x, bias):
+        return (*self._route_inputs(x, bias), self._shared_output(x))
 
     def _prune(self, x, w, idx_np):
         """Opt-in byte savers for SSD-bound runs. Both renormalize the surviving routing weights to
