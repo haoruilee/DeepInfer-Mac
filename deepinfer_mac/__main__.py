@@ -81,6 +81,8 @@ def serve(a):
         raise ValueError("--paged-attention requires --backend qwen")
     if a.compact_rows is not None and a.backend != "qwen":
         raise ValueError("--compact-rows requires --backend qwen")
+    if a.resident_compact_rows is not None and a.backend != "qwen":
+        raise ValueError("--resident-compact-rows requires --backend qwen")
     if a.backend == "qwen":
         from .qwen_server import create_qwen_app
         if a.packed_kv:
@@ -89,7 +91,8 @@ def serve(a):
             raise ValueError("Qwen chat manages batch size automatically; leave --rows at its default")
         width = a.spec_k if a.spec or a.draft_model else 0
         app = create_qwen_app(a.model, a.cache_gb if a.cache_gb is not None else 4, width, a.draft_model,
-                              paged=a.paged_attention, prefill_chunk=a.prefill_chunk, compact_rows=a.compact_rows or 16)
+                              paged=a.paged_attention, prefill_chunk=a.prefill_chunk, compact_rows=a.compact_rows or 16,
+                              resident_compact_rows=a.resident_compact_rows or 4)
         return uvicorn.run(app, host=a.host, port=a.port, log_level="info")
 
     from .server import create_app
@@ -138,6 +141,8 @@ def main(argv=None):
             p.add_argument("--paged-attention", action="store_true", help="read resident Qwen decode KV directly through Metal page tables")
             p.add_argument("--compact-rows", type=int, choices=(16, 32, 64, 128),
                            help="maximum SSD-streamed Qwen compact wave (default: 16)")
+            p.add_argument("--resident-compact-rows", type=int, choices=(4, 8, 16),
+                           help="maximum Qwen resident compact wave (default: 4)")
             p.add_argument("--draft-model", help="optional MLX-LM Qwen draft checkpoint for resident chat")
             p.add_argument("--host", default="127.0.0.1")
             p.add_argument("--port", type=int, default=8000)

@@ -272,6 +272,14 @@ references as `peak_shared_pages` and full prefix pages read in place
 as `peak_borrowed_pages`. See the
 [30B shared-document replays](paper/logs/night18/#batched-suffixes-of-a-warmed-document).
 
+For queued compact requests with all experts resident, use
+`--resident-compact-rows 8` or `16`. With Qwen3-30B-A3B, `--cache-gb 16`
+fits the expert slab. The scheduler combines short fresh prompts when
+at least eight are ready, and refills the wave as requests finish.
+Choose this mode for burst throughput; the four-row default starts
+the first few replies sooner. See the
+[streaming HTTP replay](paper/logs/night18/#resident-compact-waves-over-streaming-http).
+
 When experts stream from SSD, the scheduler combines compact requests
 in waves of up to 16. For large queued bursts, try `--compact-rows 32`,
 `64` or `128`. A compact

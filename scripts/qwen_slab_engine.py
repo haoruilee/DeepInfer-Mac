@@ -347,9 +347,9 @@ inline uint first_pair(ulong mask) {
 
 @lru_cache(maxsize=1)
 def _q4_decode_plan_kernel():
-    """Assign each 16-row route to a read of its expert's weight tile."""
+    """Group up to four rows that read the same expert weight tile."""
     return mx.fast.metal_kernel(
-        name="qwen_q4_decode_plan16",
+        name="qwen_q4_decode_plan",
         input_names=["slots"],
         output_names=["plan"],
         source="""
@@ -357,8 +357,11 @@ def _q4_decode_plan_kernel():
             uint lane = thread_position_in_threadgroup.x;
             uint expert = slots[pair];
             uint4 mask;
-            for (uint i = 0; i < 4; ++i)
-                mask[i] = uint(simd_vote::vote_t(simd_ballot(slots[i * 32 + lane] == expert)));
+            for (uint i = 0; i < 4; ++i) {
+                uint candidate = i * 32 + lane;
+                bool same = candidate < PAIRS && slots[candidate] == expert;
+                mask[i] = uint(simd_vote::vote_t(simd_ballot(same)));
+            }
             if (lane == 0) {
                 uint word = pair >> 5, bit = pair & 31;
                 uint before = popcount(mask[word] & ((1u << bit) - 1));
@@ -382,9 +385,10 @@ def _q4_decode_plan_kernel():
 
 
 def _q4_decode_plan(slots):
+    pairs = slots.size
     return _q4_decode_plan_kernel()(
-        inputs=[slots], grid=(128 * 32, 1, 1), threadgroup=(32, 1, 1),
-        output_shapes=[(128, 4)], output_dtypes=[mx.uint32])[0]
+        inputs=[slots], template=[("PAIRS", pairs)], grid=(pairs * 32, 1, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(pairs, 4)], output_dtypes=[mx.uint32])[0]
 
 
 @lru_cache(maxsize=2)
@@ -639,13 +643,14 @@ def _prefill_swiglu():
 
 
 def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *,
-                       grouped=True, residual=None, inverse=None) -> mx.array:
+                       grouped=True, residual=None, inverse=None, decode=False) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     plan = None
     if (not grouped and p3 is None and p1[3] == 4 and xr.dtype == mx.bfloat16
-            and rhs.shape[0] in (1, 2, 3, 4, 8, 16) and rhs.shape[1] == 8
+            and (rhs.shape[0] in (1, 2, 3, 4, 8, 16) or (decode and 5 <= rhs.shape[0] <= 16))
+            and rhs.shape[1] == 8
             and xr.shape[-1] % 512 == 0 and p1[0].shape[1] % 8 == 0):
-        plan = _q4_decode_plan(rhs) if rhs.shape[0] == 16 else None
+        plan = _q4_decode_plan(rhs) if rhs.shape[0] > 8 else None
         act = _shared_gate_up(xr, rhs, p1, plan)
     else:
         g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=grouped)
@@ -659,7 +664,8 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         if rhs.shape[0] == 1:
             return _single_down_mix(act, rhs, wk, p2, residual=residual)
         return _down_mix(act, rhs, wk, p2)
-    if (not grouped and rhs.shape in ((8, 8), (16, 8)) and act.dtype == mx.bfloat16
+    if (not grouped and (rhs.shape[0] in (8, 16) or (decode and 5 <= rhs.shape[0] <= 16))
+            and rhs.shape[1] == 8 and act.dtype == mx.bfloat16
             and act.shape[-1] == 768 and p2[0].shape[1] == 2048 and p2[3] == 4):
         o = _down_mix(act, rhs, None, p2, plan=plan)
     else:
@@ -764,13 +770,14 @@ def _route_sorted_eight(logits, slots, normalize):
         output_dtypes=[mx.float32, mx.uint32, mx.uint32, mx.uint32])
 
 
-def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
-    if h.shape == (16, 2048) and h.dtype == mx.bfloat16 and k == 8 and logits.shape[-1] == 128:
+def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *, decode=False):
+    if ((h.shape[0] == 16 or (decode and 9 <= h.shape[0] < 16))
+            and h.shape[1] == 2048 and h.dtype == mx.bfloat16 and k == 8 and logits.shape[-1] == 128):
         gate, up, down = projections
         if up is None and gate[3] == down[3] == 4 and down[0].shape[1:] == (2048, 96):
             w, idx = _route_topk(logits, k, normalize)
             return _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w, *projections,
-                                      grouped=False, residual=residual)
+                                      grouped=False, residual=residual, decode=decode)
     if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
         if h.shape[0] == 8 and h.dtype == mx.bfloat16:
             gate, up, down = projections
@@ -785,7 +792,7 @@ def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
         w, rhs = _route_eight(logits, slots, normalize)
         if h.shape[0] < 8:
             return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections,
-                                      grouped=False, residual=residual)
+                                      grouped=False, residual=residual, decode=decode)
         rhs = rhs.reshape(-1)
     else:
         w, idx = _route_topk(logits, k, normalize)
@@ -811,7 +818,9 @@ def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
 
 
 # Decode has a fixed shape; avoid caching a graph per prompt length.
-_resident_decode = mx.compile(_resident_ffn)
+@mx.compile
+def _resident_decode(h, logits, slots, k, normalize, projections, residual=None):
+    return _resident_ffn(h, logits, slots, k, normalize, projections, residual, decode=True)
 
 
 class QwenSlabLayer:

@@ -526,6 +526,47 @@ PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --row
 PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --rows 16 --resident-prefill-tokens 512
 ```
 
+## Resident compact waves over streaming HTTP
+
+The [loopback HTTP runs](qwen30-resident-http-bursts.jsonl) used the
+same resident 4-bit Qwen3-30B-A3B checkpoint on one 24 GiB M4. Requests
+shared no document. The server combined up to 512 prompt tokens per
+prefill batch, reused vacant decode slots, and kept the four-row
+default. With `--resident-compact-rows 16`:
+
+| Workload | Default 4 rows (s) | Up to 16 rows (s) | Matching full texts |
+|---|---:|---:|---:|
+| 16 short questions | 3.54 | 1.84 | 16/16; both 15 correct |
+| 16 explanations × 128 tokens | 25.93 | 19.22 | 5/16 |
+| 32 staggered requests, 8–128 tokens | 17.60 | 14.66–15.11 | 22/32 in each run |
+
+All explanation and staggered rows reached their own output cap.
+Sixteen staggered requests entered live slots in each 16-row run.
+Peak Metal memory was 16.41 versus 16.11 GiB on that workload.
+The first full short reply took 1.39 versus 0.79 s in the wider and
+four-row runs, respectively.
+
+The [fixed-work resident decode replay](qwen30-resident-ragged-widths.jsonl)
+isolates the weight-plan change when queues shrink to non-power-of-two
+widths. The new kernel returns the same IDs as the previous DeepInfer
+kernel at every tested width (128 output tokens per row). On the same
+laptop and same-weight MLX-LM 0.32.2:
+
+| Rows | Previous DeepInfer tok/s | New DeepInfer tok/s | MLX-LM tok/s | Each engine's short-answer score |
+|---:|---:|---:|---:|---:|
+| 6 | 78.88 | 93.01 | 78.79 | 6/6 |
+| 12 | 97.26 | 103.88 | 100.36 | 11/12 |
+| 15 | 102.60 | 108.45 | 104.84 | 14/15 |
+
+At 16 rows, the repeated control remains near 110.7 tok/s with or
+without the change. The application-level comparison above includes
+prefill and admission policy; the table here times subsequent tokens.
+
+```sh
+PYTHONPATH=. python experiments/qwen_resident_http_burst.py "$SLAB" mixed --resident-rows 16
+PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --rows 6
+```
+
 ## Aligned exact index tiles
 
 [Real-input replay](deepseek-aligned-score.jsonl): a 24 GiB M3 scores

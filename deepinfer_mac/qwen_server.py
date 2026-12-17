@@ -122,6 +122,11 @@ class Backend:
         if common:
             return encoded, common
 
+    def fresh_batch(self, rows):
+        encoded = {row: self.encode(chat) for row, chat in rows}
+        if sum(len(ids) for _, ids in encoded.values()) <= (self.prefill_chunk or 512):
+            return encoded
+
     def prepare(self, chat, *, encoded=None):
         system, ids = self.encode(chat) if encoded is None else encoded
         self.reused = 0
@@ -290,23 +295,41 @@ class RollingBatch:
 
     def prefill_forks(self, encoded, common, events):
         """Finish a warmed document burst with one batched suffix prefill."""
+        backend = self.backend
+        suffixes = [ids[common:] for _, ids in encoded.values()]
+        prefix = backend.session.kv.prefix(common)
+        # At shorter contexts native batched GQA is faster than carrying
+        # a custom branch mask. Long prefixes amortize that mask.
+        hidden, copies = qwen._fork_resident(backend.model, self.slots, prefix, suffixes,
+                                             pack_shared_prefix=common >= _PACKED_FORK_CONTEXT)
+        self.finish_resident_prefills(encoded, hidden, copies, common, events)
+
+    def prefill_fresh(self, encoded, events):
+        from mlx import core as mx
+        import numpy as np
+
+        model = self.backend.model
+        prompts = [ids for _, ids in encoded.values()]
+        lengths = [len(ids) for ids in prompts]
+        hidden, caches, _ = qwen.prefill_stage_batch(
+            model, model.embed([token for ids in prompts for token in ids]), lengths,
+            resident_slots=self.slots, group_fresh=True)
+        last = mx.array(np.cumsum(lengths, dtype=np.int32) - 1)
+        self.finish_resident_prefills(encoded, hidden[last], caches, 0, events)
+
+    def finish_resident_prefills(self, encoded, hidden, caches, reused, events):
         from mlx import core as mx
 
         backend = self.backend
         model = backend.model
-        session = backend.session
-        prompts = [ids for _, ids in encoded.values()]
-        suffixes = [ids[common:] for ids in prompts]
-        prefix = session.kv.prefix(common)
-        # At shorter contexts native batched GQA is faster than carrying
-        # a custom branch mask. Long prefixes amortize that mask.
-        hidden, copies = qwen._fork_resident(model, self.slots, prefix, suffixes,
-                                             pack_shared_prefix=common >= _PACKED_FORK_CONTEXT)
         logits = model.head(mx.fast.rms_norm(hidden, model.norm, model.a.rms_norm_eps))
         tokens = mx.argmax(logits, axis=-1).tolist()
-        backend.reused = common
-        for row, ids, kv, token in zip(encoded, prompts, copies, tokens, strict=True):
-            session.prefix, session.kv = ids, kv
+        if backend.session is None:
+            backend.session = qwen.QwenSession(model, [], prefill_chunk=backend.prefill_chunk or 256)
+        session = backend.session
+        backend.reused = reused
+        for (row, (system, ids)), kv, token in zip(encoded.items(), caches, tokens, strict=True):
+            backend.system, session.prefix, session.kv = system, ids, kv
             self.finish_prefill(row, self.prefills[row], session, token, events)
 
     def prefill_resident(self, events, fork=None):
@@ -406,7 +429,7 @@ class RollingBatch:
                     self.close()
                     self.rows[row] = state
 
-    def advance(self, additions, cancelled, fork=None):
+    def advance(self, additions, cancelled, fork=None, fresh=None):
         backend = self.backend
         if backend.resident and self.slots is None:
             self.slots = backend.model.resident_slot_table()
@@ -420,7 +443,9 @@ class RollingBatch:
         if self.wave is not None and any(r in cancelled for r in self.order):
             self.close()
 
-        if backend.resident:
+        if fresh is not None:
+            self.prefill_fresh(fresh, events)
+        elif backend.resident:
             self.prefill_resident(events, fork)
         elif self.prefills:
             self.prefill_streamed(events)
@@ -474,7 +499,7 @@ def choose_request(backlog, history, active):
 
 
 def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False,
-                    paged=False, prefill_chunk=None, compact_rows=16):
+                    paged=False, prefill_chunk=None, compact_rows=16, resident_compact_rows=4):
     root = Path(root)
     pending = asyncio.Queue()
     stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
@@ -485,6 +510,9 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
             loop = asyncio.get_running_loop()
             backend = await loop.run_in_executor(
                 worker, partial(Backend, root, cache_gb, draft_tokens, draft_root, paged, prefill_chunk=prefill_chunk))
+            if resident_compact_rows > 4 and (not backend.resident or draft_tokens or expert_affinity):
+                await loop.run_in_executor(worker, backend.model.close)
+                raise ValueError("wide resident waves require resident greedy Qwen without expert affinity")
             app.state.backend = backend
             pump = asyncio.create_task(dispatch(backend, worker))
             try:
@@ -513,7 +541,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         rolling = backend.model.a.is_moe and not draft_tokens
         affinity = rolling and (expert_affinity or not backend.resident)
         capacity = 4 if rolling else 1
-        queued_cap = compact_rows if rolling and not backend.resident else _WIDE_FORK_ROWS
+        queued_cap = compact_rows if rolling and not backend.resident else max(_WIDE_FORK_ROWS, resident_compact_rows)
         streamed_prefill_limit = 4096 if compact_rows == 128 else 2048
         backlog = []
         stopping = False
@@ -540,6 +568,9 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                             stopping = True
                             break
                         backlog.append(job)
+                elif rolling and backend.resident and resident_compact_rows > 4 and first[1].compact:
+                    if pending.qsize() < resident_compact_rows - 1:
+                        await asyncio.sleep(_WIDE_FORK_WAIT_S)
                 elif rolling and pending.empty():
                     await asyncio.sleep(0.002)
             batch = RollingBatch(backend, affinity, streamed_prefill_limit=streamed_prefill_limit) if rolling else None
@@ -561,6 +592,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                         del jobs[row]
                     additions = []
                     fork = None
+                    fresh = None
                     # Drain a wide wave to fewer than four active rows before
                     # admitting a long prompt. Live slot IDs need not be dense.
                     limit = capacity
@@ -572,6 +604,19 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                         # Open a larger wave only when enough compact requests are ready.
                         full_width = 1 << (max(ready_short, 1).bit_length() - 1)
                         limit = max(8, min(compact_rows, full_width))
+                    elif (rolling and backend.resident and resident_compact_rows > 4 and ready_short >= 8
+                          and compact_pending and not batch.prefills and all(out.compact for out in jobs.values())):
+                        width = min(resident_compact_rows, 1 << (ready_short.bit_length() - 1))
+                        slots = [row for row in range(width) if row not in jobs]
+                        vacancies = max(0, width - len(jobs))
+                        front = backlog[:min(vacancies, compact_pending)]
+                        if front and not any(out.cancelled for _, out in front):
+                            inputs = [(row, chat) for row, (chat, _) in zip(slots, front)]
+                            fresh = await loop.run_in_executor(worker, backend.fresh_batch, inputs)
+                            if fresh is not None and not any(out.cancelled for _, out in front):
+                                limit = width
+                            else:
+                                fresh = None
                     elif rolling and not affinity and not jobs and backend.has_long_prefix():
                         front = backlog[:_WIDE_FORK_ROWS]
                         if len(front) == _WIDE_FORK_ROWS and not any(out.cancelled for _, out in front):
@@ -614,7 +659,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                     stats["active"] = len(jobs)
                     stats["max_rows"] = max(stats["max_rows"], len(jobs))
                     if rolling:
-                        events = await loop.run_in_executor(worker, batch.advance, additions, cancelled, fork)
+                        events = await loop.run_in_executor(worker, batch.advance, additions, cancelled, fork, fresh)
                     else:
                         if stream is None:
                             stream = backend.generate(additions[0][1])

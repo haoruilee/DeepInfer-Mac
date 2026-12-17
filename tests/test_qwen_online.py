@@ -198,6 +198,34 @@ def test_online_wider_streamed_wave_drains_for_long_prompt(tokenized_slab, width
     asyncio.run(run())
 
 
+def test_resident_compact_wave_refills_and_drains_for_long_prompt(tokenized_slab):
+    app = create_qwen_app(tokenized_slab, 0.01, resident_compact_rows=16)
+    jobs = [(n, 3 + n % 5, 1 + n % 8) for n in range(24)]
+    jobs.append((100, 140, 3))
+
+    async def run():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            async def ask(n, repeat, limit):
+                response = await client.post("/v1/chat/completions", json={
+                    "messages": [dict(role="user", content=(str(n) + " ") * repeat)], "max_tokens": limit})
+                response.raise_for_status()
+                return response.json()["choices"][0]
+
+            expected = await ask(*jobs[-1])
+            first = await asyncio.gather(*(ask(*job) for job in jobs))
+            second = await asyncio.gather(*(ask(*job) for job in jobs))
+            assert first == second
+            assert first[-1] == expected
+            stats = (await client.get("/stats")).json()["scheduler"]
+            assert stats["max_rows"] == 16
+            assert stats["refills"] >= 2
+            assert stats["completed"] == 2 * len(jobs) + 1
+
+    asyncio.run(run())
+
+
 def test_online_wide_fork_requires_eight_short_branches_of_cached_document(tokenized_slab, monkeypatch):
     monkeypatch.setattr(qwen_server, "_FORK_MIN_CONTEXT", 48)
     monkeypatch.setattr(qwen_server, "_PACKED_FORK_CONTEXT", 64)

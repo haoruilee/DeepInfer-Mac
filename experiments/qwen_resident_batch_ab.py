@@ -9,16 +9,13 @@ import mlx.core as mx
 from tokenizers import Tokenizer
 
 from qwen_streamed_online import MIXED
-from qwen_sustained import TOPICS
+from qwen_streamed_burst import TOPICS
 
 
 def run(root, engine, count, rows=8, resident_prefill_tokens=256):
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
-    extended = TOPICS + ("database indexes", "thermodynamic equilibrium", "poetic metre",
-                        "the Euler characteristic", "battery recycling", "shared-nothing databases",
-                        "memory bandwidth", "TCP congestion control")
-    typical = [f"Explain {topic} in five detailed paragraphs." for topic in extended[:rows]]
+    typical = [f"Explain {topic} in five detailed paragraphs." for topic in TOPICS[:rows]]
     tasks = MIXED[:rows]
     questions = [q + " Return only the answer." for q, _ in tasks]
 
@@ -96,7 +93,7 @@ if __name__ == "__main__":
     p.add_argument("engine", choices=("resident", "mlx-lm"))
     p.add_argument("model", type=Path)
     p.add_argument("--tokens", type=int, default=128)
-    p.add_argument("--rows", type=int, choices=(1, 8, 16), default=8)
+    p.add_argument("--rows", type=int, choices=range(1, 17), default=8)
     p.add_argument("--resident-prefill-tokens", type=int, default=256,
                    help="use the resident prefill kernel up to this total prompt length")
     args = p.parse_args()
