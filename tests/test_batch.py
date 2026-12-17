@@ -315,7 +315,7 @@ def test_prefill_equal_prompts_and_flexgen_schedule(setup, tmp_path):
     assert np.array_equal(np.array(got_seq), np.concatenate(want_seq, axis=1))
 
     # 2. 2-stage FlexGen weight-major sweep matches 1-process greedy decode
-    first_waves = [[7, 13, 19], [11, 23, 29]]
+    first_waves = [[7, 13, 19], [11, 23, 29], [17, 31, 9], [25, 33, 12]]
     steps = 5
     want_fg = []
     for toks_w in first_waves:
@@ -327,11 +327,14 @@ def test_prefill_equal_prompts_and_flexgen_schedule(setup, tmp_path):
             toks_w = np.array(BT.step(llm.model, bs, toks_w, sampler=greedy)).tolist()
             row.append(toks_w)
         want_fg.append(row)
-    job = json.dumps({"prompt": PROMPT, "stages": "0-2,3-5", "first": first_waves, "steps": steps, "schedule": "flexgen"})
     worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
-    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), "5985", str(tmp_path / "fg.npy"), job]) for r in range(2)]
-    assert all(p.wait(timeout=300) == 0 for p in procs)
-    assert np.array_equal(np.load(tmp_path / "fg.npy"), np.array(want_fg))
+    for mode, width in (("flexgen", None), ("cohort", 2)):
+        job = json.dumps(dict(prompt=PROMPT, stages="0-2,3-5", first=first_waves, steps=steps,
+                              schedule=mode, cohort_size=width))
+        output = tmp_path / f"{mode}.npy"
+        procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), "5985", str(output), job]) for r in range(2)]
+        assert all(p.wait(timeout=300) == 0 for p in procs)
+        assert np.array_equal(np.load(output), np.array(want_fg))
 
 
 @pytest.mark.parametrize("stages, ui_rank", [("0-1,2-3,4-5", 1), ("0-0,1-2,3-4,5-5", 0)])

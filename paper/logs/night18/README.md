@@ -190,3 +190,33 @@ Run `PYTHONPATH=. python experiments/deepseek_mesh_replay.py --context 8192
 rank with the same ordered host list and `--packed-kv` only for the second
 arm. The exact source-cache replay above uses
 `PYTHONPATH=. python experiments/deepseek_source_replay.py --context 8192`.
+
+The third arm replicated the values and kept the same sharded index.
+Rank 0 returned the first token in 204.40 s and the next eleven in
+16.04 s, faster than either striped arm at 8K. The 12 IDs again agreed,
+with 24.00 MiB of compressed value capacity on each rank. Packing
+improves the capacity trade; replication is faster at this length.
+
+## Circulating cohorts share reads and keep the stages busy
+
+[Four-rank replay](deepseek-pipeline-cohorts.jsonl), same balanced ranges
+and model as the earlier pipeline table. Eight logical waves had 16 rows
+per wave. A cohort of two waves makes one joint expert pass at each
+stage while four independent cohorts circulate. There is no global
+per-token barrier.
+
+| Schedule | Tokens/s | Last half tokens/s | Expert payload per logical wave-step (GB) |
+|---|---:|---:|---:|
+| Circulate each 16-row wave | 12.00 | 11.82 | 10.55 |
+| Circulate four two-wave cohorts | 23.72 | 24.02 | 4.85 |
+
+Both ran 2,048 output tokens and every ID agreed. At the same total
+128 in-flight rows, the earlier four 32-row waves gave 22.33 tokens/s
+and the same IDs after lining up the repeated prompt rows. The traffic
+column is the sum across ranks of last-half mean expert-store requests
+per logical wave-step, not a count of physical SSD reads.
+
+Set `PIPE_SCHEDULE=cohort PIPE_COHORT=2` on all ranks for the
+equal-length fixed-stage runner; keep eight waves and the same cut
+points (0–11 / 12–22 / 23–32 / 33–39). Use the ordinary wave schedule
+for ragged admission and dynamic stage migration.

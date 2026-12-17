@@ -55,8 +55,9 @@ else:
     stage = PL.Stage(llm.model, st, mesh, stages, len(job["first"][0]), len(job["first"]), job["steps"] + 2,
                      lambda lg: mx.argmax(lg, axis=-1), ui_rank=ui_rank, ui_indices=ui_idx)
 ui_events = []
-if job.get("schedule") == "flexgen":
-    stage.run_flexgen(job["steps"], job["first"] if rank == 0 else None)
+if job.get("schedule") in ("flexgen", "cohort"):
+    stage.run_flexgen(job["steps"], job["first"] if rank == 0 else None,
+                      cohort_size=job.get("cohort_size"))
 else:
     stage.run(job["steps"], job["first"] if rank == 0 else None,
               on_tokens=(lambda w, k, sub, _: ui_events.append([int(w), int(k), np.asarray(sub).tolist()])) if rank == ui_rank else None)

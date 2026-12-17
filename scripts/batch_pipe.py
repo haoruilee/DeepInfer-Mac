@@ -5,7 +5,7 @@ Usage: batch_pipe.py RANK HOST0,HOST1[,HOST2,...] STAGES ROWS WAVES STEPS
   STAGES e.g. 0-12,13-25,26-39, or "auto" / "auto:cold" / "auto:warm" (plan_thermal_io_stages)
   env PROMPTS=16 (distinct requests per wave; default 1), PIPE_AFFINITY=1 (pack WAVES*PROMPTS
   distinct requests into affinity-matched waves from prefill routing), CACHE_GB=4, PIPE_DYNAMIC=1,
-  PIPE_SCHEDULE=wave|flexgen
+  PIPE_SCHEDULE=wave|flexgen|cohort (PIPE_COHORT=2 waves per cohort)
   PROMPT_FILE=x.jsonl (intact prompts from experiments/datasets.py, records PROMPT_OFFSET..; implies
   ragged; PROMPT_MAX_TOKENS truncates user text), PIPE_PREFILL_CHUNK=N (ragged prefill N prompts at
   a time), PIPE_TEMP=1.0 (0 = greedy), PIPE_TOKEN_DUMP=path (rank 0 and the last rank write
@@ -37,6 +37,7 @@ NP = int(os.environ.get("PROMPTS", "1"))  # distinct requests; each gets ROWS / 
 AFFINITY = os.environ.get("PIPE_AFFINITY", "0") == "1" and NP > 1 and WAVES > 1
 DISTINCT_WAVES = AFFINITY or (os.environ.get("PIPE_DISTINCT_WAVES", "0") == "1" and WAVES > 1)
 SCHEDULE = os.environ.get("PIPE_SCHEDULE", "wave").lower()
+COHORT = int(os.environ.get("PIPE_COHORT", "2"))
 BATCH_PREFILL = os.environ.get("PIPE_BATCH_PREFILL", "1") == "1"
 SHOWCASE_FILE = os.environ.get("PIPE_SHOWCASE_FILE", "").strip()
 UI_RANK = int(os.environ.get("PIPE_UI_RANK", str(min(2, len(HOSTS) - 1)))) if SHOWCASE_FILE else None
@@ -53,7 +54,10 @@ CONTINUOUS_EOS = RAGGED and os.environ.get("PIPE_CONTINUOUS_EOS", "0") == "1"
 POISSON_LAMBDA = float(os.environ.get("PIPE_POISSON_LAMBDA", "0.0")) if CONTINUOUS_EOS else 0.0
 EOS_CYCLE = (4, 6, 8, 10, 12, 14, 18, 22)
 ALLOC_STEPS = max(STEPS, int(os.environ.get("PIPE_ALLOC_STEPS", "0")))  # KV sized for a longer run (E0 limits)
-assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen")
+assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen", "cohort")
+assert SCHEDULE != "cohort" or (1 < COHORT < WAVES and WAVES % COHORT == 0 and not (
+    RAGGED or SHOWCASE_FILE or PL.DYNAMIC or PL.FORCE
+)), "cohort requires equal-length rows, static stages and a divisor of the wave count"
 assert not (PROMPT_FILE and CONTINUOUS_EOS), "PROMPT_FILE runs decode a fixed STEPS budget; no synthetic EOS schedule"
 assert not SHARDED_PREFILL or (RAGGED and not CONTINUOUS_EOS), "PIPE_SHARDED_PREFILL needs ragged prompts without reserves"
 
@@ -541,8 +545,8 @@ def on_tokens(uw, uk, sub_toks, ustats):
     showcase_fp.flush()
 
 
-if SCHEDULE == "flexgen":
-    stage.run_flexgen(STEPS, first, on_step)
+if SCHEDULE in ("flexgen", "cohort"):
+    stage.run_flexgen(STEPS, first, on_step, cohort_size=COHORT if SCHEDULE == "cohort" else None)
 else:
     stage.run(STEPS, first, on_step, on_tokens=on_tokens if showcase_fp is not None else None)
 wall_dec_end = time.time()
@@ -616,13 +620,15 @@ if RANK == 0:
     if groups is not None:
         out["wave_groups"] = groups
 if stage.last:
-    if SCHEDULE == "flexgen":
-        by_step = sorted({k: ts for ts, _, k in stage.done_at}.items())
-        ts_list = [ts for _, ts in by_step]
-        out["tok_s_all"] = (ROWS * WAVES) * (len(ts_list) - 1) / (ts_list[-1] - ts_list[0])
+    if SCHEDULE in ("flexgen", "cohort"):
+        width = WAVES if SCHEDULE == "flexgen" else COHORT
+        ts_list = [ts for ts, w, _ in stage.done_at if w % width == 0]
+        out["tok_s_all"] = (ROWS * width) * (len(ts_list) - 1) / (ts_list[-1] - ts_list[0])
         h2_ts = ts_list[len(ts_list) // 2 :]
-        out["tok_s_second_half"] = (ROWS * WAVES) * (len(h2_ts) - 1) / (h2_ts[-1] - h2_ts[0])
-        out["tokens"] = ROWS * WAVES * len(ts_list)
+        out["tok_s_second_half"] = (ROWS * width) * (len(h2_ts) - 1) / (h2_ts[-1] - h2_ts[0])
+        out["tokens"] = ROWS * width * len(ts_list)
+        if SCHEDULE == "cohort":
+            out["waves_per_cohort"] = width
     else:
         d = stage.done_at
         out["tok_s_all"] = ROWS * (len(d) - 1) / (d[-1][0] - d[0][0])
