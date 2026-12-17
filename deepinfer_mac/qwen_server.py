@@ -199,9 +199,10 @@ class Backend:
 class RollingBatch:
     """Worker-owned state. Only committed positions survive a change of membership."""
 
-    def __init__(self, backend, expert_affinity=False):
+    def __init__(self, backend, expert_affinity=False, *, streamed_prefill_limit=2048):
         self.expert_affinity = expert_affinity
         self.backend = backend
+        self.streamed_prefill_limit = streamed_prefill_limit
         self.slots = None
         self.wave = self.stream = None
         self.rows = {}
@@ -362,7 +363,14 @@ class RollingBatch:
         pending = list(self.prefills.items())
         # Wide compact waves share one expert sweep across all pending rows.
         width = len(pending)
-        limit = backend.prefill_chunk or (2048 if width > 32 else 1024 if width > 16 else 512 if width > 4 else 256)
+        if width > 4:
+            # Each additional doubling lets the wider wave finish typical
+            # short prompts in one sweep over the expert weights.
+            full_width = 1 << (width - 1).bit_length()
+            default_limit = min(self.streamed_prefill_limit, max(512, 32 * full_width))
+        else:
+            default_limit = 256
+        limit = backend.prefill_chunk or default_limit
         budget = max(1, limit // len(pending))
         ids, lengths, histories = [], [], []
         for _, state in pending:
@@ -505,6 +513,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         affinity = rolling and (expert_affinity or not backend.resident)
         capacity = 4 if rolling else 1
         queued_cap = compact_rows if rolling and not backend.resident else _WIDE_FORK_ROWS
+        streamed_prefill_limit = 4096 if compact_rows == 128 else 2048
         backlog = []
         stopping = False
         while not stopping or backlog:
@@ -532,7 +541,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                         backlog.append(job)
                 elif rolling and pending.empty():
                     await asyncio.sleep(0.002)
-            batch = RollingBatch(backend, affinity) if rolling else None
+            batch = RollingBatch(backend, affinity, streamed_prefill_limit=streamed_prefill_limit) if rolling else None
             stream = None
             jobs = {}
             stats["batches"] += 1

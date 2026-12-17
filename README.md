@@ -273,13 +273,13 @@ as `peak_borrowed_pages`. See the
 [30B shared-document replays](paper/logs/night18/#batched-suffixes-of-a-warmed-document).
 
 When experts stream from SSD, the scheduler combines compact requests
-in waves of up to 16. For larger bursts, set `--compact-rows 32` or
-`--compact-rows 64`. A compact
+in waves of up to 16. For large queued bursts, try `--compact-rows 32`,
+`64` or `128`. A compact
 request has one message of at most 256 UTF-8 bytes and requests at most
 128 output tokens. A longer request drains the compact wave to fewer
-than four rows before admission. Each prefill iteration shares 256
-tokens across pending prompts, 512 with more than four, 1,024 with
-more than 16, or 2,048 with more than 32. Each row keeps its own
+than four rows before admission. Each prefill iteration shares a
+token budget across pending prompts, rising from 256 for a regular
+wave to 4,096 beyond 64 prompts. Each row keeps its own
 causal KV. Prompt and decode rows share expert reads within their respective
 passes. Refill favors requests with previously observed expert overlap;
 the oldest request may be bypassed twice. Wider waves improve aggregate throughput

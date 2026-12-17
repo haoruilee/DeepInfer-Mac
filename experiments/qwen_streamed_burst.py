@@ -42,17 +42,23 @@ TOPICS = (
 )
 
 
-async def replay(root, mode, requests, compact_rows):
+async def replay(root, mode, requests, compact_rows, long_tokens):
     if mode == "short":
         questions = QUESTIONS + [
             (f"What is {a} times {b}?", str(a * b))
             for a, b in zip(range(13, 45), [7, 11, 5, 9] * 8, strict=True)
+        ] + [
+            (f"What is {a} plus {b}?", str(a + b))
+            for a, b in zip(range(121, 185), [24, 95, 64, 57] * 16, strict=True)
         ]
         cases = [(q + " Return only the answer.", answer) for q, answer in questions[:requests]]
         limit = 8
     else:
-        cases = [(f"Explain {topic} in five detailed paragraphs.", None) for topic in TOPICS[:requests]]
-        limit = 48
+        cases = [(f"Explain {topic} in five detailed paragraphs.", None) for topic in TOPICS]
+        cases += [(f"Describe a common misconception about {topic}, then explain the correct idea.", None)
+                  for topic in TOPICS]
+        cases = cases[:requests]
+        limit = long_tokens
     app = create_qwen_app(root, 0.5, compact_rows=compact_rows)
     async with app.router.lifespan_context(app), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -83,8 +89,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("mode", choices=("short", "long"))
-    p.add_argument("--requests", type=int, choices=(32, 64), default=32)
-    p.add_argument("--compact-rows", type=int, choices=(16, 32, 64), default=16)
+    p.add_argument("--requests", type=int, choices=(32, 64, 128), default=32)
+    p.add_argument("--compact-rows", type=int, choices=(8, 16, 32, 64, 128), default=16,
+                   help="include the historical eight-row control")
+    p.add_argument("--long-tokens", type=int, default=48)
     args = p.parse_args()
-    print(json.dumps(asyncio.run(replay(args.model.expanduser(), args.mode, args.requests, args.compact_rows)),
-                     ensure_ascii=False))
+    result = asyncio.run(replay(args.model.expanduser(), args.mode, args.requests, args.compact_rows, args.long_tokens))
+    print(json.dumps(result, ensure_ascii=False))

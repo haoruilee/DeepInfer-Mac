@@ -136,7 +136,7 @@ def main(argv=None):
         if name == "serve":
             p.add_argument("--backend", choices=["deepseek", "qwen"], default="deepseek")
             p.add_argument("--paged-attention", action="store_true", help="read resident Qwen decode KV directly through Metal page tables")
-            p.add_argument("--compact-rows", type=int, choices=(16, 32, 64),
+            p.add_argument("--compact-rows", type=int, choices=(16, 32, 64, 128),
                            help="maximum SSD-streamed Qwen compact wave (default: 16)")
             p.add_argument("--draft-model", help="optional MLX-LM Qwen draft checkpoint for resident chat")
             p.add_argument("--host", default="127.0.0.1")

@@ -443,6 +443,35 @@ because short jobs trade first-reply latency for higher burst throughput.
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 64 --compact-rows 64
 ```
 
+## One hundred twenty-eight compact requests share a streamed wave
+
+The [128-request replay](qwen30-streamed-128.jsonl) used the same 24 GiB
+M4 Air, Qwen3-30B-A3B checkpoint and 512 MiB expert cache throughout.
+The table times the HTTP workload through ASGI, after model load and
+one warmup. The eight-row arm is the old wave limit; the current
+default is 16. All arms returned the same 128 texts and finish reasons,
+with 125/128 exact answers.
+
+| Compact cap | First completed request (s) | All requests (s) | Expert payload (GB) |
+|---|---:|---:|---:|
+| 8 | 5.85 | 176.99 | 457.00 |
+| 16 | 6.48 | 99.01 | 242.06 |
+| 64 | 8.45 | 32.30 | 71.98 |
+| 128 | 13.06–13.11 | 18.06–18.09 | 29.86 |
+
+At width 128, the whole burst was **5.48× faster** than the current
+default and **9.79× faster** than the measured eight-row control.
+For 128 explanations with 32 greedy output tokens each, width 128
+beat width 64 by **1.45×** (200.05 → 137.67 s; 537.76 → 338.98 GB).
+All requests generated 32 tokens and 88/128 full texts agreed.
+The first completion took 110.04 versus 137.67 s; opt in to 128 rows
+when full-burst throughput matters more than serving the first client.
+
+```sh
+PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 128 --compact-rows 128
+PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" long --requests 128 --compact-rows 128 --long-tokens 32
+```
+
 ## Four residual outputs from one Metal pass
 
 [Long-prefill replay](deepseek-mhc-prefill.jsonl) on a 24 GiB M4 Air,
