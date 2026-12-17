@@ -76,6 +76,14 @@ def chat(a):
 def serve(a):
     import uvicorn
 
+    if a.backend == "qwen":
+        from .qwen_server import create_qwen_app
+        if a.rows != 1:
+            raise ValueError("Qwen chat serves one request at a time")
+        width = a.spec_k if a.spec or a.draft_model else 0
+        app = create_qwen_app(a.model, a.cache_gb if a.cache_gb is not None else 4, width, a.draft_model)
+        return uvicorn.run(app, host=a.host, port=a.port, log_level="info")
+
     from .server import create_app
 
     uvicorn.run(create_app(_llm(a), rows=a.rows), host=a.host, port=a.port, log_level="info")
@@ -114,6 +122,8 @@ def main(argv=None):
             p.add_argument("--temperature", type=float, default=1.0, help="model card: 1.0")
             p.add_argument("--max-tokens", type=int, default=2048)
         if name == "serve":
+            p.add_argument("--backend", choices=["deepseek", "qwen"], default="deepseek")
+            p.add_argument("--draft-model", help="optional MLX-LM Qwen draft checkpoint for resident chat")
             p.add_argument("--host", default="127.0.0.1")
             p.add_argument("--port", type=int, default=8000)
             p.add_argument("--rows", type=int, choices=range(1, 9), default=1,

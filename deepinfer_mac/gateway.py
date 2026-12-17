@@ -29,13 +29,16 @@ class Replica:
     def url(self):
         return f"http://127.0.0.1:{self.port}"
 
-    def release(self, start, success, units=1):
+    def release(self, start, success, units=1, *, admitted_work=None):
         self.outstanding -= units
         self.pending -= 1
         if success:
             self.completed += 1
             seconds = monotonic() - start
-            sample = seconds / units
+            # Wall time includes waiting behind previously admitted work.
+            # Charging all of it to one short request feeds queue delay back
+            # into the next admission score a second time.
+            sample = seconds / (admitted_work or units)
             self.seconds_per_unit = .75 * self.seconds_per_unit + .25 * sample if self.seconds_per_unit else sample
             self.latency = .75 * self.latency + .25 * seconds if self.latency else seconds
 
@@ -68,7 +71,11 @@ def reserve(nodes, session, units=1):
 
     def score(node):
         queued = node.outstanding if node.pending else 0
-        work = (queued + units) * (node.seconds_per_unit or node.latency or initial)
+        rate = node.seconds_per_unit or node.latency or initial
+        if node.seconds_per_unit and node.completed < 4:
+            # Do not let one cold-start observation dominate an entire burst.
+            rate = (node.completed * rate + (4 - node.completed) * initial) / 4
+        work = (queued + units) * rate
         if session and node.session == session:
             work *= .75
         return work, node.completed
@@ -134,6 +141,7 @@ def create_gateway(ports):
             node = reserve(nodes, session, units)
             if not node:
                 break
+            admitted_work = node.outstanding
             start = monotonic()
             try:
                 query = client.build_request(request.method, node.url + request.url.path, content=data,
@@ -162,7 +170,7 @@ def create_gateway(ports):
                     node.unavailable()
                     raise
                 finally:
-                    node.release(start, complete, units)
+                    node.release(start, complete, units, admitted_work=admitted_work)
                     await response.aclose()
 
             return StreamingResponse(relay(), status_code=response.status_code,

@@ -292,7 +292,10 @@ def _moe_mix_kernel():
 def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=grouped)
-    u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
+    if p3 is None:
+        g, u = mx.split(g, 2, axis=-1)
+    else:
+        u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
     act = (nn.silu(g) * u).astype(xr.dtype)
     o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
@@ -370,7 +373,7 @@ class QwenSlabLayer:
     def resident_ffn(self, h: mx.array, slots: mx.array, *, decode=False) -> mx.array:
         """Keep top-k routing and physical slot grouping on device."""
         slab = self.store.slabs[self.key]
-        projections = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+        projections = slab.moe_projections()
         run = _resident_decode if decode else _resident_ffn
         return run(h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections)
 
@@ -404,7 +407,7 @@ class QwenSlabLayer:
                 s = 0
             else:
                 slab, slots = self.store.get_slots(self.key, [0])
-                p1, p3, p2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+                p1, p3, p2 = slab.moe_projections()
                 s = slots[0]
             g = mx.quantized_matmul(h, p1[0][s], p1[1][s], p1[2][s], transpose=True, group_size=F.GROUP, bits=p1[3])
             u = mx.quantized_matmul(h, p3[0][s], p3[1][s], p3[2][s], transpose=True, group_size=F.GROUP, bits=p3[3])
@@ -414,12 +417,13 @@ class QwenSlabLayer:
 
         # Sparse MoE (e.g. Qwen3-30B-A3B 128-expert softmax Top-8)
         w, idx = self.route(h)
+        early = None
         if next_ids and next_layer is not None and next_layer.readahead:
             # Launch attention + router first, then enqueue next-layer SSD
             # reads while Metal resolves the current layer's exact demand.
             mx.async_eval(idx, w)
             next_layer.issue_readahead(next_ids)
-            next_layer = None
+            early, next_layer = next_layer, None
         idx_np = np.array(idx).astype(np.int64)
         flat_e = idx_np.reshape(-1)
         order_all = np.argsort(flat_e, kind="stable")
@@ -453,6 +457,10 @@ class QwenSlabLayer:
             last_ids[self.key] = ids
         if hasattr(st, "reserve"):
             st.reserve(self.key, ids)
+            # reserve replaces the previous demand set. Keep the in-flight
+            # lookahead protected until the following router takes over.
+            if early is not None:
+                st.reserve_add(early.key, next_ids[:early.readahead])
 
         grp_sz = st.batch_size(self.key, 16)
         groups = [ids[i : i + grp_sz] for i in range(0, len(ids), grp_sz)]
@@ -466,7 +474,9 @@ class QwenSlabLayer:
             e_end = np.empty(max_eid, dtype=np.int64)
             e_start[uniq_e] = bounds[:-1]
             e_end[uniq_e] = bounds[1:]
-        y = mx.zeros((h.shape[0], h.shape[1]), dtype=mx.float32)
+        # One unique destination per route; reduction order must not
+        # depend on SSD completion order, physical slots or hits-first.
+        pairs = mx.zeros((flat_e.size, h.shape[1]), dtype=mx.float32)
         next_queued = False
         prev_y = None
 
@@ -483,7 +493,7 @@ class QwenSlabLayer:
                 slots = list(range(len(group)))
             else:
                 slab, slots = st.get_slots(self.key, group)
-                p1, p3, p2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+                p1, p3, p2 = slab.moe_projections()
 
             slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
             if len(groups) == 1:
@@ -511,15 +521,15 @@ class QwenSlabLayer:
             xr = h[r][:, None, :]
             wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None]
             o = _qwen_moe_group_ffn(xr, rhs, wk, p1, p3, p2)
-            y = y.at[r].add(o)
+            pairs[mx.array(pair_pos.astype(np.int32))] = o
             if gi + 1 < len(groups):
                 if prev_y is not None:
                     mx.eval(prev_y)
-                mx.async_eval(y)
-                prev_y = y
+                mx.async_eval(pairs)
+                prev_y = pairs
         if prev_y is not None:
-            mx.eval(y)
-        return y.astype(h.dtype), idx_np
+            mx.eval(pairs)
+        return pairs.reshape(h.shape[0], topk, -1).sum(axis=1).astype(h.dtype), idx_np
 
 
 class QwenSlabModel:
@@ -536,6 +546,7 @@ class QwenSlabModel:
         crosswave_anchors: bool = True,
         hit_first: bool = True,
         readahead: int = 16,
+        cold_start: bool = True,
     ):
         self.root = Path(root)
         cfg = json.loads((self.root / "config.json").read_text())
@@ -544,7 +555,8 @@ class QwenSlabModel:
         self.lo, self.hi = lo, hi
         keys = [f"L{i:02d}" for i in range(lo, hi)]
         # Guarantee cold XNU vnode UBC before opening descriptors (eliminates rsync/mmap RAM residue)
-        flush_apfs_vnode_ubc(self.root / "experts", keys)
+        if cold_start:
+            flush_apfs_vnode_ubc(self.root / "experts", keys)
 
         g = mx.load(str(self.root / "dense" / "globals.safetensors"))
         self.embed = QwenQuantEmbedding(g, "embed_tokens") if need_embed else None
@@ -570,7 +582,7 @@ class QwenSlabModel:
                 # The uniform Qwen slab cannot use more slots than there are experts.
                 stride = lay_doc["experts"][keys[0]]["stride"]
                 budget_bytes = min(budget_bytes, max(4 * max_req, len(keys) * self.a.n_experts) * stride)
-            st = ExpertStore(self.root, budget_bytes=budget_bytes, threads=8, max_request=max_req)
+            st = ExpertStore(self.root, budget_bytes=budget_bytes, threads=8, max_request=max_req, pack_gate_up=self.a.is_moe)
             if len(keys) < len(st.layouts):
                 st.replan_for_keys(keys, max_batch=16 if self.a.is_moe else 2)
             self.store = st
@@ -997,14 +1009,54 @@ def _extend_resident(model, slots, ids, past=None):
     return h, kv
 
 
-def _lookup_draft(history, limit):
-    """Copy the continuation of the longest recent matching n-gram."""
-    for n in range(min(8, len(history) - 1), 1, -1):
-        suffix = history[-n:]
-        for end in range(len(history) - 1, n - 1, -1):
-            if history[end - n:end] == suffix:
-                return history[end:end + limit]
-    return []
+class _LookupDraft:
+    """Incremental two-token posting lists; refine matches to at most eight tokens."""
+
+    def __init__(self):
+        self.ends = {}
+        self.indexed = 2
+
+    def propose(self, history, limit):
+        for end in range(self.indexed, len(history)):
+            self.ends.setdefault(tuple(history[end-2:end]), []).append(end)
+        self.indexed = len(history)
+        best, pos = 1, None
+        for end in reversed(self.ends.get(tuple(history[-2:]), ())):
+            n = 2
+            while n < min(8, end) and history[-n-1] == history[end-n-1]:
+                n += 1
+            if n > best:
+                best, pos = n, end
+                if best == 8:
+                    break
+        return [] if pos is None else history[pos:pos + limit]
+
+
+class _ModelDraft:
+    """Per-request MLX-LM draft cache. Only the verified prefix survives rejection."""
+
+    def __init__(self, model):
+        from mlx_lm.models.cache import make_prompt_cache
+        self.model = model
+        self.cache = make_prompt_cache(model)
+        self.offset = 0
+
+    def propose(self, history, limit):
+        from mlx_lm.models.cache import trim_prompt_cache
+        # The correction at history[-1] must always be evaluated afresh.
+        extra = self.offset - (len(history) - 1)
+        if extra > 0:
+            if trim_prompt_cache(self.cache, extra) != extra:
+                raise ValueError("draft model requires a trimmable KV cache")
+            self.offset -= extra
+        x = mx.array([history[self.offset:]])
+        tokens = []
+        for _ in range(limit):
+            self.offset += x.shape[1]
+            logits = self.model(x, cache=self.cache)
+            x = mx.argmax(logits[:, -1:, :], axis=-1)
+            tokens.append(x)
+        return mx.concatenate(tokens, axis=1)[0].tolist()
 
 
 class QwenSession:
@@ -1021,7 +1073,7 @@ class QwenSession:
                 _, self.kv = _extend_resident(model, slots, self.prefix[start:start + 256], self.kv)
                 mx.eval(*self.kv.k.values(), *self.kv.v.values())
 
-    def steps(self, suffix, max_new, *, draft_tokens=0):
+    def steps(self, suffix, max_new, *, draft_tokens=0, draft_model=None):
         """Yield token IDs. Supply only the new tokens following the fixed prefix."""
         if not 0 <= draft_tokens <= 255:
             raise ValueError("verification blocks support 0 to 255 draft tokens")
@@ -1048,14 +1100,24 @@ class QwenSession:
             return
 
         history = self.prefix + list(suffix) + [first]
+        proposer = _ModelDraft(draft_model) if draft_model is not None else _LookupDraft()
+        window, misses = draft_tokens, 0
         while left:
-            draft = _lookup_draft(history, min(left - 1, draft_tokens))
+            if left == 1 or misses >= 3:
+                ws = WaveKVState(model.a, [kv], [1], model.lo, model.hi, max_new=left)
+                for ids, _ in _decode_steps(model, ws, slots, mx.array([history[-1]]), left):
+                    yield ids[0]
+                return
+            draft = proposer.propose(history, min(left - 1, window))
             h, candidate = _extend_resident(model, slots, [history[-1], *draft], kv)
             logits = model.head(mx.fast.rms_norm(h, model.norm, model.a.rms_norm_eps))
             target = mx.argmax(logits, axis=-1).tolist()
             matched = 0
             while matched < len(draft) and draft[matched] == target[matched]:
                 matched += 1
+            misses = 0 if matched else misses + 1
+            if draft:
+                window = min(window + 1, draft_tokens) if matched == len(draft) else max(1, matched + 1)
             self.blocks += 1
             self.verified += len(draft)
             self.accepted += matched

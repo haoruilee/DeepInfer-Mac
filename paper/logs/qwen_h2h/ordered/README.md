@@ -1,0 +1,45 @@
+# Qwen3-30B-A3B: ordered streaming and packed expert loads
+
+One 24 GiB M4 Air, unchanged 4-bit slab. Four input lists and output
+lengths are from [the previous 4 GiB run](../session/new.json).
+Fresh processes used 4 GiB, order old1 / new1 / new2 / old2 / packed1 /
+packed2. Each row records the increase in ExpertStore bytes, not physical
+device counters. Times include generation from IDs, not model construction.
+
+| Path | Seconds, including first prompt | Store bytes | Identical repeats |
+|---|---:|---:|---:|
+| c75f14e | 13.327 / 13.170 | 29,793,484,800 / 29,655,465,984 | 3/4 |
+| Ordered reduction and retained lookahead | 13.291 / 13.280 | 29,700,587,520 / 29,700,587,520 | 4/4 |
+| Also pack gate/up on read | 13.245 / 13.232 | 29,700,587,520 / 29,700,587,520 | 4/4 |
+
+The old third prompt diverged, so there is no controlled evidence here
+for fewer reads. All four updated runs agreed on every token. Disk
+records remain separate gate/up/down components; one preadv writes
+gate and up into adjacent rows of the same quantized projection.
+This saves one gather per equal-bit expert group. Activation and down
+projection remain separate. Resident [128-token replay](long.json):
+47.62 decode tokens/s with all 384 measured IDs matching the previous
+[Metal run](../session/metal.json). This is a single timing.
+
+## Neural draft: negative result
+
+Install the draft extra. Run
+`python experiments/qwen_draft_replay.py SLAB DRAFT out.json` with
+mlx-community/Qwen3-0.6B-4bit revision 73e3e38d981303bc594367cd910ea6eb48349da8.
+The draft and target must have identical vocabularies. The [raw run](draft.json)
+records [accepted, proposed, verification blocks] per request. Prompt
+zero warms both paths. Same three 64-token requests: 5.00 s direct,
+5.53 s with a four-token maximum draft. Only 96/192 token positions
+matched across modes. Block verification does not guarantee scalar
+BF16 parity. No speed or quality advantage established; default is
+direct. Lookup and neural drafts reduce the window on rejection and
+return to pipelined decoding after three consecutive zero-accept blocks.
+
+## Serving
+
+A real 30B FastAPI TestClient replay (16 GiB, lookup depth 12) returned
+18236 and 73294 for Alice and Bob, including the second response over
+SSE, with 29 shared system tokens reused. The installed wheel also ran
+four local tiny-model processes behind one HTTP gateway: all 24 requests
+completed at concurrency 12, all four replicas served traffic and their
+outstanding work returned to zero. This tests wiring, not four-Mac speed.

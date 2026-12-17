@@ -70,3 +70,15 @@ def test_four_way_mixed_load_and_release():
     nodes[0].release(0, False, large)
     assert nodes[0].outstanding == 0
     assert reserve(nodes, None, small) is nodes[0]
+
+
+def test_queue_delay_is_not_charged_twice(monkeypatch):
+    monkeypatch.setattr("deepinfer_mac.gateway.monotonic", lambda: 10)
+    node = Replica(8101)
+    reserve([node], None, 90)
+    reserve([node], None, 10)
+    backlog = node.outstanding
+    node.release(1, True, 90, admitted_work=90)
+    node.release(0, True, 10, admitted_work=backlog)
+    assert abs(node.seconds_per_unit - .1) < 1e-8
+    assert node.outstanding == 0

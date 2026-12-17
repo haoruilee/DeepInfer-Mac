@@ -238,8 +238,20 @@ moving average seconds per work unit. These are routing estimates, not billed to
 for a conversation. The gateway only retries connection failures before submission.
 `GET /stats` lists each worker and combined counters.
 
-For the separate resident Qwen MoE backend, see [document sessions and speculative
-copying](paper/logs/qwen_h2h/session/) for the Python API and measured costs.
+Serve a converted Qwen3 slab through the same command:
+
+```bash
+python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 16
+```
+
+This backend accepts greedy text chat at `/v1/chat/completions` (temperature
+zero, streaming or ordinary JSON), one active request per replica. A smaller
+budget streams experts. With all experts resident it caches the last exact
+system-message prefix. For copying, add `--spec --spec-k 12`. For an
+experimental neural draft, install the `draft` extra and supply
+`--draft-model PATH --spec-k 4`. Direct decoding is the default:
+[the 0.6B draft was slower and outputs differed](paper/logs/qwen_h2h/ordered/).
+See [document sessions](paper/logs/qwen_h2h/session/) for Python usage.
 
 For document Q&A, keep the directory or document first and put the changing question last.
 The text engine learns a shared prefix on the second matching request and can reuse it from

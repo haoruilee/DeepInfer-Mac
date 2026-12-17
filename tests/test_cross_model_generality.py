@@ -317,14 +317,14 @@ def test_document_cache_and_speculative_rollback(tmp_path, monkeypatch):
         session = q.QwenSession(model, prefix)
         ref = list(session.steps(suffix, 8))
         assert ref == [t for t, _ in q.slab_greedy_steps(model, prefix + suffix, 8, resident=True)]
-        assert q._lookup_draft([9, 3, 8, 5, 9, 3], 2) == [8, 5]
+        assert q._LookupDraft().propose([9, 3, 8, 5, 9, 3], 2) == [8, 5]
         # One accepted proposal, a wrong proposal and a discarded tail.
-        def propose(history, limit):
+        def propose(self, history, limit):
             if len(history) == len(prefix + suffix) + 1:
                 return [ref[1], (ref[2] + 1) % 256, 42]
             return []
 
-        monkeypatch.setattr(q, "_lookup_draft", propose)
+        monkeypatch.setattr(q._LookupDraft, "propose", propose)
         assert list(session.steps(suffix, 8, draft_tokens=3)) == ref
         assert (session.verified, session.accepted) == (3, 1)
         assert session.kv.length == len(prefix)
@@ -332,3 +332,33 @@ def test_document_cache_and_speculative_rollback(tmp_path, monkeypatch):
         assert list(session.steps(suffix, 8)) == ref
     finally:
         model.close()
+
+
+def test_qwen_chat_prefix_and_stream(tmp_path):
+    from fastapi.testclient import TestClient
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from deepinfer_mac.qwen_server import create_qwen_app
+
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    vocab = {str(i): i for i in range(254)}
+    vocab.update({"<|im_end|>": 254, "unk": 255})
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="unk"))
+    tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tok.save(str(root / "tokenizer.json"))
+    body = dict(messages=[dict(role="system", content="1 2 3"), dict(role="user", content="4")],
+                max_tokens=4, temperature=0)
+    with TestClient(create_qwen_app(root, 0.01, 3)) as client:
+        response = client.post("/v1/chat/completions", json=body)
+        assert response.status_code == 200
+        text = response.json()["choices"][0]["message"]["content"]
+        assert text
+        response = client.post("/v1/chat/completions", json=dict(body, stream=True))
+        assert response.text.endswith("data: [DONE]\n\n")
+        parts = [json.loads(line[6:])["choices"][0]["delta"]["content"]
+                 for line in response.text.splitlines() if line.startswith("data: {")]
+        assert "".join(parts) == text
+        assert client.get("/stats").json()["reused_tokens"] > 0
+        body["messages"][0]["content"] = "9 8 7"
+        assert client.post("/v1/chat/completions", json=body).status_code == 200
+        assert client.get("/stats").json()["reused_tokens"] == 0

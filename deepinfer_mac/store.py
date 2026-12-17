@@ -39,10 +39,21 @@ _DT = {"uint32": mx.uint32, "bfloat16": mx.uint16}  # bf16 slabs are stored as u
 
 
 class Slab:
-    def __init__(self, layout: F.ExpertLayout, slots: int, request_limit: int):
+    def __init__(self, layout: F.ExpertLayout, slots: int, request_limit: int, *, pack_gate_up=False):
         self.layout, self.slots = layout, slots
         self.request_limit = request_limit
-        self.parts = {name: mx.zeros((slots, *shape), dtype=_DT[dtype]) for name, shape, dtype, _, _ in layout.parts()}
+        # Scatter the unchanged disk record directly into adjacent gate/up
+        # rows. Each iovec still describes exactly one original component.
+        self.packed = pack_gate_up and layout.bits_w1 == layout.bits_w3
+        self.parts = {}
+        self.spans = []
+        for name, (rows, cols), dtype, _, size in layout.parts():
+            pair = self.packed and name.startswith(("w1.", "w3."))
+            dest = name.replace("w3.", "w1.") if pair else name
+            stride = 2 * size if pair else size
+            self.spans.append((dest, stride, size if dest != name else 0, size))
+            if dest == name:
+                self.parts[name] = mx.zeros((slots, 2 * rows if pair else rows, cols), dtype=_DT[dtype])
         mx.eval(list(self.parts.values()))
         self.nbytes = {name: n for name, _, _, _, n in layout.parts()}
         self.order = [name for name, *_ in layout.parts()]
@@ -55,10 +66,21 @@ class Slab:
         self.busy: Counter[int] = Counter()  # nested demand leases, including resident hits
 
     def iovecs(self, slot: int) -> list[memoryview]:
-        return [self.mem[n][slot * self.nbytes[n] : (slot + 1) * self.nbytes[n]] for n in self.order]
+        return [self.mem[name][slot * stride + off:slot * stride + off + size]
+                for name, stride, off, size in self.spans]
+
+    def moe_projections(self):
+        if not self.packed:
+            return self.proj("w1"), self.proj("w3"), self.proj("w2")
+        both = self.parts["w1.q"], self.bf16["w1.s"], self.bf16["w1.b"], self.layout.bits_w1
+        return both, None, self.proj("w2")
 
     def proj(self, w: str):
         """(packed, scales, biases, bits) of projection w1/w3/w2 across all slots."""
+        if self.packed and w in ("w1", "w3"):
+            both = self.moe_projections()[0]
+            start = 0 if w == "w1" else self.layout.inter
+            return (*(x[:, start:start + self.layout.inter] for x in both[:3]), both[3])
         bits = {"w1": self.layout.bits_w1, "w3": self.layout.bits_w3, "w2": self.layout.bits_w2}[w]
         return self.parts[f"{w}.q"], self.bf16[f"{w}.s"], self.bf16[f"{w}.b"], bits
 
@@ -78,7 +100,7 @@ class ExpertStore:
     USE_RESERVE = os.environ.get("STORE_RESERVE", "1") == "1"
     LOOP_CUT = os.environ.get("STORE_LOOP_CUT", "1") == "1"
 
-    def __init__(self, root: Path, budget_bytes: int, threads: int = 8, max_request: int = 6):
+    def __init__(self, root: Path, budget_bytes: int, threads: int = 8, max_request: int = 6, *, pack_gate_up=False):
         if threads < 1 or self.IO_SPLIT < 1:
             raise ValueError("I/O thread and split counts must be positive")
         root = Path(root)
@@ -92,13 +114,14 @@ class ExpertStore:
         self._fd_lock = threading.Lock()
         self.budget = budget_bytes
         self._max_request = max_request
+        self.pack_gate_up = pack_gate_up
         self._needed: set = set()  # reserved by the running/next layer, not yet used (see reserve)
         self._anchors: dict[str, set[tuple[str, int]]] = {}  # per-layer loop-cut hot anchors
         self._layers_per_slab: dict[int, int] = {}
         self.plan = plan_cache(self.layouts, budget_bytes, max_request)
         self.slabs: dict[str, Slab] = {}
         for lay, plan in self.plan.items():
-            slab = Slab(lay, plan.slots, plan.request_limit)
+            slab = Slab(lay, plan.slots, plan.request_limit, pack_gate_up=self.pack_gate_up)
             matched = [k for k, layout in self.layouts.items() if layout == lay]
             self.slabs.update({k: slab for k in matched})
             self._layers_per_slab[id(slab)] = len(matched)
@@ -350,7 +373,7 @@ class ExpertStore:
             self.slabs.clear()
             self.plan = new_plan
             for lay, p in new_plan.items():
-                slab = Slab(lay, p.slots, p.request_limit)
+                slab = Slab(lay, p.slots, p.request_limit, pack_gate_up=self.pack_gate_up)
                 matched = [k for k, layout in sub.items() if layout == lay]
                 self.slabs.update({k: slab for k in matched})
                 self._layers_per_slab[id(slab)] = len(matched)
