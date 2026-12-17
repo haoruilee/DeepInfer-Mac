@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--rank", type=int, required=True)
     parser.add_argument("--port", type=int, default=5600)
     parser.add_argument("--shard-kv", action="store_true", help="stripe compressed KV pages across ranks")
+    parser.add_argument("--packed-kv", action="store_true", help="store and transmit compressed KV in its original FP4 codes")
     parser.add_argument("--cache-gb", type=float)
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("prompt", help="identical raw prompt on every rank")
@@ -23,7 +24,7 @@ def main():
         parser.error("--rank must index --hosts")
     mesh = Mesh(args.rank, hosts, args.port)
     llm = LLM(args.model, expert_cache_gb=args.cache_gb, index_mesh=mesh, speculative=False,
-              shard_kv=args.shard_kv)
+              shard_kv=args.shard_kv, packed_kv=args.packed_kv)
     try:
         sp = SamplingParams(temperature=0, max_tokens=args.max_tokens)
         ids = [item.token_id for item in llm.generate(args.prompt, sp)[0]]

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import mlx.core as mx
 import numpy as np
 
-from . import ops
+from . import ops, packed_kv
 from .ops import Rope, act_quant, fp4_act_quant, index_head_sum, rms_norm, rope_tail
 
 
@@ -254,8 +254,10 @@ class Growable:
     """Append-only [n, dim] buffer, grown in steps (like mlx-lm's KVCache)."""
 
     STEP = 1024
+    packed = False
 
     def __init__(self, dim: int, dtype=mx.bfloat16):
+        self.dim = dim
         self.buf = mx.zeros((0, dim), dtype=dtype)
         self.n = 0
 
@@ -274,14 +276,26 @@ class Growable:
         self.n = min(self.n, n)
 
 
+class PackedKV(Growable):
+    packed = True
+
+    def __init__(self, dim):
+        super().__init__(dim // 16 * 9, dtype=mx.uint8)
+        self.dim = dim
+
+    def view(self, n=None):
+        return packed_kv.unpack(super().view(n), self.dim)
+
+
 class StripedKV:
     """Global compressed positions, physically striped in pages across ranks."""
 
     PAGE = 16
 
-    def __init__(self, dim, mesh):
+    def __init__(self, dim, mesh, packed=False):
         self.mesh = mesh
-        self.local = Growable(dim)
+        self.packed = packed
+        self.local = PackedKV(dim) if packed else Growable(dim)
         self.local.STEP = max(self.PAGE, Growable.STEP // mesh.world)
         self.n = 0
 
@@ -304,36 +318,45 @@ class StripedKV:
         self.n = min(self.n, n)
         self.local.truncate(self._count(self.n))
 
-    def gather(self, ci, collective=False):
+    def gather(self, ci, collective=False, recent=None):
         # Candidate layers can select different rows. Request exact local slots,
         # deduplicated across the query block, then restore order on device.
         mesh = self.mesh
         before = mesh.sent
         ids, inverse = np.unique(np.asarray(ci).reshape(-1), return_inverse=True)
+        start = self.n if recent is None else recent[0]
+        old = (ids >= 0) & (ids < start)
         page, offset = divmod(ids, self.PAGE)
         owners = page % mesh.world
         slots = page // mesh.world * self.PAGE + offset
-        where = [np.flatnonzero((owners == r) & (ids >= 0)) for r in range(mesh.world)]
+        where = [np.flatnonzero((owners == r) & old) for r in range(mesh.world)]
         buf = self.local.buf
+        wire_dtype = mx.uint8 if self.packed else mx.uint16
         if collective:
-            # Global winners are identical: each owner can push its rows directly.
-            mine = where[mesh.rank]
-            values = buf[mx.array(slots[mine])] if mine.size else None
-            packet = [np.asarray(values.view(mx.uint16))] if mine.size else []
-            received = mesh.exchange({r: packet for r in mesh.peers})
+            # Every rank has the same winner IDs and the same current chunk.
+            received = {}
+            if old.any():
+                mine = where[mesh.rank]
+                values = buf[mx.array(slots[mine])] if mine.size else None
+                packet = [np.asarray(values.view(wire_dtype))] if mine.size else []
+                received = mesh.exchange({r: packet for r in mesh.peers})
         else:
             requests = mesh.exchange({r: [slots[where[r]]] for r in mesh.peers})
             replies = {}
             for r, (wanted,) in requests.items():
-                replies[r] = [np.asarray(buf[mx.array(wanted)].view(mx.uint16))] if wanted.size else []
+                replies[r] = [np.asarray(buf[mx.array(wanted)].view(wire_dtype))] if wanted.size else []
             received = mesh.exchange(replies)
         mesh.kv_sent += mesh.sent - before
         rows = mx.zeros((ids.size, buf.shape[1]), dtype=buf.dtype)
         for r, idx in enumerate(where):
             if idx.size:
                 values = (buf[mx.array(slots[idx])] if r == mesh.rank
-                          else mx.array(received[r][0]).view(mx.bfloat16))
+                          else mx.array(received[r][0]).view(buf.dtype))
                 rows[mx.array(idx.astype(np.int32))] = values
+        if recent is not None:
+            new = np.flatnonzero(ids >= start)
+            if new.size:
+                rows[mx.array(new.astype(np.int32))] = recent[1][mx.array(ids[new] - start)]
         remap = inverse.astype(np.int32)
         remap[ids[remap] < 0] = -1
         return rows, mx.array(remap.reshape(ci.shape))
@@ -386,13 +409,14 @@ class SeqState:
         self.pos = snap["pos"]
 
 
-@lru_cache(maxsize=1)
-def _sparse_pages():
+@lru_cache(maxsize=2)
+def _sparse_pages(packed=False):
     """Read window and selected compressed slots into the attention tile in one pass."""
     return mx.fast.metal_kernel(
         name="dosa_page_tile",
         input_names=["window", "wi", "pool", "slots"],
         output_names=["tile", "valid"],
+        header=f"#define PACKED {int(packed)}\n" + (packed_kv.METAL_UNPACK if packed else ""),
         source="""
             uint i = thread_position_in_grid.x;
             uint j = i / DIM, d = i % DIM;
@@ -402,7 +426,11 @@ def _sparse_pages():
             size_t src = size_t(max(slot, 0)) * DIM + d;
             if (slot < 0) tile[i] = 0;
             else if (col < W) tile[i] = window[src];
+            #if PACKED
+            else tile[i] = bfloat16_t(read_fp4_kv(pool, slot, DIM, d));
+            #else
             else tile[i] = pool[src];
+            #endif
         """)
 
 
@@ -410,7 +438,7 @@ class Shared:
     """What attention layers hand down the stack within one forward (SharedAttentionRuntime)."""
 
     def __init__(self):
-        self.initial_kv = None
+        self.recent_kv = None
         self.cached_selection = None
         self.collective = False
         self.comp: CompressorState | None = None
@@ -422,15 +450,15 @@ class Shared:
     def gather(self, ci):
         kv = self.comp.kv
         if isinstance(kv, StripedKV):
-            if self.initial_kv is not None:
-                return self.initial_kv, ci
+            if self.recent_kv is not None and self.recent_kv[0] == 0:
+                return self.recent_kv[1], ci
             # Reuse a single query block across layers sharing both KV and Top-K.
             if ci.shape == self.topk.shape:
                 cached = self.cached_selection
                 if cached is None or cached[0] is not kv or cached[1] is not self.topk:
-                    self.cached_selection = (kv, self.topk, kv.gather(ci, self.collective))
+                    self.cached_selection = (kv, self.topk, kv.gather(ci, self.collective, self.recent_kv))
                 return self.cached_selection[2]
-            return kv.gather(ci, self.collective)
+            return kv.gather(ci, self.collective, self.recent_kv)
         return kv.buf, ci
 
     def attention_tile(self, window, wi, ci):
@@ -439,7 +467,7 @@ class Shared:
         pool, slots = self.gather(ci)
         rows, width = wi.shape
         k, dim = ci.shape[1], window.shape[1]
-        return _sparse_pages()(
+        return _sparse_pages(pool.dtype == mx.uint8)(
             inputs=[window, wi, pool, slots],
             template=[("W", width), ("K", k), ("DIM", dim)],
             grid=(rows * (width + k) * dim, 1, 1), threadgroup=(256, 1, 1),
@@ -510,14 +538,16 @@ class Attention:
 
     # -- indexer
 
+    def _append_index_keys(self, c, latent, first_group):
+        if latent is not None:
+            gpos = mx.arange(first_group, first_group + latent.shape[0]) * self.ratio
+            k = rms_norm(self.i_wk(latent), self.i_k_norm, self.a.norm_eps)
+            c.index_k.append(fp4_act_quant(rope_tail(k, self.rope.cos_sin(gpos), self.a.rope_head_dim)))
+
     def _indexer(self, x, qr, latent, first_group, positions, sh: Shared, c: CompressorState, end: int):
         a, r, rd = self.a, self.ratio, self.a.rope_head_dim
         if self.owns_index_k:
-            if latent is not None:
-                gpos = mx.arange(first_group, first_group + latent.shape[0]) * r
-                k = rms_norm(self.i_wk(latent), self.i_k_norm, a.norm_eps)
-                k = fp4_act_quant(rope_tail(k, self.rope.cos_sin(gpos), rd))
-                c.index_k.append(k)
+            self._append_index_keys(c, latent, first_group)
             sh.index_k = c.index_k
         L = x.shape[0]
         sh.collective = False
@@ -582,12 +612,22 @@ class Attention:
 
     # -- forward
 
+    def _project_kv(self, x, cos, sin):
+        return act_quant(rope_tail(rms_norm(self.wkv(x), self.kv_norm, self.a.norm_eps),
+                                   (cos, sin), self.a.rope_head_dim))
+
+    def _append_compressed(self, c, latent, first_group):
+        gpos = mx.arange(first_group, first_group + latent.shape[0]) * self.ratio
+        latent = rope_tail(latent, self.rope.cos_sin(gpos), self.a.rope_head_dim)
+        values = packed_kv.pack(latent) if c.kv.packed else fp4_act_quant(latent, block=16, e4m3_scale=True)
+        c.kv.append(values)
+        return values
+
     def _proj(self, x, cos, sin):
         a, rd = self.a, self.a.rope_head_dim
         qr = rms_norm(self.wq_a(x), self.q_norm, a.norm_eps)
         q = rope_tail(self.wq_b(qr).reshape(x.shape[0], a.n_heads, a.head_dim), (cos, sin), rd)
-        kv = act_quant(rope_tail(rms_norm(self.wkv(x), self.kv_norm, a.norm_eps), (cos, sin), rd))
-        return qr, q, kv
+        return qr, q, self._project_kv(x, cos, sin)
 
     def _core(self, q, g, valid, cos, sin):
         """Attention over gathered keys (== values) g [L, K, D] with sink, then inverse RoPE and the
@@ -614,7 +654,7 @@ class Attention:
     def __call__(self, x: mx.array, positions: mx.array, st: SeqState, ring: Ring, sh: Shared, start: int, floor: int = 0) -> mx.array:
         """floor: window keys below this position are invisible -- a bounded-replay chunk's decoder
         queries see the window only from the replayed suffix's start, as in DeepInfer."""
-        a, rd = self.a, self.a.rope_head_dim
+        a = self.a
         L = x.shape[0]
         proj, core = self._compiled()
         cos, sin = self.rope.cos_sin(positions)
@@ -636,18 +676,16 @@ class Attention:
             latent = self._compress(x, c) if self.is_kv_source else None
             if self.is_kv_source:
                 sh.comp = c
-                sh.initial_kv = None
+                sh.recent_kv = None
             if self.is_index_source:
                 if (start + L) // self.ratio == 0:
                     sh.topk = mx.full((L, a.index_topk), -1, dtype=mx.int32)
                 else:
                     sh.topk = self._indexer(x, qr, latent, first_group, positions, sh, c, start + L)
             if latent is not None:
-                gpos = mx.arange(first_group, first_group + latent.shape[0]) * self.ratio
-                latent = fp4_act_quant(rope_tail(latent, self.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True)
-                c.kv.append(latent)
-                if isinstance(c.kv, StripedKV) and first_group == 0:
-                    sh.initial_kv = latent.astype(mx.bfloat16)
+                values = self._append_compressed(c, latent, first_group)
+                if isinstance(c.kv, StripedKV):
+                    sh.recent_kv = first_group, values.astype(c.kv.local.buf.dtype)
             cidx = sh.topk
 
         outs = []
@@ -669,84 +707,30 @@ class Attention:
         ring.pos[pos_np[-keep:] % win] = pos_np[-keep:]
         return out
 
-    def forward_last_source_replay(
-        self, x_all: mx.array, positions: mx.array, st: SeqState, ring: Ring, sh: Shared, start: int, replay_from: int
-    ) -> mx.array | None:
-        """Exact YOCO boundary specialization for `layer_id == max(kv_source_layers)` when `replay_from > 0`:
-        compresses KV + appends `index_k` across all `L` rows and updates `ring` on the tail `window_size` rows,
-        then runs Q projections, `_indexer`, and sparse `_core` ONLY on the replayed suffix `[replay_from:]`."""
-        a, rd, r = self.a, self.a.rope_head_dim, self.ratio
-        L = x_all.shape[0]
+    def append_skipped_source(self, x, positions, st: SeqState, ring: Ring, start: int):
+        """Update the last source caches for a chunk with no decoder replay."""
+        a = self.a
+        L = x.shape[0]
         win = a.window_size
-        pos_np = np.arange(start, start + L)
-
         c = st.comp[self.layer_id]
         first_group = c.kv.n
-        latent = self._compress(x_all, c)
-        sh.comp = c
-        sh.initial_kv = None
+        latent = self._compress(x, c)
         if self.owns_index_k:
-            if latent is not None:
-                gpos = mx.arange(first_group, first_group + latent.shape[0]) * r
-                k = rms_norm(self.i_wk(latent), self.i_k_norm, a.norm_eps)
-                k = fp4_act_quant(rope_tail(k, self.rope.cos_sin(gpos), rd))
-                c.index_k.append(k)
-            sh.index_k = c.index_k
+            self._append_index_keys(c, latent, first_group)
         if latent is not None:
-            gpos = mx.arange(first_group, first_group + latent.shape[0]) * r
-            lat_q = fp4_act_quant(rope_tail(latent, self.rope.cos_sin(gpos), rd), block=16, e4m3_scale=True)
-            c.kv.append(lat_q)
-            if isinstance(c.kv, StripedKV) and first_group == 0:
-                sh.initial_kv = lat_q.astype(mx.bfloat16)
+            self._append_compressed(c, latent, first_group)
 
+        # Slice after projection. Changing its GEMM row count can change KV
+        # roundings, even though the extra rows won't survive in the ring.
+        kv = self._project_kv(x, *self.rope.cos_sin(positions))
         keep = min(L, win)
-        kv_start = (L - keep) if replay_from >= L else max(0, min(replay_from - win + 1, L - keep))
-        cos_kv, sin_kv = self.rope.cos_sin(positions[kv_start:])
-        kv_tail = act_quant(rope_tail(rms_norm(self.wkv(x_all[kv_start:]), self.kv_norm, a.norm_eps), (cos_kv, sin_kv), rd))
-
-        out = None
-        if replay_from < L:
-            x_rep = x_all[replay_from:]
-            pos_rep = positions[replay_from:]
-            L_rep = x_rep.shape[0]
-            _, core = self._compiled()
-            cos_r, sin_r = self.rope.cos_sin(pos_rep)
-            qr_r = rms_norm(self.wq_a(x_rep), self.q_norm, a.norm_eps)
-            q_r = rope_tail(self.wq_b(qr_r).reshape(L_rep, a.n_heads, a.head_dim), (cos_r, sin_r), rd)
-
-            pos_rep_np = np.arange(start + replay_from, start + L)
-            wpos = pos_rep_np[:, None] - win + 1 + np.arange(win)[None, :]
-            slot = wpos % win
-            in_ring = (wpos >= 0) & (wpos < start) & (ring.pos[slot] == wpos)
-            in_chunk = wpos >= (start + kv_start)
-            widx = mx.array(
-                np.where(in_chunk, win + wpos - (start + kv_start), np.where(in_ring, slot, -1)).astype(np.int32)
-            )
-            wsrc = mx.concatenate([ring.kv, kv_tail])
-
-            if self.is_index_source:
-                if (start + L) // r == 0:
-                    sh.topk = mx.full((L_rep, a.index_topk), -1, dtype=mx.int32)
-                else:
-                    sh.topk = self._indexer(x_rep, qr_r, None, first_group, pos_rep, sh, c, start + L)
-            cidx = sh.topk
-
-            outs = []
-            for b0 in range(0, L_rep, self.Q_BLOCK):
-                b1 = min(L_rep, b0 + self.Q_BLOCK)
-                ci = None if cidx is None else cidx[b0:b1]
-                g, valid = sh.attention_tile(wsrc, widx[b0:b1], ci)
-                outs.append(core(q_r[b0:b1], g, valid, cos_r[b0:b1], sin_r[b0:b1]))
-            out = outs[0] if len(outs) == 1 else mx.concatenate(outs)
-
-        tail_len = kv_tail.shape[0]
+        pos_np = np.arange(start + L - keep, start + L)
         src = np.full(win, -1, dtype=np.int32)
-        src[pos_np[-keep:] % win] = np.arange(tail_len - keep, tail_len)
+        src[pos_np % win] = np.arange(L - keep, L)
         has = mx.array(src >= 0)
-        ring.kv = mx.where(has[:, None], kv_tail[mx.array(np.maximum(src, 0))], ring.kv)
+        ring.kv = mx.where(has[:, None], kv[mx.array(np.maximum(src, 0))], ring.kv)
         ring.pos = ring.pos.copy()
-        ring.pos[pos_np[-keep:] % win] = pos_np[-keep:]
-        return out
+        ring.pos[pos_np % win] = pos_np
 
 
 def topk_positions(score: mx.array, k: int) -> mx.array:
@@ -1119,13 +1103,17 @@ class Transformer:
         return self._vision
 
     kv_mesh = None
+    packed_kv = False
 
     def new_state(self) -> SeqState:
         a = self.a
         comp = {}
         for i in a.kv_source_layers:
             r = a.compress_ratios[i]
-            kv = StripedKV(a.head_dim, self.kv_mesh) if self.kv_mesh else Growable(a.head_dim)
+            if self.kv_mesh:
+                kv = StripedKV(a.head_dim, self.kv_mesh, packed=self.packed_kv)
+            else:
+                kv = PackedKV(a.head_dim) if self.packed_kv else Growable(a.head_dim)
             comp[i] = CompressorState(r, kv, Growable(a.index_head_dim) if i in a.index_source_layers else None)
         return SeqState(rings=[Ring(a.window_size, a.head_dim) for _ in range(a.n_layers)], comp=comp)
 
@@ -1172,14 +1160,13 @@ class Transformer:
         from .flash_indexer_mlx import flash_indexer_enabled
 
         hoist_min_l = int(os.environ.get("DEEPINFER_HOIST_YOCO_MIN_L", "256"))
-        hoist_yoco = bool(replay_from) and flash_indexer_enabled() and L >= hoist_min_l
-        sliced_at_source = False
+        skip_source = bool(replay_from) and replay_from >= L and flash_indexer_enabled() and L >= hoist_min_l
         hiddens = []
         for i, layer in enumerate(self.layers):
             if replay_from and i == last_source + 1 and replay_from >= L:
                 st.pos = start + L  # a non-final prefill chunk: the decoder replays nothing
                 return (None, None) if want_hidden else None
-            if replay_from and i == last_source + 1 and not sliced_at_source:
+            if replay_from and i == last_source + 1:
                 h, pre_mix, positions = h[replay_from:], pre_mix[replay_from:], positions[replay_from:]
                 if sh.topk is not None:
                     sh.topk = sh.topk[replay_from:]
@@ -1194,29 +1181,12 @@ class Transformer:
                 h = layer.engram(h, hash_ids[:, a.engram_layer_ids.index(i)], engram_mask)
             if i in a.dspark_target_layer_ids:
                 hiddens.append(h.mean(axis=1))
-            if hoist_yoco and i == last_source and i not in a.dspark_target_layer_ids:
+            if skip_source and i == last_source and i not in a.dspark_target_layer_ids:
                 eps = a.norm_eps
                 h_in = rms_norm(layer.hc_pre(h, pre_mix), layer.attn_norm, eps)
-                attn_out = layer.attn.forward_last_source_replay(
-                    h_in, positions, st, st.rings[i], sh, start=start, replay_from=replay_from
-                )
-                if replay_from >= L:
-                    st.pos = start + L
-                    return (None, None) if want_hidden else None
-                h_rep = h[replay_from:]
-                attn_pre, attn_post, attn_comb = layer.hc_mixes(h_rep, "attn")
-                x_mid = layer.hc_post(attn_out, h_rep, attn_post, attn_comb)
-                ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_mid, "ffn")
-                img_rep = None if image_mask is None else image_mask[replay_from:]
-                ffn_out = layer.ffn(rms_norm(layer.hc_pre(x_mid, attn_pre), layer.ffn_norm, eps), img_rep)
-                h = layer.hc_post(ffn_out, x_mid, ffn_post, ffn_comb)
-                pre_mix = ffn_pre
-                positions = positions[replay_from:]
-                hash_ids = None if hash_ids is None else hash_ids[replay_from:]
-                image_mask = img_rep
-                engram_mask = None if engram_mask is None else engram_mask[replay_from:]
-                sliced_at_source = True
-                continue
+                layer.attn.append_skipped_source(h_in, positions, st, st.rings[i], start)
+                st.pos = start + L
+                return (None, None) if want_hidden else None
             replayed = bool(replay_from) and i > last_source
             q0 = start + (replay_from if replayed else 0)
             h, pre_mix = layer(h, positions, pre_mix, st, st.rings[i], sh, image_mask, start=q0, floor=q0 if replayed else 0)

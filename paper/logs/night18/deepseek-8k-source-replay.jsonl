@@ -1,0 +1,5 @@
+{"stage": "prefix", "context": 3840, "prepare_s": 132.62179533403832}
+{"stage": "arm", "mode": "full", "skipped_chunk": 4096, "replayed_body": 256, "chunk_s": 107.57878575008363, "chunk_expert_bytes": 186308444160, "append_s": 72.16423912497703, "peak_mlx_bytes": 16137324330, "greedy_id": 5}
+{"stage": "arm", "mode": "skipped", "skipped_chunk": 4096, "replayed_body": 256, "chunk_s": 99.69304041704163, "chunk_expert_bytes": 173175275520, "append_s": 71.23144754196983, "peak_mlx_bytes": 16160741368, "greedy_id": 5}
+{"stage": "compare", "fields": ["swa_kv", "compressed_kv", "index_k"], "mismatch": [0, 0, 0], "max_logit_delta": 0.34375, "first_equal": true}
+{"stage": "exit", "code": 0, "wall_s": 485.27595275000203}

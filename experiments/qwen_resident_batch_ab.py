@@ -16,7 +16,8 @@ def run(root, engine, count):
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
     typical = [f"Explain {topic} in five detailed paragraphs." for topic in TOPICS]
-    questions = [q + " Return only the answer." for q, _ in MIXED]
+    tasks = MIXED[:len(TOPICS)]
+    questions = [q + " Return only the answer." for q, _ in tasks]
 
     def encode(texts):
         return [tokenizer.encode(
@@ -76,7 +77,7 @@ def run(root, engine, count):
         def answer_text(row):
             return tokenizer.decode(row[:row.index(eos)] if eos in row else row).strip()
 
-        score = [answer_text(row).casefold() == target.casefold() for row, (_, target) in zip(answers, MIXED)]
+        score = [answer_text(row).casefold() == target.casefold() for row, (_, target) in zip(answers, tasks, strict=True)]
         return dict(engine=engine, mlx=version("mlx"), load_s=load_s, tokens=count,
                     input_ids=prompts, ids=ids, first_all_s=first_s, seconds=elapsed, peak_mlx_bytes=peak,
                     accuracy=sum(score), answers=[answer_text(row) for row in answers])

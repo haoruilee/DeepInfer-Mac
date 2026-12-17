@@ -296,8 +296,16 @@ the third. See `/stats` for `reused_tokens` and `prefill_expert_bytes`. Use
 
 DeepSeek replicas can [split independent index scoring across a trusted TCP mesh](paper/logs/dosa_gate/README.md#replicated-deepseek-generation-with-key-sharded-index-scoring).
 Use `python -m deepinfer_mac.distributed_index --help` for the rank launcher. Add `--shard-kv` on all ranks to trade network round trips for lower compressed KV storage.
-All ranks need the complete checkpoint. This mode splits index computation,
-not weights or KV storage.
+All ranks need the complete checkpoint. Index scoring is distributed;
+weights, index keys and sliding windows remain replicated.
+
+`--packed-kv` stores DeepSeek's compressed values in their original
+FP4 codes and scales, with no additional quantization. It uses 9 instead
+of 32 bytes per 16 channels and unpacks only the pages attention reads.
+Use it with single-Mac `chat` or `serve`, or pass it to **all ranks**
+with `--shard-kv` to send the same compact values over TCP. The [8K
+four-Mac replay](paper/logs/night18/#four-macs-packed-compressed-kv) reports
+memory, wire bytes and latency separately.
 
 ## How it works
 

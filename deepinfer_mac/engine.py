@@ -235,6 +235,7 @@ class LLM:
         shared_prefix: bool = True,
         index_mesh=None,
         shard_kv: bool = False,
+        packed_kv: bool = False,
     ):
         self.root = root = Path(model).expanduser()
         mx.set_cache_limit(1 << 30)  # freed buffers go back to macOS instead of MLX's cache
@@ -253,6 +254,7 @@ class LLM:
                                    max_request=max(args.n_activated_experts, args.dspark_n_activated_experts))
         hasher = NgramHasher.load(args, root, cfg["engram_vocab_size"]) if args.engram_layer_ids else None
         self.model = Transformer(args, self.weights, hasher)
+        self.model.packed_kv = packed_kv
         if shard_kv:
             if index_mesh is None:
                 raise ValueError("shard_kv requires index_mesh")

@@ -220,8 +220,8 @@ def test_dosa_certified_exactness_and_bf16_rounding_counterexample(monkeypatch):
     assert np.array_equal(np.array(cand20_ref), np.array(mask20_got)), "DoSA L20 Top-2048 candidate blocks mismatch!"
 
 
-def test_yoco_last_source_replay_hoisting_equivalence(tmp_path, monkeypatch):
-    """Verify YOCO last-source replay hoisting produces bit-identical SeqState and logits across chunked prefill + decode."""
+def test_yoco_skipped_source_preserves_cache_and_logits(tmp_path, monkeypatch):
+    """Skip last-source queries only when the chunk has no replayed outputs."""
     import sys
     from pathlib import Path
 
@@ -247,20 +247,15 @@ def test_yoco_last_source_replay_hoisting_equivalence(tmp_path, monkeypatch):
         st = model.new_state()
         out0 = model.forward(st, ch0, replay_from=len(ch0))  # non-final chunk
         assert out0 is None
+        ring0 = [np.asarray(r.kv.view(mx.uint16)) for r in st.rings]
         out1 = model.forward(st, ch1, replay_from=len(ch1) - 22)  # final chunk with keep=22
         out2, hid2 = model.forward(st, last_tok, want_hidden=True)  # decode step reading rings & compressed KV
         mx.eval(out1, out2, hid2)
-        return st, np.array(out1), np.array(out2), np.array(hid2)
+        return st, ring0, np.array(out1), np.array(out2), np.array(hid2)
 
-    st_ref, o1_ref, o2_ref, h2_ref = run_seq("0")
-    st_got, o1_got, o2_got, h2_got = run_seq("1")
+    st_ref, r0_ref, o1_ref, o2_ref, h2_ref = run_seq("0")
+    st_got, r0_got, o1_got, o2_got, h2_got = run_seq("1")
 
-    def _cos(x, y):
-        xf, yf = x.ravel().astype(np.float64), y.ravel().astype(np.float64)
-        return float((xf @ yf) / (np.linalg.norm(xf) * np.linalg.norm(yf)))
-
-    # Compressed KV and indexer key caches across all source layers are bitwise uint16 identical;
-    # replayed suffix logits match up to MLX M=32 vs M=22 BF16 GEMM tile rounding (cos > 0.9998, as in test_batch.py).
     for k in st_ref.comp:
         np.testing.assert_array_equal(
             np.array(st_ref.comp[k].kv.view().view(mx.uint16)),
@@ -272,11 +267,12 @@ def test_yoco_last_source_replay_hoisting_equivalence(tmp_path, monkeypatch):
                 np.array(st_got.comp[k].index_k.view().view(mx.uint16)),
             )
     for lid in range(a.n_layers):
+        np.testing.assert_array_equal(r0_ref[lid], r0_got[lid])
         np.testing.assert_array_equal(st_ref.rings[lid].pos, st_got.rings[lid].pos)
-    assert _cos(o1_ref, o1_got) > 0.9999 and int(np.argmax(o1_ref)) == int(np.argmax(o1_got))
-    assert _cos(o2_ref, o2_got) > 0.9998 and int(np.argmax(o2_ref)) == int(np.argmax(o2_got))
-    if h2_ref.ndim > 0:
-        assert _cos(h2_ref, h2_got) > 0.9998
+    np.testing.assert_array_equal(o1_ref, o1_got)
+    np.testing.assert_array_equal(o2_ref, o2_got)
+    np.testing.assert_array_equal(h2_ref, h2_got)
+    llm.close()
 
 
 def test_long_slab_dispatch_preserves_topk(monkeypatch):

@@ -12,8 +12,8 @@ import tiny_ckpt  # noqa: E402
 from deepinfer_mac.engine import LLM, SamplingParams  # noqa: E402
 
 
-@pytest.mark.parametrize("world,shard", [(2, False), (2, True), (4, True)])
-def test_distributed_generation(tmp_path, world, shard):
+@pytest.mark.parametrize("world,shard,packed", [(2, False, False), (2, True, False), (4, True, False), (4, True, True)])
+def test_distributed_generation(tmp_path, world, shard, packed):
     config = dict(index_n_heads=32, index_head_dim=128)
     model, _ = T.build(**config)
     root = tiny_ckpt.write(model, T.tiny_args(**config), tmp_path, T.TOKENIZER, bits=(8, 8, 8))
@@ -28,7 +28,8 @@ def test_distributed_generation(tmp_path, world, shard):
     workers = [subprocess.Popen(
         [sys.executable, "-m", "deepinfer_mac.distributed_index", "--model", str(root),
          "--cache-gb", "0.01", "--rank", str(rank), "--hosts", ",".join(["127.0.0.1"] * world),
-         "--port", "19631", "--max-tokens", "5", *(["--shard-kv"] if shard else []), prompt], stdout=subprocess.PIPE, text=True)
+         "--port", "19631", "--max-tokens", "5", *(["--shard-kv"] if shard else []),
+         *(["--packed-kv"] if packed else []), prompt], stdout=subprocess.PIPE, text=True)
         for rank in range(world)]
     try:
         for worker in workers:
@@ -45,21 +46,27 @@ def test_distributed_generation(tmp_path, world, shard):
                 worker.wait()
 
 
-def test_striped_kv_rollback_and_sparse_transfer():
+@pytest.mark.parametrize("packed", [False, True])
+def test_striped_kv_rollback_and_sparse_transfer(packed):
     from concurrent.futures import ThreadPoolExecutor
     import mlx.core as mx
     from deepinfer_mac.batch import Mesh
     from deepinfer_mac.model.model import CompressorState, Shared, StripedKV
+    from deepinfer_mac.model.ops import fp4_act_quant
+    from deepinfer_mac.model import packed_kv
 
     def run(rank):
         mesh = Mesh(rank, ["127.0.0.1"] * 4, 19633)
         try:
-            kv = StripedKV(128, mesh)
-            data = mx.arange(8192 * 128).reshape(8192, 128).astype(mx.bfloat16)
-            kv.append(data[:17])
-            kv.append(-data[17:128])
+            kv = StripedKV(128, mesh, packed=packed)
+            data = (mx.arange(8192 * 128).reshape(8192, 128) % 71 - 35).astype(mx.bfloat16)
+            payload = packed_kv.pack(data) if packed else data
+            data = fp4_act_quant(data, block=16, e4m3_scale=True) if packed else data
+            row_bytes = 72 if packed else 256
+            kv.append(payload[:17])
+            kv.append(packed_kv.pack(-data[17:128]) if packed else -data[17:128])
             kv.truncate(17)
-            kv.append(data[17:])
+            kv.append(payload[17:])
             sh = Shared()
             sh.comp = CompressorState(2, kv, None)
             sh.topk = mx.array([[rank, 16 + rank, 32 + rank, 8191, 8191, -1]])
@@ -69,14 +76,25 @@ def test_striped_kv_rollback_and_sparse_transfer():
             tile, valid = sh.attention_tile(data, mx.array([[2, -1]]), sh.topk)
             assert valid.tolist() == [[True, False, True, True, True, True, True, False]]
             assert mx.array_equal(tile[:, 2:-1], expected).item()
-            assert kv.local.buf.shape == (2048, 128)
-            assert mesh.kv_sent == 3 * (4 + 128 * 2)
+            assert kv.local.buf.nbytes == 2048 * row_bytes
+            assert mesh.kv_sent == 3 * (4 + row_bytes)
             before = mesh.kv_sent
             sh.collective = True
             sh.topk = mx.array([[0, 16, 32, 8191, 8191, -1]])
             tile, _ = sh.attention_tile(data, mx.array([[2]]), sh.topk)
             assert mx.array_equal(tile[:, 1:-1], data[sh.topk[:, :-1]]).item()
-            assert mesh.kv_sent - before == 3 * 128 * 2
+            assert mesh.kv_sent - before == 3 * row_bytes
+            before = mesh.kv_sent
+            sh.recent_kv = (8160, payload[8160:])
+            sh.topk = mx.array([[0, 16, 32, 8191, 8191, -1]])
+            tile, _ = sh.attention_tile(data, mx.array([[2]]), sh.topk)
+            assert mx.array_equal(tile[:, 1:-1], data[sh.topk[:, :-1]]).item()
+            assert mesh.kv_sent - before == (3 * row_bytes if rank < 3 else 0)
+            before = mesh.kv_sent
+            sh.topk = mx.array([[8170, 8191, -1]])
+            tile, _ = sh.attention_tile(data, mx.array([[2]]), sh.topk)
+            assert mx.array_equal(tile[:, 1:-1], data[sh.topk[:, :-1]]).item()
+            assert mesh.kv_sent == before
         finally:
             for sock in mesh.socks.values():
                 sock.close()

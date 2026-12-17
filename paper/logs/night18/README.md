@@ -126,3 +126,67 @@ Weight-major grouping reduced the reported expert payload per wave, but
 waiting for the preceding stages took longer than the saved reads. This
 is a fixed-work ablation against two schedules of the same engine, not
 a comparison to another vendor or to 128 independent requests.
+
+## The warm document comparison uses the fastest viable MLX-LM path
+
+[Matched cached prefixes](qwen30-warm-document.jsonl): 6,140 prefix
+tokens are built before timing responses; every successful arm produced
+all 158 identical token IDs, including EOS, and all four copy answers.
+On the same M4, contiguous DeepInfer completed in 14.91–17.87 s, paged
+DeepInfer in 5.52–5.56 s, and MLX-LM's serial `generate_step` in
+6.14–6.15 s (8-bit KV: 7.17 s). MLX-LM's stock `BatchGenerator` hit the
+Metal memory limit even when holding just one completion slot; the
+serial API fit without truncating or quantizing the prefix. Paged
+DeepInfer used more peak MLX memory than the viable serial alternative
+(19.27 versus 17.22 GiB), and built the prefix more slowly (44–46 s versus
+20–21 s). The matched win is about **1.11× for warm completion**, not a
+claim about one-off prompts or about the batch arm that could not run.
+
+```sh
+PYTHONPATH=. python experiments/qwen_shared_document_ab.py paged "$SLAB"
+PYTHONPATH=. python experiments/qwen_shared_document_ab.py mlx-single "$RAW"
+```
+
+## Separate index arithmetic from the shape of decoder replay
+
+On a real 8K M4 prefix, [three appended turns](deepseek-8k-index-parity.jsonl)
+restored the same sequence snapshot. With the same query shapes, exhaustive
+and Flash scoring gave identical Top-512 at all eight sites and zero
+maximum logit difference. The then-current partial Layer-20 hoist changed
+256 query rows to 140 at the source; one source row changed its selection
+and most downstream rows then differed (largest logit delta 1.039).
+
+[Replaying a complete non-final chunk](deepseek-8k-source-replay.jsonl)
+kept the window and both compressed caches bit-for-bit equal and saved
+7.89 s (107.58 → 99.69 s) and 13.13 GB of expert requests on that chunk.
+Subsequent greedy first IDs matched; the largest appended logit delta was
+0.344 across the two real prefill executions. The isolated scorer result
+above is stronger than the whole-prefill numerical guarantee.
+
+## Four Macs: packed compressed KV
+
+[Matched 8,192-token replay](deepseek-8k-mesh.jsonl), same four physical
+MacBooks on Wi-Fi, 3 GiB expert cache per rank, 12 greedy output
+tokens. Both arms used identical current-chunk reuse and index scoring;
+only the stored and transmitted value representation changed.
+
+| Rank 0 | Striped BF16 | Striped FP4 |
+|---|---:|---:|
+| First token (s) | 332.66 | 257.02 |
+| Time for the next eleven tokens (s) | 25.41 | 21.41 |
+| KV payload sent (GB) | 1.050 | 0.296 |
+| Compressed value capacity (MiB) | 6.00 | 1.69 |
+| Index payload sent (GB) | 0.151 | 0.151 |
+
+All 12 IDs agreed on all four ranks in both arms. The number of BF16
+values is the same: 16 E2M1 nibbles and one E4M3 scale byte represent
+16 channels, replacing 32 BF16 bytes with 9. Storage decreased by 71.9%
+and KV wire bytes by 71.8%. First output was 1.29× faster and
+post-first generation 1.19× faster on rank 0 in this pair.
+Index bytes do not change.
+
+Run `PYTHONPATH=. python experiments/deepseek_mesh_replay.py --context 8192
+--tokens 12 --hosts HOST0,HOST1,HOST2,HOST3 --rank RANK --shard-kv` on each
+rank with the same ordered host list and `--packed-kv` only for the second
+arm. The exact source-cache replay above uses
+`PYTHONPATH=. python experiments/deepseek_source_replay.py --context 8192`.

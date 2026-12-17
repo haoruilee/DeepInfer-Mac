@@ -169,10 +169,12 @@ converted model matched single-process greedy IDs in
 `tests/test_distributed_index.py`; this does not establish a multi-host speedup.
 
 For long contexts, add `--shard-kv` on every rank (Python: `shard_kv=True`).
-Ranks stripe compressed BF16 values in 16-row pages. The initial chunk uses
-the values already computed locally. Subsequent query blocks request unique
-selected rows from their owners and restore Top-K order, reusing the result
-across layers sharing a single block. `kv_payload_bytes` counts outbound
+Ranks stripe compressed values in 16-row pages. Every chunk uses
+its newly computed values locally, and requests only selected older rows
+from their owners. The worker restores Top-K order and reuses the result
+across layers sharing a single block. Add `--packed-kv` to every rank to
+store and send the original FP4 codes and scales rather than BF16.
+`kv_payload_bytes` counts outbound
 slot IDs and values separately from index scoring. When all ranks share the global Top-K,
 owners push selected rows in one exchange. Candidate-dependent selections
 still use two exchanges (request then reply). Long single-token index

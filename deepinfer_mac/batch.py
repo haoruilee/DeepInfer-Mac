@@ -32,7 +32,7 @@ class BatchComp:
 
     def __init__(self, c, B: int, cap: int):
         self.ratio, self.n = c.ratio, c.kv.n
-        self.kv = mx.zeros((B, cap, c.kv.buf.shape[1]), dtype=mx.bfloat16)
+        self.kv = mx.zeros((B, cap, c.kv.dim), dtype=mx.bfloat16)
         if self.n:
             self.kv[:, : self.n] = mx.broadcast_to(c.kv.view()[None].astype(mx.bfloat16), (B, self.n, self.kv.shape[2]))
         self.ik, self.ik_n = None, 0
@@ -64,7 +64,7 @@ class RaggedComp:
         B = sum(repeats)
         c0 = sts[0].comp[layer_id]
         self.ratio = c0.ratio
-        kv_dim = c0.kv.buf.shape[1]
+        kv_dim = c0.kv.dim
         self.kv = mx.zeros((B, cap, kv_dim), dtype=mx.bfloat16)
         self.n_vec = np.zeros(B, dtype=np.int32)
         self.ik = None

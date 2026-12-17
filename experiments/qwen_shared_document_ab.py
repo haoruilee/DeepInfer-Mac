@@ -1,0 +1,159 @@
+"""Warm shared-document replay against contiguous Qwen and MLX-LM's prompt cache."""
+import argparse
+import json
+from copy import copy
+from pathlib import Path
+from time import perf_counter
+
+import mlx.core as mx
+from tokenizers import Tokenizer
+
+from deepinfer_mac.qwen_server import Backend, Chat, Row, qwen
+
+
+def workload(rows):
+    doc = "".join(f"Order {i}: {17230+i}.\n" for i in range(rows))
+    answers = [" ".join(str(i + j) for j in range(16)) for i in range(4)]
+    texts = [doc + "Copy only the following numbers: " + answer for answer in answers]
+    return texts, answers
+
+
+def common_prefix(prompts):
+    end = next((i for i, ids in enumerate(zip(*prompts)) if len(set(ids)) > 1), min(map(len, prompts)))
+    return prompts[0][:min(end, min(map(len, prompts)) - 1)]
+
+
+def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256):
+    texts, expected = workload(rows)
+    tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
+    eos = tokenizer.token_to_id("<|im_end|>")
+    chats = [Chat(messages=[dict(role="user", content=text)], max_tokens=64) for text in texts]
+    prompts = [tokenizer.encode(
+        f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    ).ids for text in texts]
+    prefix = common_prefix(prompts)
+    results = [[] for _ in prompts]
+    first = [None] * len(prompts)
+    mx.set_cache_limit(128 << 20)
+
+    def record(row, token):
+        if first[row] is None:
+            first[row] = perf_counter() - start
+        results[row].append(token)
+
+    if mode.startswith("mlx-"):
+        from mlx_lm.generate import BatchGenerator, generate_step, maybe_quantize_kv_cache
+        from mlx_lm.models.cache import make_prompt_cache
+        from mlx_lm.utils import load_model
+
+        model, _ = load_model(root)
+        if mode == "mlx-batch":
+            warm = BatchGenerator(model, prefill_batch_size=mlx_width, completion_batch_size=mlx_width)
+            warm.insert([p[-16:] for p in prompts], max_tokens=[2] * len(prompts))
+            while warm.next_generated():
+                pass
+            warm.close()
+        else:
+            list(generate_step(mx.array(prompts[0][-16:]), model, max_tokens=2,
+                               kv_bits=kv_bits, quantized_kv_start=0))
+
+        cache = make_prompt_cache(model)
+        started = perf_counter()
+        mx.reset_peak_memory()
+        for lo in range(0, len(prefix), prefill_chunk):
+            model(mx.array(prefix[lo:lo + prefill_chunk])[None], cache=cache)
+            maybe_quantize_kv_cache(cache, 0, 64, kv_bits)
+            mx.eval([kv.state for kv in cache])
+        prep_s = perf_counter() - started
+        prep_peak = mx.get_peak_memory()
+        mx.clear_cache()
+        mx.reset_peak_memory()
+        start = perf_counter()
+        if mode == "mlx-batch":
+            gen = BatchGenerator(model, prefill_batch_size=mlx_width,
+                                 completion_batch_size=mlx_width, stop_tokens=[[eos]])
+            uid_to_row = {uid: i for i, uid in enumerate(gen.insert(
+                [p[len(prefix):] for p in prompts], max_tokens=[64] * len(prompts),
+                caches=[[copy(kv) for kv in cache] for _ in prompts],
+                all_tokens=[prefix.copy() for _ in prompts]))}
+            try:
+                while responses := gen.next_generated():
+                    for response in responses:
+                        record(uid_to_row[response.uid], response.token)
+            finally:
+                gen.close()
+        else:
+            for row, prompt in enumerate(prompts):
+                gen = generate_step(mx.array(prompt[len(prefix):]), model, max_tokens=64,
+                                    prompt_cache=[copy(kv) for kv in cache],
+                                    kv_bits=kv_bits, quantized_kv_start=0)
+                try:
+                    for token, _ in gen:
+                        record(row, token)
+                        if token == eos:
+                            break
+                finally:
+                    gen.close()
+        mx.synchronize()
+        seconds = perf_counter() - start
+        shared = 0
+    else:
+        backend = Backend(root, 16, 0, None, paged=(mode == "paged"))
+        emit = Row.emit
+
+        def capture(self, row, token, b, events):
+            record(row, token)
+            return emit(self, row, token, b, events)
+
+        try:
+            backend.prepare(chats[0])
+            slots = backend.model.resident_slot_table()
+            h, _ = qwen._extend_resident(backend.model, slots, prefix[-16:])
+            mx.eval(h)
+            started = perf_counter()
+            mx.reset_peak_memory()
+            kv = None
+            for lo in range(0, len(prefix), prefill_chunk):
+                _, kv = qwen._extend_resident(backend.model, slots, prefix[lo:lo + prefill_chunk], kv)
+                mx.eval(*kv.k.values(), *kv.v.values())
+            backend.session.prefix = prefix.copy()
+            backend.session.kv = kv
+            prep_s = perf_counter() - started
+            prep_peak = mx.get_peak_memory()
+            mx.clear_cache()
+            mx.reset_peak_memory()
+            Row.emit = capture
+            start = perf_counter()
+            list(backend.batch(chats))
+            seconds = perf_counter() - start
+            shared = backend.peak_shared_pages
+        finally:
+            Row.emit = emit
+            backend.model.close()
+
+    def decode(ids):
+        return tokenizer.decode(ids[:ids.index(eos)] if eos in ids else ids)
+
+    answers = [decode(ids) for ids in results]
+    matches = [a.split() == b.split() for a, b in zip(answers, expected, strict=True)]
+    batch = mlx_width if mode == "mlx-batch" else 1 if mode == "mlx-single" else 4
+    return dict(mode=mode, rows=rows, max_batch=batch, kv_bits=kv_bits,
+                shared_prefix_tokens=len(prefix), shared_pages=shared,
+                prefill_chunk=prefill_chunk, prefix_build_s=prep_s, prefix_peak_mlx_bytes=prep_peak,
+                complete_s=seconds, first_s=first,
+                correct=sum(matches), output=answers, ids=results, peak_mlx_bytes=mx.get_peak_memory())
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mode", choices=("mlx-batch", "mlx-single", "contiguous", "paged"))
+    p.add_argument("model", type=Path)
+    p.add_argument("--document-rows", type=int, default=480)
+    p.add_argument("--mlx-width", type=int, choices=(1, 2, 4), default=4)
+    p.add_argument("--kv-bits", type=int, choices=(4, 8), help="MLX-LM single-stream KV precision")
+    p.add_argument("--prefill-chunk", type=int, default=256)
+    a = p.parse_args()
+    if a.kv_bits is not None and a.mode != "mlx-single":
+        p.error("--kv-bits requires mlx-single")
+    print(json.dumps(run(a.model.expanduser(), a.mode, a.document_rows, a.mlx_width,
+                         a.kv_bits, a.prefill_chunk)), flush=True)

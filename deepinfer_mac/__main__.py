@@ -24,7 +24,8 @@ def _llm(a):
     MoE.PREFILL_TOPK = a.prefill_topk
     MoE.LOOKAHEAD, MoE.LOOKAHEAD_K = a.lookahead > 0, a.lookahead
     MoE.SPEC_K = 0 if a.lookahead else a.spec_k
-    return LLM(a.model, expert_cache_gb=a.cache_gb, speculative=a.spec or None, moe_topk=a.moe_topk)
+    return LLM(a.model, expert_cache_gb=a.cache_gb, speculative=a.spec or None,
+               moe_topk=a.moe_topk, packed_kv=a.packed_kv)
 
 
 def chat(a):
@@ -80,6 +81,8 @@ def serve(a):
         raise ValueError("--paged-attention requires --backend qwen")
     if a.backend == "qwen":
         from .qwen_server import create_qwen_app
+        if a.packed_kv:
+            raise ValueError("--packed-kv requires --backend deepseek")
         if a.rows != 1:
             raise ValueError("Qwen chat manages batch size automatically; leave --rows at its default")
         width = a.spec_k if a.spec or a.draft_model else 0
@@ -113,6 +116,7 @@ def main(argv=None):
         p.add_argument("--model", default=str(DEFAULT_MODEL_DIR))
         p.add_argument("--cache-gb", type=float, default=None, help="expert cache size (default: free memory - dense weights - 4 GB, keeping >= 9 GB for macOS)")
         p.add_argument("--spec", action="store_true", help="DSpark speculative decoding")
+        p.add_argument("--packed-kv", action="store_true", help="store DeepSeek compressed KV in its exact FP4 representation")
         p.add_argument("--moe-topk", type=int, default=None, help="experts per token (model: 6); fewer = faster, lossy")
         p.add_argument("--skip-miss", type=float, default=0.0, help="skip a non-cached expert under this routing-weight share (e.g. 0.08); lossy")
         p.add_argument("--prefill-topk", type=int, default=0, help="experts per prompt token outside the last 140 (e.g. 4); faster TTFT, lossy")
