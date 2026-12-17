@@ -77,13 +77,16 @@ class Backend:
             self.model.close()
             raise ValueError("Qwen speculation requires enough cache for all experts")
 
-    def prepare(self, chat):
+    def encode(self, chat):
         turns = [f"<|im_start|>{m.role}\n{m.content}<|im_end|>\n" for m in chat.messages]
         text = "".join(turns) + "<|im_start|>assistant\n<think>\n\n</think>\n\n"
-        ids = self.tokenizer.encode(text).ids
+        system = turns[0] if chat.messages[0].role == "system" else None
+        return system, self.tokenizer.encode(text).ids
+
+    def prepare(self, chat, *, encoded=None):
+        system, ids = self.encode(chat) if encoded is None else encoded
         self.reused = 0
         if self.resident:
-            system = turns[0] if chat.messages[0].role == "system" else None
             if self.session is None:
                 self.pages = PromptPages()
             if self.session is None or self.system != system:
@@ -229,13 +232,67 @@ class RollingBatch:
                 if self.rows[row].kv is not None:
                     self.wave.swap_slot(i, 1, self.rows[row].kv, model.a)
 
+    def finish_prefill(self, row, state, session, first, events):
+        backend = self.backend
+        backend.save_prompt()
+        if backend.paged:
+            state.prompt_tokens = tuple(session.prefix)
+        state.kv = session.kv
+        state.position = session.kv.length
+        state.session = state.suffix = None
+        del self.prefills[row]
+        if state.emit(row, first, backend, events):
+            self.close()
+            self.rows[row] = state
+
+    def prefill_forks(self, encoded, events):
+        """Finish a warmed document burst with one batched suffix prefill."""
+        from mlx import core as mx
+
+        backend = self.backend
+        model = backend.model
+        session = backend.session
+        prompts = []
+        common = len(session.prefix)
+        for system, ids in encoded.values():
+            if system != backend.system:
+                return False
+            common = min(common, len(ids) - 1)
+            for i in range(common):
+                if session.prefix[i] != ids[i]:
+                    common = i
+                    break
+            prompts.append(ids)
+        suffixes = [ids[common:] for ids in prompts]
+        # Native GQA temporarily materializes B copies of each layer's K and V.
+        branch_kv_bytes = 4 * len(prompts) * common * model.a.n_kv_heads * model.a.head_dim
+        if common < 4096 or max(map(len, suffixes)) > 64 or branch_kv_bytes > 128 << 20:
+            return False
+        prefix = session.kv.prefix(common)
+        hidden, copies = qwen._fork_resident(model, self.slots, prefix, suffixes)
+        logits = model.head(mx.fast.rms_norm(hidden, model.norm, model.a.rms_norm_eps))
+        tokens = mx.argmax(logits, axis=-1).tolist()
+        backend.reused = common
+        for row, ids, kv, token in zip(encoded, prompts, copies, tokens, strict=True):
+            session.prefix, session.kv = ids, kv
+            self.finish_prefill(row, self.prefills[row], session, token, events)
+        return True
+
     def prefill_resident(self, events):
         from mlx import core as mx
 
         backend = self.backend
+        encoded = {}
+        session = backend.session
+        if (backend.paged and not self.expert_affinity and not self.rows and session is not None
+                and session.kv is not None and session.kv.length >= 4096
+                and 2 <= len(self.prefills) <= 4 and all(s.suffix is None for s in self.prefills.values())):
+            encoded = {row: backend.encode(state.chat) for row, state in self.prefills.items()}
+            if self.prefill_forks(encoded, events):
+                return
         for row, state in list(self.prefills.items()):
             if state.suffix is None:
-                state.suffix = backend.prepare(state.chat)
+                state.suffix = backend.prepare(state.chat, encoded=encoded.get(row))
                 state.session = backend.session
             session = state.session
             chunk = state.suffix[state.cursor:state.cursor + 256]
@@ -259,16 +316,7 @@ class RollingBatch:
                 state.signature = frozenset((layer, expert) for layer, a in enumerate(sample)
                                             for ids in a.tolist() for expert in ids)
                 backend.remember(state.chat, state.signature)
-            backend.save_prompt()
-            if backend.paged:
-                state.prompt_tokens = tuple(session.prefix)
-            state.kv = session.kv
-            state.position = session.kv.length
-            state.session = state.suffix = None
-            del self.prefills[row]
-            if state.emit(row, first.item(), backend, events):
-                self.close()
-                self.rows[row] = state
+            self.finish_prefill(row, state, session, first.item(), events)
 
     def prefill_streamed(self, events):
         """Share expert reads across pending prompts, retaining per-row causal KV."""

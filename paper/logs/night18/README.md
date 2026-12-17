@@ -306,3 +306,24 @@ PYTHONPATH=. python experiments/qwen_shared_document_ab.py paged "$SLAB" \
 PYTHONPATH=. python experiments/qwen_shared_document_ab.py mlx-single "$RAW" \
   --document-rows 480 --prefill-chunk 2048
 ```
+
+## Batched suffixes of a warmed document
+
+[Four-way document replay](qwen30-forked-documents.jsonl), same M4
+and Qwen3-30B-A3B 4-bit weights. The paged engine groups four short
+suffixes on their already-retained common prefix into one causal prefill;
+right padding is discarded and only each branch's own KV is stored.
+
+At 12,376 tokens and 512-token prefix chunks, four warmed lookups
+completed in 1.88/1.90 s versus 2.17/2.17 s with serial MLX-LM
+(**1.15×**). All 24 IDs matched in each repeat; both paths scored 3/4.
+All four DeepInfer TTFTs came at about 0.96 s. MLX-LM emitted its first
+answer sooner (0.37–0.39 s), and took about 2.00 s to start the fourth.
+The warmed runs peaked at 18.80 versus 17.19 GiB. Prefix construction
+took 48.83/50.72 s versus 51.12/51.60 s.
+
+In the 6,140-token copying workload, the four paged replies completed
+in 4.56 s versus 6.16 s on the faster feasible serial configuration
+(**1.35×**); all 158 IDs matched. Prefix build time was about 18.9 s on
+both paths. The copying arm has one repeat for the new path. These are
+matched warm-document bursts, not general decode comparisons.

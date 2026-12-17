@@ -1518,6 +1518,28 @@ def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_p
     return h, kv
 
 
+def _fork_resident(model, slots, prefix, suffixes):
+    """Prefill short branches together, keeping only their private append KV."""
+    lengths = [len(s) for s in suffixes]
+    width, rows = max(lengths), len(lengths)
+    # Causal right-padding leaves the actual tokens and their RoPE offsets unchanged.
+    ids = [i for s in suffixes for i in s + [s[-1]] * (width - len(s))]
+    blocks = [SeqKV(prefix.length + n, {}, {}, base=prefix) for n in lengths]
+    eps = model.a.rms_norm_eps
+    h = model.embed(ids)
+    for i, layer in model.layers.items():
+        history = tuple(mx.broadcast_to(x, (rows, *x.shape[1:])) for x in prefix.layer(i))
+        attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps), rows,
+                                                 past=history, keep_append=True)
+        for row, n in enumerate(lengths):
+            blocks[row].k[i] = key[row:row+1, :, :n].astype(mx.bfloat16)
+            blocks[row].v[i] = value[row:row+1, :, :n].astype(mx.bfloat16)
+        h = h + attn
+        h = h + layer.resident_ffn(mx.fast.rms_norm(h, layer.post_norm, eps), slots[i])
+    last = mx.array([r * width + n - 1 for r, n in enumerate(lengths)])
+    return h[last], blocks
+
+
 class _LookupDraft:
     """Incremental two-token posting lists; refine matches to at most eight tokens."""
 
