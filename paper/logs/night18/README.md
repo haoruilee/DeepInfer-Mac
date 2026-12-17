@@ -259,3 +259,24 @@ At 512-token chunks DeepInfer built the prefix in 49.79 s versus
 51.46 s for MLX-LM, but the warmed four short replies took 4.89 s
 in DeepInfer versus 2.27 s in the serial MLX-LM path. Long-document
 copying and brief retrieval therefore favor different schedules.
+
+## DeepSeek: demand-first double-buffered prefill
+
+[Real 748.5B DeepSeek replay](deepseek-prefill-demand.jsonl), local 24 GiB
+M4 Air, 3 GiB expert cache and original packed KV. Reproduce each arm
+from its code revision with:
+
+```sh
+PYTHONPATH=. python experiments/deepseek_mesh_replay.py --context 4096 \
+  --tokens 16 --cache-gb 3 --packed-kv
+```
+
+With the same read order, using the sorted grouped kernel for batches
+averaging at least 32 routes per expert reduced first-token latency from
+127.95/131.07 s to 123.43/125.21 s. With that kernel held fixed, leasing
+the current expert group before reading ahead, and keeping two compute
+groups in flight, reduced it from 124.30/125.62 s to 69.85/73.22 s
+(**1.75×**). The store requested 115.66 GB instead of 207.37 GB of
+expert payload during prefill (44.2% fewer bytes). Decode after the first
+token was essentially unchanged (14.69 s mean vs. 14.76 s on the control).
+All 16 greedy IDs matched across both ABBA trials.

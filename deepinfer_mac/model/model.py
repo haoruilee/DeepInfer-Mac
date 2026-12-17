@@ -859,12 +859,26 @@ class MoE:
             else:
                 B = self.experts.batch_size(self.key, self.EXPERT_BATCH)
                 groups = [ids[i : i + B] for i in range(0, len(ids), B)]
+            prev = None
+            prefill = x.shape[0] > 1
             for gi, group in enumerate(groups):
-                if x.shape[0] > 1 and gi + 1 < len(groups):
-                    self.experts.prefetch(self.key, groups[gi + 1], optional=True)
-                y = self._experts_into(y, x, xq, w, idx_np, group)
-                if gi + 1 < len(groups):
-                    mx.async_eval(y) if x.shape[0] == 1 else mx.eval(y)
+                more = gi + 1 < len(groups)
+                # Queue demand ahead of the next group and hold its hits
+                # until get_slots transfers the lease to the lazy GPU pins.
+                with self.experts.demand(self.key, group) if prefill and more else nullcontext():
+                    if prefill and more:
+                        self.experts.prefetch(self.key, groups[gi + 1], optional=True)
+                    y = self._experts_into(y, x, xq, w, idx_np, group)
+                if more:
+                    # Slots from the last two groups remain pinned; finish the
+                    # earlier graph before entering the iteration that releases it.
+                    if prev is not None:
+                        mx.eval(prev)
+                    mx.async_eval(y)
+                    if prefill:
+                        prev = y
+            if prev is not None:
+                mx.eval(y)
         return y.astype(x.dtype)
 
     def _experts_into(self, y, x, xq, w, idx_np, group):
@@ -877,8 +891,16 @@ class MoE:
             order = np.argsort(pair_slots, kind="stable")
             r = mx.array(rows[order].astype(np.int32))
             wk = w[r, mx.array(cols[order].astype(np.int32))].astype(mx.float32)
-            o = _per_expert_ffn(xq[r], wk.reshape(-1, 1), pair_slots[order],
-                                q1, q3, q2, self.a.swiglu_limit, xq.dtype)
+            xr = xq[r]
+            weights = wk.reshape(-1, 1)
+            rhs = pair_slots[order]
+            # Small expert groups favor the per-expert matvecs. With
+            # enough routed rows, one sorted launch reuses the tiles.
+            if len(rows) >= 32 * len(group):
+                o = _slab_ffn(xr[:, None, :], mx.array(rhs, mx.uint32), weights[:, None, :],
+                              mx.array(self.a.swiglu_limit, mx.float32), q1, q3, q2)
+            else:
+                o = _per_expert_ffn(xr, weights, rhs, q1, q3, q2, self.a.swiglu_limit, xq.dtype)
             return y.at[r].add(o)
 
         # Decode has one input row. Keep only this group's columns (a pruned
