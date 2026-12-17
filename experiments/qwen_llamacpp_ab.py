@@ -12,7 +12,7 @@ import httpx
 from tokenizers import Tokenizer
 
 from qwen_shared_document_ab import common_prefix, workload
-from qwen_sustained import TOPICS
+from qwen_streamed_burst import TOPICS
 from qwen_streamed_online import MIXED
 
 
@@ -130,7 +130,7 @@ def main():
     p.add_argument("tokenizer", type=Path)
     p.add_argument("server_log", type=Path)
     p.add_argument("--tokens", type=int, default=128)
-    p.add_argument("--slots", type=int, choices=(1, 4, 8), default=8)
+    p.add_argument("--slots", type=int, choices=(1, 4, 8, 16), default=8)
     p.add_argument("--doc-rows", type=int)
     p.add_argument("--task", choices=("copy", "lookup"), default="lookup")
     p.add_argument("--kv", choices=("f16", "q8_0", "q4_0"), default="q8_0")

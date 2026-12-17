@@ -46,6 +46,20 @@ allocation of 53 instead of 1,163\,MB. The memory-aware dispatcher
 keeps the faster tiled path when its working set fits
 (\path{paper/logs/night18/deepseek-low-memory-index.jsonl}).
 
+\paragraph{Parallel seed selection.}
+On a real Layer-2 trace with 196,736 compressed keys, selecting
+HOT seeds by saturated vote count and then key ID gives the same
+seeds as the original sequential bucket scan. Parallel selection
+reduces eight-anchor seed time from 16.63 to 0.70--0.76\,ms. With 256
+queries, 20 screen heads plus two certificate terms, and eight anchor
+queries, forcing
+certified scoring reduces the full slab time from 154.08 to
+144.78\,ms, with identical Top-$K$. A separate 16-query group drawn
+from the same trace has mean cosine 0.641. Its certified time falls
+from 23.44 to 15.87\,ms, while dense scoring takes 11.19\,ms. The
+admission threshold therefore stays unchanged
+(\path{paper/logs/night18/deepseek-parallel-hot-seed.jsonl}).
+
 \paragraph{Check the score and the forward pass separately.}
 On an actual 131,072-token M3 checkpoint, we compared dense and
 forced certified scoring on the same queries and keys at every

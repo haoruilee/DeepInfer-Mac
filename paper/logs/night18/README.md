@@ -470,8 +470,9 @@ two interleaved prototype runs took 17.25 and 17.28 s.
 For 128 explanations with 32 greedy output tokens each, per-prompt
 attention at width 128 beat width 64 by **1.45×** (200.05 → 137.67 s;
 537.76 → 338.98 GB). All requests generated 32 tokens and 88/128 full
-texts agreed. Grouped attention measured 131.29 s and 335.26 GB in one
-follow-up, with 86/128 full texts matching the per-prompt 128-row arm.
+texts agreed. Grouped attention measured 131.29–132.07 s and 335.26 GB,
+with 86/128 full texts matching the per-prompt 128-row arm and 81/128
+matching the 64-row arm.
 Opt in to larger waves when full-burst throughput matters more than
 serving the first client.
 
@@ -622,6 +623,14 @@ configuration (one slot, Q8 KV) finishes four copy requests in 8.57 s
 after building the prefix in 26.31 s. DeepInfer finishes in 6.27 s
 after building the prefix in 18.93 s. Both answer all four correctly.
 The four-slot native run preloads a separate prefix in every slot.
+
+At [sixteen independent requests](qwen30-llamacpp-b16.jsonl), grouped
+512-token prefill delivers 110.81 tokens/s and finishes 2,048 output
+tokens in 19.36 s. Native llama.cpp peaks at 72.15 tokens/s with Q8 KV
+and a 64-token physical batch. Its fastest whole burst uses a 128-token
+physical batch and takes 31.10 s. Those two native configurations and
+DeepInfer each answer 15/16 short questions; Q4 KV scores 16/16 at
+70.02 tokens/s. The two engines use different weight quantizations.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama.log --slots 8 --fit-mib 0

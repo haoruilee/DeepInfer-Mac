@@ -29,6 +29,23 @@ up to 512 prompt tokens on its grouped resident prefill reduces that
 time to 1.03\,s, but only 956 of 2,048 IDs agree with its default
 prefill (\path{paper/logs/night18/qwen30-resident-batch16.jsonl}).
 
+The same expert-tile geometry covers partial waves after some requests
+end. At six rows the new projection path raises steady decode from
+78.88 to 93.01 tokens/s, versus 78.79 with MLX-LM. At 12 and 15 rows
+it delivers 103.88 and 108.45 tokens/s, versus 100.36 and 104.84 with
+MLX-LM. The optimization preserves every reference ID within DeepInfer
+at each width (\path{paper/logs/night18/qwen30-resident-ragged-widths.jsonl}).
+
+In deployment, an opt-in resident scheduler combines fresh short
+prompts and refills vacant slots instead of requiring a fixed batch.
+On loopback streaming HTTP, 32 staggered requests with 8--128 output
+tokens finish in 14.66--15.11\,s with a 16-row limit, versus 17.60\,s
+with the four-row default. Both 16-row runs refill 16 live slots;
+22 of 32 full texts match the control. For 16 simultaneous short
+questions, the wider path finishes in 1.84 versus 3.54\,s, with all
+texts matching and 15 correct. The first full reply takes 1.39 versus
+0.79\,s (\path{paper/logs/night18/qwen30-resident-http-bursts.jsonl}).
+
 \paragraph{A GGUF comparison with llama.cpp.}
 On another 24\,GB M4 Air, we ran the same eight input ID sequences
 through llama.cpp b13418 with the official Q4\_K\_M GGUF. The
@@ -42,6 +59,15 @@ and both engines answer all eight short questions. On the
 and using the fastest tested llama.cpp slot count gives
 8.57 versus 6.27\,s for all four requests, with four correct in
 both engines (\path{paper/logs/night18/qwen30-llamacpp.jsonl}).
+
+At sixteen concurrent 128-token continuations on that same M4,
+DeepInfer reaches 110.81 tokens/s with grouped prefill, versus
+72.15 for the fastest native decode configuration tested. The
+fastest whole-burst times are 19.36 and 31.10\,s, both with 15 of
+16 short answers correct on a separate check. Switching llama.cpp
+to Q4 KV scores 16/16 and delivers 70.02 tokens/s. The best native
+decode and whole-burst rates use different physical batch sizes
+(\path{paper/logs/night18/qwen30-llamacpp-b16.jsonl}).
 
 \paragraph{Where paging pays.}
 Four concurrent requests copied different sequences of numbers from prompts sharing a 6.1K-token document. With cold prompts, sharing immutable KV pages beyond the persistent cache's capacity and reading each long KV tile once per eight query heads cut time after the first response from 14.54--18.12 to 3.41--3.49\,s. Total burst time fell from 61.80--66.70 to 50.68--51.48\,s and peak Metal allocation from 20.82 to 18.73\,GiB. These trials isolate paging within one engine.
@@ -95,6 +121,9 @@ suffixes are short and match the same long cached prefix. On the
 reply starts later (1.21--1.22 versus 0.79--0.80\,s), and the last
 starts sooner (1.22 versus 2.46--2.57\,s)
 (\path{paper/logs/night18/qwen30-document-http.jsonl}).
+The released path also completes eight HTTP replies against a
+25,776-token cached document in 4.98\,s, borrowing 400 full prefix
+pages and using 19.02\,GiB at peak on that run; seven answers are correct.
 
 \paragraph{Where batching pays.}
 With only 512\,MiB for experts, combining 16 compact requests instead of eight cut a short-answer burst from 19.02 to 9.41\,s and the requested expert payload from 47.36 to 23.27\,GB. The earliest answer finished about 0.7\,s later. A separate 16-request, 64-token test improved 1.45$\times$, from 223.63 to 154.13\,s, with 29.8\% fewer expert bytes. All runs repeated exactly at the same width; changing width matched 750 of 1,024 generated IDs. These results identify two different constraints: SSD traffic for compact out-of-core requests and KV duplication for resident requests with a shared document. Protocols and raw timings are in \path{paper/logs/night18/}.
@@ -112,3 +141,25 @@ takes 170.00 instead of 280.41\,s, requests 476.58 instead of
 Widths above 16 are opt-in, since the higher throughput
 trades off against individual latency and may change greedy output
 (\path{paper/logs/night18/qwen30-streamed-32-64.jsonl}).
+
+At 128 compact questions on one 24\,GB M4, a single wave combines
+SSD expert reads and groups equal-length fresh prompts for attention
+projections. Each prompt still has its own causal KV. Completion
+takes 17.15\,s, versus 99.01 at the current 16-row default and
+176.99 with the historical eight-row limit: a measured
+5.77$\times$ and 10.32$\times$, respectively. All 128 replies match
+across arms, with 125 correct. Relative to eight rows, expert-store
+traffic falls from 457.00 to 29.86\,GB, while the first completed
+response moves from 5.85 to 12.15\,s. For 128 explanations at 32
+output tokens each, the 128-row path cuts total time by
+1.51--1.52$\times$, from 200.05\,s at width 64 to 131.29--132.07\,s.
+All rows reach the output cap; 81 of 128 full texts match
+(\path{paper/logs/night18/qwen30-streamed-128.jsonl}).
+
+The burst speedup follows the bytes saved rather than the number of
+rows. Fitting $T(V)=T_0+V/B$ to the 8-, 16- and 64-row short bursts,
+using measured expert-store traffic $V$, gives $T_0=6.32$\,s and
+$B=2.66$\,GB/s. At width 128 it predicts 17.53\,s, versus
+18.06--18.09\,s before grouping attention. The fit describes service
+time at a given traffic volume; $B$ is an effective rate for requested
+expert bytes, not the SSD's physical bandwidth.
