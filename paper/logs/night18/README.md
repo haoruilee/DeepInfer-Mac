@@ -631,6 +631,37 @@ took 11.19 ms. The default admission geometry is unchanged. The full
 256-query slab has mean cosine 0.361 and normally bypasses screening;
 forced default-width runs incur dense recovery.
 
+## Real half-million-token DeepSeek prefix
+
+[The prefix and append trace](deepseek-real-long-frontier.jsonl) replays
+one technical corpus through the 338 GiB model on a 24 GiB M4 Air.
+It uses 4,096-token blocks, original packed FP4 KV, and bounded replay
+for older tokens. At 524,288 tokens it restores the same prefix and
+appends the same 256 tokens three times (tiled, a reduced minimum key
+count for screening, and the default dispatcher). All eight index layers return
+the same Top-K positions, and the final logit vectors agree exactly.
+Peak Metal memory over the run is 16.52 GiB. The query groups at the
+early index layers have low coherence, so the normal policy selects
+dense tiles for this append.
+
+[A component sweep on captured Layer-2 queries](deepseek-real-hot-seed-sweep.jsonl)
+compares the strongest exact dense path with forced certified scoring,
+using the same queries, visible positions and keys. At 196,736 keys,
+the 20-head plus two-term screen, eight anchor queries and 4,096 HOT
+keys reduce a slab from 173.76 to 158.66 ms. At 262,272 keys the same
+geometry goes from 226.31 to 193.03 ms, with no changed Top-K IDs in
+either trace. Four anchors and the default 2,048-key seed take 264.90 ms
+at the latter length.
+
+The corpus's seven source files and prompt suite match revision
+`440e54f`. Use a checkout of that revision for `$FROZEN_CHECKOUT`.
+
+```sh
+PYTHONPATH=. python experiments/deepseek_long_frontier.py --context 524288 \
+  --checkpoints 32768 131072 262144 393216 524288 --packed-kv \
+  --corpus-root "$FROZEN_CHECKOUT" --capture results/frontier
+```
+
 ## Same-M4 Qwen3-30B check against llama.cpp
 
 [Raw fixed-work and cached-document runs](qwen30-llamacpp.jsonl) use
