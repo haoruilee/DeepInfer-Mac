@@ -703,6 +703,7 @@ def _plan_dosa_kernel():
         threadgroup float rhs_sh[P_anc];
         threadgroup float beta_sh[P_anc];
         threadgroup float sg_red[4];
+        threadgroup float2 sg_pair[4];
         threadgroup float scalars[16];     // [0]=gg, [1]=eps_r, [2]=s_scale, [3]=err_norm, ...
         threadgroup int counts_sh[8];      // [0]=n_anc, [1]=n_pos_anc, [2]=n_omit, [3]=valid, [4]=lead_neg
 
@@ -716,7 +717,7 @@ def _plan_dosa_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // 2. Parallel per-head norm, strength, finiteness check & 64-key sign votes (tid = head 0..31!)
+        // 2. Per-head strength and sign votes for negative heads.
         if (tid < 32) {
             int h = (int)tid;
             float n2 = 0.0f;
@@ -728,7 +729,7 @@ def _plan_dosa_kernel():
             }
             strength_sh[h] = ok ? ( fabs(w_sh[h]) * sqrt(max(n2, 0.0f)) ) : -1.0f;
             int pv = 0;
-            for (int s = 0; s < S_samp; s++) {
+            for (int s = 0; w_sh[h] < 0.0f && s < S_samp; s++) {
                 const device bfloat* ks = k_sample + (size_t)s * 128;
                 float dot_s = 0.0f;
                 for (int d = 0; d < 128; d++) {
@@ -949,13 +950,12 @@ def _plan_dosa_kernel():
                 float diff_d = vq_d - ce_d;
                 float err_sg = simd_sum(diff_d * diff_d);
                 float mag_sg = simd_sum(vq_d * vq_d);
-                if ((tid & 31) == 0) sg_red[sg] = err_sg;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                float err_tot = (tid == 0) ? sqrt(max(sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3], 0.0f)) : 0.0f;
-                if ((tid & 31) == 0) sg_red[sg] = mag_sg;
+                if ((tid & 31) == 0) sg_pair[sg] = float2(err_sg, mag_sg);
                 threadgroup_barrier(mem_flags::mem_threadgroup);
                 if (tid == 0) {
-                    float mag_tot = sqrt(max(sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3], 0.0f));
+                    float2 totals = sg_pair[0] + sg_pair[1] + sg_pair[2] + sg_pair[3];
+                    float err_tot = sqrt(max(totals.x, 0.0f));
+                    float mag_tot = sqrt(max(totals.y, 0.0f));
                     c_scale[r] = sc_c;
                     scalars[0] += err_tot * 1.002f + (u_bf + gamma_dot) * mag_tot * 1.002f;
                 }

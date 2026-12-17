@@ -8,6 +8,7 @@ import pytest
 
 from deepinfer_mac.model.flash_indexer_mlx import (
     _parallel_hot_keys,
+    _plan_dosa_kernel,
     blocks_to_bool_mask,
     radix_topk_sorted,
     run_flash_indexer,
@@ -21,6 +22,29 @@ from deepinfer_mac.model.model import (
     topk_positions,
 )
 from deepinfer_mac.model.ops import fp4_act_quant
+
+
+def test_dosa_center_error_and_magnitude_use_distinct_reductions():
+    queries = np.zeros((1, 32, 128), dtype=np.float32)
+    queries[0, np.arange(16), np.arange(16)] = 8
+    queries[0, 16, 32:] = np.tile([0.125, 0.2578125, 0.1875], 32)
+    weights = np.zeros((1, 32), dtype=np.float32)
+    weights[:, :17] = 1
+    vectors, _, _, center_scale, _, rho, _, admit = _plan_dosa_kernel()(
+        inputs=[mx.array(queries).astype(mx.bfloat16), mx.array(weights).astype(mx.bfloat16),
+                mx.zeros((64, 128), mx.bfloat16), mx.ones((1,), mx.uint8)],
+        template=[("P", 18)], grid=(128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(1, 18, 128), (1, 16), (1, 16), *((1,),) * 5],
+        output_dtypes=[mx.bfloat16, *[mx.float32] * 6, mx.uint8])
+    assert admit.item() == 1
+    omitted = queries[0, 16]
+    residual = omitted.astype(np.float64) * 1.0078360
+    center = np.array(vectors[0, 16].astype(mx.float32), dtype=np.float64) * center_scale.item()
+    base = 2.26e-6 * (16 * 8 + np.linalg.norm(omitted))
+    rounding = np.linalg.norm(center - residual / 2)
+    rounding += (2**-8 + 7.748604e-6) * np.linalg.norm(center)
+    expected = (base + 1.002 * rounding + 0.5001 * np.linalg.norm(residual)) * 1.0005 + 1e-7
+    assert rho.item() == pytest.approx(expected, rel=5e-7)
 
 
 @pytest.mark.parametrize("hot_count", [768, 2048])
