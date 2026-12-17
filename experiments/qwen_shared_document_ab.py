@@ -13,17 +13,18 @@ from tokenizers import Tokenizer
 from deepinfer_mac.qwen_server import Backend, Chat, Row, qwen
 
 
-def workload(rows, task):
+def workload(rows, task, requests=4):
     if task == "lookup":
         rng = Random(874)
         values = rng.sample(range(10000, 99999), rows)
         doc = "".join(f"Order {i}: {value}.\n" for i, value in enumerate(values))
-        queries = (rows // 13, rows // 3, 2 * rows // 3, rows - 3)
+        queries = (rows // 13, rows // 3, 2 * rows // 3, rows - 3,
+                   rows // 9, rows // 4, rows // 2, 3 * rows // 4)[:requests]
         return ([doc + f"Find Order {i} above. Return only its recorded number." for i in queries],
                 [str(values[i]) for i in queries])
 
     doc = "".join(f"Order {i}: {17230+i}.\n" for i in range(rows))
-    answers = [" ".join(str(i + j) for j in range(16)) for i in range(4)]
+    answers = [" ".join(str(i + j) for j in range(16)) for i in range(requests)]
     texts = [doc + "Copy only the following numbers: " + answer for answer in answers]
     return texts, answers
 

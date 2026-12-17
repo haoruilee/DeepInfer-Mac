@@ -7,6 +7,7 @@ import mlx.core as mx
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from test_cross_model_generality import _make_synthetic_qwen_checkpoint, convert_checkpoint
+from deepinfer_mac import qwen_server
 from deepinfer_mac.qwen_pages import PromptPages
 from deepinfer_mac.qwen_server import Backend, Chat, ReplyQueue, choose_request, create_qwen_app, qwen
 
@@ -83,8 +84,8 @@ def test_forked_resident_prefill_keeps_ragged_branches_private(tmp_path, packed)
         model.close()
 
 
-@pytest.mark.parametrize("paged,streamed", [(False, False), (True, False), (False, True)])
-def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
+@pytest.fixture
+def tokenized_slab(tmp_path):
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
     vocab = {str(i): i for i in range(255)}
@@ -92,6 +93,12 @@ def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
     tok = Tokenizer(models.WordLevel(vocab, unk_token="unk"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     tok.save(str(root / "tokenizer.json"))
+    return root
+
+
+@pytest.mark.parametrize("paged,streamed", [(False, False), (True, False), (False, True)])
+def test_online_refill_preserves_independent_streams(tokenized_slab, paged, streamed):
+    root = tokenized_slab
     app = create_qwen_app(root, 262144 / 2**30 if streamed else 0.01, paged=paged)
 
     async def run():
@@ -132,5 +139,36 @@ def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
             assert stats["prefix_bytes"] > 0
             assert await ask(6, 3, 268) == expected[5]
             assert (await client.get("/stats")).json()["reused_tokens"] >= 256
+
+    asyncio.run(run())
+
+
+def test_online_wide_fork_requires_eight_short_branches_of_cached_document(tokenized_slab, monkeypatch):
+    monkeypatch.setattr(qwen_server, "_FORK_MIN_CONTEXT", 48)
+    monkeypatch.setattr(qwen_server, "_PACKED_FORK_CONTEXT", 64)
+    app = create_qwen_app(tokenized_slab, 0.01, paged=True)
+    stem = "10 20 30 40 " * 20
+
+    async def run():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            async def ask(content, length=3):
+                response = await client.post("/v1/chat/completions", json={
+                    "messages": [dict(role="user", content=content)], "max_tokens": length})
+                response.raise_for_status()
+                return response.json()["choices"][0]
+
+            await ask(stem + "1", 1)
+            prompts = [stem + str(i) for i in range(8)]
+            unrelated = ["19 " * 80] + prompts[1:]
+            await asyncio.gather(*(ask(prompt) for prompt in unrelated))
+            assert (await client.get("/stats")).json()["scheduler"]["max_rows"] == 4
+            expected = [await ask(prompt) for prompt in prompts]
+            actual = await asyncio.gather(*(ask(prompt) for prompt in prompts))
+            assert actual == expected
+            stats = (await client.get("/stats")).json()
+            assert stats["scheduler"]["max_rows"] == 8
+            assert stats["reused_tokens"] >= 64
 
     asyncio.run(run())

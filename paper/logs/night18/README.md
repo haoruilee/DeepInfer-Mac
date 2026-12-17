@@ -389,3 +389,30 @@ arena pages, finishing in 4.53 s with all 158 IDs matching. Neither run
 increased host swap use. The borrowed and copied page kernels also
 produce bit-identical attention outputs on the same K/V and queries
 in the grouped and ordinary GQA regression tests.
+
+## Cached documents over the HTTP service
+
+[Localhost HTTP replay](qwen30-document-http.jsonl) on the same M4 uses
+real streaming requests rather than pre-inserting a flat prefix. One
+cold seed request warms the document, then eight requests ask distinct
+questions. The seed leaves a segmented KV tail. The paged decoder
+borrows complete pages from the contiguous root and allocates only the
+rest. The scheduler groups eight requests when they are waiting on the
+same long cached prefix and need only short new suffixes.
+
+On the 960-row table, two four-row bursts take 3.72 s; one eight-row
+burst takes 2.52–2.57 s, with all eight texts identical and 7/8 correct.
+Peak Metal allocation drops from 19.90 to 17.83 GiB. The first reply
+starts at 1.21–1.22 s instead of 0.79–0.80 s, and the last starts at
+1.22 instead of 2.46–2.57 s. The cold seed takes about 51 s either way.
+
+On the 1,920-row table the new eight-request service completes in
+4.98 s, with 400 borrowed pages, peak 19.02 GiB, and 7/8 correct.
+The pre-fix staggered run left the width at four, borrowed no pages
+and took 122.72 s under memory pressure. Both emitted the same eight
+texts; the staggered run is an observed stall, not a typical latency
+baseline.
+
+```sh
+PYTHONPATH=.:experiments python experiments/qwen_document_http.py "$SLAB"
+```

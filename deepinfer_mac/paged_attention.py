@@ -260,9 +260,11 @@ class PagedWave:
                 continue
             state.page_ids = self._tag(state.prompt_tokens)
             base = state.kv.base
-            if not active and not prefixes and base is not None and base.base is None and base.length >= 8192:
-                # Full borrowed pages are read in place, with a different
-                # stride from arena pages. The incomplete tail stays writable.
+            while base is not None and base.base is not None:
+                base = base.base
+            if not active and not prefixes and base is not None and base.length >= 8192:
+                # A warmed request can already have a segmented last chunk.
+                # Borrow the contiguous root; later segments stay in the arena.
                 self.prefix = base
                 for p, tag in enumerate(state.page_ids[:base.length // PAGE]):
                     prefixes.setdefault(tag, -p - 2)

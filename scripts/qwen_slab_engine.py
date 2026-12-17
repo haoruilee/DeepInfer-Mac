@@ -1507,9 +1507,11 @@ def _single_step(plan, ws, h, a):
     pos = ws.pos
     if isinstance(pos, np.ndarray):
         pos = RaggedCursor(pos, a.n_kv_heads)
+    prefix = ws.prefix if isinstance(pos, PageCursor) else None
     for i, layer, slots, projections in plan:
         h = h + layer.attn.decode_step(mx.fast.rms_norm(h, layer.in_norm, a.rms_norm_eps),
-                                      ws.k_cache[i], ws.v_cache[i], pos)
+                                      ws.k_cache[i], ws.v_cache[i], pos,
+                                      prefix=prefix.layer(i) if prefix is not None else None)
         normed = mx.fast.rms_norm(h, layer.post_norm, a.rms_norm_eps)
         h = _resident_decode(normed, layer.gate(normed), slots, 8, a.norm_topk_prob, projections, h)
     ws.advance()

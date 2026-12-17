@@ -19,6 +19,12 @@ from tokenizers.decoders import DecodeStream
 from .qwen_pages import PromptPages
 from .paged_attention import PagedWave
 
+_FORK_MIN_CONTEXT = 4096
+_PACKED_FORK_CONTEXT = 8192
+_MAX_FORK_SUFFIX = 64
+_WIDE_FORK_ROWS = 8
+_WIDE_FORK_WAIT_S = 0.012
+
 try:
     import qwen_slab_engine as qwen
 except ModuleNotFoundError as exc:
@@ -86,6 +92,36 @@ class Backend:
         system = turns[0] if chat.messages[0].role == "system" else None
         return system, self.tokenizer.encode(text).ids
 
+    def fork_prefix(self, encoded, minimum):
+        session = self.session
+        if session is None or session.kv is None or session.kv.length < minimum:
+            return 0
+        common = len(session.prefix)
+        for system, ids in encoded.values():
+            if system != self.system:
+                return 0
+            common = min(common, len(ids) - 1)
+            for i in range(common):
+                if session.prefix[i] != ids[i]:
+                    common = i
+                    break
+            if common < minimum:
+                return 0
+        return common if max(len(ids) for _, ids in encoded.values()) - common <= _MAX_FORK_SUFFIX else 0
+
+    def has_long_prefix(self):
+        session = self.session
+        return (self.paged and session is not None and session.kv is not None
+                and session.kv.length >= _PACKED_FORK_CONTEXT)
+
+    def wide_fork(self, chats):
+        if not self.has_long_prefix() or any(chat.max_tokens > 128 for chat in chats):
+            return None
+        encoded = {row: self.encode(chat) for row, chat in enumerate(chats)}
+        common = self.fork_prefix(encoded, _PACKED_FORK_CONTEXT)
+        if common:
+            return encoded, common
+
     def prepare(self, chat, *, encoded=None):
         system, ids = self.encode(chat) if encoded is None else encoded
         self.reused = 0
@@ -148,10 +184,12 @@ class Backend:
             return
         batch = RollingBatch(self)
         additions = list(enumerate(chats))
+        fork = self.wide_fork(chats) if len(chats) == _WIDE_FORK_ROWS else None
         try:
             while additions or batch.rows or batch.prefills:
-                events = batch.advance(additions, [])
+                events = batch.advance(additions, [], fork)
                 additions = []
+                fork = None
                 if events:
                     yield events
         finally:
@@ -249,51 +287,43 @@ class RollingBatch:
             self.close()
             self.rows[row] = state
 
-    def prefill_forks(self, encoded, events):
+    def prefill_forks(self, encoded, common, events):
         """Finish a warmed document burst with one batched suffix prefill."""
         from mlx import core as mx
 
         backend = self.backend
         model = backend.model
         session = backend.session
-        prompts = []
-        common = len(session.prefix)
-        for system, ids in encoded.values():
-            if system != backend.system:
-                return False
-            common = min(common, len(ids) - 1)
-            for i in range(common):
-                if session.prefix[i] != ids[i]:
-                    common = i
-                    break
-            prompts.append(ids)
+        prompts = [ids for _, ids in encoded.values()]
         suffixes = [ids[common:] for ids in prompts]
-        if common < 4096 or max(map(len, suffixes)) > 64:
-            return False
         prefix = session.kv.prefix(common)
         # At shorter contexts native batched GQA is faster than carrying
         # a custom branch mask. Long prefixes amortize that mask.
         hidden, copies = qwen._fork_resident(model, self.slots, prefix, suffixes,
-                                             pack_shared_prefix=common >= 8192)
+                                             pack_shared_prefix=common >= _PACKED_FORK_CONTEXT)
         logits = model.head(mx.fast.rms_norm(hidden, model.norm, model.a.rms_norm_eps))
         tokens = mx.argmax(logits, axis=-1).tolist()
         backend.reused = common
         for row, ids, kv, token in zip(encoded, prompts, copies, tokens, strict=True):
             session.prefix, session.kv = ids, kv
             self.finish_prefill(row, self.prefills[row], session, token, events)
-        return True
 
-    def prefill_resident(self, events):
+    def prefill_resident(self, events, fork=None):
         from mlx import core as mx
 
+        if fork is not None:
+            self.prefill_forks(*fork, events)
+            return
         backend = self.backend
         encoded = {}
         session = backend.session
         if (backend.paged and not self.expert_affinity and not self.rows and session is not None
-                and session.kv is not None and session.kv.length >= 4096
+                and session.kv is not None and session.kv.length >= _FORK_MIN_CONTEXT
                 and 2 <= len(self.prefills) <= 4 and all(s.suffix is None for s in self.prefills.values())):
             encoded = {row: backend.encode(state.chat) for row, state in self.prefills.items()}
-            if self.prefill_forks(encoded, events):
+            common = backend.fork_prefix(encoded, _FORK_MIN_CONTEXT)
+            if common:
+                self.prefill_forks(encoded, common, events)
                 return
         for row, state in list(self.prefills.items()):
             if state.suffix is None:
@@ -366,7 +396,7 @@ class RollingBatch:
                     self.close()
                     self.rows[row] = state
 
-    def advance(self, additions, cancelled):
+    def advance(self, additions, cancelled, fork=None):
         backend = self.backend
         if backend.resident and self.slots is None:
             self.slots = backend.model.resident_slot_table()
@@ -381,7 +411,7 @@ class RollingBatch:
             self.close()
 
         if backend.resident:
-            self.prefill_resident(events)
+            self.prefill_resident(events, fork)
         elif self.prefills:
             self.prefill_streamed(events)
 
@@ -482,7 +512,24 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                 if first is None:
                     return
                 backlog.append(first)
-                if rolling and pending.empty():
+                chat = first[0]
+                if (rolling and not affinity and backend.has_long_prefix() and chat.max_tokens <= 128
+                        and sum(len(m.content) for m in chat.messages) >= _PACKED_FORK_CONTEXT // 2):
+                    # Allow concurrent document uploads to reach the GPU together.
+                    deadline = loop.time() + _WIDE_FORK_WAIT_S
+                    while len(backlog) < _WIDE_FORK_ROWS:
+                        left = deadline - loop.time()
+                        if left <= 0:
+                            break
+                        try:
+                            job = await asyncio.wait_for(pending.get(), left)
+                        except TimeoutError:
+                            break
+                        if job is None:
+                            stopping = True
+                            break
+                        backlog.append(job)
+                elif rolling and pending.empty():
                     await asyncio.sleep(0.002)
             batch = RollingBatch(backend, affinity) if rolling else None
             stream = None
@@ -502,6 +549,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                     for row in cancelled:
                         del jobs[row]
                     additions = []
+                    fork = None
                     # Drain a wide wave to fewer than four active rows before
                     # admitting a long prompt. Live slot IDs need not be dense.
                     limit = capacity
@@ -511,13 +559,21 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                     if (rolling and not backend.resident and all(out.compact for out in jobs.values())
                             and (compact_pending == len(backlog) or ready_short >= 8)):
                         limit = 16 if ready_short >= 16 else 8
+                    elif rolling and not affinity and not jobs and backend.has_long_prefix():
+                        front = backlog[:_WIDE_FORK_ROWS]
+                        if len(front) == _WIDE_FORK_ROWS and not any(out.cancelled for _, out in front):
+                            fork = await loop.run_in_executor(worker, backend.wide_fork, [chat for chat, _ in front])
+                            if fork is not None and not any(out.cancelled for _, out in front):
+                                limit = _WIDE_FORK_ROWS
+                            else:
+                                fork = None
                     for row in range(limit):
                         if len(jobs) >= limit:
                             break
                         if row in jobs:
                             continue
                         while backlog:
-                            eligible = compact_pending if limit > 4 else len(backlog)
+                            eligible = compact_pending if limit > 4 and fork is None else len(backlog)
                             if not eligible:
                                 break
                             pick = 0
@@ -545,7 +601,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                     stats["active"] = len(jobs)
                     stats["max_rows"] = max(stats["max_rows"], len(jobs))
                     if rolling:
-                        events = await loop.run_in_executor(worker, batch.advance, additions, cancelled)
+                        events = await loop.run_in_executor(worker, batch.advance, additions, cancelled, fork)
                     else:
                         if stream is None:
                             stream = backend.generate(additions[0][1])

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import mlx.core as mx
 
+from deepinfer_mac.paged_attention import PagedWave
 from test_cross_model_generality import _make_synthetic_qwen_checkpoint, convert_checkpoint
 import qwen_slab_engine as q
 
@@ -18,6 +19,31 @@ def test_down_residual_rounding():
     expected = residual + q._single_down_mix(x, slots, weights, projection)
     got = q._single_down_mix(x, slots, weights, projection, residual=residual)
     assert mx.array_equal(got, expected).item()
+
+
+def test_single_row_q4_reads_borrowed_prefix(monkeypatch):
+    n = 8192
+    values = mx.ones((1, 1, n, 32), dtype=mx.bfloat16)
+    base = q.SeqKV(n, {0: values}, {0: values})
+    tail = values[:, :, :1]
+    branch = q.SeqKV(n + 1, {0: tail}, {0: tail}, base=base)
+    state = SimpleNamespace(position=n + 1, prompt_tokens=[3] * (n + 1), kv=branch)
+    args = SimpleNamespace(n_kv_heads=1, head_dim=32, rms_norm_eps=1e-6, norm_topk_prob=True)
+
+    wave = PagedWave(SimpleNamespace(lo=0, hi=1, a=args))
+    wave.bind([state])
+    assert wave.borrowed == 128
+
+    def attend(hidden, keys, values, pos, *, prefix):
+        query = mx.zeros((1, 1, 1, 32), mx.bfloat16)
+        new = mx.ones_like(query)
+        return pos.attend(query, new, new, keys, values, prefix).reshape(1, 32)
+
+    layer = SimpleNamespace(attn=SimpleNamespace(decode_step=attend), gate=lambda x: x,
+                            in_norm=mx.ones(32), post_norm=mx.ones(32))
+    monkeypatch.setattr(q, "_resident_decode", lambda x, logits, slots, k, norm, projections, residual: residual)
+    result = q._single_step([(0, layer, None, None)], wave, mx.zeros((1, 32), mx.bfloat16), args)
+    assert mx.array_equal(result, mx.ones_like(result)).item()
 
 
 def test_route_sample_and_cost_based_draft_exit(tmp_path, monkeypatch):

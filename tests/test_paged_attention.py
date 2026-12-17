@@ -122,16 +122,21 @@ def test_paged_upload_crosses_the_retained_prefix_boundary():
     assert mx.array_equal(storage.reshape(-1, 32)[:n], x.reshape(n, 32)).item()
 
 
-@pytest.mark.parametrize("dim,heads", [(32, 4), (128, 16)])
-def test_paged_attention_borrows_full_prefix_pages(dim, heads):
+@pytest.mark.parametrize("dim,heads,seed_tail", [(32, 4, 0), (128, 16, 0), (128, 16, 11)])
+def test_paged_attention_borrows_full_prefix_pages(dim, heads, seed_tail):
     kv_heads, n = 2, 8195
     m = SimpleNamespace(lo=0, hi=1, a=SimpleNamespace(n_kv_heads=kv_heads, head_dim=dim))
     base = SeqKV(n, {0: rand(1, kv_heads, n, dim)}, {0: rand(1, kv_heads, n, dim)})
+    prefix = base
+    if seed_tail:
+        n += seed_tail
+        prefix = SeqKV(n, {0: rand(1, kv_heads, seed_tail, dim)},
+                       {0: rand(1, kv_heads, seed_tail, dim)}, base=base)
     states = []
     for row in range(2):
         length = row + 2
         kv = SeqKV(n + length, {0: rand(1, kv_heads, length, dim)},
-                   {0: rand(1, kv_heads, length, dim)}, base=base)
+                   {0: rand(1, kv_heads, length, dim)}, base=prefix)
         states.append(SimpleNamespace(position=n + length, prompt_tokens=[42]*n + [row]*length, kv=kv))
     wave = PagedWave(m)
     wave.bind(states)
