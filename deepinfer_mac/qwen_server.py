@@ -382,7 +382,8 @@ class RollingBatch:
             ids.extend(chunk)
             lengths.append(len(chunk))
             histories.append(state.kv)
-        h, caches, signatures = qwen.prefill_stage_batch(model, model.embed(ids), lengths, histories=histories)
+        h, caches, signatures = qwen.prefill_stage_batch(
+            model, model.embed(ids), lengths, histories=histories, group_fresh=width >= 64)
         end = 0
         ready = []
         for (row, state), length, kv, routes in zip(pending, lengths, caches, signatures):

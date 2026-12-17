@@ -84,6 +84,31 @@ def test_forked_resident_prefill_keeps_ragged_branches_private(tmp_path, packed)
         model.close()
 
 
+def test_grouped_prefill_restores_prompt_order_and_private_kv(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = qwen.QwenSlabModel(root, cache_gb=0.1, cold_start=False)
+    try:
+        slots = model.resident_slot_table()
+        _, past = qwen._extend_resident(model, slots, [11, 24, 31, 17])
+        prompts = [[3, 21, 47], [57, 72], [51, 23, 9], [12, 8, 62]]
+        histories = [None, None, past, None]
+        ids = model.embed([token for prompt in prompts for token in prompt])
+        lengths = [len(p) for p in prompts]
+        expected, reference, _ = qwen.prefill_stage_batch(
+            model, ids, lengths, resident_slots=slots, histories=histories)
+        actual, caches, _ = qwen.prefill_stage_batch(
+            model, ids, lengths, resident_slots=slots, histories=histories, group_fresh=True)
+        assert mx.allclose(actual, expected, rtol=0.025, atol=0.005).item()
+        for stored, separate in zip(caches, reference, strict=True):
+            assert stored.length == separate.length
+            for i in model.layers:
+                assert mx.allclose(stored.k[i], separate.k[i], rtol=0.025, atol=0.005).item()
+                assert mx.allclose(stored.v[i], separate.v[i], rtol=0.025, atol=0.005).item()
+    finally:
+        model.close()
+
+
 @pytest.fixture
 def tokenized_slab(tmp_path):
     root = tmp_path / "slab"

@@ -457,15 +457,23 @@ with 125/128 exact answers.
 | 8 | 5.85 | 176.99 | 457.00 |
 | 16 | 6.48 | 99.01 | 242.06 |
 | 64 | 8.45 | 32.30 | 71.98 |
-| 128 | 13.06–13.11 | 18.06–18.09 | 29.86 |
+| 128, per-prompt attention | 13.06–13.11 | 18.06–18.09 | 29.86 |
+| 128, grouped prompt attention | 12.15 | 17.15 | 29.86 |
 
-At width 128, the whole burst was **5.48× faster** than the current
-default and **9.79× faster** than the measured eight-row control.
-For 128 explanations with 32 greedy output tokens each, width 128
-beat width 64 by **1.45×** (200.05 → 137.67 s; 537.76 → 338.98 GB).
-All requests generated 32 tokens and 88/128 full texts agreed.
-The first completion took 110.04 versus 137.67 s; opt in to 128 rows
-when full-burst throughput matters more than serving the first client.
+The wide prefill runs equal-length fresh prompts together through QKV
+and output projections, with a separate causal sequence and KV cache
+for each prompt. The whole burst was **5.77× faster** than the current
+default and **10.32× faster** than the measured eight-row control.
+Grouped attention alone reduced 128-row completion time about 5%; its
+two interleaved prototype runs took 17.25 and 17.28 s.
+
+For 128 explanations with 32 greedy output tokens each, per-prompt
+attention at width 128 beat width 64 by **1.45×** (200.05 → 137.67 s;
+537.76 → 338.98 GB). All requests generated 32 tokens and 88/128 full
+texts agreed. Grouped attention measured 131.29 s and 335.26 GB in one
+follow-up, with 86/128 full texts matching the per-prompt 128-row arm.
+Opt in to larger waves when full-burst throughput matters more than
+serving the first client.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 128 --compact-rows 128

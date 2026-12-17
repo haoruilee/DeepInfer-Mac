@@ -1387,6 +1387,7 @@ def prefill_stage_batch(
     *,
     resident_slots: dict[int, mx.array] | None = None,
     histories: list[SeqKV | None] | None = None,
+    group_fresh: bool = False,
 ) -> tuple[mx.array, list[SeqKV], list[dict[int, list[int]]]]:
     """Prefill independent sequences. Resident greedy mode skips host routing signatures."""
     a = model.a
@@ -1397,19 +1398,40 @@ def prefill_stage_batch(
     seq_kvs = [SeqKV(length=n + (past.length if past else 0), k={}, v={})
                for n, past in zip(lens, histories, strict=True)]
     sigs: list[dict[int, list[int]]] = [{} for _ in range(m_cnt)]
+    attention_batches = []
+    fresh_by_length = {}
+    for row, (length, past) in enumerate(zip(lens, histories, strict=True)):
+        if group_fresh and past is None:
+            fresh_by_length.setdefault(length, []).append(row)
+        else:
+            attention_batches.append((slice(offs[row], offs[row + 1]), [row]))
+    for length, rows in fresh_by_length.items():
+        if rows[-1] - rows[0] + 1 == len(rows):
+            source = slice(offs[rows[0]], offs[rows[-1] + 1])
+        else:
+            source = mx.array([offs[row] for row in rows], mx.int32)[:, None] + mx.arange(length)
+            source = source.reshape(-1)
+        attention_batches.append((source, rows))
 
     for i in range(model.lo, model.hi):
         lay = model.layers[i]
         nxt_lay = model.layers.get(i + 1)
         h_norm = mx.fast.rms_norm(h_cat, lay.in_norm, a.rms_norm_eps)
-        attn_parts = []
-        for m in range(m_cnt):
-            past = histories[m]
+        attn_parts = [None] * m_cnt
+        for source, rows in attention_batches:
+            row = rows[0]
+            past = histories[row]
             history = (past.k[i], past.v[i]) if past else None
-            ao, kp, vp = lay.attn.prefill_seq(h_norm[offs[m] : offs[m + 1]], past=history)
-            seq_kvs[m].k[i] = kp.astype(mx.bfloat16)
-            seq_kvs[m].v[i] = vp.astype(mx.bfloat16)
-            attn_parts.append(ao)
+            ao, kp, vp = lay.attn.prefill_seq(h_norm[source], len(rows), past=history)
+            kp, vp = kp.astype(mx.bfloat16), vp.astype(mx.bfloat16)
+            if len(rows) == 1:
+                attn_parts[row], seq_kvs[row].k[i], seq_kvs[row].v[i] = ao, kp, vp
+            else:
+                length = lens[row]
+                for slot, row in enumerate(rows):
+                    attn_parts[row] = ao[slot * length:(slot + 1) * length]
+                    seq_kvs[row].k[i] = kp[slot:slot + 1]
+                    seq_kvs[row].v[i] = vp[slot:slot + 1]
         h_cat = h_cat + (attn_parts[0] if m_cnt == 1 else mx.concatenate(attn_parts, axis=0))
         h_ffn = mx.fast.rms_norm(h_cat, lay.post_norm, a.rms_norm_eps)
         if resident_slots is not None:
