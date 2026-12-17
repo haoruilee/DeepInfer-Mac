@@ -246,8 +246,9 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 16
 
 This backend accepts greedy text chat at `/v1/chat/completions` (temperature
 zero, streaming or ordinary JSON), one active request per replica. A smaller
-budget streams experts. With all experts resident it caches the last exact
-system-message prefix. For copying, add `--spec --spec-k 12`. For an
+budget streams experts. With all experts resident it reuses the longest matching token
+prefix of the previous prompt under the same system message, including
+documents in user turns. It reserves the last token for fresh logits. For copying, add `--spec --spec-k 12`. For an
 experimental neural draft, install the `draft` extra and supply
 `--draft-model PATH --spec-k 4`. Direct decoding is the default:
 [the 0.6B draft was slower and outputs differed](paper/logs/qwen_h2h/ordered/).

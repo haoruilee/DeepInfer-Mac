@@ -61,14 +61,12 @@ class Backend:
         ids = self.tokenizer.encode(text).ids
         self.reused = 0
         if self.resident:
-            prefix = self.tokenizer.encode(turns[0]).ids if chat.messages[0].role == "system" else []
-            if ids[:len(prefix)] != prefix:
-                prefix = []
-            if self.session is None or self.session.prefix != prefix:
-                self.session = qwen.QwenSession(self.model, prefix)
-            else:
-                self.reused = len(prefix)
-            stream = self.session.steps(ids[len(prefix):], chat.max_tokens,
+            system = turns[0] if chat.messages[0].role == "system" else None
+            if self.session is None or self.system != system:
+                self.session = qwen.QwenSession(self.model, [])
+                self.system = system
+            self.reused = self.session.reuse_prompt(ids)
+            stream = self.session.steps(ids[self.reused:], chat.max_tokens, retain_prompt=True,
                                         draft_tokens=self.draft_tokens, draft_model=self.draft)
         else:
             stream = (token for token, _ in qwen.slab_greedy_steps(self.model, ids, chat.max_tokens))

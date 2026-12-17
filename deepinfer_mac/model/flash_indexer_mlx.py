@@ -2274,24 +2274,21 @@ def _dosa_slab(
     any_overflow = ov_cnt > 0
 
     # 6. Key-Level Gathered `simdgroup_bfloat8x8` Refinement on `[0 .. max_cnt)`!
-    eff_cap = max(256, ((max_cnt + 255) // 256) * 256) if max_cnt > 0 else 256
-    surv_ids_trim = mx.contiguous(surv_ids[:, :eff_cap])
-    if max_cnt > 0:
-        groups = eff_cap // 256
-        surv_scores = _score_keys_at_kernel()(
-            inputs=[q, w, k_slab, surv_ids_trim, counts, overflow, vis],
-            grid=(groups * 128, R, 1),
-            threadgroup=(128, 1, 1),
-            output_shapes=[(R, eff_cap)],
-            output_dtypes=[mx.bfloat16],
-        )[0]
-    else:
-        surv_scores = mx.full((R, eff_cap), -mx.inf, dtype=mx.bfloat16)
+    # Keep the compactor's row pitch in both arrays. Only launch groups
+    # covering live entries; merge and block-max never read past counts[r].
+    groups = max(1, (max_cnt + 255) // 256)
+    surv_scores = _score_keys_at_kernel()(
+        inputs=[q, w, k_slab, surv_ids, counts, overflow, vis],
+        grid=(groups * 128, R, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(R, cap)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
 
     # 7. Exact Sorted 2-Stream Merge Top-K (HOT + Survivors)
     idx = _merge_hot_and_surv_topk_kernel()(
         inputs=[
-            hot_scores, hot_keys, surv_scores, surv_ids_trim, counts, overflow, vis,
+            hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
             mx.array([topk], dtype=mx.int32),
         ],
         grid=(R * 128, 1, 1),
@@ -2305,7 +2302,7 @@ def _dosa_slab(
         nb = (T_s + 7) // 8
         blk_scores, _ = _l20_sparse_blockmax_mono_kernel()(
             inputs=[
-                hot_scores, hot_keys, surv_scores, surv_ids_trim, counts, overflow, vis,
+                hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
                 mx.array([nb], dtype=mx.int32),
             ],
             grid=(R * 128, 1, 1),

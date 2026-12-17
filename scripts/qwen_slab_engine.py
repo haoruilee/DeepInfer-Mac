@@ -1073,7 +1073,21 @@ class QwenSession:
                 _, self.kv = _extend_resident(model, slots, self.prefix[start:start + 256], self.kv)
                 mx.eval(*self.kv.k.values(), *self.kv.v.values())
 
-    def steps(self, suffix, max_new, *, draft_tokens=0, draft_model=None):
+    def reuse_prompt(self, ids):
+        """Keep the shared causal state, leaving at least one token for logits."""
+        n = 0
+        while n < min(len(self.prefix), len(ids) - 1) and self.prefix[n] == ids[n]:
+            n += 1
+        if n != len(self.prefix):
+            self.prefix = self.prefix[:n]
+            if n:
+                self.kv = SeqKV(n, *({i: x[:, :, :n, :] for i, x in cache.items()}
+                                     for cache in (self.kv.k, self.kv.v)))
+            else:
+                self.kv = None
+        return n
+
+    def steps(self, suffix, max_new, *, draft_tokens=0, draft_model=None, retain_prompt=False):
         """Yield token IDs. Supply only the new tokens following the fixed prefix."""
         if not 0 <= draft_tokens <= 255:
             raise ValueError("verification blocks support 0 to 255 draft tokens")
@@ -1089,6 +1103,9 @@ class QwenSession:
         logits = model.head(mx.fast.rms_norm(h[-1:], model.norm, model.a.rms_norm_eps))
         token = mx.argmax(logits, axis=-1)
         first = token.item()
+        if retain_prompt:
+            self.prefix.extend(suffix)
+            self.kv = kv
         yield first
         left = max_new - 1
         if not left:
@@ -1099,7 +1116,7 @@ class QwenSession:
                 yield ids[0]
             return
 
-        history = self.prefix + list(suffix) + [first]
+        history = (self.prefix if retain_prompt else self.prefix + list(suffix)) + [first]
         proposer = _ModelDraft(draft_model) if draft_model is not None else _LookupDraft()
         window, misses = draft_tokens, 0
         while left:

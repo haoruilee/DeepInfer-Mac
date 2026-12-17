@@ -53,3 +53,25 @@ modes scored 4/4. With 3.130 s to build the session, the combined ratio
 was 3.01x; warm-only 6.48x. A rejected field can immediately re-anchor
 a long copy, so indexed lookup keeps the full window until three misses.
 Only the neural draft pays a model pass for every additional candidate.
+
+### Shared user document, Qwen3-30B-A3B (M4 Air, 16 GiB expert budget)
+
+[Replay](../../../../experiments/qwen_prompt_reuse.py) sends a 96-order list
+in a user message with a different question at the end. No system prompt,
+draft or HTTP transport. Each hit follows a different question; each reset
+clears prompt KV only, keeping weights resident. Times in seconds:
+
+| Order | Reused tokens | First visible text | Completion | Answer |
+|---|---:|---:|---:|---:|
+| 11 (warmup) | 0 | 16.7997 | 17.0535 | 17241 |
+| 25 | 1152 | 0.1473 | 0.3107 | 17255 |
+| 25 | 0 | 7.8917 | 8.1251 | 17255 |
+| 52 | 1152 | 0.1412 | 0.2904 | 17282 |
+| 52 | 0 | 7.8129 | 8.0715 | 17282 |
+| 83 | 1152 | 0.1326 | 0.2781 | 17313 |
+| 83 | 0 | 7.9037 | 8.1490 | 17313 |
+
+Summed reset / hit time across three pairs: 56.06× to first visible
+text and 27.69× to completion. Counting the initial warmup once on both
+sides gives 2.31× for four answers. This isolates avoided prefill, not
+faster decoding or a comparison with another engine.
