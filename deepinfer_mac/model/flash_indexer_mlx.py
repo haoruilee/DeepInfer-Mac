@@ -7,7 +7,7 @@ Combines four exact, zero-approximation accelerations on Apple M3/M4 Metal + Uni
      Layer 20 emits compact sorted `int32 [L, <=2048]` candidate block IDs directly via a fused Metal
      block-max + 16-bit BF16 monotone radix Top-K kernel; Layers 24, 28, 32, 36 score only those
      active 8-key blocks on BF16 tensor cores (4x fewer FLOPs at 64K, 8x at 128K, 16x at 256K).
-  3. 100%-GPU Certified DoSA Filter-and-Refine (`FilterRefineTopK` adapted to BF16 Eq. (6) on Metal):
+  3. GPU Certified DoSA Filter-and-Refine (`FilterRefineTopK` adapted to BF16 Eq. (6) on Metal):
      - Vote-Carried HOT Seed (sink + local window + anchor/previous-slab top-voted keys; distinct-block
        HOT keys in Layer 20 simultaneously certify both Top-512 keys and Top-2048 8-key blocks).
      - Fused Metal Direct-ABS + Multi-Anchor NNLS + 128-Thread Exact Hypercube Certificate Planner
@@ -483,7 +483,7 @@ def score_candidate_blocks_topk(
 
 
 # ------------------------------------------------------------------------------
-# 4. 100%-GPU Certified DoSA-Metal Filter-and-Refine (L02, L08, L14, L20)
+# 4. GPU Certified DoSA-Metal Filter-and-Refine (L02, L08, L14, L20)
 # ------------------------------------------------------------------------------
 
 
@@ -2022,8 +2022,7 @@ def _vote_distinct_block_hot_keys_kernel():
 
 # Crossover thresholds (tunable via env vars for A/B benchmarks & ablations):
 # - Gathered Candidate-Block Scan in L24..36 pays off as soon as T_slab > 20,480 (16,384 < T_slab).
-# - Certified DoSA-Metal in L02/08/14 activates at T_slab >= 65,536 (matching FlashIndexer H=32 crossover;
-#   131,072 for L20's 2048-block candidate source unless overridden via DEEPINFER_DOSA_MIN_KEYS).
+# - DoSA first checks key count, then query coherence and sampled survival.
 DOSA_SCREEN_P = int(os.environ.get("DEEPINFER_DOSA_P", "20"))
 DOSA_L20_P = int(os.environ.get("DEEPINFER_DOSA_L20_P", "18"))
 SLC_KEY_TILE = 16384
@@ -2034,10 +2033,8 @@ def _dosa_min_keys(is_candidate_source: bool) -> int:
     env_v = os.environ.get("DEEPINFER_DOSA_MIN_KEYS")
     if env_v is not None:
         return int(env_v)
-    # Quantile crossover law (K_tau / T <= 2^-9): on Apple M4, 16K SLC-tiled streaming GEMM + 16-bit BF16
-    # threadgroup radix Top-K reaches ~60% MFU, so 20-head Certified DoSA-Metal crosses over when the tail
-    # quantile K_tau / T drops to <= 1/512: T >= 2^18 (262,144 keys, N >= 512K) for K_tau=512 layers (L02/08/14),
-    # and 4x higher T >= 2^22 (4,194,304 keys) for L20's K_tau=2048 candidate-block source.
+    # Minimum key counts, not guarantees of a speedup. L20 needs a
+    # separate threshold because it must also certify candidate blocks.
     return (1 << 22) if is_candidate_source else (1 << 18)
 
 
@@ -2100,8 +2097,9 @@ def _dosa_slab(
     cand_topk_blocks: int,
     cand_block_size: int,
     carry_vote_ids: mx.array | None,
-) -> tuple[mx.array, mx.array | None, mx.array]:
-    """Run 100%-GPU Certified DoSA-Metal on one causal query slab `[R, 32, 128]` over `k_slab [T_s, 128]`.
+    profile=None,
+) -> tuple[mx.array, mx.array | None, mx.array | None]:
+    """Run GPU Certified DoSA-Metal on one causal query slab `[R, 32, 128]` over `k_slab [T_s, 128]`.
     Returns `(topk_idx, cand_blocks_or_None, next_vote_ids)`."""
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -2114,6 +2112,25 @@ def _dosa_slab(
             q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
         )
         return idx, cb, idx
+
+    # HOT votes transfer poorly when queries point in unrelated directions.
+    # The squared resultant gives mean pairwise cosine in O(R*H*D), with
+    # no R x R matrix. This dispatch heuristic never masks a single key.
+    if T_s >= 131072 and carry_vote_ids is None:
+        sample_q = q[::max(1, R // 32)].astype(mx.float32)
+        sample_w = w[::max(1, R // 32)].astype(mx.float32)
+        vectors = (sample_q * mx.maximum(sample_w, 0)[..., None]).reshape(sample_q.shape[0], -1)
+        vectors = vectors / mx.maximum(mx.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+        n = vectors.shape[0]
+        cosine = ((mx.sum(mx.square(vectors.sum(axis=0))) - n) / (n * (n - 1))).item()
+        if profile is not None:
+            profile.setdefault("query_cosine", []).append(cosine)
+        # Smaller scans have less work to amortize seed and planner costs.
+        threshold = 0.60 if T_s < 524288 else 0.50
+        if cosine < threshold:
+            idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
+                                  cand_topk_blocks, cand_block_size, False, None)
+            return idx, cb, None
 
     # 1. Choose HOT seed (reuse previous slab's voted Top-K IDs if available; else 4 anchor queries!)
     if carry_vote_ids is None:
@@ -2164,7 +2181,7 @@ def _dosa_slab(
         output_dtypes=[mx.float32, mx.uint8],
     )
 
-    # 3. 100%-GPU Metal Direct-ABS + Multi-Anchor NNLS + Exact Hypercube Planner
+    # 3. Metal Direct-ABS + Multi-Anchor NNLS + Exact Hypercube Planner
     P = DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P
     P_anc = P - 2
     q_scr, w_exact, w_cone, c_scale, u_scale, g_rho, eps_floor, admit = _plan_dosa_kernel()(
@@ -2180,14 +2197,11 @@ def _dosa_slab(
     )
 
     # 4. SLC-Tiled BF16 Screen GEMM + Coalesced `simd_ballot` Bitmask Screen
-    word_chunks = []
-    screen_kt = 32768
-    for t0 in range(0, T_s, screen_kt):
-        t1 = min(T_s, t0 + screen_kt)
+    def screen(t0, t1):
         kt_len = t1 - t0
         nw_chunk = (kt_len + 31) // 32
         dots_chunk = mx.einsum("lpd,td->lpt", q_scr, k_slab[t0:t1])
-        words_c = _screen_bitmask_simd_kernel()(
+        return _screen_bitmask_simd_kernel()(
             inputs=[
                 dots_chunk, w_exact, w_cone, c_scale, u_scale, g_rho, eps_floor,
                 admit, tau_pre, k_rho_slab, is_hot, vis, mx.array([t0], dtype=mx.int32),
@@ -2197,12 +2211,36 @@ def _dosa_slab(
             output_shapes=[(R, nw_chunk)],
             output_dtypes=[mx.uint32],
         )[0]
-        word_chunks.append(words_c)
-    keep_words = word_chunks[0] if len(word_chunks) == 1 else mx.concatenate(word_chunks, axis=-1)
 
-    # 5. Compact Bitmask -> Sorted Ascending Survivor Key IDs (Cap = 14% of T_s; higher-survival rows recover via streaming dense!)
     surv_frac = float(os.environ.get("DEEPINFER_DOSA_CAP_FRAC", "0.14"))
     cap = min(T_s, max(2048, ((int(T_s * surv_frac) + 255) // 256) * 256))
+    # A pilot only chooses an exact implementation. It never rejects a key.
+    # Avoid paying for a full certificate pass followed by another dense
+    # scan when many rows already saturate the refinement budget.
+    if T_s >= 131072:
+        sample = 4096
+        start = (common_vis // 2 // 32) * 32
+        pilot = screen(start, start + sample)
+        limit = max(1, (cap * sample + T_s - 1) // T_s)
+        failed = _compact_bitmask_kernel()(
+            inputs=[pilot, admit, mx.array([limit], dtype=mx.int32)],
+            grid=(R * 128, 1, 1), threadgroup=(128, 1, 1),
+            output_shapes=[(R, limit), (R,), (R,)],
+            output_dtypes=[mx.int32, mx.int32, mx.int32],
+        )[2]
+        rejected = int(mx.sum(failed).item())
+        if profile is not None:
+            profile.setdefault("pilot_failed_rows", []).append(rejected)
+        if rejected * 8 > R:
+            idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
+                                  cand_topk_blocks, cand_block_size, False, None)
+            return idx, cb, None
+
+    screen_kt = 32768
+    word_chunks = [screen(t, min(T_s, t + screen_kt)) for t in range(0, T_s, screen_kt)]
+    keep_words = word_chunks[0] if len(word_chunks) == 1 else mx.concatenate(word_chunks, axis=-1)
+
+    # 5. Compact certified survivors, with exact dense recovery below.
     surv_ids, counts, overflow = _compact_bitmask_kernel()(
         inputs=[keep_words, admit, mx.array([cap], dtype=mx.int32)],
         grid=(R * 128, 1, 1),
@@ -2212,8 +2250,20 @@ def _dosa_slab(
     )
 
     # Check actual max survivor count & overflow fraction before launching scattered gather!
+    # One synchronization for both launch sizing and exact recovery.
+    # Only two int32 vectors (at most 2 KiB per slab) cross to the host.
+    import numpy as np
+
     mx.eval(counts, overflow)
-    ov_cnt = int(mx.sum(overflow != 0).item())
+    bad_rows = np.flatnonzero(np.asarray(overflow))
+    ov_cnt = len(bad_rows)
+    survivors = np.asarray(counts).copy()
+    survivors[bad_rows] = 0
+    max_cnt = int(survivors.max())
+    if profile is not None:
+        profile.setdefault("slabs", []).append(dict(rows=R, keys=T_s, overflow=ov_cnt,
+            exact_survivors=int(survivors.sum()), peak=max_cnt, hot=S_hot,
+            dense_recovery=ov_cnt * 8 > R))
     if ov_cnt * 8 > R:
         # >12.5% of rows exceeded the profitable scattered-gather budget -> run streaming dense slab & signal caller!
         idx_d, cb_d = _dense_slab(
@@ -2221,7 +2271,6 @@ def _dosa_slab(
         )
         return idx_d, cb_d, None
 
-    max_cnt = int(mx.max( mx.where(overflow == 0, counts, 0) ).item())
     any_overflow = ov_cnt > 0
 
     # 6. Key-Level Gathered `simdgroup_bfloat8x8` Refinement on `[0 .. max_cnt)`!
@@ -2269,24 +2318,15 @@ def _dosa_slab(
 
     # 8. Exact Dense Recovery for any row that overflowed `cap` or failed admission (FilterRefineTopK.recover!)
     if any_overflow:
-        import numpy as np
-
-        ov_np = np.array(overflow)
-        bad_rows = np.nonzero(ov_np != 0)[0]
         bad_mx = mx.array(bad_rows, dtype=mx.int32)
         idx_bad, cb_bad = _dense_slab(
             q[bad_mx], w[bad_mx], vis[bad_mx], k_slab, topk,
             is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
         )
-        # Scatter recovered rows back cleanly
-        is_bad = (overflow != 0)[:, None]
-        # Build full replacement tensor via index map
-        inv_map = np.zeros(R, dtype=np.int32)
-        inv_map[bad_rows] = np.arange(len(bad_rows), dtype=np.int32)
-        inv_mx = mx.array(inv_map, dtype=mx.int32)
-        idx = mx.where(is_bad, idx_bad[inv_mx], idx)
+        # Unique destinations: touch only failed rows, not an R x K mask.
+        idx[bad_mx] = idx_bad
         if is_candidate_source and cand_blocks is not None and cb_bad is not None:
-            cand_blocks = mx.where(is_bad, cb_bad[inv_mx], cand_blocks)
+            cand_blocks[bad_mx] = cb_bad
 
     return idx, cand_blocks, idx
 
@@ -2299,6 +2339,7 @@ def run_flash_indexer(
     index_k: mx.array,
     T: int,
     sh,
+    *, profile=None,
 ) -> mx.array:
     """Drop-in exact replacement for Attention._indexer's block scoring loop."""
     a = attn.a
@@ -2367,7 +2408,7 @@ def run_flash_indexer(
                 attn.is_candidate_source,
                 a.candidate_topk_blocks,
                 a.candidate_block_size,
-                carry_votes,
+                carry_votes, profile,
             )
             if carry_votes is None:
                 # Slab-0 adaptive guard: high-survival flat-weight layer -> run remaining slabs with streaming dense!

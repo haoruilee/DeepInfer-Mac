@@ -1,0 +1,79 @@
+# When does certified DoSA screening pay?
+
+On the M4 Air, a selective screen helped highly correlated queries.
+Forcing it on every long query was slower than the tiled dense kernel.
+We therefore estimate **which exact path to run**, not which keys to drop.
+
+For a sample of queries, flatten each query after scaling its heads by
+their positive weights and normalize to unit vectors u. Compute mean
+pairwise cosine as (||sum u||² − n)/(n(n−1)) for nonzero rows. This
+takes linear work in the sample size. Low overlap predicts weak reuse
+of the hot keys selected by anchor queries. For large scans the current
+policy uses thresholds 0.60 below 524,288 keys and 0.50 above or at
+that size. These are dispatch heuristics, not a theorem. A second check
+counts survivors on 4,096 keys. If more than one eighth of rows exceed
+the proportional budget we run dense. Otherwise the complete screen
+still runs and overflow rows are recomputed exactly. The pilot is not
+a correctness certificate. The host reads two small vectors together
+for recovery and launch sizing.
+
+## Isolating screening
+
+[Controlled test](held.json): synthetic 256-query slabs, 262,144 keys,
+32 heads, shared random weights, seed 73. Queries combine a common
+Gaussian component and independent noise before quantization. One
+warmup then two timed runs, opposite order. Each run checks all 512
+selected positions per query against tiled dense scoring. The ratio
+is summed dense time divided by summed adaptive time.
+
+| Input correlation | Ratio | Path |
+|---:|---:|---|
+| 0 | 1.005x | dense |
+| 0.50 | 0.993x | dense |
+| 0.70 | 1.067x | screen, three overflow rows recovered |
+| 0.85 | 1.244x | screen |
+| 0.95 | 1.331x | screen |
+
+## Trace-based eight-layer replay
+
+The [compact trace](../real_indexer_subspace_compact.npz) supplies
+64 captured query and weight rows per layer, repeated twice before
+position encoding, plus sink keys, means and Cholesky factors. Keys
+are synthesized separately for layers 2, 8, 14 and 20; the last four
+layers share layer 20's keys. This is a **128-query indexer replay**,
+not a full million-token model prefill. These inputs informed policy
+tuning; the two runs are timing repeats, not independent documents.
+
+| Context | Adaptive total ms | Screening off, same tiling and candidate gathering, ms | Exhaustive ms in adaptive process |
+|---:|---:|---:|---:|
+| 524,288 | 634.7 / 649.6 | 643.8 / 650.5 | 3485.6 / 3528.9 |
+| 1,048,576 | 1199.1 / 1209.6 | 1219.3 / 1217.8 | 7478.2 / 7435.1 |
+
+Order: [adaptive](final1.json), [off](tiled3.json), [off](tiled4.json),
+[adaptive](final2.json). Zero mismatched positions across all eight
+layers in each comparison. At 512K no layer passed the screen gate;
+the small timing difference is noise. At 1M, L08 and L14 screened.
+L14 fell from 234.66 / 233.45 to 205.94 / 206.17 ms. L08 was roughly
+flat. The incremental eight-layer gain was **1.2%**. The **6.19x**
+ratio against exhaustive scoring includes tiling, radix selection and
+candidate gathering. Nominal effective FLOPs in JSON count skipped
+work; they are not measured hardware utilization.
+
+Earlier long-context replay code filled some unmeasured baselines
+from other layers and assigned zero mismatches. The revised benchmark
+executes all eight exhaustive comparisons. A 1M run also exposed a
+multi-row selection failure at layer 20 (49,152 mismatched positions).
+The shared reference now partitions such wide rows independently.
+The same correction previously existed only in the extreme benchmark.
+
+## Reproduce
+
+Run from the repository root with the converted DeepSeek checkpoint.
+For the tiled control set `DEEPINFER_DOSA_MIN_KEYS=99999999` on the
+second command; leave the variable unset for the adaptive runs.
+
+```bash
+PYTHONPATH=. python experiments/dosa_crossover.py held.json
+python scripts/bench_flash_indexer.py --contexts 524288,1048576 --chunk 128 \
+  --capture paper/logs/real_indexer_subspace_compact.npz --out replay.json
+```

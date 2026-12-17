@@ -281,3 +281,37 @@ def test_yoco_last_source_replay_hoisting_equivalence(tmp_path, monkeypatch):
     assert _cos(o2_ref, o2_got) > 0.9998 and int(np.argmax(o2_ref)) == int(np.argmax(o2_got))
     if h2_ref.ndim > 0:
         assert _cos(h2_ref, h2_got) > 0.9998
+
+
+def test_long_slab_dispatch_preserves_topk(monkeypatch):
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "131072")
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+    rng = np.random.default_rng(73)
+
+    def sample(shape):
+        return fp4_act_quant(mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16))
+
+    keys = sample((131072, 128))
+    vis = mx.arange(131057, 131073)
+    w = mx.ones((16, 32), dtype=mx.bfloat16)
+    q = sample((16, 32, 128))
+    for coherent in (False, True):
+        queries = mx.broadcast_to(q[:1], q.shape) if coherent else q
+        profile = {}
+        got = run_flash_indexer(attn, queries, w, vis, keys, len(keys), Shared(), profile=profile)
+        expected, _ = attn._index_block(queries, w, vis, keys, len(keys), Shared(), 0, 16)
+        assert ("pilot_failed_rows" in profile) == coherent
+        np.testing.assert_array_equal(np.array(got), np.array(expected))
+
+
+def test_million_key_reference_keeps_rows_independent():
+    # The old multi-row int64 selection lost 96 of 128 rows on L20.
+    width = 1 << 20
+    scores = mx.zeros((4, width), dtype=mx.float32)
+    locations = [1, width // 4, width // 2, width - 2]
+    for i, pos in enumerate(locations):
+        scores[i, pos:pos+2] = 1
+    indices = mx.sort(topk_positions(scores, 2), axis=1)
+    np.testing.assert_array_equal(np.array(indices), [[p, p+1] for p in locations])

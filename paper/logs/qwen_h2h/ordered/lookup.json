@@ -1,0 +1,93 @@
+{
+  "prefix_tokens": 473,
+  "build_s": 3.129828584031202,
+  "runs": [
+    {
+      "mode": "full",
+      "receipt": 7,
+      "seconds": 4.607006749953143,
+      "answer": "Receipt 7: confirmation code 194428-XR-834540.",
+      "correct": true
+    },
+    {
+      "mode": "cached",
+      "receipt": 7,
+      "seconds": 0.7544361669570208,
+      "answer": "Receipt 7: confirmation code 194428-XR-834540.",
+      "correct": true
+    },
+    {
+      "mode": "lookup",
+      "receipt": 7,
+      "seconds": 0.6678502090508118,
+      "answer": "Receipt 7: confirmation code 194428-XR-834540.",
+      "correct": true
+    },
+    {
+      "mode": "lookup",
+      "receipt": 14,
+      "seconds": 0.7107367080170661,
+      "answer": "Receipt 14: confirmation code 195639-XR-833049.",
+      "correct": true
+    },
+    {
+      "mode": "cached",
+      "receipt": 14,
+      "seconds": 0.7578409999841824,
+      "answer": "Receipt 14: confirmation code 195639-XR-833049.",
+      "correct": true
+    },
+    {
+      "mode": "full",
+      "receipt": 14,
+      "seconds": 4.451015708968043,
+      "answer": "Receipt 14: confirmation code 195639-XR-833049.",
+      "correct": true
+    },
+    {
+      "mode": "full",
+      "receipt": 3,
+      "seconds": 4.1409348329762,
+      "answer": "Receipt 3: confirmation code 193736-XR-835392.",
+      "correct": true
+    },
+    {
+      "mode": "cached",
+      "receipt": 3,
+      "seconds": 0.7175438329577446,
+      "answer": "Receipt 3: confirmation code 193736-XR-835392.",
+      "correct": true
+    },
+    {
+      "mode": "lookup",
+      "receipt": 3,
+      "seconds": 0.6591052080038935,
+      "answer": "Receipt 3: confirmation code 193736-XR-835392.",
+      "correct": true
+    },
+    {
+      "mode": "lookup",
+      "receipt": 18,
+      "seconds": 0.6724923748988658,
+      "answer": "Receipt 18: confirmation code 196331-XR-832197.",
+      "correct": true
+    },
+    {
+      "mode": "cached",
+      "receipt": 18,
+      "seconds": 0.7569737499579787,
+      "answer": "Receipt 18: confirmation code 196331-XR-832197.",
+      "correct": true
+    },
+    {
+      "mode": "full",
+      "receipt": 18,
+      "seconds": 4.370348999975249,
+      "answer": "Receipt 18: confirmation code 196331-XR-832197.",
+      "correct": true
+    }
+  ],
+  "accepted": 74,
+  "proposed": 144,
+  "blocks": 20
+}

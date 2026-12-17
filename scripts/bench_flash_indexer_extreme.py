@@ -6,7 +6,7 @@ L24, L28, L32, L36) at N = 524,288 (512K), 1,048,576 (1M), and 2,097,152 (2M) to
   0_baseline_mlx       : Exhaustive MLX _index_block (BF16 GEMM + fused head sum + int64 argpartition/sort + bool mask)
   1_slc_radix_dense    : +Causal slab trimming & 16K SLC tiling + 2-pass 16-bit BF16 threadgroup Radix Top-K
   2_two_level_gathered : +Compact int32 [Q, 2048] candidate blocks & simdgroup_bfloat8x8 gathered block scorer (L24..36)
-  3_full_dosa_metal    : +100%-GPU Certified DoSA-Metal (Lemma 2 Direct-ABS + BF16 pre-rounding floor tau_pre)
+  3_full_dosa_metal    : +Certified DoSA-Metal (Lemma 2 Direct-ABS + BF16 pre-rounding floor tau_pre)
 
 Verifies 0 Top-K index mismatches out of 4,194,304 selected indices per context against exhaustive 0_baseline_mlx,
 measures peak Metal memory (`mx.get_peak_memory()`), nominal dense FLOPs, effective TFLOP/s & MFU (>300-400% MFU),
@@ -20,99 +20,22 @@ import gc
 import json
 import os
 import time
+import sys
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.indexer_trace import key_distributions, synthesize_keys_chunked
+
 from deepinfer_mac.model.flash_indexer_mlx import run_flash_indexer
-from deepinfer_mac.model.model import Args, Attention, CompressorState, Growable, Shared, rms_norm, select_candidate_blocks, topk_positions
-from deepinfer_mac.model.ops import fp4_act_quant, index_head_sum, rope_tail
+from deepinfer_mac.model.model import Args, Attention, Shared, rms_norm
+from deepinfer_mac.model.ops import fp4_act_quant, rope_tail
 from scripts.bench_flash_indexer import detect_gpu_peak_tflops, run_baseline_indexer
 from scripts.bench_flash_indexer_ablation import run_slc_radix_only, run_two_level_gathered_no_dosa
-
-
-def run_baseline_indexer_exact(attn: Attention, q: mx.array, w: mx.array, visible: mx.array, index_k: mx.array, T: int, sh: Shared):
-    """Exhaustive MLX baseline _index_block; works around upstream MLX mx.argpartition's multi-row
-    corrupt-stride bug when T >= 1,048,576 and QB >= 2 by calling topk_positions per row inside the QB tile."""
-    if T < (1 << 20):
-        return run_baseline_indexer(attn, q, w, visible, index_k, T, sh)
-    a = attn.a
-    QB = max(1, attn.INDEX_SCORE_BUDGET // (a.index_n_heads * max(T, 1)))
-    L = q.shape[0]
-    outs, cands = [], []
-    bf = mx.bfloat16
-    for b0 in range(0, L, QB):
-        b1 = min(L, b0 + QB)
-        qb_q, qb_w, qb_vis = q[b0:b1], w[b0:b1], visible[b0:b1]
-        score = mx.einsum("lhd,td->lht", qb_q.astype(bf), index_k)
-        score = index_head_sum(score, qb_w).astype(mx.float32)
-        reach = mx.arange(T)[None, :] < qb_vis[:, None]
-        score = mx.where(reach, score, -mx.inf)
-        cand = None
-        if attn.is_candidate_source:
-            cand = select_candidate_blocks(score, qb_vis, a.candidate_topk_blocks, a.candidate_block_size)
-        elif attn.uses_candidates:
-            score = mx.where(sh.candidates[b0:b1], score, -mx.inf)
-        n = qb_q.shape[0]
-        k = min(a.index_topk, T)
-        if k < T:
-            # Row-wise R=1 topk_positions avoids upstream MLX mx.argpartition R>=2 corruption at T >= 2^20
-            idx = mx.concatenate([topk_positions(score[r : r + 1], k) for r in range(n)], axis=0)
-        else:
-            idx = mx.broadcast_to(mx.arange(T), (n, T))
-        idx = mx.sort(idx.astype(mx.int32), axis=-1)
-        ok = mx.take_along_axis(score, idx, axis=-1) > -mx.inf
-        idx = mx.where(ok & (idx < qb_vis[:, None]), idx, -1).astype(mx.int32)
-        if k < a.index_topk:
-            idx = mx.concatenate([idx, mx.full((n, a.index_topk - k), -1, dtype=mx.int32)], axis=-1)
-        mx.eval(idx, *(() if cand is None else (cand,)))
-        outs.append(idx)
-        if cand is not None:
-            cands.append(cand)
-    if cands:
-        sh.candidates = cands[0] if len(cands) == 1 else mx.concatenate(cands)
-    res = outs[0] if len(outs) == 1 else mx.concatenate(outs)
-    mx.eval(res)
-    return res
-
-
-def synthesize_keys_chunked(
-    T: int,
-    r: int,
-    sinks: np.ndarray,
-    mu: np.ndarray,
-    L_c: np.ndarray,
-    src_attn: Attention,
-    rng: np.random.Generator,
-    chunk: int = 65536,
-) -> mx.array:
-    """Synthesize `[T, 128]` BF16 post-RoPE FP4-quantized keys in <=64K chunks (<80 MB temporary RAM)."""
-    parts = []
-    pos = 0
-    if T > 0:
-        n_sink = min(16, T)
-        k_s = mx.array(sinks[:n_sink])
-        gpos_s = mx.arange(0, n_sink) * r
-        parts.append(fp4_act_quant(rope_tail(k_s, src_attn.rope.cos_sin(gpos_s), 64)).astype(mx.bfloat16))
-        mx.eval(parts[-1])
-        pos = n_sink
-    while pos < T:
-        c = min(chunk, T - pos)
-        z = rng.standard_normal((c, 128), dtype=np.float32) if hasattr(rng, "standard_normal") else None
-        # standard_normal supports dtype=np.float32 directly in modern NumPy!
-        body = mu[None, :] + z @ L_c.T
-        k_c = mx.array(body.astype(np.float32))
-        gpos = mx.arange(pos, pos + c) * r
-        k_q = fp4_act_quant(rope_tail(k_c, src_attn.rope.cos_sin(gpos), 64)).astype(mx.bfloat16)
-        mx.eval(k_q)
-        parts.append(k_q)
-        pos += c
-    out = parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=0)
-    mx.eval(out)
-    del parts
-    mx.clear_cache()
-    return out
 
 
 def main():
@@ -129,7 +52,7 @@ def main():
     brand, gpu_cores, peak_tflops = detect_gpu_peak_tflops()
     print(f"Device: {brand} ({gpu_cores}-core GPU, physical BF16 ceiling = {peak_tflops:.3f} TFLOP/s)")
 
-    cap = np.load(ns.capture) if (ns.capture and Path(ns.capture).exists()) else None
+    cap = np.load(ns.capture) if ns.capture else None
     embed_mm = np.memmap(root / "embed.bf16", dtype=np.uint16, mode="r").reshape(-1, args.dim)
     rng = np.random.default_rng(42)
 
@@ -145,22 +68,7 @@ def main():
     x_emb = mx.array(np.ascontiguousarray(embed_mm[tok_ids])).view(mx.bfloat16)
     mx.eval(x_emb)
 
-    k_chol = {}
-    for src_lid in (2, 20):
-        r = attns[src_lid].ratio
-        if cap is not None and f"L{src_lid}_k_pre" in cap:
-            kp = cap[f"L{src_lid}_k_pre"].astype(np.float64)
-        else:
-            h_s = rms_norm(x_emb, norms[src_lid], args.norm_eps)
-            ct = CompressorState(r, Growable(512), Growable(128))
-            lat = attns[src_lid]._compress(h_s, ct)
-            kp_mx = rms_norm(attns[src_lid].i_wk(lat), attns[src_lid].i_k_norm, args.norm_eps)
-            mx.eval(kp_mx)
-            kp = np.array(kp_mx.astype(mx.float32)).astype(np.float64)
-        sinks = kp[:16].astype(np.float32)
-        mu = kp[16:].mean(axis=0).astype(np.float32)
-        L_c = np.linalg.cholesky(np.cov(kp[16:], rowvar=False) + 1e-6 * np.eye(128)).astype(np.float32)
-        k_chol[r] = (sinks, mu, L_c, attns[src_lid])
+    owners, k_chol = key_distributions(attns, norms, x_emb, args.norm_eps, cap)
 
     report = {
         "device": brand,
@@ -174,11 +82,13 @@ def main():
     for N_tok in [int(x) for x in ns.contexts.split(",") if x.strip()]:
         print(f"\n{'='*96}\nExtreme Context N = {N_tok:,} tokens (Q = {Q} queries across all 8 DeepSeek-V4.1-Flash Indexer layers)\n{'='*96}", flush=True)
         t_syn = time.perf_counter()
-        keys_by_r = {}
-        for r, (sinks, mu, L_c, src_attn) in k_chol.items():
+        keys_by_owner = {}
+        for owner, (sinks, mu, L_c) in k_chol.items():
+            src_attn = attns[owner]
+            r = src_attn.ratio
             T = N_tok // r
-            keys_by_r[r] = synthesize_keys_chunked(T, r, sinks, mu, L_c, src_attn, rng)
-        key_mem_mb = sum(v.nbytes for v in keys_by_r.values()) / (1024 * 1024)
+            keys_by_owner[owner] = synthesize_keys_chunked(T, r, sinks, mu, L_c, src_attn, rng)
+        key_mem_mb = sum(v.nbytes for v in keys_by_owner.values()) / (1024 * 1024)
         print(f"  Synthesized post-RoPE FP4-grid index_k caches ({key_mem_mb:.1f} MiB total) in {time.perf_counter()-t_syn:.2f}s", flush=True)
 
         qw_by_l = {}
@@ -213,11 +123,11 @@ def main():
 
         # Warmup JIT on 32 queries
         os.environ["DEEPINFER_DOSA_MIN_KEYS"] = "65536"
-        for runner in (run_baseline_indexer_exact, run_slc_radix_only, run_two_level_gathered_no_dosa, run_flash_indexer):
+        for runner in (run_baseline_indexer, run_slc_radix_only, run_two_level_gathered_no_dosa, run_flash_indexer):
             sh_w = Shared()
             for lid in (2, 20, 24):
                 q_q, w_mx, vis, T = qw_by_l[lid]
-                _ = runner(attns[lid], q_q[-32:], w_mx[-32:], vis[-32:], keys_by_r[attns[lid].ratio], T, sh_w)
+                _ = runner(attns[lid], q_q[-32:], w_mx[-32:], vis[-32:], keys_by_owner[owners[lid]], T, sh_w)
             del sh_w
             mx.clear_cache()
 
@@ -227,7 +137,7 @@ def main():
         mismatches = {}
 
         for s_name, runner in (
-            ("0_baseline_mlx", run_baseline_indexer_exact),
+            ("0_baseline_mlx", run_baseline_indexer),
             ("1_slc_radix_dense", run_slc_radix_only),
             ("2_two_level_gathered", run_two_level_gathered_no_dosa),
             ("3_full_dosa_metal", run_flash_indexer),
@@ -251,7 +161,7 @@ def main():
             for lid in args.index_source_layers:
                 q_q, w_mx, vis, T = qw_by_l[lid]
                 t0 = time.perf_counter()
-                out_idx = runner(attns[lid], q_q, w_mx, vis, keys_by_r[attns[lid].ratio], T, sh)
+                out_idx = runner(attns[lid], q_q, w_mx, vis, keys_by_owner[owners[lid]], T, sh)
                 mx.eval(out_idx)
                 dt_ms = (time.perf_counter() - t0) * 1000.0
                 stages_ms[s_name][str(lid)] = round(dt_ms, 2)
@@ -332,7 +242,7 @@ def main():
             flush=True,
         )
 
-        del keys_by_r, qw_by_l, ref_idx
+        del keys_by_owner, qw_by_l, ref_idx
         gc.collect()
         mx.clear_cache()
 

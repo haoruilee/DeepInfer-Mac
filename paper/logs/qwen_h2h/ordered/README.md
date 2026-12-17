@@ -43,3 +43,13 @@ SSE, with 29 shared system tokens reused. The installed wheel also ran
 four local tiny-model processes behind one HTTP gateway: all 24 requests
 completed at concurrency 12, all four replicas served traffic and their
 outstanding work returned to zero. This tests wiring, not four-Mac speed.
+
+## Document lookup with the packed engine
+
+Run `python experiments/qwen_session_replay.py SLAB lookup.json`.
+The [four-receipt replay](lookup.json) took 17.569 s without a session,
+2.987 s reusing the prefix and 2.710 s with reuse plus lookup. All three
+modes scored 4/4. With 3.130 s to build the session, the combined ratio
+was 3.01x; warm-only 6.48x. A rejected field can immediately re-anchor
+a long copy, so indexed lookup keeps the full window until three misses.
+Only the neural draft pays a model pass for every additional candidate.

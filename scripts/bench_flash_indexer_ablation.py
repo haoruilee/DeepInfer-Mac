@@ -5,7 +5,7 @@ at 64K, 128K, and 256K token contexts into each concrete mechanism:
   0. baseline_mlx: Exhaustive _index_block (BF16 GEMM + fused head sum + int64 argpartition/sort + dense bool mask)
   1. slc_radix_dense: +Causal slab trimming & 16K SLC-resident tiling + 2-pass 16-bit BF16 threadgroup Radix Top-K
   2. two_level_gathered: +Compact int32 [Q, 2048] candidate blocks (8 MB vs 512 MB-2 GB bool mask) & simdgroup_bfloat8x8 gathered block scorer on L24..L36
-  3. full_dosa_metal: +100%-GPU Certified DoSA-Metal (BF16 pre-rounding floor tau_pre + Vote-Carried HOT seed + simd_ballot compaction + slab-0 guard)
+  3. full_dosa_metal: +Certified DoSA-Metal (BF16 pre-rounding floor tau_pre + Vote-Carried HOT seed + simd_ballot compaction + slab-0 guard)
   4. yoco_hoisted_encoder_chunk: Non-final YOCO prefill chunk (L02, L08, L14, L20 -> hoisting L20 to replay boundary)
 """
 
@@ -15,10 +15,16 @@ import argparse
 import json
 import os
 import time
+import sys
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.indexer_trace import key_distributions, synthesize_keys_chunked
 
 from deepinfer_mac.model.flash_indexer_mlx import (
     SLAB_QUERIES,
@@ -27,7 +33,7 @@ from deepinfer_mac.model.flash_indexer_mlx import (
     run_flash_indexer,
     score_candidate_blocks_topk,
 )
-from deepinfer_mac.model.model import Args, Attention, CompressorState, Growable, Shared, rms_norm
+from deepinfer_mac.model.model import Args, Attention, Shared, rms_norm
 from deepinfer_mac.model.ops import fp4_act_quant, rope_tail
 from scripts.bench_flash_indexer import detect_gpu_peak_tflops, run_baseline_indexer
 
@@ -122,7 +128,7 @@ def main():
     root = Path(ns.model).expanduser()
     args = Args.from_dict(json.loads((root / "inference_config.json").read_text()))
     brand, gpu_cores, peak_tflops = detect_gpu_peak_tflops()
-    cap = np.load(ns.capture) if (ns.capture and Path(ns.capture).exists()) else None
+    cap = np.load(ns.capture) if ns.capture else None
     embed_mm = np.memmap(root / "embed.bf16", dtype=np.uint16, mode="r").reshape(-1, args.dim)
     rng = np.random.default_rng(42)
 
@@ -138,22 +144,7 @@ def main():
     x_emb = mx.array(np.ascontiguousarray(embed_mm[tok_ids])).view(mx.bfloat16)
     mx.eval(x_emb)
 
-    k_chol = {}
-    for src_lid in (2, 20):
-        r = attns[src_lid].ratio
-        if cap is not None and f"L{src_lid}_k_pre" in cap:
-            kp = cap[f"L{src_lid}_k_pre"].astype(np.float64)
-        else:
-            h_s = rms_norm(x_emb, norms[src_lid], args.norm_eps)
-            ct = CompressorState(r, Growable(512), Growable(128))
-            lat = attns[src_lid]._compress(h_s, ct)
-            kp_mx = rms_norm(attns[src_lid].i_wk(lat), attns[src_lid].i_k_norm, args.norm_eps)
-            mx.eval(kp_mx)
-            kp = np.array(kp_mx.astype(mx.float32)).astype(np.float64)
-        sinks = kp[:16].astype(np.float32)
-        mu = kp[16:].mean(axis=0)
-        L_c = np.linalg.cholesky(np.cov(kp[16:], rowvar=False) + 1e-6 * np.eye(128))
-        k_chol[r] = (sinks, mu, L_c, attns[src_lid])
+    owners, k_chol = key_distributions(attns, norms, x_emb, args.norm_eps, cap)
 
     out_report = {
         "device": brand,
@@ -164,21 +155,21 @@ def main():
             "0_baseline_mlx": "Exhaustive MLX _index_block (BF16 GEMM + fused head reduction + int64 argpartition/sort + dense bool mask)",
             "1_slc_radix_dense": "+Causal slab trimming & 16K SLC tiling + 2-pass 16-bit BF16 threadgroup Radix Top-K (still dense bool mask on L24..36)",
             "2_two_level_gathered": "+Compact int32 [Q, 2048] candidate blocks (8 MB vs up to 1 GB bool mask) & simdgroup_bfloat8x8 gathered block scorer on L24..36",
-            "3_full_dosa_metal": "+100%-GPU Certified DoSA-Metal (BF16 pre-rounding floor tau_pre + Vote-Carried HOT seed + simd_ballot compaction + adaptive slab-0 guard)",
+            "3_full_dosa_metal": "+Certified DoSA-Metal (BF16 pre-rounding floor tau_pre + Vote-Carried HOT seed + simd_ballot compaction + adaptive slab-0 guard)",
             "4_yoco_hoisted_nonfinal_chunk": "Non-final YOCO prefill chunk (L02, L08, L14 only; Layer 20 Indexer + 384-expert MoE hoisted to replay boundary)",
         },
         "contexts": {},
     }
 
     for N_tok in [int(x) for x in ns.contexts.split(",") if x.strip()]:
-        keys_by_r = {}
-        for r, (sinks, mu, L_c, src_attn) in k_chol.items():
+        keys_by_owner = {}
+        for owner, (sinks, mu, L_c) in k_chol.items():
+            src_attn = attns[owner]
+            r = src_attn.ratio
             T = N_tok // r
-            body = (mu[None, :] + rng.standard_normal((T - 16, 128)) @ L_c.T).astype(np.float32)
-            k_cat = mx.concatenate([mx.array(sinks), mx.array(body)], axis=0)
-            k_q = fp4_act_quant(rope_tail(k_cat, src_attn.rope.cos_sin(mx.arange(T) * r), 64)).astype(mx.bfloat16)
-            mx.eval(k_q)
-            keys_by_r[r] = k_q
+            keys_by_owner[owner] = synthesize_keys_chunked(
+                T, r, sinks, mu, L_c, src_attn, rng, dtype=np.float64
+            )
 
         # Build authentic per-layer q, w, visible
         qw_by_l = {}
@@ -195,10 +186,10 @@ def main():
                 w_mx = mx.array(np.tile(w_cap, (reps, 1))[:Q]).astype(mx.bfloat16)
             else:
                 h = rms_norm(x_emb[:Q], norms[lid], args.norm_eps)
-                qr_mx = rms_norm(at.i_wq_b(rms_norm(at.i_wq_a(h), at.i_wq_a_norm, args.norm_eps)), at.i_q_norm, args.norm_eps).reshape(
-                    Q, args.index_n_heads, args.index_head_dim
-                )
-                w_mx = at.i_weights(h) * (args.index_n_heads**-0.5)
+                qr = rms_norm(at.wq_a(h), at.q_norm, args.norm_eps)
+                qr_mx = at.i_wq_b(qr).reshape(Q, args.index_n_heads, args.index_head_dim)
+                w_mx = (at.i_weights_proj(h).astype(mx.float32) *
+                        (args.index_head_dim**-0.5 * args.index_n_heads**-0.5)).astype(mx.bfloat16)
             q_q = fp4_act_quant(rope_tail(qr_mx, at.rope.cos_sin(pos), 64)).astype(mx.bfloat16)
             vis = ((pos + 1) // r).astype(mx.int32)
             mx.eval(q_q, w_mx, vis)
@@ -209,7 +200,7 @@ def main():
             sh_w = Shared()
             for lid in (2, 20, 24):
                 q_q, w_mx, vis, T = qw_by_l[lid]
-                _ = runner(attns[lid], q_q[-32:], w_mx[-32:], vis[-32:], keys_by_r[attns[lid].ratio], T, sh_w)
+                _ = runner(attns[lid], q_q[-32:], w_mx[-32:], vis[-32:], keys_by_owner[owners[lid]], T, sh_w)
 
         stages_ms = {"0_baseline_mlx": {}, "1_slc_radix_dense": {}, "2_two_level_gathered": {}, "3_full_dosa_metal": {}}
         ref_idx = {}
@@ -229,7 +220,7 @@ def main():
             for lid in args.index_source_layers:
                 q_q, w_mx, vis, T = qw_by_l[lid]
                 t0 = time.perf_counter()
-                out_idx = runner(attns[lid], q_q, w_mx, vis, keys_by_r[attns[lid].ratio], T, sh)
+                out_idx = runner(attns[lid], q_q, w_mx, vis, keys_by_owner[owners[lid]], T, sh)
                 mx.eval(out_idx)
                 dt_ms = (time.perf_counter() - t0) * 1000.0
                 stages_ms[s_name][str(lid)] = round(dt_ms, 2)

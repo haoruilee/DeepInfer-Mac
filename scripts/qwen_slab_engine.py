@@ -1116,7 +1116,9 @@ class QwenSession:
             while matched < len(draft) and draft[matched] == target[matched]:
                 matched += 1
             misses = 0 if matched else misses + 1
-            if draft:
+            # A corrected field can re-anchor a long verbatim span immediately.
+            # Only neural proposals pay one model pass per extra draft token.
+            if draft_model is not None and draft:
                 window = min(window + 1, draft_tokens) if matched == len(draft) else max(1, matched + 1)
             self.blocks += 1
             self.verified += len(draft)

@@ -12,13 +12,19 @@ import argparse
 import json
 import subprocess
 import time
+import sys
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.indexer_trace import key_distributions, synthesize_keys_chunked
+
 from deepinfer_mac.model.flash_indexer_mlx import blocks_to_bool_mask, run_flash_indexer
-from deepinfer_mac.model.model import Args, Attention, CompressorState, Growable, Shared, rms_norm
+from deepinfer_mac.model.model import Args, Attention, Shared, rms_norm
 from deepinfer_mac.model.ops import fp4_act_quant, rope_tail
 
 
@@ -69,7 +75,7 @@ def main():
     brand, gpu_cores, peak_tflops = detect_gpu_peak_tflops()
     print(f"Device: {brand} ({gpu_cores}-core GPU, physical BF16 ceiling = {peak_tflops:.3f} TFLOP/s)")
 
-    cap = np.load(ns.capture) if (ns.capture and Path(ns.capture).exists()) else None
+    cap = np.load(ns.capture) if ns.capture else None
     embed_mm = np.memmap(root / "embed.bf16", dtype=np.uint16, mode="r").reshape(-1, args.dim)
     rng = np.random.default_rng(42)
 
@@ -87,38 +93,21 @@ def main():
     x_emb = mx.array(np.ascontiguousarray(embed_mm[tok_ids])).view(mx.bfloat16)
     mx.eval(x_emb)
 
-    # Prepare pre-RoPE key distributions per source ratio (r=2 from L02, r=1 from L20)
-    k_chol = {}
-    for src_lid in (2, 20):
-        r = attns[src_lid].ratio
-        if cap is not None and f"L{src_lid}_k_pre" in cap:
-            kp = cap[f"L{src_lid}_k_pre"].astype(np.float64)
-        else:
-            h_s = rms_norm(x_emb, norms[src_lid], args.norm_eps)
-            ct = CompressorState(r, Growable(512), Growable(128))
-            lat = attns[src_lid]._compress(h_s, ct)
-            kp_mx = rms_norm(attns[src_lid].i_wk(lat), attns[src_lid].i_k_norm, args.norm_eps)
-            mx.eval(kp_mx)
-            kp = np.array(kp_mx.astype(mx.float32)).astype(np.float64)
-        sinks = kp[:16].astype(np.float32)
-        mu = kp[16:].mean(axis=0)
-        L_c = np.linalg.cholesky(np.cov(kp[16:], rowvar=False) + 1e-6 * np.eye(128))
-        k_chol[r] = (sinks, mu, L_c, attns[src_lid])
+    owners, k_chol = key_distributions(attns, norms, x_emb, args.norm_eps, cap)
 
     contexts = [int(x) for x in ns.contexts.split(",") if x.strip()]
     report = {"device": brand, "gpu_cores": gpu_cores, "peak_bf16_tflops": peak_tflops, "chunk_queries": Q, "contexts": {}}
 
     for N_tok in contexts:
         print(f"\n{'='*92}\nContext N = {N_tok:,} tokens (Q = {Q} final-chunk queries across all 8 Indexer layers)\n{'='*92}")
-        # Build keys for ratio=2 and ratio=1
-        keys_by_r = {}
-        for r, (sinks, mu, L_c, src_attn) in k_chol.items():
+        keys_by_owner = {}
+        for owner, (sinks, mu, L_c) in k_chol.items():
+            src_attn = attns[owner]
+            r = src_attn.ratio
             T = N_tok // r
-            body = (mu[None, :] + rng.standard_normal((T - 16, 128)) @ L_c.T).astype(np.float32)
-            k_cat = mx.concatenate([mx.array(sinks), mx.array(body)], axis=0)
-            k_q = fp4_act_quant(rope_tail(k_cat, src_attn.rope.cos_sin(mx.arange(T) * r), 64)).astype(mx.bfloat16)
-            mx.eval(k_q)
-            keys_by_r[r] = k_q
+            keys_by_owner[owner] = synthesize_keys_chunked(
+                T, r, sinks, mu, L_c, src_attn, rng, dtype=np.float64
+            )
 
         sh_base = Shared()
         sh_fast = Shared()
@@ -134,7 +123,7 @@ def main():
             attn = attns[lid]
             r = attn.ratio
             T = N_tok // r
-            index_k = keys_by_r[r]
+            index_k = keys_by_owner[owners[lid]]
             vis = (pos_q + 1) // r
 
             if cap is not None and f"L{lid}_q_raw" in cap:
@@ -160,37 +149,29 @@ def main():
                 sh_w1.candidates = sh_fast.candidates[-32:] if sh_fast.candidates is not None else None
             mx.eval(run_flash_indexer(attn, q[-32:], w[-32:], vis[-32:], index_k, T, sh_w1))
 
-            # Skip exhaustive baseline at 256K if > 2s per layer? No, Q=1024 at 256K is ~1.5s, totally fine!
-            run_base = N_tok <= 131072 or lid in (2, 20, 24)
-            if attn.is_candidate_source and not run_base:
-                run_base = True
+            mx.eval(run_baseline_indexer(attn, q[-32:], w[-32:], vis[-32:], index_k, T, sh_w0))
 
             # 1. Timed FlashIndexer-MLX / DoSA-Metal
             t0 = time.perf_counter()
-            idx_fast = run_flash_indexer(attn, q, w, vis, index_k, T, sh_fast)
+            profile = {}
+            idx_fast = run_flash_indexer(attn, q, w, vis, index_k, T, sh_fast, profile=profile)
             mx.eval(idx_fast)
             dt_fast = (time.perf_counter() - t0) * 1000.0
 
             # 2. Timed Baseline + Bitwise Exactness Verification!
-            if run_base:
-                if attn.uses_candidates and sh_base.candidates is None:
-                    sh_base.candidates = blocks_to_bool_mask(sh_fast.candidate_blocks, T, 8)
-                    mx.eval(sh_base.candidates)
-                t0 = time.perf_counter()
-                idx_base = run_baseline_indexer(attn, q, w, vis, index_k, T, sh_base)
-                dt_base = (time.perf_counter() - t0) * 1000.0
-                diffs = int(mx.sum(idx_base != idx_fast).item())
-                assert diffs == 0, f"EXACTNESS FAILURE at N={N_tok} L{lid:02d}: {diffs} Top-K diffs!"
-                if attn.is_candidate_source:
-                    mask_fast = blocks_to_bool_mask(sh_fast.candidate_blocks, T, 8)
-                    mx.eval(mask_fast)
-                    cb_diffs = int(mx.sum(sh_base.candidates != mask_fast).item())
-                    assert cb_diffs == 0, f"L20 candidate_blocks mismatch at N={N_tok}: {cb_diffs} diffs!"
-            else:
-                # Extrapolate baseline from matching role layer (L02 for r=2, L24 for uses_candidates)
-                ref_match = next(r_item for r_item in ctx_rows if r_item["layer"] == (2 if r == 2 else 24))
-                dt_base = ref_match["baseline_ms"]
-                diffs = 0
+            if attn.uses_candidates and sh_base.candidates is None:
+                sh_base.candidates = blocks_to_bool_mask(sh_fast.candidate_blocks, T, 8)
+                mx.eval(sh_base.candidates)
+            t0 = time.perf_counter()
+            idx_base = run_baseline_indexer(attn, q, w, vis, index_k, T, sh_base)
+            dt_base = (time.perf_counter() - t0) * 1000.0
+            diffs = int(mx.sum(idx_base != idx_fast).item())
+            assert diffs == 0, f"EXACTNESS FAILURE at N={N_tok} L{lid:02d}: {diffs} Top-K diffs!"
+            if attn.is_candidate_source:
+                mask_fast = blocks_to_bool_mask(sh_fast.candidate_blocks, T, 8)
+                mx.eval(mask_fast)
+                cb_diffs = int(mx.sum(sh_base.candidates != mask_fast).item())
+                assert cb_diffs == 0, f"L20 candidate_blocks mismatch at N={N_tok}: {cb_diffs} diffs!"
 
             # Nominal causal-visible dense FLOPs for this chunk: 2 * sum_q(vis_q) * 32 * 128
             vis_sum = float(np.array(vis, dtype=np.float64).sum())
@@ -217,6 +198,7 @@ def main():
             ctx_rows.append({
                 "layer": lid,
                 "role": role,
+                "screen": profile,
                 "ratio": r,
                 "keys": T,
                 "baseline_ms": round(dt_base, 2),
