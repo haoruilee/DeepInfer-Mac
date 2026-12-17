@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import mlx.core as mx
@@ -207,7 +208,7 @@ class QwenGQA:
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
 
-    def prefill_seq(self, x: mx.array, rows: int = 1) -> tuple[mx.array, mx.array, mx.array]:
+    def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None) -> tuple[mx.array, mx.array, mx.array]:
         """Causal prefill of equal-length sequences; only projections see flattened rows."""
         a = self.a
         L = x.shape[0] // rows
@@ -216,8 +217,12 @@ class QwenGQA:
         k = self.k_proj(x).reshape(rows, L, a.n_kv_heads, a.head_dim)
         k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
         v = self.v_proj(x).reshape(rows, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
-        q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
-        k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
+        offset = 0 if past is None else past[0].shape[2]
+        q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
+        k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
+        if past is not None:
+            k = mx.concatenate([past[0], k], axis=2)
+            v = mx.concatenate([past[1], v], axis=2)
         mask = "causal" if L > 1 else None
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
         o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
@@ -267,13 +272,42 @@ class QwenGQA:
         return self.o_proj(o)
 
 
+@lru_cache(maxsize=1)
+def _moe_mix_kernel():
+    """Fuse FP32 route weighting, ordered top-k reduction and BF16 output."""
+    return mx.fast.metal_kernel(
+        name="qwen_route_mix", input_names=["values", "weights"], output_names=["mixed"],
+        source="""
+            uint d = thread_position_in_grid.x, row = thread_position_in_grid.y;
+            uint width = values_shape[2], k = values_shape[1];
+            float acc = 0.0f;
+            for (uint j = 0; j < k; ++j) {
+                uint pair = row * k + j;
+                acc += float(values[pair * width + d]) * weights[pair];
+            }
+            mixed[row * width + d] = bfloat16_t(acc);
+        """, header="#pragma clang fp contract(off)\n")
+
+
 def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
     g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=grouped)
     u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
     act = (nn.silu(g) * u).astype(xr.dtype)
     o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
-    return wk * o.reshape(-1, o.shape[-1]).astype(mx.float32)
+    values = o.reshape(-1, o.shape[-1])
+    if grouped:
+        return wk * values.astype(mx.float32)
+
+    rows, k = rhs.shape
+    width = values.shape[-1]
+    if xr.dtype == mx.bfloat16:
+        return _moe_mix_kernel()(
+            inputs=[values.reshape(rows, k, width), wk], grid=(width, rows, 1),
+            threadgroup=(min(width, 256), 1, 1), output_shapes=[(rows, width)],
+            output_dtypes=[mx.bfloat16])[0]
+    weighted = wk * values.astype(mx.float32)
+    return weighted.reshape(rows, k, width).sum(axis=1).astype(xr.dtype)
 
 
 def _route_topk(logits, k, normalize):
@@ -289,16 +323,15 @@ def _resident_ffn(h, logits, slots, k, normalize, projections):
     w, idx = _route_topk(logits, k, normalize)
     if h.shape[0] * k <= 64:
         # Broadcast each row inside gather_qmm, including short prefills.
-        out = _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w.reshape(-1, 1), *projections, grouped=False)
-    else:
-        rhs = slots[idx.reshape(-1)]
-        order = mx.argsort(rhs)
-        xr = h[order // k][:, None, :]
-        grouped = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
-        # Restore router order: repeated-index atomic adds can round
-        # differently on each prefill and change later greedy tokens.
-        out = mx.zeros_like(grouped)
-        out[order] = grouped
+        return _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w.reshape(-1, 1), *projections, grouped=False)
+    rhs = slots[idx.reshape(-1)]
+    order = mx.argsort(rhs)
+    xr = h[order // k][:, None, :]
+    grouped = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
+    # Restore router order: repeated-index atomic adds can round
+    # differently on each prefill and change later greedy tokens.
+    out = mx.zeros_like(grouped)
+    out[order] = grouped
     return out.reshape(h.shape[0], k, -1).sum(axis=1).astype(h.dtype)
 
 
@@ -381,6 +414,12 @@ class QwenSlabLayer:
 
         # Sparse MoE (e.g. Qwen3-30B-A3B 128-expert softmax Top-8)
         w, idx = self.route(h)
+        if next_ids and next_layer is not None and next_layer.readahead:
+            # Launch attention + router first, then enqueue next-layer SSD
+            # reads while Metal resolves the current layer's exact demand.
+            mx.async_eval(idx, w)
+            next_layer.issue_readahead(next_ids)
+            next_layer = None
         idx_np = np.array(idx).astype(np.int64)
         flat_e = idx_np.reshape(-1)
         order_all = np.argsort(flat_e, kind="stable")
@@ -916,8 +955,12 @@ def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_
         return
     ws = WaveKVState(model.a, seq_kvs, repeats, model.lo, model.hi, max_new=max_new + 2, ragged=ragged)
     del seq_kvs, h, last, prefill_logits
+    yield from _decode_steps(model, ws, slots, token, max_new - 1)
+
+
+def _decode_steps(model, ws, slots, token, count):
     pending = None
-    for _ in range(max_new - 1):
+    for _ in range(count):
         hd = step_stage_wave(model, ws, model.embed(token), resident_slots=slots)
         logits = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
         token = mx.argmax(logits, axis=-1)
@@ -937,6 +980,98 @@ def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_
             pending = token, logits
     if pending is not None:
         yield pending[0].tolist(), pending[1]
+
+
+def _extend_resident(model, slots, ids, past=None):
+    """Append a causal block. Old KV arrays remain owned by the caller."""
+    length = (past.length if past else 0) + len(ids)
+    kv = SeqKV(length, {}, {})
+    h = model.embed(ids)
+    eps = model.a.rms_norm_eps
+    for i, layer in model.layers.items():
+        history = (past.k[i], past.v[i]) if past else None
+        attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps), past=history)
+        kv.k[i], kv.v[i] = key.astype(mx.bfloat16), value.astype(mx.bfloat16)
+        h = h + attn
+        h = h + layer.resident_ffn(mx.fast.rms_norm(h, layer.post_norm, eps), slots[i])
+    return h, kv
+
+
+def _lookup_draft(history, limit):
+    """Copy the continuation of the longest recent matching n-gram."""
+    for n in range(min(8, len(history) - 1), 1, -1):
+        suffix = history[-n:]
+        for end in range(len(history) - 1, n - 1, -1):
+            if history[end - n:end] == suffix:
+                return history[end:end + limit]
+    return []
+
+
+class QwenSession:
+    """One resident MoE document, independent suffixes, optional greedy prompt lookup."""
+
+    def __init__(self, model, prefix_ids):
+        self.model = model
+        self.prefix = list(prefix_ids)
+        self.kv = None
+        self.verified = self.accepted = self.blocks = 0
+        if self.prefix:
+            slots = model.resident_slot_table()
+            for start in range(0, len(self.prefix), 256):
+                _, self.kv = _extend_resident(model, slots, self.prefix[start:start + 256], self.kv)
+                mx.eval(*self.kv.k.values(), *self.kv.v.values())
+
+    def steps(self, suffix, max_new, *, draft_tokens=0):
+        """Yield token IDs. Supply only the new tokens following the fixed prefix."""
+        if not 0 <= draft_tokens <= 255:
+            raise ValueError("verification blocks support 0 to 255 draft tokens")
+        if not suffix:
+            raise ValueError("a nonempty suffix is required")
+        if max_new <= 0:
+            return
+        model = self.model
+        slots = model.resident_slot_table()
+        kv = self.kv
+        for start in range(0, len(suffix), 256):
+            h, kv = _extend_resident(model, slots, suffix[start:start + 256], kv)
+        logits = model.head(mx.fast.rms_norm(h[-1:], model.norm, model.a.rms_norm_eps))
+        token = mx.argmax(logits, axis=-1)
+        first = token.item()
+        yield first
+        left = max_new - 1
+        if not left:
+            return
+        if not draft_tokens:
+            ws = WaveKVState(model.a, [kv], [1], model.lo, model.hi, max_new=max_new)
+            for ids, _ in _decode_steps(model, ws, slots, token, left):
+                yield ids[0]
+            return
+
+        history = self.prefix + list(suffix) + [first]
+        while left:
+            draft = _lookup_draft(history, min(left - 1, draft_tokens))
+            h, candidate = _extend_resident(model, slots, [history[-1], *draft], kv)
+            logits = model.head(mx.fast.rms_norm(h, model.norm, model.a.rms_norm_eps))
+            target = mx.argmax(logits, axis=-1).tolist()
+            matched = 0
+            while matched < len(draft) and draft[matched] == target[matched]:
+                matched += 1
+            self.blocks += 1
+            self.verified += len(draft)
+            self.accepted += matched
+            # Keep the input token and accepted draft only. The correction
+            # (or bonus token) becomes the first input of the next block.
+            take = matched + 1
+            if take < len(target):
+                length = kv.length + take
+                candidate.length = length
+                for cache in (candidate.k, candidate.v):
+                    for i in cache:
+                        cache[i] = cache[i][:, :, :length, :]
+            kv = candidate
+            history.extend(target[:take])
+            left -= take
+            yield from target[:take]
 
 
 def load_tokenizer(model_dir: Path):

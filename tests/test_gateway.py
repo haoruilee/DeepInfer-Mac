@@ -55,3 +55,18 @@ def test_never_retry_after_admission():
         assert ports == [8111]
         assert client.post("/v1/chat/completions", json={}).status_code == 502
         assert client.post("/v1/chat/completions", json={}).status_code == 503
+
+
+def test_four_way_mixed_load_and_release():
+    from deepinfer_mac.gateway import request_units
+
+    nodes = [Replica(port) for port in range(8101, 8105)]
+    large = request_units(b'{"max_output_tokens":1024}')
+    small = request_units(b'{"max_tokens":8}')
+    assert reserve(nodes, None, large) is nodes[0]
+    for _ in range(9):
+        assert reserve(nodes, None, small) is not nodes[0]
+    assert [n.pending for n in nodes] == [1, 3, 3, 3]
+    nodes[0].release(0, False, large)
+    assert nodes[0].outstanding == 0
+    assert reserve(nodes, None, small) is nodes[0]

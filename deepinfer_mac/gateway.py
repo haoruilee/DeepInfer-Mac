@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from statistics import median
@@ -21,16 +22,21 @@ class Replica:
     latency: float = 0
     retry_at: float = 0
     session: str | None = None
+    outstanding: float = 0
+    seconds_per_unit: float = 0
 
     @property
     def url(self):
         return f"http://127.0.0.1:{self.port}"
 
-    def release(self, start, success):
+    def release(self, start, success, units=1):
+        self.outstanding -= units
         self.pending -= 1
         if success:
             self.completed += 1
             seconds = monotonic() - start
+            sample = seconds / units
+            self.seconds_per_unit = .75 * self.seconds_per_unit + .25 * sample if self.seconds_per_unit else sample
             self.latency = .75 * self.latency + .25 * seconds if self.latency else seconds
 
     def unavailable(self):
@@ -39,22 +45,37 @@ class Replica:
         self.session = None
 
 
-def reserve(nodes, session):
+def request_units(data):
+    """Estimate work from serialized prompt size and requested decode budget."""
+    try:
+        body = json.loads(data)
+    except ValueError:
+        return 1
+    if not isinstance(body, dict):
+        return 1
+    budget = body.get("max_tokens", body.get("max_output_tokens", body.get("max_completion_tokens")))
+    decode = min(4096, budget) if isinstance(budget, int) and budget > 0 else 0
+    return max(1, len(data) / 4 + decode)
+
+
+def reserve(nodes, session, units=1):
     """No await between selection and reservation: a burst sees each prior assignment."""
     available = [n for n in nodes if n.retry_at <= monotonic()]
     if not available:
         return None
-    known = [n.latency for n in available if n.latency]
+    known = [n.seconds_per_unit or n.latency for n in available if n.seconds_per_unit or n.latency]
     initial = median(known) if known else 1
 
     def score(node):
-        work = (node.pending + 1) * (node.latency or initial)
+        queued = node.outstanding if node.pending else 0
+        work = (queued + units) * (node.seconds_per_unit or node.latency or initial)
         if session and node.session == session:
             work *= .75
         return work, node.completed
 
     chosen = min(available, key=score)
     chosen.pending += 1
+    chosen.outstanding += units
     chosen.session = session
     return chosen
 
@@ -80,7 +101,7 @@ def create_gateway(ports):
         except (httpx.HTTPError, ValueError, KeyError):
             metrics = None
         return dict(port=node.port, pending=node.pending, completed=node.completed, failed=node.failed,
-                    latency_s=round(node.latency, 3), scheduler=metrics)
+                    latency_s=round(node.latency, 3), outstanding_units=node.outstanding, scheduler=metrics)
 
     @app.get("/stats")
     async def stats():
@@ -107,9 +128,10 @@ def create_gateway(ports):
     async def forward(request: Request):
         client = app.state.client
         data = await request.body()
+        units = request_units(data)
         session = request.headers.get("x-deepinfer-session")
         for _ in nodes:
-            node = reserve(nodes, session)
+            node = reserve(nodes, session, units)
             if not node:
                 break
             start = monotonic()
@@ -119,15 +141,15 @@ def create_gateway(ports):
                 response = await client.send(query, stream=True)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 # Only retry before any request was sent. Never replay a partial generation.
-                node.release(start, False)
+                node.release(start, False, units)
                 node.unavailable()
                 continue
             except httpx.HTTPError:
-                node.release(start, False)
+                node.release(start, False, units)
                 node.unavailable()
                 return JSONResponse({"error": "replica failed during request"}, status_code=502)
             except BaseException:
-                node.release(start, False)
+                node.release(start, False, units)
                 raise
 
             async def relay():
@@ -140,7 +162,7 @@ def create_gateway(ports):
                     node.unavailable()
                     raise
                 finally:
-                    node.release(start, complete)
+                    node.release(start, complete, units)
                     await response.aclose()
 
             return StreamingResponse(relay(), status_code=response.status_code,

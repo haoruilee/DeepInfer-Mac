@@ -232,10 +232,14 @@ python -m deepinfer_mac gateway --port 8000 8101 8102
 python experiments/serve_load.py comparison.json --clients 4
 ```
 
-Use the same API at `http://127.0.0.1:8000/v1`. The gateway balances outstanding requests
-and recent latency. An optional opaque `X-DeepInfer-Session` header favors the last replica
+Use the same API at `http://127.0.0.1:8000/v1`. The gateway estimates queued work from request bytes divided by four plus the requested
+output budget (capped at 4,096 for scheduling). It weights that estimate by each worker’s
+moving average seconds per work unit. These are routing estimates, not billed tokens. An optional opaque `X-DeepInfer-Session` header favors the last replica
 for a conversation. The gateway only retries connection failures before submission.
 `GET /stats` lists each worker and combined counters.
+
+For the separate resident Qwen MoE backend, see [document sessions and speculative
+copying](paper/logs/qwen_h2h/session/) for the Python API and measured costs.
 
 For document Q&A, keep the directory or document first and put the changing question last.
 The text engine learns a shared prefix on the second matching request and can reuse it from

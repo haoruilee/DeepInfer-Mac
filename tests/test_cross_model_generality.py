@@ -303,3 +303,32 @@ def test_resident_batch_matches_streamed_batch(tmp_path):
                 np.testing.assert_allclose(np.array(logits), np.array(ref_logits), atol=1e-4, rtol=0)
     finally:
         model.close()
+
+
+def test_document_cache_and_speculative_rollback(tmp_path, monkeypatch):
+    import qwen_slab_engine as q
+
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = QwenSlabModel(root, cache_gb=0.01)
+    try:
+        prefix = [5, 9, 3, 7] * 5
+        suffix = [11, 4, 8, 6] * 4
+        session = q.QwenSession(model, prefix)
+        ref = list(session.steps(suffix, 8))
+        assert ref == [t for t, _ in q.slab_greedy_steps(model, prefix + suffix, 8, resident=True)]
+        assert q._lookup_draft([9, 3, 8, 5, 9, 3], 2) == [8, 5]
+        # One accepted proposal, a wrong proposal and a discarded tail.
+        def propose(history, limit):
+            if len(history) == len(prefix + suffix) + 1:
+                return [ref[1], (ref[2] + 1) % 256, 42]
+            return []
+
+        monkeypatch.setattr(q, "_lookup_draft", propose)
+        assert list(session.steps(suffix, 8, draft_tokens=3)) == ref
+        assert (session.verified, session.accepted) == (3, 1)
+        assert session.kv.length == len(prefix)
+        list(session.steps([1, 2, 3], 3))
+        assert list(session.steps(suffix, 8)) == ref
+    finally:
+        model.close()
