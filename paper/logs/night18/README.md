@@ -464,3 +464,27 @@ chunk configurations; the repeated kernels do not multiply their wins.
 
 Use `--corpus-root` on `experiments/deepseek_prefill_width.py` to keep
 the source text fixed when comparing versions of the execution code.
+
+## Resident 16-row decode: plan expert reads once per layer
+
+[Same-checkpoint M4 replay](qwen30-resident-batch16.jsonl) compares
+16 inputs and 128 fixed output tokens per input. The resident decoder
+builds a small route plan once and reuses it in both Q4 projections.
+At most four routed rows share a tile. The output preserves their
+original router order. Recomputing votes per tile was only about
+0.5% faster; sharing the plan improves 104.68–105.01 to 111.11 tok/s,
+with all 2,048 IDs identical. MLX-LM 0.32.2 reaches 107.49 tok/s on
+the same converted checkpoint. Each engine answers 15/16 short
+questions correctly; output sequences differ across engines.
+
+At the default resident prefill limit, time until all sixteen start
+is 2.63 s versus MLX-LM's 1.19 s. With the explicit 512-token
+resident prefill limit, DeepInfer starts all sixteen by 1.03 s and
+delivers 110.83 tok/s. That prefill uses a different grouped matrix
+path: short-answer accuracy remains 15/16, but only 956/2,048 IDs
+match the default prefill. The existing 256-token limit is unchanged.
+
+```sh
+PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --rows 16
+PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --rows 16 --resident-prefill-tokens 512
+```

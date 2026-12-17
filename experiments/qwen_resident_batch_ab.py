@@ -12,11 +12,14 @@ from qwen_streamed_online import MIXED
 from qwen_sustained import TOPICS
 
 
-def run(root, engine, count):
+def run(root, engine, count, rows=8, resident_prefill_tokens=256):
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
-    typical = [f"Explain {topic} in five detailed paragraphs." for topic in TOPICS]
-    tasks = MIXED[:len(TOPICS)]
+    extended = TOPICS + ("database indexes", "thermodynamic equilibrium", "poetic metre",
+                        "the Euler characteristic", "battery recycling", "shared-nothing databases",
+                        "memory bandwidth", "TCP congestion control")
+    typical = [f"Explain {topic} in five detailed paragraphs." for topic in extended[:rows]]
+    tasks = MIXED[:rows]
     questions = [q + " Return only the answer." for q, _ in tasks]
 
     def encode(texts):
@@ -56,7 +59,8 @@ def run(root, engine, count):
             results = [[] for _ in prompts]
             start = perf_counter()
             first = None
-            for row, _ in q.slab_greedy_batch_steps(model, prompts, limit, resident=True):
+            for row, _ in q.slab_greedy_batch_steps(model, prompts, limit, resident=True,
+                                                   resident_prefill_tokens=resident_prefill_tokens):
                 for result, token in zip(results, row, strict=True):
                     result.append(token)
                 if first is None:
@@ -78,7 +82,8 @@ def run(root, engine, count):
             return tokenizer.decode(row[:row.index(eos)] if eos in row else row).strip()
 
         score = [answer_text(row).casefold() == target.casefold() for row, (_, target) in zip(answers, tasks, strict=True)]
-        return dict(engine=engine, mlx=version("mlx"), load_s=load_s, tokens=count,
+        return dict(engine=engine, mlx=version("mlx"), load_s=load_s, tokens=count, rows=rows,
+                    resident_prefill_tokens=resident_prefill_tokens if engine == "resident" else None,
                     input_ids=prompts, ids=ids, first_all_s=first_s, seconds=elapsed, peak_mlx_bytes=peak,
                     accuracy=sum(score), answers=[answer_text(row) for row in answers])
     finally:
@@ -91,5 +96,9 @@ if __name__ == "__main__":
     p.add_argument("engine", choices=("resident", "mlx-lm"))
     p.add_argument("model", type=Path)
     p.add_argument("--tokens", type=int, default=128)
+    p.add_argument("--rows", type=int, choices=(1, 8, 16), default=8)
+    p.add_argument("--resident-prefill-tokens", type=int, default=256,
+                   help="use the resident prefill kernel up to this total prompt length")
     args = p.parse_args()
-    print(json.dumps(run(args.model.expanduser(), args.engine, args.tokens), ensure_ascii=False), flush=True)
+    print(json.dumps(run(args.model.expanduser(), args.engine, args.tokens, args.rows, args.resident_prefill_tokens),
+                     ensure_ascii=False), flush=True)

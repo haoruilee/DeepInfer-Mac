@@ -346,21 +346,70 @@ inline uint first_pair(ulong mask) {
 
 
 @lru_cache(maxsize=1)
-def _shared_gate_up_kernel():
+def _q4_decode_plan_kernel():
+    """Assign each 16-row route to a read of its expert's weight tile."""
+    return mx.fast.metal_kernel(
+        name="qwen_q4_decode_plan16",
+        input_names=["slots"],
+        output_names=["plan"],
+        source="""
+            uint pair = threadgroup_position_in_grid.x;
+            uint lane = thread_position_in_threadgroup.x;
+            uint expert = slots[pair];
+            uint4 mask;
+            for (uint i = 0; i < 4; ++i)
+                mask[i] = uint(simd_vote::vote_t(simd_ballot(slots[i * 32 + lane] == expert)));
+            if (lane == 0) {
+                uint word = pair >> 5, bit = pair & 31;
+                uint before = popcount(mask[word] & ((1u << bit) - 1));
+                for (uint i = 0; i < word; ++i) {
+                    before += popcount(mask[i]);
+                    mask[i] = 0;
+                }
+                mask[word] &= ~0u << bit;
+                uint4 group(128);
+                if (before % 4 == 0) {
+                    for (uint i = 0; i < 4; ++i) {
+                        while (word < 4 && !mask[word]) ++word;
+                        if (word == 4) break;
+                        group[i] = word * 32 + ctz(mask[word]);
+                        mask[word] &= mask[word] - 1;
+                    }
+                }
+                reinterpret_cast<device uint4*>(plan)[pair] = group;
+            }
+        """)
+
+
+def _q4_decode_plan(slots):
+    return _q4_decode_plan_kernel()(
+        inputs=[slots], grid=(128 * 32, 1, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(128, 4)], output_dtypes=[mx.uint32])[0]
+
+
+@lru_cache(maxsize=2)
+def _shared_gate_up_kernel(planned=False):
     """One physical expert owns all its routed rows, in original pair order."""
     return mx.fast.metal_kernel(
-        name="qwen_shared_gate_up_q4",
-        input_names=["x", "slots", "packed", "scales", "biases", "silu"],
+        name=f"qwen_shared_gate_up_q4_{int(planned)}",
+        input_names=["x", "slots", "packed", "scales", "biases", "silu"] + (["plan"] if planned else []),
         output_names=["activated"],
-        header=_EXPERT_VOTES,
+        header=f"#define PLANNED {int(planned)}\n" + _EXPERT_VOTES,
         source="""
             uint pair = threadgroup_position_in_grid.y;
             uint lane = thread_position_in_threadgroup.x & 31;
             uint expert = slots[pair];
+            #if PLANNED
+            uint4 recorded = reinterpret_cast<const device uint4*>(plan)[pair];
+            if (recorded[0] >= 128) return;
+            constexpr uint FANOUT = 4;
+            #else
             ulong mask = expert_votes(slots, expert, lane, ROWS * 8);
             if (first_pair(mask) != pair) return;
+            constexpr uint FANOUT = ROWS;
+            #endif
             uint col = (thread_position_in_grid.x >> 5) * 2;
-            float acc[ROWS][4] = {};
+            float acc[FANOUT][4] = {};
             for (uint d = lane * 16; d < DIM; d += 512) {
                 // Each SIMD lane loads the packed weights once, regardless of fan-out.
                 uint2 bits[4];
@@ -371,10 +420,15 @@ def _shared_gate_up_kernel():
                     scale[j] = float(scales[row * (DIM / 64) + d / 64]);
                     bias[j] = float(biases[row * (DIM / 64) + d / 64]);
                 }
+                #if PLANNED
+                for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+                    uint r = recorded[i] / 8;
+                #else
                 ulong remaining = mask;
-                for (uint i = 0; i < ROWS && remaining; ++i) {
+                for (uint i = 0; i < FANOUT && remaining; ++i) {
                     uint r = first_pair(remaining) / 8;
                     remaining &= remaining - 1;
+                #endif
                     float sums[4] = {};
                     float sum = 0;
                     for (uint g = 0; g < 4; ++g) {
@@ -393,9 +447,14 @@ def _shared_gate_up_kernel():
                         acc[i][j] += scale[j] * sums[j] + bias[j] * sum;
                 }
             }
-            for (uint i = 0; i < ROWS && mask; ++i) {
+            #if PLANNED
+            for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+                uint dest = recorded[i];
+            #else
+            for (uint i = 0; i < FANOUT && mask; ++i) {
                 uint dest = first_pair(mask);
                 mask &= mask - 1;
+            #endif
                 for (uint j = 0; j < 2; ++j) {
                     bfloat g = bfloat(simd_sum(acc[i][j]));
                     bfloat u = bfloat(simd_sum(acc[i][j+2]));
@@ -413,11 +472,11 @@ def _silu_table():
     return nn.silu(mx.arange(65536, dtype=mx.uint16).view(mx.bfloat16))
 
 
-def _shared_gate_up(x, slots, projection):
+def _shared_gate_up(x, slots, projection, plan=None):
     rows, dim = x.shape[0], x.shape[-1]
     hidden = projection[0].shape[1] // 2
-    return _shared_gate_up_kernel()(
-        inputs=[x, slots, *projection[:3], _silu_table()],
+    return _shared_gate_up_kernel(plan is not None)(
+        inputs=[x, slots, *projection[:3], _silu_table()] + ([] if plan is None else [plan]),
         template=[("ROWS", rows), ("DIM", dim), ("HIDDEN", hidden)],
         grid=(hidden * 16, rows * 8, 1), threadgroup=(64, 1, 1),
         output_shapes=[(rows, 8, 1, hidden)], output_dtypes=[mx.bfloat16])[0]
@@ -484,23 +543,31 @@ def _single_down_mix(act, slots, weights, projection, tile=4, *, residual=None):
         output_shapes=[(rows, dim)], output_dtypes=[mx.bfloat16])[0]
 
 
-@lru_cache(maxsize=2)
-def _shared_down_kernel(weighted):
+@lru_cache(maxsize=3)
+def _shared_down_kernel(weighted, planned=False):
     """Load each selected Q4 down tile once for every row that selected it."""
     return mx.fast.metal_kernel(
-        name=f"qwen_shared_down_{int(weighted)}",
-        input_names=["act", "slots"] + (["weights"] if weighted else []) + ["packed", "scales", "biases"],
+        name=f"qwen_shared_down_{int(weighted)}_{int(planned)}",
+        input_names=(["act", "slots"] + (["weights"] if weighted else [])
+                     + ["packed", "scales", "biases"] + (["plan"] if planned else [])),
         output_names=["partial"],
-        header=f"#define WEIGHTED {int(weighted)}\n" + _EXPERT_VOTES,
+        header=f"#define WEIGHTED {int(weighted)}\n#define PLANNED {int(planned)}\n" + _EXPERT_VOTES,
         source="""
             uint pair = threadgroup_position_in_grid.y;
             uint lane = thread_position_in_threadgroup.x & 31;
             uint slot = slots[pair];
+            #if PLANNED
+            uint4 recorded = reinterpret_cast<const device uint4*>(plan)[pair];
+            if (recorded[0] >= 128) return;
+            constexpr uint FANOUT = 4;
+            #else
             ulong mask = expert_votes(slots, slot, lane, ROWS * 8);
             if (first_pair(mask) != pair) return;
+            constexpr uint FANOUT = ROWS;
+            #endif
             uint col = (thread_position_in_grid.x >> 5) * TILE;
             size_t start = size_t(slot) * DIM + col;
-            float acc[ROWS][TILE] = {};
+            float acc[FANOUT][TILE] = {};
             for (uint d = lane * 8; d < HIDDEN; d += 256) {
                 uint words[TILE];
                 float scale[TILE], bias[TILE];
@@ -510,10 +577,15 @@ def _shared_down_kernel(weighted):
                     scale[j] = float(scales[group]);
                     bias[j] = float(biases[group]);
                 }
+                #if PLANNED
+                for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+                    uint offset = (recorded[i] * HIDDEN + d) / 4;
+                #else
                 ulong remaining = mask;
-                for (uint i = 0; i < ROWS && remaining; ++i) {
+                for (uint i = 0; i < FANOUT && remaining; ++i) {
                     uint offset = (first_pair(remaining) * HIDDEN + d) / 4;
                     remaining &= remaining - 1;
+                #endif
                     float4 a = float4(reinterpret_cast<const device bfloat4*>(act)[offset]);
                     float4 b = float4(reinterpret_cast<const device bfloat4*>(act)[offset + 1]);
                     float sum = (a.x+a.y+a.z+a.w) + (b.x+b.y+b.z+b.w);
@@ -527,9 +599,14 @@ def _shared_down_kernel(weighted):
                     }
                 }
             }
-            for (uint i = 0; i < ROWS && mask; ++i) {
+            #if PLANNED
+            for (uint i = 0; i < FANOUT && recorded[i] < 128; ++i) {
+                uint dest = recorded[i];
+            #else
+            for (uint i = 0; i < FANOUT && mask; ++i) {
                 uint dest = first_pair(mask);
                 mask &= mask - 1;
+            #endif
                 for (uint j = 0; j < TILE; ++j) {
                     bfloat value = bfloat(simd_sum(acc[i][j]));
                     if (lane == 0) {
@@ -544,11 +621,12 @@ def _shared_down_kernel(weighted):
         """)
 
 
-def _down_mix(act, slots, weights, projection, tile=8):
+def _down_mix(act, slots, weights, projection, tile=8, plan=None):
     rows, hidden = act.shape[0], act.shape[-1]
     dim = projection[0].shape[1]
-    partial = _shared_down_kernel(weights is not None)(
-        inputs=[act, slots] + ([] if weights is None else [weights]) + list(projection[:3]),
+    partial = _shared_down_kernel(weights is not None, plan is not None)(
+        inputs=([act, slots] + ([] if weights is None else [weights])
+                + list(projection[:3]) + ([] if plan is None else [plan])),
         template=[("HIDDEN", hidden), ("DIM", dim), ("TILE", tile), ("ROWS", rows)],
         grid=(dim // tile * 32, rows * 8, 1), threadgroup=(64, 1, 1),
         output_shapes=[(rows, 8, dim)], output_dtypes=[mx.bfloat16 if weights is None else mx.float32])[0]
@@ -563,10 +641,12 @@ def _prefill_swiglu():
 def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *,
                        grouped=True, residual=None, inverse=None) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
+    plan = None
     if (not grouped and p3 is None and p1[3] == 4 and xr.dtype == mx.bfloat16
-            and rhs.shape[0] in (1, 2, 3, 4, 8) and rhs.shape[1] == 8
+            and rhs.shape[0] in (1, 2, 3, 4, 8, 16) and rhs.shape[1] == 8
             and xr.shape[-1] % 512 == 0 and p1[0].shape[1] % 8 == 0):
-        act = _shared_gate_up(xr, rhs, p1)
+        plan = _q4_decode_plan(rhs) if rhs.shape[0] == 16 else None
+        act = _shared_gate_up(xr, rhs, p1, plan)
     else:
         g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=grouped)
         if p3 is None:
@@ -579,9 +659,9 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         if rhs.shape[0] == 1:
             return _single_down_mix(act, rhs, wk, p2, residual=residual)
         return _down_mix(act, rhs, wk, p2)
-    if (not grouped and rhs.shape == (8, 8) and act.dtype == mx.bfloat16
+    if (not grouped and rhs.shape in ((8, 8), (16, 8)) and act.dtype == mx.bfloat16
             and act.shape[-1] == 768 and p2[0].shape[1] == 2048 and p2[3] == 4):
-        o = _down_mix(act, rhs, None, p2)
+        o = _down_mix(act, rhs, None, p2, plan=plan)
     else:
         o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
@@ -685,6 +765,12 @@ def _route_sorted_eight(logits, slots, normalize):
 
 
 def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
+    if h.shape == (16, 2048) and h.dtype == mx.bfloat16 and k == 8 and logits.shape[-1] == 128:
+        gate, up, down = projections
+        if up is None and gate[3] == down[3] == 4 and down[0].shape[1:] == (2048, 96):
+            w, idx = _route_topk(logits, k, normalize)
+            return _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w, *projections,
+                                      grouped=False, residual=residual)
     if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
         if h.shape[0] == 8 and h.dtype == mx.bfloat16:
             gate, up, down = projections
@@ -1443,7 +1529,8 @@ def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int,
         yield ids[0], logits[0]
 
 
-def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_new: int, *, resident=False):
+def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_new: int, *, resident=False,
+                            resident_prefill_tokens=256):
     """Yield (token IDs, logits) in input order for a fixed number of greedy steps per row."""
     if max_new <= 0:
         return
@@ -1459,7 +1546,7 @@ def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_
     # Keep the bounded expert-group prefill for large inputs. For short
     # prompts, flattening across rows can switch quantized projection
     # kernels (different rounding), so preserve per-sequence attention.
-    prefill_slots = slots if sum(lens) <= 256 else None
+    prefill_slots = slots if sum(lens) <= resident_prefill_tokens else None
     if prefill_slots is None or ragged or (rows > 1 and lens[0] < 16):
         h, seq_kvs, _ = prefill_stage_batch(model, h, lens, resident_slots=prefill_slots)
         repeats = [1] * rows
