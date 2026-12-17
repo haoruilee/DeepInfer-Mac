@@ -276,7 +276,9 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 
 各组件如何协同见 [docs/architecture.md](docs/architecture.md)。
 
-Qwen3-30B 驻留服务可用 `--paged-attention` 在已缓存的长文档上合并最多八个短追问。大量独立短请求排队时，可用 `--resident-compact-rows 8`、`16` 或 `32` 提高吞吐（默认 4 路）；30B 专家驻留可用 `--cache-gb 16`。SSD 流式加载时，`--compact-rows` 可设为 32、64、128 或 256（默认 16 路）。[256 路实测](paper/logs/night18/#256-streamed-qwen-requests)整批完成更快，首个短答从 23.29 秒延后到 41.16 秒。
+Qwen3-30B 驻留服务可用 `--paged-attention` 在已缓存的长文档上合并最多八个短追问。大量独立短请求排队时，可用 `--resident-compact-rows 8`、`16` 或 `32` 提高吞吐（默认 4 路）；30B 专家驻留可用 `--cache-gb 16`。参见[同一台 M4 上与 llama.cpp 的对比](paper/logs/night18/#same-m4-qwen3-30b-check-against-llamacpp)。
+
+SSD 流式加载时，`--compact-rows` 可设为 32、64、128、256 或 512（默认 16 路）。[512 路实测](paper/logs/night18/#512-streamed-qwen-requests)中，整批 16,384 个输出 token 从 406.03 秒降到 231.02 秒；首个完整回复从 188.35 秒延后到 230.98 秒。选大波次是为了整批吞吐，不适合优先返回首个回复的场景。
 
 经常超过 Qwen3 [原生 32,768 token 上下文](https://huggingface.co/Qwen/Qwen3-30B-A3B#processing-long-texts)时，可在转换后的模型 `config.json` 中设置 `"rope_scaling": {"rope_type": "yarn", "factor": 2.0, "original_max_position_embeddings": 32768}`；常规短请求保留原配置。见 [41K 冷启动与暖查询实测](paper/logs/night18/#qwen-41k-context)。
 

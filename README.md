@@ -286,18 +286,23 @@ fits the expert slab. The scheduler combines short fresh prompts when
 at least eight are ready, and refills the wave as requests finish.
 Choose this mode for burst throughput; the four-row default starts
 the first few replies sooner. See the
-[streaming HTTP replay](paper/logs/night18/#resident-compact-waves-over-streaming-http).
+[streaming HTTP replay](paper/logs/night18/#resident-compact-waves-over-streaming-http)
+and [same-M4 comparison with llama.cpp](paper/logs/night18/#same-m4-qwen3-30b-check-against-llamacpp).
 
 When experts stream from SSD, the scheduler combines compact requests
 in waves of up to 16. For large queued bursts, try `--compact-rows 32`,
-`64`, `128` or `256`. A compact
+`64`, `128`, `256` or `512`. A compact
 request has one message of at most 256 UTF-8 bytes and requests at most
 128 output tokens. A longer request drains the compact wave to fewer
 than four rows before admission. Each prefill iteration shares a
 token budget across pending prompts, rising from 256 for a regular
-wave to 8,192 at width 256. Use the larger limit when burst completion
+wave to 16,384 at width 512. Use the larger limit when burst completion
 matters more than the first reply: the [256-request replay](paper/logs/night18/#256-streamed-qwen-requests)
-finishes faster but starts returning short answers later. Each row keeps its own
+finishes the short burst in 43.64 s versus 71.49 s at width 128, but
+the first full reply takes 36.10 s versus 23.29 s. In the
+[512-request sustained replay](paper/logs/night18/#512-streamed-qwen-requests),
+width 512 finishes 16,384 output tokens in 231.02 s versus 406.03 s
+at width 256. Each row keeps its own
 causal KV. Prompt and decode rows share expert reads within their respective
 passes. Refill favors requests with previously observed expert overlap;
 the oldest request may be bypassed twice. Wider waves improve aggregate throughput

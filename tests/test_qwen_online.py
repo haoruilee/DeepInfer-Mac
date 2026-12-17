@@ -168,7 +168,7 @@ def test_online_refill_preserves_independent_streams(tokenized_slab, paged, stre
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("width", [32, 64, 128])
+@pytest.mark.parametrize("width", [32, 64, 128, 512])
 def test_online_wider_streamed_wave_drains_for_long_prompt(tokenized_slab, width):
     app = create_qwen_app(tokenized_slab, 262144 / 2**30, compact_rows=width)
     jobs = [(n, 2 + n % 4, 4) for n in range(width)]

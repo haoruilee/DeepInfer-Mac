@@ -58,6 +58,11 @@ async def replay(root, mode, requests, compact_rows, long_tokens):
             (f"What is {a} times {b}?", str(a * b))
             for a, b in zip(range(45, 109), [3, 4, 6, 7] * 16, strict=True)
         ]
+        if requests > 256:
+            questions += [(f"What is {a} plus {b}?", str(a + b))
+                          for a, b in zip(range(310, 438), [13, 37, 62, 111] * 32, strict=True)]
+            questions += [(f"What is {a} times {b}?", str(a * b))
+                          for a, b in zip(range(109, 237), [4, 5, 6, 9] * 32, strict=True)]
         cases = [(q + " Return only the answer.", answer) for q, answer in questions[:requests]]
         limit = 8
     else:
@@ -66,6 +71,12 @@ async def replay(root, mode, requests, compact_rows, long_tokens):
                   for topic in TOPICS]
         cases += [(f"What should a beginner understand about {topic}?", None) for topic in TOPICS]
         cases += [(f"Use a practical example to explain {topic} to a student.", None) for topic in TOPICS]
+        if requests > 256:
+            variants = ("Summarize {topic} for a general reader.",
+                        "Write a concise tutorial on {topic}.",
+                        "Give a plain-language introduction to {topic}.",
+                        "What makes {topic} useful? Include an example.")
+            cases += [(template.format(topic=topic), None) for template in variants for topic in TOPICS]
         cases = cases[:requests]
         limit = long_tokens
     app = create_qwen_app(root, 0.5, compact_rows=compact_rows)
@@ -100,8 +111,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("mode", choices=("short", "long"))
-    p.add_argument("--requests", type=int, choices=(32, 64, 128, 256), default=32)
-    p.add_argument("--compact-rows", type=int, choices=(8, 16, 32, 64, 128, 256), default=16,
+    p.add_argument("--requests", type=int, choices=(32, 64, 128, 256, 512), default=32)
+    p.add_argument("--compact-rows", type=int, choices=(8, 16, 32, 64, 128, 256, 512), default=16,
                    help="include the historical eight-row control")
     p.add_argument("--long-tokens", type=int, default=48)
     args = p.parse_args()
