@@ -322,6 +322,11 @@ with `--shard-kv` to send the same compact values over TCP. The [8K
 four-Mac replay](paper/logs/night18/#four-macs-packed-compressed-kv) reports
 memory, wire bytes and latency separately.
 
+When the query-sharded index is limited by link bandwidth, set
+`DEEPINFER_PACK_INDEX_IDS=1` on all ranks to delta-code the sorted Top-K IDs.
+The [matched 16K replay](paper/logs/night18/#lossless-index-id-packets)
+halved index payload over Wi-Fi with identical greedy IDs.
+
 For a bandwidth-limited layer pipeline, set `PIPE_PACK_ACTIVATIONS=1`
 on every rank running `scripts/batch_pipe.py` to send BF16 stage
 activations losslessly in fewer bytes. The

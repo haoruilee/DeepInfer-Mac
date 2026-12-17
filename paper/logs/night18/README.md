@@ -158,6 +158,17 @@ to 0.89 seconds. The summed requested expert payload changes from
 17.50 to 17.37 GB per wave-step. The stage's two GPU pin windows
 and its read-ahead budget are unchanged.
 
+## Lossless index ID packets
+
+Two physical 24 GiB M4 Airs ran the same 16,384-token DeepSeek prompt
+with packed replicated KV over direct Wi-Fi. The prefill query shard
+sends each sorted Top-K row as half-width unsigned gaps, with full-width
+entries for outliers when that packet is smaller. Both ranks returned
+the same twelve greedy IDs in both [runs](deepseek-query-id-packets.jsonl).
+Aggregate index payload fell from 50.48 to 25.31 MB. Mean time to the
+first token was 222.36 seconds raw and 224.08 seconds packed. The
+next eleven tokens took about 11 seconds with either wire format.
+
 ## The warm document comparison uses the fastest viable MLX-LM path
 
 [Matched cached prefixes](qwen30-warm-document.jsonl): 6,140 prefix

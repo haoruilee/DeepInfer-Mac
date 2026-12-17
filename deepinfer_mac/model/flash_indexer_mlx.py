@@ -2583,6 +2583,7 @@ def _balance_index(mesh, rates):
 def distributed_query_topk(attn, q, w, visible, keys, mesh):
     """Assign causal query ranges to ranks; share only final global IDs."""
     import numpy as np
+    from ..index_wire import pack_query_ids, unpack_query_ids
 
     rows = len(q)
     # Early prefill rows see fewer keys. Balance the scan's actual area
@@ -2599,9 +2600,11 @@ def distributed_query_topk(attn, q, w, visible, keys, mesh):
     # visible key range and resolved its own score and position ties.
     dtype = mx.uint16 if len(keys) <= 65535 else mx.int32
     local = np.asarray((idx + 1).astype(dtype))
-    blocks = mesh.exchange({rank: [local] for rank in mesh.peers})
+    pack = os.environ.get("DEEPINFER_PACK_INDEX_IDS", "0") == "1"
+    packet = pack_query_ids(local) if pack else [local]
+    blocks = mesh.exchange({rank: packet for rank in mesh.peers})
     blocks[mesh.rank] = [local]
-    return mx.concatenate([mx.array(blocks[i][0]) for i in range(mesh.world)], axis=0).astype(mx.int32) - 1
+    return mx.concatenate([mx.array(unpack_query_ids(blocks[i])) for i in range(mesh.world)], axis=0).astype(mx.int32) - 1
 
 
 def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
