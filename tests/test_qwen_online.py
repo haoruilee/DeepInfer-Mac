@@ -36,6 +36,17 @@ def test_expert_affinity_has_bounded_bypass():
     assert [choose_request(jobs, history, {2}) for _ in range(3)] == [2, 2, 0]
 
 
+def test_eight_row_router_coalesces_experts_without_changing_weights():
+    logits = mx.linspace(-3, 3, 128)[None, :] * mx.arange(1, 9)[:, None]
+    slots = 356 - mx.arange(128, dtype=mx.uint32)
+    weights, pairs = qwen._route_eight(logits, slots, True)
+    mixed, physical, owners, inverse = qwen._route_sorted_eight(logits, slots, True)
+    assert mx.array_equal(weights, mixed).item()
+    assert mx.array_equal(physical, mx.sort(pairs.reshape(-1))).item()
+    assert mx.array_equal(physical[inverse], pairs.reshape(-1)).item()
+    assert mx.array_equal(owners[inverse], mx.arange(64, dtype=mx.uint32) // 8).item()
+
+
 @pytest.mark.parametrize("paged,streamed", [(False, False), (True, False), (False, True)])
 def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
     root = tmp_path / "slab"

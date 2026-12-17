@@ -220,3 +220,19 @@ Set `PIPE_SCHEDULE=cohort PIPE_COHORT=2` on all ranks for the
 equal-length fixed-stage runner; keep eight waves and the same cut
 points (0–11 / 12–22 / 23–32 / 33–39). Use the ordinary wave schedule
 for ragged admission and dynamic stage migration.
+
+## Resident Qwen: route order and prompt reduction
+
+An [eight-row resident replay](qwen30-router8.jsonl) fused physical
+slot ordering and inverse-map construction into routing, and fused the
+residual add into the ordered mixture. The two new runs gave
+93.18 and 93.11 tok/s, up from about 92.6 tok/s without either fusion.
+All 1,024 IDs matched the existing DeepInfer route. A repeat of the
+same MLX-LM geometry reached 94.19 tok/s; the remaining gap is about 1.1%.
+
+For [building the shared document](qwen30-prefill-reduction.jsonl),
+fusing SwiGLU and directly gathering the ordered mixture instead of
+scattering FP32 pairs reduced 6,140-token prefix build time from
+44.96/45.15 s to 43.28/43.36 s on the same M4 Air (about 3.9%).
+All four tasks and 158 generated IDs agreed across both arms. MLX-LM
+still builds this prefix appreciably faster.

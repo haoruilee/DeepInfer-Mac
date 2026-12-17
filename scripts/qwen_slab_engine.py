@@ -283,12 +283,13 @@ class QwenGQA:
         return self.o_proj(o)
 
 
-@lru_cache(maxsize=2)
-def _moe_mix_kernel(ordered=False):
+@lru_cache(maxsize=4)
+def _moe_mix_kernel(ordered=False, residual=False):
     """Fuse FP32 route weighting, ordered top-k reduction and BF16 output."""
     return mx.fast.metal_kernel(
-        name="qwen_route_mix_ordered" if ordered else "qwen_route_mix",
-        input_names=["values", "weights"] + (["inverse"] if ordered else []), output_names=["mixed"],
+        name=f"qwen_route_mix_{int(ordered)}_{int(residual)}",
+        input_names=["values", "weights"] + (["inverse"] if ordered else []) + (["skip"] if residual else []),
+        output_names=["mixed"],
         source="""
             uint d = thread_position_in_grid.x, row = thread_position_in_grid.y;
             uint width = values_shape[2], k = values_shape[1];
@@ -302,8 +303,13 @@ def _moe_mix_kernel(ordered=False):
                 #endif
                 acc += float(values[src * width + d]) * weights[pair];
             }
-            mixed[row * width + d] = bfloat16_t(acc);
-        """, header=f"#define REORDER {int(ordered)}\n#pragma clang fp contract(off)\n")
+            uint dest = row * width + d;
+            bfloat16_t v = bfloat16_t(acc);
+            #if RESIDUAL
+            v = bfloat16_t(float(v) + float(skip[dest]));
+            #endif
+            mixed[dest] = v;
+        """, header=f"#define REORDER {int(ordered)}\n#define RESIDUAL {int(residual)}\n#pragma clang fp contract(off)\n")
 
 
 @lru_cache(maxsize=1)
@@ -512,6 +518,11 @@ def _down_mix(act, slots, weights, projection, tile=8):
     return partial.sum(axis=1).astype(mx.bfloat16)
 
 
+@lru_cache(maxsize=1)
+def _prefill_swiglu():
+    return mx.compile(lambda g, u: nn.silu(g) * u, shapeless=True)
+
+
 def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *,
                        grouped=True, residual=None, inverse=None) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
@@ -525,7 +536,7 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
             g, u = mx.split(g, 2, axis=-1)
         else:
             u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
-        act = (nn.silu(g) * u).astype(xr.dtype)
+        act = (_prefill_swiglu()(g, u) if grouped else nn.silu(g) * u).astype(xr.dtype)
     if (not grouped and 1 <= rhs.shape[0] <= 4 and rhs.shape[1] == 8 and act.dtype == mx.bfloat16 and p2[3] == 4
             and act.shape[-1] == 768 and p2[0].shape[1] == 2048):
         if rhs.shape[0] == 1:
@@ -542,7 +553,9 @@ def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *
         inputs = [values.reshape(rows, k, width), wk]
         if inverse is not None:
             inputs.append(inverse)
-        return _moe_mix_kernel(inverse is not None)(
+        if residual is not None:
+            inputs.append(residual)
+        return _moe_mix_kernel(inverse is not None, residual is not None)(
             inputs=inputs, grid=(width, rows, 1),
             threadgroup=(min(width, 256), 1, 1), output_shapes=[(rows, width)],
             output_dtypes=[mx.bfloat16])[0]
@@ -559,16 +572,22 @@ def _route_topk(logits, k, normalize):
     return w, idx
 
 
-@lru_cache(maxsize=2)
-def _route_slots_kernel(normalize=False):
-    """One SIMD group per row; keep four probabilities per lane in registers."""
+@lru_cache(maxsize=4)
+def _route_slots_kernel(normalize=False, grouped=False):
+    """One SIMD group per row; also order all 64 pairs for an eight-row wave."""
     return mx.fast.metal_kernel(
-        name="qwen_route_slots_norm" if normalize else "qwen_route_slots",
-        header=f"#define NORMALIZE {int(normalize)}\n",
-        input_names=["probs", "slots"], output_names=["weights", "physical"],
+        name=f"qwen_route_slots_{int(normalize)}_{int(grouped)}",
+        header=f"#define NORMALIZE {int(normalize)}\n#define GROUPED {int(grouped)}\n",
+        input_names=["probs", "slots"],
+        output_names=["weights", "physical"] + (["owners", "inverse"] if grouped else []),
         source="""
+            uint tid = thread_position_in_threadgroup.x, lane = tid & 31;
+            #if GROUPED
+            uint row = tid >> 5;
+            threadgroup uint chosen[64];
+            #else
             uint row = threadgroup_position_in_grid.x;
-            uint lane = thread_position_in_threadgroup.x;
+            #endif
             float p[4], selected = 0, total = 0;
             for (uint j = 0; j < 4; ++j)
                 p[j] = probs[row * 128 + j * 32 + lane];
@@ -581,7 +600,11 @@ def _route_slots_kernel(normalize=False):
                 id = simd_min(id);
                 if (lane == i) {
                     selected = best;
+                    #if GROUPED
+                    chosen[row * 8 + i] = slots[id];
+                    #else
                     physical[row * 8 + i] = slots[id];
+                    #endif
                 }
                 for (uint j = 0; j < 4; ++j)
                     if (j * 32 + lane == id) p[j] = -INFINITY;
@@ -590,6 +613,17 @@ def _route_slots_kernel(normalize=False):
             selected /= total;
             #endif
             if (lane < 8) weights[row * 8 + lane] = selected;
+            #if GROUPED
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < 64) {
+                uint expert = chosen[tid], rank = 0;
+                for (uint j = 0; j < 64; ++j)
+                    rank += chosen[j] < expert || (chosen[j] == expert && j < tid);
+                physical[rank] = expert;
+                owners[rank] = tid >> 3;
+                inverse[tid] = rank;
+            }
+            #endif
         """)
 
 
@@ -601,14 +635,24 @@ def _route_eight(logits, slots, normalize):
         output_shapes=[(rows, 8), (rows, 8)], output_dtypes=[mx.float32, mx.uint32])
 
 
+def _route_sorted_eight(logits, slots, normalize):
+    probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+    return _route_slots_kernel(normalize, grouped=True)(
+        inputs=[probs, slots], grid=(256, 1, 1), threadgroup=(256, 1, 1),
+        output_shapes=[(8, 8), (64,), (64,), (64,)],
+        output_dtypes=[mx.float32, mx.uint32, mx.uint32, mx.uint32])
+
+
 def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
     if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
+        if h.shape[0] == 8 and h.dtype == mx.bfloat16:
+            w, rhs, owners, inverse = _route_sorted_eight(logits, slots, normalize)
+            return _qwen_moe_group_ffn(h[owners][:, None, :], rhs, w, *projections,
+                                      inverse=inverse, residual=residual)
         w, rhs = _route_eight(logits, slots, normalize)
         if h.shape[0] < 8:
             return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.reshape(-1, 1), *projections,
                                       grouped=False, residual=residual)
-        # Eight rows already have 64 routes: coalesce duplicate expert slots
-        # so both quantized projections can reuse the same weight tiles.
         rhs = rhs.reshape(-1)
     else:
         w, idx = _route_topk(logits, k, normalize)
@@ -619,7 +663,7 @@ def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None):
         rhs = slots[idx.reshape(-1)]
     order = mx.argsort(rhs)
     xr = h[order // k][:, None, :]
-    if h.dtype == mx.bfloat16 and h.shape[0] == 8 and k == 8:
+    if h.dtype == mx.bfloat16:
         inverse = mx.zeros_like(order)
         inverse[order] = mx.arange(order.size, dtype=order.dtype)
         # Read the sorted projections in router order, weighting and reducing
@@ -672,6 +716,9 @@ class QwenSlabLayer:
         args = h, self.gate(h), slots, self.a.top_k, self.a.norm_topk_prob, projections
         if residual is None:
             return run(*args)
+        if (h.shape[0] == 8 and h.dtype == residual.dtype == mx.bfloat16
+                and self.a.n_experts == 128 and self.a.top_k == 8):
+            return run(*args, residual)
         down = projections[2]
         if (h.shape == (1, 2048) and h.dtype == residual.dtype == mx.bfloat16
                 and self.a.n_experts == 128 and self.a.top_k == 8
