@@ -123,13 +123,14 @@ def _run_ep(root, tmp_path, rows, steps, dynamic):
         ("0-2,3-5", ""),
         ("0-1,2-3,4-5", ""),
         ("0-2,3-4,5-5", ""),
+        ("0-0,1-2,3-4,5-5", ""),
         # layers migrate while the waves run: downstream and upstream, across both KV sources
         ("0-2,3-5", "2:0-0,1-5;4:0-4,5-5;5:0-2,3-5"),
         ("0-1,2-3,4-5", "2:0-2,3-3,4-5;3:0-0,1-4,5-5;5:0-1,2-3,4-5"),
     ],
 )
 def test_layer_pipeline_matches_one_machine(setup, tmp_path, stages, force):
-    """2 and 3 local processes, each running a range of layers, produce exactly the greedy tokens
+    """Two to four local processes, each running a range of layers, produce exactly the greedy tokens
     of the one-process batch, for every wave. The splits put stage boundaries before, at and after
     the KV-source layers (2, 4), so the compressed-KV replicas and index state are exercised.
     With `force`, the stage boundaries change at the given tokens and the tokens must not."""
@@ -149,7 +150,8 @@ def test_layer_pipeline_matches_one_machine(setup, tmp_path, stages, force):
             row.append(toks)
         want.append(row)
     job = json.dumps({"prompt": PROMPT, "stages": stages, "first": first, "steps": steps})
-    port = 5900 + 20 * ["0-2,3-5", "0-1,2-3,4-5", "0-2,3-4,5-5"].index(stages) + (60 if force else 0)
+    port = (6040 if n == 4 else
+            5900 + 20 * ["0-2,3-5", "0-1,2-3,4-5", "0-2,3-4,5-5"].index(stages) + (60 if force else 0))
     worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
     env = dict(os.environ, PIPE_FORCE=force, PIPE_MARGIN="6")
     procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(port), str(tmp_path / "tok.npy"), job], env=env) for r in range(n)]

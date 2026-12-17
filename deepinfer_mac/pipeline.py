@@ -135,14 +135,15 @@ class Stage:
         # A KV migration on one socket must not block activation, UI or plan
         # traffic on another. Each link still has a single FIFO writer.
         self.outq = {r: queue.Queue(maxsize=16) for r in mesh.peers}
-        self.senders = []
+        self.senders, self.receivers = [], []
         self.log: list = []  # per processed wave-step: dict
         self.done_at: list = []  # last stage: (time, wave, token index)
         self.tokens: dict = {}  # last stage: (wave, k) -> sampled ids
         self._err: list = []
-        self._stopping = False
         for r in mesh.peers:
-            threading.Thread(target=self._receiver, args=(r,), daemon=True).start()
+            reader = threading.Thread(target=self._receiver, args=(r,), daemon=True)
+            self.receivers.append(reader)
+            reader.start()
             writer = threading.Thread(target=self._sender, args=(r,), daemon=True)
             self.senders.append(writer)
             writer.start()
@@ -154,14 +155,15 @@ class Stage:
             while True:
                 m = self.mesh.recv(r)
                 if m[0][0] == "stop":
-                    self._stopping = True
-                self.inq.put(m)
-                if m[0][0] == "stop":
+                    # Rank 0 initiates the drain. Other stops only close
+                    # their own FIFO receive streams.
+                    if r == 0:
+                        self.inq.put(m)
                     return
+                self.inq.put(m)
         except BaseException as exc:  # noqa: BLE001
-            if not self._stopping:  # a peer closing after the stop is the normal end
-                self._err.append(exc)
-                self.inq.put([("stop",)])
+            self._err.append(exc)
+            self.inq.put([("stop",)])
 
     def _sender(self, dst):
         try:
@@ -176,9 +178,15 @@ class Stage:
 
     def _drain(self):
         for q in self.outq.values():
+            if not self.first:
+                q.put([("stop",)])
             q.put(None)
         for writer in self.senders:
             writer.join()
+        # Wait for every peer to finish its stream before any process closes
+        # sockets. Stops on one TCP link cannot order data on another link.
+        for reader in self.receivers:
+            reader.join()
         if self._err:
             raise self._err[0]
 
@@ -467,7 +475,6 @@ class Stage:
                 if k >= steps:
                     live -= 1
                     if live == 0:
-                        self._stopping = True
                         for r in self.mesh.peers:
                             self.outq[r].put([("stop",)])
                         stopped = True
@@ -627,7 +634,6 @@ class Stage:
             if kind == "fg_tok":
                 _, k = m[0]
                 if k >= steps:
-                    self._stopping = True
                     for r in self.mesh.peers:
                         self.outq[r].put([("stop",)])
                     break
