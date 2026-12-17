@@ -372,10 +372,15 @@ At decode, the page table reads full prefix pages directly from the
 contiguous prefill arrays. Only writable tails enter the growing arena.
 
 For the 25,776-token random table, this reduces the four-request warm
-completion time from 12.94 to 3.22 s and peak Metal allocation from
-21.36 to 19.06 GiB. The two arms have identical continuations and score
-three of four lookups. This is a single same-machine A/B pair on
-DeepInfer, not a comparison against another engine at this length.
+completion time from 12.94 to 3.05–3.22 s and peak Metal allocation from
+21.36 to 19.06 GiB. All 22 IDs agree and the engine answers three of
+four lookups correctly. MLX-LM's serial cached path on the same M4
+takes 8.68 s at unquantized KV or 4.46 s at 8-bit KV. Both stock
+configurations score two of four; the 8-bit configuration matches
+21 of 22 IDs and uses 17.45 GiB at peak. All four DeepInfer replies
+start by 1.33 s, versus the first stock 8-bit reply at 0.82 s and the
+fourth at 4.01 s. Building the prefix at 1,024-token chunks takes about
+149 s, 152 s and 297 s respectively, outside the warm burst.
 
 With the release selector, the 12,376-token lookups take 1.60 s with
 193 borrowed prefix pages and all 24 IDs matching the prior engines.

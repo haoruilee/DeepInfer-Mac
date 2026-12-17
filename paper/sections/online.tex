@@ -17,7 +17,7 @@ With the four I/O-window servers still warm, 16 clients submitted 48 lookups (ID
 
 \subsection{Qwen3-30B on the same 24\,GB M4}
 \label{sec:matched-qwen}
-To separate the value of this design from differences in checkpoints or hardware, we ran the same 4-bit Qwen3-30B-A3B checkpoint in DeepInfer-Mac and MLX-LM 0.32.2 on one M4 Air (MLX 0.32.4; the slab conversion preserves the weights). In fixed-length warm greedy decode, the single-request rates were 53.10--53.18 versus 50.33--50.52 tokens/s, with mean first-token latencies of 215 versus 236\,ms. At eight requests, sorting physical expert slots and fusing routing and ordered reductions improved our decoder from 80.47--80.91 to 93.11--93.18 tokens/s, which is still below the MLX-LM batcher's 93.96--94.32. The DeepInfer variants emitted identical IDs in all 1,024 positions; the two engines agreed on 505 and answered the same eight short questions correctly. The timing measures equal token work rather than interchangeable continuations.
+To separate the value of this design from differences in checkpoints or hardware, we ran the same 4-bit Qwen3-30B-A3B checkpoint in DeepInfer-Mac and MLX-LM 0.32.2 on one M4 Air (MLX 0.32.4; the slab conversion preserves the weights). In fixed-length warm greedy decode, the single-request rates were 53.10--53.18 versus 50.33--50.52 tokens/s, with mean first-token latencies of 215 versus 236\,ms. At eight requests, the previous sorted implementation reached 92.64--92.98 tokens/s. Sharing Q4 weight-tile loads across the eight routed rows raises this to 96.44--96.80, versus 94.21 in a matched MLX-LM repeat. The DeepInfer variants emitted identical IDs in all 1,024 positions; the two engines agreed on 500 and answered the same eight short questions correctly. The timing measures equal token work rather than interchangeable continuations.
 
 \paragraph{Where paging pays.}
 Four concurrent requests copied different sequences of numbers from prompts sharing a 6.1K-token document. With cold prompts, sharing immutable KV pages beyond the persistent cache's capacity and reading each long KV tile once per eight query heads cut time after the first response from 14.54--18.12 to 3.41--3.49\,s. Total burst time fell from 61.80--66.70 to 50.68--51.48\,s and peak Metal allocation from 20.82 to 18.73\,GiB. These trials isolate paging within one engine.
@@ -34,14 +34,32 @@ cached path; building the prefix takes 18.9\,s in each engine with
 tuned chunk sizes. All 158 output IDs match. The MLX-LM batch cache
 hit its Metal memory limit at widths one, two and four in this workload.
 
-On a separate 12,376-token randomized table, the four warmed lookups
-finish in 1.88--1.90\,s versus 2.17\,s on MLX-LM's serial cached
-path. Both engines answer three of four questions correctly and
-return the same 24 IDs. The serial path starts the first reply sooner
-(0.37--0.39 versus 0.96--0.97\,s) and uses less peak Metal memory
-(17.19 versus 18.80\,GiB). The burst's last reply starts sooner with
-batched suffixes (0.97 versus 2.00\,s). Prefix build times at an equal
-512-token chunk were 48.83--50.72\,s versus 51.12--51.60\,s.
+For longer prefixes, the paged engine packs branches along the query
+axis with a mask for private suffixes, then reads full prefix pages
+directly from the prefill arrays. It allocates arena pages only for
+writable tails. On a 12,376-token randomized table, the four warmed
+lookups finish in 1.60--1.61\,s versus 2.17\,s on MLX-LM's serial
+cached path. Both engines answer three of four questions correctly
+and return the same 24 IDs. The serial path starts the first reply
+sooner (0.37--0.39 versus 0.80--0.81\,s) and uses less peak Metal memory
+(17.19 versus 17.67\,GiB). Batched suffixes start the burst's last reply
+sooner (0.81 versus 2.00\,s). At an equal 512-token chunk size, building
+the prefix takes about 49\,s versus 51\,s.
+
+At 25,776 cached tokens, the 402 complete pages already occupy
+2.36\,GiB ($48$ layers, $4$ KV heads, $128$ channels and BF16 keys and
+values). Borrowing them from prefill instead of copying them into the
+decode arena cuts the same four lookups from 12.94 to 3.05--3.22\,s and
+peak Metal allocation from 21.36 to 19.06\,GiB. All 22 IDs agree.
+No additional system swap was used in the release repeat. Across
+engines, MLX-LM completes the same burst in 8.68\,s with unquantized KV
+and 4.46\,s with 8-bit KV. It answers two of four correctly in both modes
+versus three for DeepInfer; the 8-bit run agrees on 21 of 22 IDs. Its
+first answer arrives sooner (0.82 versus 1.28--1.33\,s), but the last
+starts at 4.01\,s. At the same 1,024-token chunk size the prefix takes
+149\,s to build in DeepInfer and 152 or 297\,s in MLX-LM, respectively.
+Warm completion and prefix construction are separate measurements
+(\path{paper/logs/night18/qwen30-borrowed-prefix.jsonl}).
 
 \paragraph{Where batching pays.}
 With only 512\,MiB for experts, combining 16 compact requests instead of eight cut a short-answer burst from 19.02 to 9.41\,s and the requested expert payload from 47.36 to 23.27\,GB. The earliest answer finished about 0.7\,s later. A separate 16-request, 64-token test improved 1.45$\times$, from 223.63 to 154.13\,s, with 29.8\% fewer expert bytes. All runs repeated exactly at the same width; changing width matched 750 of 1,024 generated IDs. These results identify two different constraints: SSD traffic for compact out-of-core requests and KV duplication for resident requests with a shared document. Protocols and raw timings are in \path{paper/logs/night18/}.

@@ -192,6 +192,18 @@ to 23.72 tokens/s. It matched all 2,048 IDs, including those from the
 four 32-row wave run after aligning the repeated prompts. The cohort
 path uses fixed stages and equal-length requests in this experiment.
 
+On three laptops (M3, M4, M4), we held 32 distinct prompts of 23--39
+tokens at their natural lengths and sharded prompt preparation. Eight
+16-row waves ran ten greedy steps each, with four rows per prompt.
+Pairing waves raises throughput from 5.95 to 7.34 tokens/s at the
+same stage boundaries. Moving two layers off the last rank then raises
+it to 8.64. Both changes preserve all 1,280 IDs. Explicit affinity
+grouping at the original boundaries reduces requested bytes further
+but only matches 1,180 IDs after aligning prompts. The fixed boundaries
+can also propagate individual slot replacements; the measured
+throughput here uses fixed decode lengths
+(\path{paper/logs/night18/ragged-cohort.md}).
+
 \subsection{De-confounded ablation waterfall and Apple Silicon unified-memory mechanisms}
 \label{sec:apple-mechanisms}
 Because several comparisons in Table~\ref{tab:scaling} span distinct batch sizes ($B\in\{2048,2560,3328\}$) or cooling epochs, we execute a back-to-back single-variable cumulative ablation waterfall on the identical four laptops at fixed per-wave batch $B=2560$, fixed slab budget ($4.0\,\mathrm{GiB}$ with stage-scoped replanning held constant so slot counts $S$ never change across cache policies), identical 64-request prompt pool, identical 16-step trajectory horizon ($163{,}840$ generated tokens per $W=4$ run) and identical forced-convection cooling, paired with targeted micro-benchmarks of our four low-level Apple Silicon mechanisms (Table~\ref{tab:ablation-waterfall} and Figure~\ref{fig:ablation}).

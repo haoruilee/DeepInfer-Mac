@@ -14,7 +14,7 @@ continuations in 132.63 instead of 260.44 seconds. For diverse prompts,
 circulating two-wave cohorts nearly double throughput over ordinary
 waves while preserving all 2,048 output IDs. In a same-checkpoint Qwen3-30B
 comparison against MLX-LM, four lookups of a cached 12K-token document
-finish in 1.89 instead of 2.17 seconds with identical continuations.
+finish in 1.60--1.61 instead of 2.17 seconds with identical continuations.
 For long contexts, the combined sparse indexer is \IdxSpdTwoM{} times
 faster than exhaustive scoring in a two-million-token indexer replay,
 with no Top-K mismatches in \IdxTotalConfigs{} tested configurations.

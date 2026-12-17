@@ -15,3 +15,33 @@ On a 24\,GB M4 Air, Figure~\ref{fig:indexer} replays 1,024 queries at each of th
 
 \paragraph{Full model.}
 At $64\mathrm{K}$ input tokens, replacing only the indexer saved \IdxETESixtyFourKKernOnlySavedS{}\,s and reproduced the recorded logits and all eight greedy IDs. The separate combined index-and-replay tests reduced time to first token from \IdxETEThirtyTwoKBaseS{} to \IdxETEThirtyTwoKFastS{}\,s at $32\mathrm{K}$ and from \IdxETEOneTwoEightKBaseS{} to \IdxETEOneTwoEightKFastS{}\,s at $128\mathrm{K}$. They requested \IdxETEThirtyTwoKSSDSavedGB{} and \IdxETEOneTwoEightKSSDSavedGB{}\,GB fewer expert bytes, respectively, and matched all eight greedy IDs at both lengths. These combined tests used the original hoisting implementation; Appendix~\ref{app:indexer} explains why the current fast path preserves projection shapes. The 20 needle trials at 16--128K contexts all recover their exact passkeys. The same checkpoint passed \IdxCodePassCount/\IdxCodeTotalCount{} executable code tests and \IdxMathPassCount/\IdxMathTotalCount{} direct-answer arithmetic tests (\path{paper/logs/quality_and_niah_m4.json}).
+
+\paragraph{Shard queries at prefill and keys at decode.}
+When each replica already holds every key, one rank can score a
+prefill query against its entire visible history. We split queries at
+quantiles of cumulative visible-key counts, so each rank has a similar
+number of query--key pairs rather than an equal row count. For $P$
+ranks, $Q$ queries and Top-$K$, key sharding sends
+$P(P-1)QK(b_{\mathrm{id}}+b_{\mathrm{score}})$ bytes of tensor payload
+when each rank sends $K$ candidates per query. Query sharding sends
+$(P-1)QKb_{\mathrm{global}}$ bytes, since each assigned query needs only
+one final list of IDs. With 16-bit local and global IDs and BF16
+scores, that is a factor $2P$ in bytes. For a single decode query,
+key sharding still divides the critical scan across ranks.
+
+On three 24\,GB MacBook Airs over Wi-Fi, switching the prefill axis at
+8,192 input tokens reduced aggregate index payload from 302.40 to
+50.77\,MB and mean time to first token from 135.28 to 125.00\,s.
+The 12 greedy IDs agreed on every rank. The next eleven tokens take
+about 15\,s with either schedule. A two-Mac 4,096-token replay
+similarly reduces index payload from 50.52 to 12.78\,MB
+(\path{paper/logs/night18/deepseek-query-axis.jsonl}).
+
+If the tiled scorer's temporaries would crowd out the model, a
+key-major Metal scorer reduces the heads in each threadgroup and
+writes only the final BF16 score per query--key pair. On a real
+M3 trace with 256 queries and 65,664 compressed keys, this takes
+75.23 instead of 67.91\,ms, with identical Top-$K$ and a peak Metal
+allocation of 53 instead of 1,163\,MB. The memory-aware dispatcher
+keeps the faster tiled path when its working set fits
+(\path{paper/logs/night18/deepseek-low-memory-index.jsonl}).
