@@ -146,6 +146,18 @@ All 20,480 IDs agree. Activation bytes fall 28.6%, total payload
 `PIPE_PACK_ACTIVATIONS=1` on all ranks when link traffic is the
 constraint; raw BF16 is the default.
 
+On an M4–M3 pair with both links available, the
+[full-duplex wire replay](mesh-wifi-bridge-link.jsonl) measured about
+42 MB/s per direction over Wi-Fi and 2.19 GB/s over the Thunderbolt
+bridge for 8 MiB payloads. A 4 KiB exchange fell from about 5.5 to
+0.13 ms. This is a link measurement, not model throughput. Use the
+same command on both ranks, changing the rank number and selecting
+the addresses for the link being measured:
+
+```sh
+PYTHONPATH=. python experiments/mesh_exchange.py 5667 --rank "$RANK" --hosts "$RANK0,$RANK1"
+```
+
 ## Give current expert reads priority in the pipeline
 
 The [matched demand-first replay](deepseek-pipeline-demand.jsonl)
