@@ -245,7 +245,7 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 16
 ```
 
 This backend accepts greedy text chat at `/v1/chat/completions` (temperature
-zero, streaming or ordinary JSON). Resident greedy replicas start with a
+zero, streaming or ordinary JSON). Greedy MoE replicas start with a
 2 ms collection window and decode up to four requests together. A new
 request can join as soon as a slot opens. Prefill runs in chunks of at
 most 256 tokens, interleaved with the active rows. The scheduler reuses a
@@ -265,7 +265,15 @@ order and may change tokens, so contiguous decode remains the default.
 `/stats` reports `paged` and the high-water mark of redundant pages
 avoided as `peak_shared_pages`. See the [mixed-length and multi-document replay](paper/logs/qwen_h2h/online/).
 
-Speculative and streamed-expert replicas process one request at a time.
+When experts stream from SSD, the scheduler batches up to 256 new prompt
+tokens per iteration across pending requests. Each row keeps its own
+causal KV. Prompt and decode rows share expert reads within their respective
+passes. Refill favors requests with previously observed expert overlap;
+the oldest request may be bypassed twice. This improves aggregate throughput
+but can increase first-request latency. See the
+[512 MiB HTTP replay](paper/logs/qwen_h2h/online/streamed.md).
+
+Speculative and dense replicas process one request at a time.
 For copying, add `--spec --spec-k 12`. For an experimental neural draft,
 install the `draft` extra and supply `--draft-model PATH --spec-k 4`.
 The hybrid policy tries prompt lookup before neural proposals and retires

@@ -1116,12 +1116,16 @@ def prefill_stage_batch(
     lens: list[int],
     *,
     resident_slots: dict[int, mx.array] | None = None,
+    histories: list[SeqKV | None] | None = None,
 ) -> tuple[mx.array, list[SeqKV], list[dict[int, list[int]]]]:
     """Prefill independent sequences. Resident greedy mode skips host routing signatures."""
     a = model.a
     m_cnt = len(lens)
     offs = np.cumsum([0] + lens).tolist()
-    seq_kvs = [SeqKV(length=lens[m], k={}, v={}) for m in range(m_cnt)]
+    if histories is None:
+        histories = [None] * m_cnt
+    seq_kvs = [SeqKV(length=n + (past.length if past else 0), k={}, v={})
+               for n, past in zip(lens, histories, strict=True)]
     sigs: list[dict[int, list[int]]] = [{} for _ in range(m_cnt)]
 
     for i in range(model.lo, model.hi):
@@ -1130,7 +1134,9 @@ def prefill_stage_batch(
         h_norm = mx.fast.rms_norm(h_cat, lay.in_norm, a.rms_norm_eps)
         attn_parts = []
         for m in range(m_cnt):
-            ao, kp, vp = lay.attn.prefill_seq(h_norm[offs[m] : offs[m + 1]])
+            past = histories[m]
+            history = (past.k[i], past.v[i]) if past else None
+            ao, kp, vp = lay.attn.prefill_seq(h_norm[offs[m] : offs[m + 1]], past=history)
             seq_kvs[m].k[i] = kp.astype(mx.bfloat16)
             seq_kvs[m].v[i] = vp.astype(mx.bfloat16)
             attn_parts.append(ao)

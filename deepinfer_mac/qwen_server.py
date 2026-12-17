@@ -223,24 +223,10 @@ class RollingBatch:
                 if self.rows[row].kv is not None:
                     self.wave.swap_slot(i, 1, self.rows[row].kv, model.a)
 
-    def advance(self, additions, cancelled):
+    def prefill_resident(self, events):
         from mlx import core as mx
 
         backend = self.backend
-        if self.slots is None:
-            self.slots = backend.model.resident_slot_table()
-        for row in cancelled:
-            self.rows.pop(row, None)
-            self.prefills.pop(row, None)
-        for row, chat in additions:
-            self.prefills[row] = Row(chat)
-        events = []
-        continuing = bool(self.rows)
-        if self.wave is not None and any(r in cancelled for r in self.order):
-            self.close()
-
-        # Interleave bounded prefill chunks with decode, so a long new
-        # prompt cannot monopolize the model until its final token.
         for row, state in list(self.prefills.items()):
             if state.suffix is None:
                 state.suffix = backend.prepare(state.chat)
@@ -272,6 +258,66 @@ class RollingBatch:
             if state.emit(row, first.item(), backend, events):
                 self.close()
                 self.rows[row] = state
+
+    def prefill_streamed(self, events):
+        """Share expert reads across pending prompts, retaining per-row causal KV."""
+        from mlx import core as mx
+
+        backend = self.backend
+        model = backend.model
+        pending = list(self.prefills.items())
+        budget = max(1, 256 // len(pending))
+        ids, lengths, histories = [], [], []
+        for _, state in pending:
+            if state.suffix is None:
+                state.suffix = backend.prepare(state.chat)
+                state.kv = None
+            chunk = state.suffix[state.cursor:state.cursor + budget]
+            state.cursor += len(chunk)
+            ids.extend(chunk)
+            lengths.append(len(chunk))
+            histories.append(state.kv)
+        h, caches, signatures = qwen.prefill_stage_batch(model, model.embed(ids), lengths, histories=histories)
+        end = 0
+        ready = []
+        for (row, state), length, kv, routes in zip(pending, lengths, caches, signatures):
+            end += length
+            state.kv = kv
+            if state.cursor < len(state.suffix):
+                continue
+            state.position = kv.length
+            state.suffix = None
+            del self.prefills[row]
+            if self.expert_affinity:
+                state.signature = frozenset((i, e) for i, experts in routes.items() for e in experts)
+                backend.remember(state.chat, state.signature)
+            ready.append((row, state, end - 1))
+        if ready:
+            last = h[mx.array([i for _, _, i in ready])]
+            logits = model.head(mx.fast.rms_norm(last, model.norm, model.a.rms_norm_eps))
+            for (row, state, _), token in zip(ready, mx.argmax(logits, axis=-1).tolist()):
+                if state.emit(row, token, backend, events):
+                    self.close()
+                    self.rows[row] = state
+
+    def advance(self, additions, cancelled):
+        backend = self.backend
+        if backend.resident and self.slots is None:
+            self.slots = backend.model.resident_slot_table()
+        for row in cancelled:
+            self.rows.pop(row, None)
+            self.prefills.pop(row, None)
+        for row, chat in additions:
+            self.prefills[row] = Row(chat)
+        events = []
+        continuing = bool(self.rows)
+        if self.wave is not None and any(r in cancelled for r in self.order):
+            self.close()
+
+        if backend.resident:
+            self.prefill_resident(events)
+        elif self.prefills:
+            self.prefill_streamed(events)
 
         if self.rows and (continuing or not events):
             if self.stream is None:
@@ -355,7 +401,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
 
     async def dispatch(backend, worker):
         loop = asyncio.get_running_loop()
-        rolling = backend.resident and not draft_tokens
+        rolling = backend.model.a.is_moe and not draft_tokens
+        affinity = rolling and (expert_affinity or not backend.resident)
         capacity = 4 if rolling else 1
         backlog = []
         stopping = False
@@ -367,7 +414,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                 backlog.append(first)
                 if rolling and pending.empty():
                     await asyncio.sleep(0.002)
-            batch = RollingBatch(backend, expert_affinity) if rolling else None
+            batch = RollingBatch(backend, affinity) if rolling else None
             stream = None
             jobs = {}
             stats["batches"] += 1
@@ -390,11 +437,13 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                             continue
                         while backlog:
                             pick = 0
-                            if rolling and expert_affinity and len(backlog) > 1:
+                            if affinity and len(backlog) > 1:
                                 active = set()
                                 for i, state in batch.rows.items():
                                     if i in jobs and i not in cancelled:
                                         active.update(state.signature)
+                                for _, admitted in additions:
+                                    active.update(backend.history.get(Backend.family(admitted), ()))
                                 pick = choose_request(backlog, backend.history, active)
                                 stats["affinity_picks"] += int(pick != 0)
                             chat, out = backlog.pop(pick)

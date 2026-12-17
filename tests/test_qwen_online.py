@@ -36,8 +36,8 @@ def test_expert_affinity_has_bounded_bypass():
     assert [choose_request(jobs, history, {2}) for _ in range(3)] == [2, 2, 0]
 
 
-@pytest.mark.parametrize("paged", [False, True])
-def test_online_refill_preserves_independent_streams(tmp_path, paged):
+@pytest.mark.parametrize("paged,streamed", [(False, False), (True, False), (False, True)])
+def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
     vocab = {str(i): i for i in range(255)}
@@ -45,7 +45,7 @@ def test_online_refill_preserves_independent_streams(tmp_path, paged):
     tok = Tokenizer(models.WordLevel(vocab, unk_token="unk"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     tok.save(str(root / "tokenizer.json"))
-    app = create_qwen_app(root, 0.01, paged=paged)
+    app = create_qwen_app(root, 262144 / 2**30 if streamed else 0.01, paged=paged)
 
     async def run():
         async with app.router.lifespan_context(app), httpx.AsyncClient(
@@ -65,6 +65,12 @@ def test_online_refill_preserves_independent_streams(tmp_path, paged):
             stats = (await client.get("/stats")).json()
             assert stats["scheduler"]["refills"] >= 2
             assert stats["scheduler"]["completed"] == 14
+            assert stats["resident"] == (not streamed)
+            assert stats["scheduler"]["max_rows"] == 4
+            if streamed:
+                assert stats["prefix_bytes"] == 0
+                assert stats["scheduler"]["store_bytes"] > 0
+                return
             assert stats["prefix_bytes"] > 0
             assert await ask(6, 3, 268) == expected[5]
             assert (await client.get("/stats")).json()["reused_tokens"] >= 256
