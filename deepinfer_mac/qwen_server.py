@@ -22,6 +22,7 @@ from .paged_attention import PagedWave
 _FORK_MIN_CONTEXT = 4096
 _PACKED_FORK_CONTEXT = 8192
 _MAX_FORK_SUFFIX = 64
+_RECLAIM_PREFILL_CONTEXT = 8192
 _WIDE_FORK_ROWS = 8
 _WIDE_FORK_WAIT_S = 0.012
 
@@ -362,8 +363,12 @@ class RollingBatch:
             past = session.kv
             split = (backend.paged and last and past is not None and past.base is None
                      and past.length >= 4096)
+            # After the first append, an unfinished prompt owns its KV. It
+            # can replace a long layer at a time without duplicating the arena.
+            reclaim = (backend.paged and past is not None and past.base is None
+                       and state.cursor > len(chunk) and past.length >= _RECLAIM_PREFILL_CONTEXT)
             h, session.kv = qwen._extend_resident(backend.model, self.slots, chunk, session.kv,
-                                                  route_sample=sample, split_prefix=split)
+                                                  route_sample=sample, split_prefix=split, reclaim_private=reclaim)
             session.prefix.extend(chunk)
             if not last:
                 mx.eval(*session.kv.k.values(), *session.kv.v.values())

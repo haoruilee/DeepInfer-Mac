@@ -770,3 +770,26 @@ not finish within 155 seconds.
 PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama.log --slots 8 --fit-mib 0
 PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama32.log --slots 32 --context-per-slot 256 --ubatch 256 --kv q4_0 --fit-mib 0
 ```
+
+## Qwen 41K context
+
+On a single 24 GiB M4 Air, a 3,072-row table produced a common prefix
+of 41,904 tokens. The [raw measurements](qwen30-long-prefill.jsonl)
+time a cold seed and eight warm lookups separately. Reclaiming private
+KV one layer at a time lets the seed complete at 20.11 GiB peak Metal
+allocation. With no RoPE scaling, the lookups take 164.19 s and score
+2/8. The same engine with static YaRN factor 2 and original context
+32,768 takes 83.44 s and scores 4/8; both cold seeds take about 369 s.
+
+MLX-LM 0.32.2 with 8-bit KV and no RoPE scaling builds the shared
+prefix in 820.17 s and answers the eight lookups serially in 23.17 s
+with 1/8 correct. That timing uses the generation library rather than
+HTTP. The 41K runs test long-context behavior outside the model's
+native context; they do not establish a serving lead there.
+
+At 25,776 tokens with the original RoPE configuration, the updated
+server repeats its earlier warm result: 4.98 s, 19.02 GiB peak Metal
+allocation and the same eight texts (7/8 correct). The 25K seed peaks at
+18.63 GiB. Reproduce either HTTP workload via
+`PYTHONPATH=. python experiments/qwen_document_http.py "$SLAB" --document-rows 3072 --prefill-chunk 1024 --timeout 585`;
+use `--document-rows 1920` for the 25K table.

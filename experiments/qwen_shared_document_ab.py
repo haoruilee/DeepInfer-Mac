@@ -34,8 +34,8 @@ def common_prefix(prompts):
     return prompts[0][:min(end, min(map(len, prompts)) - 1)]
 
 
-def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy"):
-    texts, expected = workload(rows, task)
+def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy", requests=4):
+    texts, expected = workload(rows, task, requests)
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
     chats = [Chat(messages=[dict(role="user", content=text)], max_tokens=64) for text in texts]
@@ -164,8 +164,8 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
 
     answers = [decode(ids) for ids in results]
     matches = [a.split() == b.split() for a, b in zip(answers, expected, strict=True)]
-    batch = mlx_width if mode == "mlx-batch" else 1 if mode in ("mlx-single", "serial") else 4
-    return dict(mode=mode, rows=rows, task=task, max_batch=batch, kv_bits=kv_bits,
+    batch = mlx_width if mode == "mlx-batch" else 1 if mode in ("mlx-single", "serial") else requests
+    return dict(mode=mode, rows=rows, task=task, requests=requests, max_batch=batch, kv_bits=kv_bits,
                 shared_prefix_tokens=len(prefix), shared_pages=shared, borrowed_pages=borrowed,
                 prefill_chunk=prefill_chunk, prefix_build_s=prep_s, prefix_peak_mlx_bytes=prep_peak,
                 complete_s=seconds, first_s=first, swap_before=swap_before,
@@ -182,8 +182,9 @@ if __name__ == "__main__":
     p.add_argument("--kv-bits", type=int, choices=(4, 8), help="MLX-LM single-stream KV precision")
     p.add_argument("--prefill-chunk", type=int, default=256)
     p.add_argument("--task", choices=("copy", "lookup"), default="copy")
+    p.add_argument("--requests", type=int, choices=(4, 8), default=4)
     a = p.parse_args()
     if a.kv_bits is not None and a.mode != "mlx-single":
         p.error("--kv-bits requires mlx-single")
     print(json.dumps(run(a.model.expanduser(), a.mode, a.document_rows, a.mlx_width,
-                         a.kv_bits, a.prefill_chunk, a.task)), flush=True)
+                         a.kv_bits, a.prefill_chunk, a.task, a.requests)), flush=True)

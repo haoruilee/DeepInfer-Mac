@@ -272,6 +272,14 @@ references as `peak_shared_pages` and full prefix pages read in place
 as `peak_borrowed_pages`. See the
 [30B shared-document replays](paper/logs/night18/#batched-suffixes-of-a-warmed-document).
 
+For Qwen3 deployments that routinely exceed its
+[32,768-token native context](https://huggingface.co/Qwen/Qwen3-30B-A3B#processing-long-texts),
+set the converted slab's `config.json` to use static YaRN. The tested
+41K configuration sets `"rope_scaling": {"rope_type": "yarn", "factor": 2.0,
+"original_max_position_embeddings": 32768}`. Keep the original config
+for ordinary short requests. See the
+[41K sequential seed and warm-lookup measurements](paper/logs/night18/#qwen-41k-context).
+
 For queued compact requests with all experts resident, use
 `--resident-compact-rows 8`, `16`, or `32`. With Qwen3-30B-A3B, `--cache-gb 16`
 fits the expert slab. The scheduler combines short fresh prompts when

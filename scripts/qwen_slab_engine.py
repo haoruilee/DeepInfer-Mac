@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import math
 import mmap
 import os
 import queue
@@ -24,7 +25,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 import mlx.core as mx
@@ -37,6 +38,7 @@ from deepinfer_mac import batch as BT  # noqa: E402
 from deepinfer_mac import format as F  # noqa: E402
 from deepinfer_mac import pipeline as PL  # noqa: E402
 from deepinfer_mac import scaling as SC  # noqa: E402
+from deepinfer_mac.model.ops import rope_table
 from deepinfer_mac.paged_attention import PageCursor
 from deepinfer_mac.store import ExpertStore  # noqa: E402
 from hw_profiler import HardwareProfiler, analyze_moe_routing_histogram, flush_apfs_vnode_ubc  # noqa: E402
@@ -58,10 +60,30 @@ class QwenArgs:
     top_k: int = 1
     norm_topk_prob: bool = True
     eos_token_id: int = 151645
+    rope_scaling: dict | None = None
 
     @property
     def is_moe(self) -> bool:
         return self.model_type == "qwen3_moe"
+
+    @cached_property
+    def rope_parameters(self):
+        """Qwen's static YaRN shares one frequency table across all layers."""
+        scaling = self.rope_scaling or {}
+        kind = scaling.get("rope_type", scaling.get("type", "default"))
+        if kind == "default":
+            return self.rope_theta, None, 1.0
+        if kind != "yarn":
+            raise ValueError(f"unsupported Qwen rope_scaling type: {kind}")
+        factor = float(scaling["factor"])
+        original = int(scaling["original_max_position_embeddings"])
+        if factor < 1 or original <= 0:
+            raise ValueError("Qwen YaRN requires factor >= 1 and a positive original context length")
+        inverse = rope_table(self.head_dim, original, self.rope_theta, factor,
+                             scaling.get("beta_fast", 32), scaling.get("beta_slow", 1))
+        ramp = 0.1 * math.log(factor)
+        amplitude = scaling.get("attention_factor", 1.0 + ramp)
+        return None, mx.array(1.0 / inverse), float(amplitude)
 
     @classmethod
     def from_config(cls, cfg: dict) -> "QwenArgs":
@@ -88,6 +110,7 @@ class QwenArgs:
             top_k=int(cfg["num_experts_per_tok"]) if is_moe else 1,
             norm_topk_prob=bool(cfg.get("norm_topk_prob", True)),
             eos_token_id=int(eos),
+            rope_scaling=cfg.get("rope_scaling"),
         )
 
 
@@ -219,6 +242,13 @@ class QwenGQA:
         self.q_norm = d[f"{prefix}.q_norm.weight"]
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
+        self.rope_base, self.rope_freqs, self.rope_amplitude = a.rope_parameters
+
+    def _rotate(self, x, position):
+        if self.rope_amplitude != 1.0:
+            x = x * self.rope_amplitude
+        return mx.fast.rope(x, self.a.head_dim, traditional=False, base=self.rope_base,
+                            scale=1.0, offset=position, freqs=self.rope_freqs)
 
     def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False,
                     fork_mask=None) -> tuple[mx.array, mx.array, mx.array]:
@@ -231,8 +261,7 @@ class QwenGQA:
         k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
         v = self.v_proj(x).reshape(rows, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
         offset = 0 if past is None else past[0].shape[2]
-        q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
-        k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=offset)
+        q, k = self._rotate(q, offset), self._rotate(k, offset)
         if fork_mask is not None:
             # Pack the query rows along time, not the batch axis: every
             # branch can address the same prefix, with private causal tails.
@@ -273,13 +302,11 @@ class QwenGQA:
         v = self.v_proj(x).reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
 
         if isinstance(pos, PageCursor):
-            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos.offsets)
-            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=pos.offsets)
+            q, k = self._rotate(q, pos.offsets), self._rotate(k, pos.offsets)
             o = pos.attend(q, k, v, k_cache, v_cache, prefix=prefix)
         elif isinstance(pos, (int, np.integer)):
             p = int(pos)
-            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
-            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
+            q, k = self._rotate(q, p), self._rotate(k, p)
             k_cache[:, :, p : p + 1, :] = k.astype(mx.bfloat16)
             v_cache[:, :, p : p + 1, :] = v.astype(mx.bfloat16)
             o = mx.fast.scaled_dot_product_attention(
@@ -287,8 +314,7 @@ class QwenGQA:
             )
         else:
             cursor = pos if isinstance(pos, RaggedCursor) else RaggedCursor(pos, a.n_kv_heads)
-            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=cursor.offsets)
-            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=cursor.offsets)
+            q, k = self._rotate(q, cursor.offsets), self._rotate(k, cursor.offsets)
             k_cache[cursor.write] = k.squeeze(2).astype(mx.bfloat16)
             v_cache[cursor.write] = v.squeeze(2).astype(mx.bfloat16)
             o = mx.fast.scaled_dot_product_attention(
@@ -1666,10 +1692,14 @@ def _decode_steps(model, ws, slots, token, count):
         yield pending[0].tolist(), pending[1]
 
 
-def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_prefix=False):
-    """Append a causal block. Old KV arrays remain owned by the caller."""
+def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_prefix=False,
+                     reclaim_private=False):
+    """Append a causal block. Reclaim the old layers only in a private prefill."""
     length = (past.length if past else 0) + len(ids)
-    kv = SeqKV(length, {}, {}, base=past if split_prefix else None)
+    if reclaim_private and not split_prefix:
+        kv = past
+    else:
+        kv = SeqKV(length, {}, {}, base=past if split_prefix else None)
     h = model.embed(ids)
     eps = model.a.rms_norm_eps
     for i, layer in model.layers.items():
@@ -1686,6 +1716,9 @@ def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_p
             h = h + _resident_ffn(normed, logits, indices, model.a.top_k, model.a.norm_topk_prob, projections)
         else:
             h = h + layer.resident_ffn(normed, slots[i])
+        if reclaim_private:
+            mx.eval(h, kv.k[i], kv.v[i])
+    kv.length = length
     return h, kv
 
 

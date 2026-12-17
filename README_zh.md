@@ -278,6 +278,8 @@ MacBook Air M4，24 GB，内置 SSD，macOS 26，关闭其他应用：
 
 Qwen3-30B 驻留服务可用 `--paged-attention` 在已缓存的长文档上合并最多八个短追问。大量独立短请求排队时，可用 `--resident-compact-rows 8`、`16` 或 `32` 提高吞吐（默认 4 路）；30B 专家驻留可用 `--cache-gb 16`。用 SSD 流式加载专家时，可把 `--compact-rows` 设为 32、64 或 128（默认 16 路），让更多短请求共享专家读取。见[同机实测](paper/logs/night18/)。
 
+经常超过 Qwen3 [原生 32,768 token 上下文](https://huggingface.co/Qwen/Qwen3-30B-A3B#processing-long-texts)时，可在转换后的模型 `config.json` 中设置 `"rope_scaling": {"rope_type": "yarn", "factor": 2.0, "original_max_position_embeddings": 32768}`；常规短请求保留原配置。见 [41K 冷启动与暖查询实测](paper/logs/night18/#qwen-41k-context)。
+
 ## 验证
 
 **对齐 DeepSeek 官方 API。** 用 DeepSeek 官方 API（`deepseek-flash`）采样的续写（[antirez/ds4](https://github.com/antirez/ds4) 公开的 V4.1 测试向量），在转换后的模型上 teacher forcing（[`scripts/score_api.py`](scripts/score_api.py)）：
