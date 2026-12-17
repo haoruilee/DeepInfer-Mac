@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import mlx.core as mx
 import numpy as np
+import pytest
 
 from deepinfer_mac.model.flash_indexer_mlx import (
     blocks_to_bool_mask,
@@ -303,6 +304,24 @@ def test_long_slab_dispatch_preserves_topk(monkeypatch):
         np.testing.assert_array_equal(np.array(got), np.array(expected))
 
 
+def test_dosa_plans_more_than_twenty_positive_anchors(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "8192")
+    monkeypatch.setattr(flash, "DOSA_SCREEN_P", 28)
+    a = _tiny_indexer_args()
+    a.index_topk = 128
+    q = fp4_act_quant(mx.random.normal((16, 32, 128), key=mx.random.key(17)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.random.normal((8192, 128), key=mx.random.key(41)).astype(mx.bfloat16))
+    w = mx.ones((16, 32), mx.bfloat16)
+    v = mx.full((16,), 8192, mx.int32)
+    attn = _make_dummy_attn(a, 1)
+    want = radix_topk_sorted(flash._dense_slc_scores(q, w, k), v, a.index_topk)
+    profile = {}
+    got = run_flash_indexer(attn, q, w, v, k, len(k), Shared(), profile=profile)
+    assert profile["slabs"] and mx.array_equal(got, want).item()
+
+
 def test_million_key_reference_keeps_rows_independent():
     # The old multi-row int64 selection lost 96 of 128 rows on L20.
     width = 1 << 20
@@ -445,13 +464,14 @@ def test_index_balance_tracks_speed_without_gaps():
     assert 2.9 < lengths[1] / lengths[0] < 3.1
 
 
-def test_dense_block_scorer_preserves_half_open_visibility_and_score_bits():
+@pytest.mark.parametrize("n", [1032, 1033])
+def test_dense_block_scorer_preserves_half_open_visibility_and_score_bits(n):
     from deepinfer_mac.model.flash_indexer_mlx import _dense_block_scores, _dense_slc_scores
 
     q = fp4_act_quant(mx.random.normal((5, 32, 128), key=mx.random.key(55)).astype(mx.bfloat16))
-    keys = fp4_act_quant(mx.random.normal((1033, 128), key=mx.random.key(61)).astype(mx.bfloat16))
+    keys = fp4_act_quant(mx.random.normal((n, 128), key=mx.random.key(61)).astype(mx.bfloat16))
     w = mx.random.normal((5, 32), key=mx.random.key(38)).astype(mx.bfloat16)
-    visible = mx.array([0, 7, 513, 1029, 1033], mx.int32)
+    visible = mx.array([0, 7, 513, 1029, n], mx.int32)
     reach = mx.arange(len(keys))[None, :] < visible[:, None]
     expected = mx.where(reach, _dense_slc_scores(q, w, keys), mx.array(-mx.inf, mx.bfloat16))
     actual = _dense_block_scores(q, w, keys, visible)

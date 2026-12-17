@@ -367,8 +367,8 @@ def blocks_to_bool_mask(block_ids: mx.array, T: int, block: int = 8) -> mx.array
 # ------------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=2)
-def _score_blocks_kernel(dense=False):
+@lru_cache(maxsize=4)
+def _score_blocks_kernel(dense=False, aligned=False):
     src = """
         #if DENSE
         uint blk_group = threadgroup_position_in_grid.x / q_shape[0];
@@ -392,7 +392,9 @@ def _score_blocks_kernel(dense=False):
         threadgroup bfloat q_sh[32 * 128];
         threadgroup float w_sh[32];
         threadgroup float dots_sh[4][32 * 8];
+        #if !ALIGNED
         threadgroup bfloat k_tail[4][8 * 128];
+        #endif
 
         const device bfloat* q_row = q + (size_t)r * (32 * 128);
         for (uint i = tid * 8; i < 32 * 128; i += 128 * 8) {
@@ -420,7 +422,7 @@ def _score_blocks_kernel(dense=False):
             const device bfloat* k_ptr = k + (size_t)k_base * 128;
 
             simdgroup_float8x8 acc0(0.0f), acc1(0.0f), acc2(0.0f), acc3(0.0f);
-            if (k_base + 8 <= T) {
+            if (ALIGNED || k_base + 8 <= T) {
                 for (int d = 0; d < 128; d += 8) {
                     simdgroup_bfloat8x8 a0, a1, a2, a3, b_mat;
                     simdgroup_load(a0, q_sh + 0 * 128 + d, 128);
@@ -433,7 +435,9 @@ def _score_blocks_kernel(dense=False):
                     simdgroup_multiply_accumulate(acc2, a2, b_mat, acc2);
                     simdgroup_multiply_accumulate(acc3, a3, b_mat, acc3);
                 }
-            } else {
+            }
+            #if !ALIGNED
+            else {
                 for (uint idx = lane; idx < 8 * 128; idx += 32) {
                     int kk = k_base + (int)(idx >> 7);
                     int dd = (int)(idx & 127);
@@ -453,6 +457,7 @@ def _score_blocks_kernel(dense=False):
                     simdgroup_multiply_accumulate(acc3, a3, b_mat, acc3);
                 }
             }
+            #endif
             simdgroup_store(acc0, dots_sh[sg] + 0 * 8, 8);
             simdgroup_store(acc1, dots_sh[sg] + 8 * 8, 8);
             simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
@@ -476,10 +481,10 @@ def _score_blocks_kernel(dense=False):
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_score_dense_low_memory" if dense else "flash_score_blocks_bf16",
+        name=f"flash_score_{'dense' if dense else 'blocks'}_{int(aligned)}",
         input_names=["q", "w", "k"] + ([] if dense else ["blocks"]) + ["visible"],
         output_names=["out"],
-        header=f"#define DENSE {int(dense)}\n" + _METAL_HEADER,
+        header=f"#define DENSE {int(dense)}\n#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
         source=src,
     )
 
@@ -489,7 +494,7 @@ def _dense_block_scores(q, w, keys, visible):
     n = len(keys)
     blocks = (n + 7) // 8
     groups = (blocks + 31) // 32
-    return _score_blocks_kernel(True)(
+    return _score_blocks_kernel(dense=True, aligned=n % 8 == 0)(
         inputs=[q, w, keys, visible.astype(mx.int32)],
         grid=(groups * len(q) * 128, 1, 1), threadgroup=(128, 1, 1),
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
@@ -522,7 +527,7 @@ def score_candidate_blocks_topk(
     if NB == 0:
         return mx.full((R, topk), -1, dtype=mx.int32)
     groups = max(1, (NB + 31) // 32)
-    sc_local = _score_blocks_kernel()(
+    sc_local = _score_blocks_kernel(aligned=len(k) % 8 == 0)(
         inputs=[q, w, k, blocks, visible.astype(mx.int32)],
         grid=(groups * 128, R, 1),
         threadgroup=(128, 1, 1),
@@ -683,8 +688,7 @@ def _plan_dosa_kernel():
         uint tid = thread_position_in_threadgroup.x; // 0..127 (also feature index d!)
         uint sg = tid >> 5;                          // 0..3
 
-        int P = P_param[0];
-        int P_anc = P - 2;
+        constexpr int P_anc = P - 2;
         int S_samp = k_sample_shape[0];
 
         threadgroup float q_sh[32][128];   // 16 KB
@@ -692,12 +696,12 @@ def _plan_dosa_kernel():
         threadgroup float w_sh[32];
         threadgroup float strength_sh[32];
         threadgroup int votes_sh[32];
-        threadgroup int anc_ids[22];
-        threadgroup int pos_anc_slots[22];
+        threadgroup int anc_ids[P_anc];
+        threadgroup int pos_anc_slots[P_anc];
         threadgroup int omit_ids[32];
-        threadgroup float G_A[20][20];     // 1.6 KB
-        threadgroup float rhs_sh[20];
-        threadgroup float beta_sh[20];
+        threadgroup float G_A[P_anc][P_anc];
+        threadgroup float rhs_sh[P_anc];
+        threadgroup float beta_sh[P_anc];
         threadgroup float sg_red[4];
         threadgroup float scalars[16];     // [0]=gg, [1]=eps_r, [2]=s_scale, [3]=err_norm, ...
         threadgroup int counts_sh[8];      // [0]=n_anc, [1]=n_pos_anc, [2]=n_omit, [3]=valid, [4]=lead_neg
@@ -1110,7 +1114,7 @@ def _plan_dosa_kernel():
     """
     return mx.fast.metal_kernel(
         name="flash_plan_dosa_bf16",
-        input_names=["q", "w", "k_sample", "seed_ok", "P_param"],
+        input_names=["q", "w", "k_sample", "seed_ok"],
         output_names=["q_scr", "w_exact", "w_cone", "c_scale", "u_scale", "g_rho", "eps_floor", "admit"],
         header=_METAL_HEADER,
         source=src,
@@ -2059,8 +2063,15 @@ def _vote_distinct_block_hot_keys_kernel():
 # Crossover thresholds (tunable via env vars for A/B benchmarks & ablations):
 # - Gathered Candidate-Block Scan in L24..36 pays off as soon as T_slab > 20,480 (16,384 < T_slab).
 # - DoSA first checks key count, then query coherence and sampled survival.
-DOSA_SCREEN_P = int(os.environ.get("DEEPINFER_DOSA_P", "20"))
-DOSA_L20_P = int(os.environ.get("DEEPINFER_DOSA_L20_P", "18"))
+def _screen_width(name, default):
+    width = int(os.environ.get(name, default))
+    if not 3 <= width <= 34:
+        raise ValueError(f"{name} must allow 1–32 anchor heads plus two certificate slots (3–34)")
+    return width
+
+
+DOSA_SCREEN_P = _screen_width("DEEPINFER_DOSA_P", "20")
+DOSA_L20_P = _screen_width("DEEPINFER_DOSA_L20_P", "18")
 SLC_KEY_TILE = 16384
 SLAB_QUERIES = 256
 
@@ -2087,7 +2098,7 @@ def _dense_slc_scores(q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_
         # Accumulate the 32 heads in place instead of spilling a [32,T] tensor.
         nb = (T_s + 7) // 8
         blocks = mx.arange(nb, dtype=mx.int32)[None, :]
-        return _score_blocks_kernel()(
+        return _score_blocks_kernel(aligned=T_s % 8 == 0)(
             inputs=[q, w, k_slab, blocks, mx.array([T_s], mx.int32)],
             grid=(((nb + 31) // 32) * 128, 1, 1), threadgroup=(128, 1, 1),
             output_shapes=[(1, nb * 8)], output_dtypes=[mx.bfloat16])[0][:, :T_s]
@@ -2253,7 +2264,8 @@ def _dosa_slab(
     P = DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P
     P_anc = P - 2
     q_scr, w_exact, w_cone, c_scale, u_scale, g_rho, eps_floor, admit = _plan_dosa_kernel()(
-        inputs=[q, w, k_sample, seed_ok, mx.array([P], dtype=mx.int32)],
+        inputs=[q, w, k_sample, seed_ok],
+        template=[("P", P)],
         grid=(R * 128, 1, 1),
         threadgroup=(128, 1, 1),
         output_shapes=[

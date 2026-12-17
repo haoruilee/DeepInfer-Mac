@@ -488,3 +488,16 @@ match the default prefill. The existing 256-token limit is unchanged.
 PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --rows 16
 PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB" --rows 16 --resident-prefill-tokens 512
 ```
+
+## Aligned exact index tiles
+
+[Real-input replay](deepseek-aligned-score.jsonl): a 24 GiB M3 scores
+256 queries from the M4's 262K-token checkpoint. For histories aligned
+to eight compressed keys, the low-memory scorer omits the tail tile
+and its threadgroup scratch. At 65,664 keys, that moves the fused score
+from 72.15 to 61.74 ms (dense tiled: 70.65 ms); at 131,200 keys it
+moves 143.73 to 122.70 ms (dense tiled: 130.39 ms).
+All score bits match at both lengths. Short partial tiles still use
+the existing masked path. The DoSA planner now specializes its anchor
+storage to the selected screen width, so wider certified screens do
+not reuse arrays sized for the default width.

@@ -1,0 +1,6 @@
+{"device": "24 GiB M3 MacBook Air", "trace": "M4 L2 at 262144 input tokens", "mode": "low-memory-prod", "rows": 256, "keys": 65664, "ms": [72.15529202949256, 72.1341670723632, 72.14920897968113], "peak": 136561664}
+{"device": "24 GiB M3 MacBook Air", "trace": "M4 L2 at 262144 input tokens", "mode": "dense-tiled", "rows": 256, "keys": 65664, "ms": [66.15924998186529, 77.02049997169524, 70.65254100598395], "peak": 1279640576}
+{"device": "24 GiB M3 MacBook Air", "trace": "M4 L2 at 262144 input tokens", "mode": "geometry", "rows": 256, "keys": 65664, "groups": 4, "blocks": 32, "ms": [61.75033294130117, 61.743792030029, 61.740584089420736], "peak": 203801600, "mismatch": 0}
+{"device": "24 GiB M3 MacBook Air", "trace": "M4 L2 at 262144 input tokens", "mode": "low-memory-prod", "rows": 256, "keys": 131200, "ms": [144.50383302755654, 143.73024995438755, 143.70287500787526], "peak": 237224960}
+{"device": "24 GiB M3 MacBook Air", "trace": "M4 L2 at 262144 input tokens", "mode": "dense-tiled", "rows": 256, "keys": 131200, "ms": [137.88254105020314, 130.38845802657306, 120.63408398535103], "peak": 2521154560}
+{"device": "24 GiB M3 MacBook Air", "trace": "M4 L2 at 262144 input tokens", "mode": "geometry", "rows": 256, "keys": 131200, "groups": 4, "blocks": 32, "ms": [122.24533292464912, 122.69487499725074, 123.02645796444267], "peak": 371573760, "mismatch": 0}
