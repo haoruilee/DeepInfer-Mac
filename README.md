@@ -290,12 +290,14 @@ the first few replies sooner. See the
 
 When experts stream from SSD, the scheduler combines compact requests
 in waves of up to 16. For large queued bursts, try `--compact-rows 32`,
-`64` or `128`. A compact
+`64`, `128` or `256`. A compact
 request has one message of at most 256 UTF-8 bytes and requests at most
 128 output tokens. A longer request drains the compact wave to fewer
 than four rows before admission. Each prefill iteration shares a
 token budget across pending prompts, rising from 256 for a regular
-wave to 4,096 beyond 64 prompts. Each row keeps its own
+wave to 8,192 at width 256. Use the larger limit when burst completion
+matters more than the first reply: the [256-request replay](paper/logs/night18/#256-streamed-qwen-requests)
+finishes faster but starts returning short answers later. Each row keeps its own
 causal KV. Prompt and decode rows share expert reads within their respective
 passes. Refill favors requests with previously observed expert overlap;
 the oldest request may be bypassed twice. Wider waves improve aggregate throughput

@@ -139,7 +139,7 @@ def main(argv=None):
         if name == "serve":
             p.add_argument("--backend", choices=["deepseek", "qwen"], default="deepseek")
             p.add_argument("--paged-attention", action="store_true", help="read resident Qwen decode KV directly through Metal page tables")
-            p.add_argument("--compact-rows", type=int, choices=(16, 32, 64, 128),
+            p.add_argument("--compact-rows", type=int, choices=(16, 32, 64, 128, 256),
                            help="maximum SSD-streamed Qwen compact wave (default: 16)")
             p.add_argument("--resident-compact-rows", type=int, choices=(4, 8, 16, 32),
                            help="maximum Qwen resident compact wave (default: 4)")

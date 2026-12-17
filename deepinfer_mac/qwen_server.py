@@ -548,7 +548,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         affinity = rolling and (expert_affinity or not backend.resident)
         capacity = 4 if rolling else 1
         queued_cap = compact_rows if rolling and not backend.resident else max(_WIDE_FORK_ROWS, resident_compact_rows)
-        streamed_prefill_limit = 4096 if compact_rows == 128 else 2048
+        streamed_prefill_limit = max(2048, 32 * compact_rows)
         backlog = []
         stopping = False
         while not stopping or backlog:

@@ -793,3 +793,23 @@ allocation and the same eight texts (7/8 correct). The 25K seed peaks at
 18.63 GiB. Reproduce either HTTP workload via
 `PYTHONPATH=. python experiments/qwen_document_http.py "$SLAB" --document-rows 3072 --prefill-chunk 1024 --timeout 585`;
 use `--document-rows 1920` for the 25K table.
+
+## 256 streamed Qwen requests
+
+The [matched ASGI replays](qwen30-streamed-256.jsonl) use one 24 GiB
+M4 Air and a 512 MiB expert slab. Width 128 runs two waves; width 256
+runs one. All results below cover the complete burst.
+
+| Requests | Completion, 128 → 256 | Expert traffic, 128 → 256 | Peak Metal, 128 → 256 |
+|---|---:|---:|---:|
+| 256 questions, up to 8 tokens | 71.49 → 50.88 s | 74.76 → 30.51 GB | 2.62 → 3.34 GiB |
+| 256 explanations, 32 tokens | 326.34 → 192.16 s | 658.10 → 374.26 GB | 3.06 → 3.37 GiB |
+
+All short texts and finish reasons agree; both runs score 251/256.
+The earliest complete short reply goes from 23.29 to 41.16 s. All
+explanations reach 32 tokens; 165 full texts agree across widths.
+
+```sh
+PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 256 --compact-rows 256
+PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" long --requests 256 --compact-rows 256 --long-tokens 32
+```

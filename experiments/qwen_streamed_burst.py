@@ -6,6 +6,7 @@ from pathlib import Path
 from time import perf_counter
 
 import httpx
+import mlx.core as mx
 
 from deepinfer_mac.qwen_server import create_qwen_app
 from qwen_streamed_online import MIXED
@@ -50,6 +51,12 @@ async def replay(root, mode, requests, compact_rows, long_tokens):
         ] + [
             (f"What is {a} plus {b}?", str(a + b))
             for a, b in zip(range(121, 185), [24, 95, 64, 57] * 16, strict=True)
+        ] + [
+            (f"What is {a} minus {b}?", str(a - b))
+            for a, b in zip(range(240, 304), [81, 96, 128, 57] * 16, strict=True)
+        ] + [
+            (f"What is {a} times {b}?", str(a * b))
+            for a, b in zip(range(45, 109), [3, 4, 6, 7] * 16, strict=True)
         ]
         cases = [(q + " Return only the answer.", answer) for q, answer in questions[:requests]]
         limit = 8
@@ -57,6 +64,8 @@ async def replay(root, mode, requests, compact_rows, long_tokens):
         cases = [(f"Explain {topic} in five detailed paragraphs.", None) for topic in TOPICS]
         cases += [(f"Describe a common misconception about {topic}, then explain the correct idea.", None)
                   for topic in TOPICS]
+        cases += [(f"What should a beginner understand about {topic}?", None) for topic in TOPICS]
+        cases += [(f"Use a practical example to explain {topic} to a student.", None) for topic in TOPICS]
         cases = cases[:requests]
         limit = long_tokens
     app = create_qwen_app(root, 0.5, compact_rows=compact_rows)
@@ -74,6 +83,7 @@ async def replay(root, mode, requests, compact_rows, long_tokens):
         await ask("Hello!", 2)
         counters = app.state.backend.model.store.stats
         before = counters.copy()
+        mx.reset_peak_memory()
         start = perf_counter()
         results = await asyncio.gather(*(ask(prompt, limit) for prompt, _ in cases))
         elapsed = perf_counter() - start
@@ -82,15 +92,16 @@ async def replay(root, mode, requests, compact_rows, long_tokens):
         stats = (await client.get("/stats")).json()
         return dict(mode=mode, requests=requests, compact_rows=compact_rows,
                     seconds=elapsed, results=results, bytes=counters["bytes"] - before["bytes"],
-                    wait_s=counters["wait_s"] - before["wait_s"], scheduler=stats["scheduler"])
+                    wait_s=counters["wait_s"] - before["wait_s"], peak_mlx_bytes=mx.get_peak_memory(),
+                    scheduler=stats["scheduler"])
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("mode", choices=("short", "long"))
-    p.add_argument("--requests", type=int, choices=(32, 64, 128), default=32)
-    p.add_argument("--compact-rows", type=int, choices=(8, 16, 32, 64, 128), default=16,
+    p.add_argument("--requests", type=int, choices=(32, 64, 128, 256), default=32)
+    p.add_argument("--compact-rows", type=int, choices=(8, 16, 32, 64, 128, 256), default=16,
                    help="include the historical eight-row control")
     p.add_argument("--long-tokens", type=int, default=48)
     args = p.parse_args()
