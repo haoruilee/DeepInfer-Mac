@@ -308,19 +308,14 @@ class Stage:
 
     # -- one wave through this machine's layers
 
-    def _run(self, w, k, h, pre_mix, hash_ids, topk, cand, appends, t_wait, stats, t_fixed=0.0, swaps=()):
-        bs, st, model = self.states[w], self.model.w.experts.stats, self.model
-        if not self.first and swaps and self.reserve_states is not None:
-            t_sw = time.perf_counter()
-            for row_idx, cnt, res_id in swaps:
-                bs.replace_slot(row_idx, self.reserve_states[res_id], count=cnt)
-            t_fixed += time.perf_counter() - t_sw
-        lo, hi = self.rng[w]
-        own_src = [L for L in self.a.kv_source_layers if lo <= L < hi]
-        src = max((L for L in self.a.kv_source_layers if L < lo), default=None)  # replica in force on entry
-        s0, t0 = dict(st), time.perf_counter()
-        for L, kv, ik in appends:  # upstream KV sources' new rows -> replicas
-            c = bs.comp[L]
+    def _replace_slots(self, bs, swaps):
+        for row, count, reserve in swaps:
+            bs.replace_slot(row, self.reserve_states[reserve], count=count)
+
+    @staticmethod
+    def _apply_appends(bs, appends):
+        for layer, kv, ik in appends:
+            c = bs.comp[layer]
             if isinstance(kv, tuple):
                 c.append_kv_rows(kv[0], mx.array(kv[1]).view(mx.bfloat16))
             elif kv is not None:
@@ -329,6 +324,46 @@ class Stage:
                 c.append_ik_rows(ik[0], mx.array(ik[1]).view(mx.bfloat16))
             elif ik is not None:
                 c.append_ik(mx.array(ik).view(mx.bfloat16))
+
+    @staticmethod
+    def _decode_appends(tags, arrays):
+        def read(tag):
+            if tag == "ragged":
+                return arrays.pop(0), arrays.pop(0)
+            return arrays.pop(0) if tag else None
+
+        return [(layer, read(kv), read(ik)) for layer, kv, ik in tags]
+
+    @staticmethod
+    def _encode_appends(appends, arrays):
+        tags = []
+        for layer, kv, ik in appends:
+            codes = []
+            for values in (kv, ik):
+                if isinstance(values, tuple):
+                    rows, payload = values
+                    arrays.append(np.asarray(rows, dtype=np.int32))
+                    arrays.append(payload if isinstance(payload, np.ndarray) else BT._np(payload))
+                    codes.append("ragged")
+                elif values is not None:
+                    arrays.append(values if isinstance(values, np.ndarray) else BT._np(values))
+                    codes.append(True)
+                else:
+                    codes.append(False)
+            tags.append((layer, *codes))
+        return tags
+
+    def _run(self, w, k, h, pre_mix, hash_ids, topk, cand, appends, t_wait, stats, t_fixed=0.0, swaps=()):
+        bs, st, model = self.states[w], self.model.w.experts.stats, self.model
+        if not self.first and swaps and self.reserve_states is not None:
+            t_sw = time.perf_counter()
+            self._replace_slots(bs, swaps)
+            t_fixed += time.perf_counter() - t_sw
+        lo, hi = self.rng[w]
+        own_src = [L for L in self.a.kv_source_layers if lo <= L < hi]
+        src = max((L for L in self.a.kv_source_layers if L < lo), default=None)  # replica in force on entry
+        s0, t0 = dict(st), time.perf_counter()
+        self._apply_appends(bs, appends)
         for L in own_src:
             bs.comp[L].new_kv = bs.comp[L].new_ik = None
         sh = Shared()
@@ -376,38 +411,23 @@ class Stage:
                 arrays.append(np.array(sh.topk))
             if sh.candidates is not None:
                 arrays.append(np.array(sh.candidates))
-            for L, kv, ik in list(appends) + mine:
-                if isinstance(kv, tuple):
-                    kv_tag = "ragged"
-                    arrays += [np.asarray(kv[0], dtype=np.int32), kv[1] if isinstance(kv[1], np.ndarray) else BT._np(kv[1])]
-                elif kv is not None:
-                    kv_tag = True
-                    arrays.append(kv if isinstance(kv, np.ndarray) else BT._np(kv))
-                else:
-                    kv_tag = False
-                if isinstance(ik, tuple):
-                    ik_tag = "ragged"
-                    arrays += [np.asarray(ik[0], dtype=np.int32), ik[1] if isinstance(ik[1], np.ndarray) else BT._np(ik[1])]
-                elif ik is not None:
-                    ik_tag = True
-                    arrays.append(ik if isinstance(ik, np.ndarray) else BT._np(ik))
-                else:
-                    ik_tag = False
-                flags["app"].append((L, kv_tag, ik_tag))
+            flags["app"] = self._encode_appends(list(appends) + mine, arrays)
             flags["stats"] = stats + [{"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}]
             self.outq[self.rank + 1].put([("h", w, k, flags)] + arrays)
         s = st
         self.log.append({"wave": w, "k": k, "s": time.perf_counter() - t0 + t_fixed, "idle_s": t_wait, "GB": (s["bytes"] - s0["bytes"]) / 1e9,
                          "ssd_wait_s": s["wait_s"] - s0["wait_s"], "t": time.perf_counter(), "range": (lo, hi)})
 
-    def _begin(self, w, k, toks, t_wait):
-        t0 = time.perf_counter()
+    def _wave_input(self, w, k, toks):
         swaps = ()
         if k > 0 and self.on_wave_step is not None:
             toks, swaps = self.on_wave_step(w, k, toks)
-            for row_idx, cnt, res_id in swaps:
-                self.states[w].replace_slot(row_idx, self.reserve_states[res_id], count=cnt)
-        h, pre_mix, hash_ids = BT.step_begin(self.model, self.states[w], toks)
+            self._replace_slots(self.states[w], swaps)
+        return (*BT.step_begin(self.model, self.states[w], toks), swaps)
+
+    def _begin(self, w, k, toks, t_wait):
+        t0 = time.perf_counter()
+        h, pre_mix, hash_ids, swaps = self._wave_input(w, k, toks)
         mx.eval(h)
         self._run(w, k, h, pre_mix, hash_ids, None, None, [], t_wait, [], time.perf_counter() - t0, swaps=swaps)
 
@@ -418,11 +438,7 @@ class Stage:
         hash_ids = arrays.pop(0) if flags["hash"] else None
         topk = mx.array(arrays.pop(0)) if flags["topk"] else None
         cand = mx.array(arrays.pop(0)) if flags["cand"] else None
-        appends = []
-        for L, has_kv, has_ik in flags["app"]:
-            kv = (arrays.pop(0), arrays.pop(0)) if has_kv == "ragged" else (arrays.pop(0) if has_kv else None)
-            ik = (arrays.pop(0), arrays.pop(0)) if has_ik == "ragged" else (arrays.pop(0) if has_ik else None)
-            appends.append((L, kv, ik))
+        appends = self._decode_appends(flags["app"], arrays)
         swaps = tuple(flags.get("swaps", ()))
         return w, k, h, pre_mix, hash_ids, topk, cand, appends, swaps
 
@@ -504,7 +520,7 @@ class Stage:
         self._drain()
 
     def _run_flexgen_superbatch(self, k, hs, pre_mixes, hash_list, topks, cands, appends_list, t_wait,
-                                t_fixed=0.0, first_wave=0):
+                                t_fixed=0.0, first_wave=0, *, wave_swaps):
         """A weight-major sweep over one cohort; each layer reads the union of its experts."""
         from .model.model import Block
         from .model.ops import rms_norm
@@ -522,12 +538,9 @@ class Stage:
 
         shs = []
         for w, bs in enumerate(states):
-            for L, kv, ik in appends_list[w]:
-                c = bs.comp[L]
-                if kv is not None:
-                    c.append_kv(mx.array(kv).view(mx.bfloat16))
-                if ik is not None:
-                    c.append_ik(mx.array(ik).view(mx.bfloat16))
+            if not self.first and wave_swaps[w]:
+                self._replace_slots(bs, wave_swaps[w])
+            self._apply_appends(bs, appends_list[w])
             for L in own_src:
                 bs.comp[L].new_kv = bs.comp[L].new_ik = None
             sh = Shared()
@@ -536,7 +549,7 @@ class Stage:
             sh.topk, sh.candidates = topks[w], cands[w]
             shs.append(sh)
 
-        p = states[0].pos
+        positions = [bs.pos for bs in states]
         b_rows = states[0].B
         x_cat = mx.concatenate(hs, axis=0)
         pm_cat = mx.concatenate(pre_mixes, axis=0)
@@ -548,7 +561,7 @@ class Stage:
             attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn")
             h_in = rms_norm(layer.hc_pre(x_cat, pm_cat), layer.attn_norm, eps)
             attn_outs = [
-                BT._attention(layer.attn, h_in[w * b_rows : (w + 1) * b_rows], p, states[w], i, shs[w])
+                BT._attention(layer.attn, h_in[w * b_rows : (w + 1) * b_rows], positions[w], states[w], i, shs[w])
                 for w in range(w_cnt)
             ]
             x_cat = hc_post(mx.concatenate(attn_outs, axis=0), x_cat, attn_post, attn_comb)
@@ -568,7 +581,7 @@ class Stage:
             pm_cat = ffn_pre
             mx.eval(x_cat, pm_cat)
 
-        for bs in states:
+        for bs, p in zip(states, positions, strict=True):
             bs.pos = p + 1
 
         if self.last:
@@ -590,17 +603,15 @@ class Stage:
                 bs, sh, hm = states[w], shs[w], hash_list[w]
                 mine = [(L, bs.comp[L].new_kv, bs.comp[L].new_ik) for L in own_src]
                 fl = {"hash": hm is not None, "topk": sh.topk is not None, "cand": sh.candidates is not None, "app": []}
+                if wave_swaps[w]:
+                    fl["swaps"] = wave_swaps[w]
                 if hm is not None:
                     arrays.append(np.asarray(hm))
                 if sh.topk is not None:
                     arrays.append(np.array(sh.topk))
                 if sh.candidates is not None:
                     arrays.append(np.array(sh.candidates))
-                for L, kv, ik in list(appends_list[w]) + mine:
-                    kv = None if kv is None else (kv if isinstance(kv, np.ndarray) else BT._np(kv))
-                    ik = None if ik is None else (ik if isinstance(ik, np.ndarray) else BT._np(ik))
-                    fl["app"].append((L, kv is not None, ik is not None))
-                    arrays += [v for v in (kv, ik) if v is not None]
+                fl["app"] = self._encode_appends(list(appends_list[w]) + mine, arrays)
                 w_flags.append(fl)
             header = ("cohort_h", first_wave, k, w_flags) if circulating else ("fg_h", k, w_flags)
             self.outq[self.rank + 1].put([header] + arrays)
@@ -622,13 +633,13 @@ class Stage:
 
         def begin(first_wave, k, ids, t_idle):
             started = time.perf_counter()
-            beg = [BT.step_begin(self.model, s, tokens) for s, tokens in
-                   zip(self.states[first_wave:first_wave + width], ids, strict=True)]
-            hs, pms, hids = zip(*beg)
+            beg = [self._wave_input(w, k, tokens) for w, tokens in
+                   zip(range(first_wave, first_wave + width), ids, strict=True)]
+            hs, pms, hids, swaps = zip(*beg)
             mx.eval(*hs)
             self._run_flexgen_superbatch(k, hs, pms, hids, [None] * width, [None] * width,
                                          [[] for _ in range(width)], t_idle, time.perf_counter() - started,
-                                         first_wave=first_wave)
+                                         first_wave=first_wave, wave_swaps=swaps)
 
         if self.first:
             for first_wave in range(0, w_cnt, width):
@@ -662,13 +673,15 @@ class Stage:
                 pm_cat = mx.array(arrays.pop(0))
                 hs = [x_cat[w * b_rows : (w + 1) * b_rows] for w in range(width)]
                 pms = [pm_cat[w * b_rows : (w + 1) * b_rows] for w in range(width)]
-                hids, topks, cands, apps = [], [], [], []
+                hids, topks, cands, apps, swaps = [], [], [], [], []
                 for fl in w_flags:
                     hids.append(arrays.pop(0) if fl["hash"] else None)
                     topks.append(mx.array(arrays.pop(0)) if fl["topk"] else None)
                     cands.append(mx.array(arrays.pop(0)) if fl["cand"] else None)
-                    apps.append([(L, arrays.pop(0) if hk else None, arrays.pop(0) if hi_f else None) for L, hk, hi_f in fl["app"]])
-                self._run_flexgen_superbatch(k, hs, pms, hids, topks, cands, apps, t_idle, first_wave=first_wave)
+                    apps.append(self._decode_appends(fl["app"], arrays))
+                    swaps.append(fl.get("swaps", ()))
+                self._run_flexgen_superbatch(k, hs, pms, hids, topks, cands, apps, t_idle,
+                                             first_wave=first_wave, wave_swaps=swaps)
             t_idle = 0.0
             if on_step is not None:
                 on_step(self.log[-1])

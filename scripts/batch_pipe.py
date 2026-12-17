@@ -56,8 +56,8 @@ EOS_CYCLE = (4, 6, 8, 10, 12, 14, 18, 22)
 ALLOC_STEPS = max(STEPS, int(os.environ.get("PIPE_ALLOC_STEPS", "0")))  # KV sized for a longer run (E0 limits)
 assert ROWS % NP == 0 and SCHEDULE in ("wave", "flexgen", "cohort")
 assert SCHEDULE != "cohort" or (1 < COHORT < WAVES and WAVES % COHORT == 0 and not (
-    RAGGED or SHOWCASE_FILE or PL.DYNAMIC or PL.FORCE
-)), "cohort requires equal-length rows, static stages and a divisor of the wave count"
+    SHOWCASE_FILE or PL.DYNAMIC or PL.FORCE
+)), "cohort requires fixed stages and a divisor of the wave count"
 assert not (PROMPT_FILE and CONTINUOUS_EOS), "PROMPT_FILE runs decode a fixed STEPS budget; no synthetic EOS schedule"
 assert not SHARDED_PREFILL or (RAGGED and not CONTINUOUS_EOS), "PIPE_SHARDED_PREFILL needs ragged prompts without reserves"
 
@@ -320,7 +320,11 @@ if DISTINCT_WAVES:
     if AFFINITY:
         if RANK == 0:
             rbytes = [lay.expert_bytes for lay in SC.layers_from_checkpoint(llm.root)]
-            groups = SC.group_waves_by_affinity(signatures, WAVES, rbytes)
+            # Optimize the union seen by one weight sweep. Individual
+            # waves within a cohort still keep independent KV cursors.
+            sweeps = WAVES // COHORT if SCHEDULE == "cohort" else WAVES
+            bundled = SC.group_waves_by_affinity(signatures, sweeps, rbytes)
+            groups = [g[i:i + NP] for g in bundled for i in range(0, len(g), NP)]
             for r in mesh.peers:
                 mesh.send(r, [("groups", groups)])
         else:
@@ -635,19 +639,20 @@ if stage.last:
         h2 = d[len(d) // 2 :]
         out["tok_s_second_half"] = ROWS * (len(h2) - 1) / (h2[-1][0] - h2[0][0])
         out["tokens"] = ROWS * len(d)
-        if (RAGGED or PADDED_MAX) and not PROMPT_FILE:
-            if CONTINUOUS_EOS:
-                occ_all = occ_all_emp if POISSON_LAMBDA > 0.0 else 1.0
-                occ_h2 = occ_h2_emp if POISSON_LAMBDA > 0.0 else 1.0
-            else:
-                budgets_np = [EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)]
-                occ_all = sum(min(b, STEPS) for b in budgets_np) / float(NP * STEPS)
-                k_mid = STEPS // 2
-                occ_h2 = sum(max(0, min(b, STEPS) - k_mid) for b in budgets_np) / float(NP * (STEPS - k_mid))
-            out["useful_occupancy_all_pct"] = round(occ_all * 100.0, 2)
-            out["useful_occupancy_second_half_pct"] = round(occ_h2 * 100.0, 2)
-            out["useful_tok_s_all"] = round(out["tok_s_all"] * occ_all, 2)
-            out["useful_tok_s_second_half"] = round(out["tok_s_second_half"] * occ_h2, 2)
+    if ((SCHEDULE == "wave" and (RAGGED or PADDED_MAX) and not PROMPT_FILE)
+            or (SCHEDULE == "cohort" and CONTINUOUS_EOS)):
+        if CONTINUOUS_EOS:
+            occ_all = occ_all_emp if POISSON_LAMBDA > 0.0 else 1.0
+            occ_h2 = occ_h2_emp if POISSON_LAMBDA > 0.0 else 1.0
+        else:
+            budgets_np = [EOS_CYCLE[p % len(EOS_CYCLE)] for p in range(NP)]
+            occ_all = sum(min(b, STEPS) for b in budgets_np) / float(NP * STEPS)
+            k_mid = STEPS // 2
+            occ_h2 = sum(max(0, min(b, STEPS) - k_mid) for b in budgets_np) / float(NP * (STEPS - k_mid))
+        out["useful_occupancy_all_pct"] = round(occ_all * 100.0, 2)
+        out["useful_occupancy_second_half_pct"] = round(occ_h2 * 100.0, 2)
+        out["useful_tok_s_all"] = round(out["tok_s_all"] * occ_all, 2)
+        out["useful_tok_s_second_half"] = round(out["tok_s_second_half"] * occ_h2, 2)
 
 dump_meta = {"rank": RANK, "hosts": HOSTS, "rows": ROWS, "waves": WAVES, "prompts_per_wave": NP, "steps": STEPS,
              "group_rows": group_rows, "wave_prompt_ids": wave_prompt_ids_copy, "prompt_offset": PROMPT_OFFSET,

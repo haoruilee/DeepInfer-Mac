@@ -129,14 +129,15 @@ def test_inflight_eos_slot_hotswap_preserves_all_sequences(setup):
         assert np.array_equal(np.argmax(g_arr, axis=-1), np.argmax(ref_l, axis=-1))
 
 
-def test_ragged_multi_stage_layer_pipeline_matches_single_machine(setup, tmp_path):
+@pytest.mark.parametrize("schedule", ["wave", "cohort"])
+def test_ragged_multi_stage_layer_pipeline_matches_single_machine(setup, tmp_path, schedule):
     """3-stage circulating wave pipeline (0-1,2-3,4-5, cutting across KV sources 2 and 4) with
     2 ragged waves of mixed lengths produces exact greedy tokens matching 1-process RaggedBatchState."""
     root, llm = setup
     rng = np.random.default_rng(789)
     waves_prompts = [
-        [rng.integers(3, llm.args.vocab_size, size=L).tolist() for L in (5, 10, 17, 24)],
-        [rng.integers(3, llm.args.vocab_size, size=L).tolist() for L in (6, 12, 19, 26)],
+        [rng.integers(3, llm.args.vocab_size, size=L).tolist() for L in lengths]
+        for lengths in ((5, 10, 17, 24), (6, 12, 19, 26), (8, 13, 16, 22), (9, 14, 18, 23))
     ]
     steps = 7
     greedy = lambda lg: mx.argmax(lg, axis=-1)  # noqa: E731
@@ -160,6 +161,8 @@ def test_ragged_multi_stage_layer_pipeline_matches_single_machine(setup, tmp_pat
         "ragged_waves": waves_prompts,
         "first": first_waves,
         "steps": steps,
+        "schedule": schedule,
+        "cohort_size": 2 if schedule == "cohort" else None,
     })
     worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
     procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), "5971", str(out_path), job]) for r in range(3)]
@@ -214,7 +217,8 @@ def test_crosswave_multiplicity_anchors_prefer_multiwave_shared_experts():
         BT.FUSED_GATHER_QMM, BT.CROSSWAVE_ANCHORS = orig_qmm, orig_cw
 
 
-def test_ragged_multi_stage_pipeline_continuous_eos_hotswap(setup, tmp_path):
+@pytest.mark.parametrize("schedule", ["wave", "cohort"])
+def test_ragged_multi_stage_pipeline_continuous_eos_hotswap(setup, tmp_path, schedule):
     """3-stage circulating wave pipeline hot-swaps finished slots mid-flight across all stages via
     flags['swaps'], matching single-process RaggedBatchState.replace_slot bit-for-bit."""
     root, llm = setup
@@ -222,6 +226,8 @@ def test_ragged_multi_stage_pipeline_continuous_eos_hotswap(setup, tmp_path):
     waves_prompts = [
         [rng.integers(3, llm.args.vocab_size, size=L).tolist() for L in (6, 11, 18, 25)],
         [rng.integers(3, llm.args.vocab_size, size=L).tolist() for L in (5, 14, 20, 23)],
+        [rng.integers(3, llm.args.vocab_size, size=L).tolist() for L in (9, 11, 17, 22)],
+        [rng.integers(3, llm.args.vocab_size, size=L).tolist() for L in (7, 12, 25, 27)],
     ]
     reserve_prompts = [
         rng.integers(3, llm.args.vocab_size, size=9).tolist(),
@@ -234,10 +240,10 @@ def test_ragged_multi_stage_pipeline_continuous_eos_hotswap(setup, tmp_path):
     res_sts, res_lgs, _ = BT.prefill_ragged_prompts(llm.model, reserve_prompts, want_logits=True)
     res_first = [int(mx.argmax(res_lgs[0])), int(mx.argmax(res_lgs[1]))]
 
-    # At step k=3: wave 0 hot-swaps row 1 with reserve 0; wave 1 hot-swaps row 2 with reserve 1
+    # At step k=3, one wave in each cohort hot-swaps a different row.
     swap_sched = [
         [0, 3, [[1, 1, 0]], [res_first[0]]],
-        [1, 3, [[2, 1, 1]], [res_first[1]]],
+        [2, 3, [[2, 1, 1]], [res_first[1]]],
     ]
 
     first_waves, want = [], []
@@ -253,7 +259,7 @@ def test_ragged_multi_stage_pipeline_continuous_eos_hotswap(setup, tmp_path):
                 if w_idx == 0:
                     bs.replace_slot(1, res_sts[0])
                     toks[1] = res_first[0]
-                else:
+                elif w_idx == 2:
                     bs.replace_slot(2, res_sts[1])
                     toks[2] = res_first[1]
             toks = np.array(BT.step(llm.model, bs, toks, sampler=greedy)).tolist()
@@ -269,6 +275,8 @@ def test_ragged_multi_stage_pipeline_continuous_eos_hotswap(setup, tmp_path):
         "max_pos_cap": 48,
         "first": first_waves,
         "steps": steps,
+        "schedule": schedule,
+        "cohort_size": 2 if schedule == "cohort" else None,
     })
     worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
     procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), "5979", str(out_path), job]) for r in range(3)]

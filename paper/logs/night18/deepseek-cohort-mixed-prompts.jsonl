@@ -1,0 +1,32 @@
+{"id": "mix-00", "prompt": "Write a detailed essay on the history of tea in China, Japan and Britain, covering trade, ceremony and taxation."}
+{"id": "mix-01", "prompt": "Implement a lock-free multi-producer single-consumer queue in Rust and explain the memory ordering of every atomic operation."}
+{"id": "mix-02", "prompt": "请详细介绍唐代长安城的城市规划、坊市制度以及它对后来东亚都城的影响，并举出具体的例子。"}
+{"id": "mix-03", "prompt": "Prove that the square root of two is irrational, then generalise the argument to the square root of any prime number."}
+{"id": "mix-04", "prompt": "Explain how a kidney nephron filters blood, step by step, naming each segment and the transporters that act in it."}
+{"id": "mix-05", "prompt": "Write a Python function that parses ISO 8601 durations into seconds, with unit tests covering the awkward cases."}
+{"id": "mix-06", "prompt": "Rédige une lettre de motivation pour un poste d'ingénieur en énergie éolienne en mer, en insistant sur la maintenance."}
+{"id": "mix-07", "prompt": "Compare the monetary policies of the Federal Reserve and the European Central Bank between 2008 and 2015 in detail."}
+{"id": "mix-08", "prompt": "Describe the life cycle of a massive star from molecular cloud to supernova remnant, with the relevant time scales."}
+{"id": "mix-09", "prompt": "写一篇关于深度学习中注意力机制发展历程的综述，从最早的序列到序列模型讲到今天的稀疏注意力与压缩方法。"}
+{"id": "mix-10", "prompt": "Draft a SQL schema for a hospital appointment system and write the queries that find double-booked doctors."}
+{"id": "mix-11", "prompt": "Tell a short story about a lighthouse keeper who discovers that the light has been signalling to something offshore."}
+{"id": "mix-12", "prompt": "Explain the CAP theorem to a new backend engineer and work through what happens during a network partition in Raft."}
+{"id": "mix-13", "prompt": "Erkläre ausführlich, wie ein Viertakt-Dieselmotor funktioniert, und vergleiche ihn mit einem Ottomotor im Wirkungsgrad."}
+{"id": "mix-14", "prompt": "Give a recipe for sourdough bread with a schedule for a cold kitchen, and explain what each fold does to the gluten."}
+{"id": "mix-15", "prompt": "Summarise the causes and consequences of the 1997 Asian financial crisis for Thailand, Indonesia and South Korea."}
+{"id": "mix-16", "prompt": "Write a C function that reverses a singly linked list in place, then one that detects a cycle, and analyse both."}
+{"id": "mix-17", "prompt": "日本の江戸時代における参勤交代の制度について、その目的と経済への影響を具体的に詳しく説明してください。"}
+{"id": "mix-18", "prompt": "Derive the Black-Scholes equation from a delta-hedged portfolio and state every assumption that the derivation uses."}
+{"id": "mix-20", "prompt": "Write a TypeScript React hook that debounces a search box and cancels stale requests, with comments on each effect."}
+{"id": "mix-21", "prompt": "Describe the geology of Iceland: the ridge, the hotspot, the rift zones, and why its volcanoes differ so much."}
+{"id": "mix-22", "prompt": "Explica con detalle las causas de la independencia de México y el papel que tuvieron Hidalgo, Morelos e Iturbide."}
+{"id": "mix-23", "prompt": "Plan a seven-day hiking trip in the Dolomites for two moderately fit people, with huts, distances and bad-weather exits."}
+{"id": "mix-24", "prompt": "Explain how a transformer language model is quantized to four bits, and what error each step of the method introduces."}
+{"id": "mix-25", "prompt": "Write a bash script that rotates log files by size, compresses the old ones and keeps the newest ten, safely."}
+{"id": "mix-27", "prompt": "用通俗的语言解释量子纠缠和贝尔不等式，并说明为什么实验结果排除了局域隐变量理论的可能性。"}
+{"id": "mix-28", "prompt": "Describe how the Roman Republic's constitution distributed power among consuls, senate, tribunes and assemblies."}
+{"id": "mix-30", "prompt": "Explain how tides arise from the Moon and the Sun, why there are two a day, and what makes spring and neap tides."}
+{"id": "mix-31", "prompt": "Give a rigorous but readable introduction to Bayesian inference using the example of estimating a coin's bias."}
+{"id": "mix-32", "prompt": "Design a B-tree node layout for 16 KiB NVMe pages in C++ and trace a split from leaf to root with byte offsets."}
+{"id": "mix-33", "prompt": "请比较宋代词人与唐代诗人在意象选择、音乐性与个人情感表达上的核心差异，并结合苏轼与杜甫的作品具体分析。"}
+{"id": "mix-34", "prompt": "Derive the Euler-Lagrange equation for a double pendulum and linearise the system around its downward equilibrium."}
