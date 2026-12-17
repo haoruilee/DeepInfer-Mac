@@ -287,30 +287,23 @@ def _route_topk(logits, k, normalize):
 
 def _resident_ffn(h, logits, slots, k, normalize, projections):
     w, idx = _route_topk(logits, k, normalize)
-    rhs = slots[idx.reshape(-1)]
-    order = mx.argsort(rhs)
-    if h.shape[0] == 1:
-        xr = mx.broadcast_to(h, (k, 1, h.shape[-1]))
+    if h.shape[0] * k <= 64:
+        # Broadcast each row inside gather_qmm, including short prefills.
+        out = _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w.reshape(-1, 1), *projections, grouped=False)
     else:
-        rows = order // k
-        xr = h[rows][:, None, :]
-    out = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
-    if h.shape[0] == 1:
-        return out.sum(axis=0, keepdims=True).astype(h.dtype)
-    return mx.zeros(h.shape, dtype=mx.float32).at[rows].add(out).astype(h.dtype)
-
-
-# Only decode has a fixed shape across prompts. Don't compile a graph
-# for every different prefill length.
-@mx.compile
-def _resident_decode(h, logits, slots, k, normalize, projections):
-    if h.shape[0] * k > 64:
-        return _resident_ffn(h, logits, slots, k, normalize, projections)
-    w, idx = _route_topk(logits, k, normalize)
-    # Broadcast a row to its k experts inside gather_qmm. At small widths
-    # this avoids the pair sort, row gather and scatter-add on every layer.
-    out = _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w.reshape(-1, 1), *projections, grouped=False)
+        rhs = slots[idx.reshape(-1)]
+        order = mx.argsort(rhs)
+        xr = h[order // k][:, None, :]
+        grouped = _qwen_moe_group_ffn(xr, rhs[order], w.reshape(-1)[order, None], *projections)
+        # Restore router order: repeated-index atomic adds can round
+        # differently on each prefill and change later greedy tokens.
+        out = mx.zeros_like(grouped)
+        out[order] = grouped
     return out.reshape(h.shape[0], k, -1).sum(axis=1).astype(h.dtype)
+
+
+# Decode has a fixed shape; avoid caching a graph per prompt length.
+_resident_decode = mx.compile(_resident_ffn)
 
 
 class QwenSlabLayer:

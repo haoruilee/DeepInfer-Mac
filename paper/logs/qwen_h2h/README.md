@@ -70,3 +70,5 @@ includes populating the slab. Inputs longer than 256 tokens retain grouped
 prefill; subsequent decode still routes on device. Use ordinary `slab` to
 stream with a smaller cache. [The device dispatch test](../dispatch/README.md)
 uses a tiny fixture; the 30B results above predate this option.
+
+[Real 128-token replay](replay/README.md) compares repeated greedy outputs and timings before and after ordered expert reduction.

@@ -292,7 +292,11 @@ def test_resident_batch_matches_streamed_batch(tmp_path):
             prompts = [rng.integers(3, 256, n).tolist() for n in lengths]
             expected = list(slab_greedy_batch_steps(model, prompts, 8))
             actual = list(slab_greedy_batch_steps(model, prompts, 8, resident=True))
-            assert len(actual) == len(expected) == 8
+            replay = list(slab_greedy_batch_steps(model, prompts, 8, resident=True))
+            assert len(actual) == len(expected) == len(replay) == 8
+            for (ids, logits), (again, repeated) in zip(actual, replay):
+                assert ids == again
+                np.testing.assert_array_equal(np.array(logits), np.array(repeated))
             for (ids, logits), (ref_ids, ref_logits) in zip(actual, expected):
                 assert ids == ref_ids
                 assert logits.shape == (len(lengths), 256)

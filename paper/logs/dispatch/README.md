@@ -131,7 +131,7 @@ MLX-LM uses its model and prompt cache with a one-step-ahead greedy loop.
 Use `slab_greedy_batch_steps(model, prompts, count, resident=True)` for
 fixed-length output. Each step returns IDs in input order and device
 logits shaped [batch, vocabulary]. Keep enough cache for every expert.
-Up to 64 routed pairs per decode step, each row directly indexes its
+Up to 64 routed pairs per resident prefill or decode step, each row directly indexes its
 experts and reduces locally. Larger waves retain slot sorting. Equal
 prompts by length (at least 16 tokens each, at most 256 tokens total)
 share projections but keep independent causal attention. Shorter or
