@@ -146,6 +146,18 @@ All 20,480 IDs agree. Activation bytes fall 28.6%, total payload
 `PIPE_PACK_ACTIVATIONS=1` on all ranks when link traffic is the
 constraint; raw BF16 is the default.
 
+## Give current expert reads priority in the pipeline
+
+The [matched demand-first replay](deepseek-pipeline-demand.jsonl)
+reuses the raw BF16 control above. Both schedules run the same three
+stages and 20,480 greedy IDs. Leasing the current expert group before
+issuing optional reads raises whole decode from 104.55 to 123.24
+tokens/s and the second half from 100.86 to 120.95. Mean foreground
+SSD wait per stage and wave-step in the second half falls from 1.74
+to 0.89 seconds. The summed requested expert payload changes from
+17.50 to 17.37 GB per wave-step. The stage's two GPU pin windows
+and its read-ahead budget are unchanged.
+
 ## The warm document comparison uses the fastest viable MLX-LM path
 
 [Matched cached prefixes](qwen30-warm-document.jsonl): 6,140 prefix

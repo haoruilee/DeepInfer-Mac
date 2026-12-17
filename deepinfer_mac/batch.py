@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import mlx.core as mx
@@ -793,40 +794,45 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     prev_y = None
 
     for gi, group in enumerate(groups):
-        for g in groups[gi + 1 : gi + 1 + GROUPS_AHEAD]:
-            st.prefetch(ffn.key, g, optional=True)
-        # As soon as all groups of this layer are queued, stream the next layer (or next wave's first layer)
-        # while the GPU computes the remaining groups + hc_post.
-        if not next_queued and next_target is not None and gi + 1 + GROUPS_AHEAD >= len(groups):
-            _issue_readahead(st, next_target[0], next_target[1])
-            next_queued = True
+        # Lease the current group's exact reads before any optional traffic
+        # can use the SSD queue or evict its hits. get_slots transfers the
+        # lease to the GPU pins for the two in-flight groups.
+        demand = st.demand(ffn.key, group) if hasattr(st, "demand") else nullcontext()
+        with demand:
+            for g in groups[gi + 1 : gi + 1 + GROUPS_AHEAD]:
+                st.prefetch(ffn.key, g, optional=True)
+            # As soon as all groups of this layer are queued, stream the next layer (or next wave's first layer)
+            # while the GPU computes the remaining groups + hc_post.
+            if not next_queued and next_target is not None and gi + 1 + GROUPS_AHEAD >= len(groups):
+                _issue_readahead(st, next_target[0], next_target[1])
+                next_queued = True
 
-        if FUSED_GATHER_QMM and hasattr(st, "get_slots"):
-            slab, slots = st.get_slots(ffn.key, group)
-            slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
-            if not reordered:
-                e0 = gi * n
-                e1 = min(e0 + n, n_exp)
-                p0, p1_idx = int(bounds[e0]), int(bounds[e1])
-                pair_pos = order_all[p0:p1_idx]
-                pair_slots = slot_lut[fe_sorted[p0:p1_idx]]
+            if FUSED_GATHER_QMM and hasattr(st, "get_slots"):
+                slab, slots = st.get_slots(ffn.key, group)
+                slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
+                if not reordered:
+                    e0 = gi * n
+                    e1 = min(e0 + n, n_exp)
+                    p0, p1_idx = int(bounds[e0]), int(bounds[e1])
+                    pair_pos = order_all[p0:p1_idx]
+                    pair_slots = slot_lut[fe_sorted[p0:p1_idx]]
+                else:
+                    pair_pos = np.concatenate([order_all[e_start[e] : e_end[e]] for e in group])
+                    pair_slots = slot_lut[flat_e[pair_pos]]
+                s_ord = np.argsort(pair_slots, kind="stable")
+                pair_pos = pair_pos[s_ord]
+                pair_slots = pair_slots[s_ord]
+                rows_np = (pair_pos // topk).astype(np.int32)
+                cols_np = (pair_pos % topk).astype(np.int32)
+                r = mx.array(rows_np)
+                rhs = mx.array(pair_slots)
+                xr = xq[r][:, None, :]
+                wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None, None]
+                q1, q3, q2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
+                o = _fast_batch_ffn(xr, rhs, wk, lim_arr, q1, q3, q2)
+                y = y.at[r].add(o)
             else:
-                pair_pos = np.concatenate([order_all[e_start[e] : e_end[e]] for e in group])
-                pair_slots = slot_lut[flat_e[pair_pos]]
-            s_ord = np.argsort(pair_slots, kind="stable")
-            pair_pos = pair_pos[s_ord]
-            pair_slots = pair_slots[s_ord]
-            rows_np = (pair_pos // topk).astype(np.int32)
-            cols_np = (pair_pos % topk).astype(np.int32)
-            r = mx.array(rows_np)
-            rhs = mx.array(pair_slots)
-            xr = xq[r][:, None, :]
-            wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None, None]
-            q1, q3, q2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
-            o = _fast_batch_ffn(xr, rhs, wk, lim_arr, q1, q3, q2)
-            y = y.at[r].add(o)
-        else:
-            y = ffn._experts_into(y, x, xq, w, idx_np, group)
+                y = ffn._experts_into(y, x, xq, w, idx_np, group)
         if gi + 1 < len(groups):
             if ASYNC_DB and FUSED_GATHER_QMM:
                 if prev_y is not None:
