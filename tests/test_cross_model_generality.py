@@ -406,3 +406,19 @@ def test_qwen_ragged_chat_batch(tmp_path):
             assert (stats["max_rows"], stats["completed"], stats["batches"]) == (3, 6, 4)
 
     asyncio.run(run())
+
+
+def test_shared_q4_gate_up_preserves_router_order():
+    import qwen_slab_engine as q
+
+    mx.random.seed(17)
+    weights = mx.random.normal((32, 128, 2048)).astype(mx.bfloat16) * 0.02
+    packed = mx.quantize(weights, group_size=64, bits=4)
+    for rows, stride in [(1, 8), (2, 4), (3, 1), (4, 8), (4, 0)]:
+        x = mx.random.normal((rows, 1, 1, 2048)).astype(mx.bfloat16)
+        slots = mx.array([[i * stride + (j + i) % 8 for j in range(8)]
+                          for i in range(rows)], dtype=mx.uint32)
+        both = mx.gather_qmm(x, *packed, rhs_indices=slots, transpose=True, group_size=64, bits=4)
+        gate, up = mx.split(both, 2, axis=-1)
+        actual = q._shared_gate_up(x, slots, (*packed, 4))
+        assert mx.array_equal(actual, q.nn.silu(gate) * up).item()

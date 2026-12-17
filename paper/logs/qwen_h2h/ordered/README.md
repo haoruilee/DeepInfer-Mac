@@ -110,3 +110,29 @@ a separate workload; later overlapping runs are excluded.
 All outputs matched the original. 762 timed tokens per implementation
 gave 45.18 vs 45.48 tok/s, within run variation. A separate packed QKV
 trial fell to 42.92 tok/s and matched only 182/384 tokens; it was discarded.
+
+### Shared Q4 Gate/Up + SiLU vs a3b1c04
+
+On the same M4 Air, Qwen3-30B-A3B 4-bit, 16 GiB expert budget, four
+concurrent rows were decoded with the same resident weights. Each user
+prompt was "Copy the following numbers exactly, without explanation: "
+followed by 18 consecutive integers separated by spaces, starting at
+0, 1, 2 or 3. Each row generated 32 tokens. The timer starts after the
+first visible token and includes the remaining 31 steps and text decoding.
+This is aggregate decode throughput, not HTTP latency.
+
+Alternate only the compiled resident FFN in the same process. A is
+a3b1c04 and B shares Gate/Up weights across requests in Metal.
+After one warmup each, the A/B/B/A times were 1.6852, 1.5951, 1.5869,
+1.6627 seconds. Across 248 timed tokens per path, **74.08 → 77.94 tok/s**
+(1.052×). All four strings matched across the six runs.
+
+Each SIMD group ballots the physical slots for up to 32 routed pairs.
+Only the earliest pair for a given expert computes its output channels.
+It loads two 4-bit projection rows per channel, reusing them for each
+matching request. A 128 KiB table maps rounded BF16 gates to MLX BF16
+SiLU results. The down projection remains gather-QMM. This sharing
+depends on overlap: with four rows on synthetic 2048→768 inputs, the
+isolated gate/up stage took 557 → 449 µs for identical sets but
+560 → 592 µs for disjoint sets. A single row cannot share weights;
+a 3 × 128-token A/B/B/A trial gave no gain, so it keeps MLX.

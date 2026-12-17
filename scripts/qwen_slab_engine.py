@@ -289,14 +289,95 @@ def _moe_mix_kernel():
         """, header="#pragma clang fp contract(off)\n")
 
 
+@lru_cache(maxsize=1)
+def _shared_gate_up_kernel():
+    """One physical expert owns all its routed rows, in original pair order."""
+    return mx.fast.metal_kernel(
+        name="qwen_shared_gate_up_q4",
+        input_names=["x", "slots", "packed", "scales", "biases", "silu"],
+        output_names=["activated"],
+        source="""
+            uint pair = threadgroup_position_in_grid.y;
+            uint lane = thread_position_in_threadgroup.x & 31;
+            uint expert = slots[pair];
+            uint other = lane < ROWS * 8 ? slots[lane] : ~0u;
+            simd_vote votes = simd_ballot(other == expert);
+            uint mask = uint(simd_vote::vote_t(votes));
+            if (ctz(mask) != pair) return;
+            uint col = (thread_position_in_grid.x >> 5) * 2;
+            float acc[ROWS][4] = {};
+            for (uint d = lane * 16; d < DIM; d += 512) {
+                // Each SIMD lane loads the packed weights once, regardless of fan-out.
+                uint2 bits[4];
+                float scale[4], bias[4];
+                for (uint j = 0; j < 4; ++j) {
+                    size_t row = size_t(expert) * (2 * HIDDEN) + col + (j & 1) + (j >> 1) * HIDDEN;
+                    bits[j] = reinterpret_cast<const device uint2*>(packed)[row * (DIM / 16) + d / 16];
+                    scale[j] = float(scales[row * (DIM / 64) + d / 64]);
+                    bias[j] = float(biases[row * (DIM / 64) + d / 64]);
+                }
+                uint remaining = mask;
+                for (uint i = 0; i < ROWS && remaining; ++i) {
+                    uint r = ctz(remaining) / 8;
+                    remaining &= remaining - 1;
+                    float sums[4] = {};
+                    float sum = 0;
+                    for (uint g = 0; g < 4; ++g) {
+                        float4 v = float4(reinterpret_cast<const device bfloat4*>(x)[r * (DIM / 4) + d / 4 + g]);
+                        sum += v.x + v.y + v.z + v.w;
+                        for (uint j = 0; j < 4; ++j) {
+                            uint word = bits[j][g >> 1] >> (16 * (g & 1));
+                            float4 q = float4((uint4(word) >> uint4(0, 4, 8, 12)) & 15u);
+                            sums[j] += dot(v, q);
+                        }
+                    }
+                    for (uint j = 0; j < 4; ++j)
+                        acc[i][j] += scale[j] * sums[j] + bias[j] * sum;
+                }
+            }
+            for (uint i = 0; i < ROWS && mask; ++i) {
+                uint dest = ctz(mask);
+                mask &= mask - 1;
+                for (uint j = 0; j < 2; ++j) {
+                    bfloat g = bfloat(simd_sum(acc[i][j]));
+                    bfloat u = bfloat(simd_sum(acc[i][j+2]));
+                    if (!lane) {
+                        activated[dest * HIDDEN + col + j] = silu[as_type<ushort>(g)] * u;
+                    }
+                }
+            }
+        """)
+
+
+@lru_cache(maxsize=1)
+def _silu_table():
+    # Preserve both BF16 roundings, including MLX's sigmoid implementation.
+    return nn.silu(mx.arange(65536, dtype=mx.uint16).view(mx.bfloat16))
+
+
+def _shared_gate_up(x, slots, projection):
+    rows, dim = x.shape[0], x.shape[-1]
+    hidden = projection[0].shape[1] // 2
+    return _shared_gate_up_kernel()(
+        inputs=[x, slots, *projection[:3], _silu_table()],
+        template=[("ROWS", rows), ("DIM", dim), ("HIDDEN", hidden)],
+        grid=(hidden * 16, rows * 8, 1), threadgroup=(64, 1, 1),
+        output_shapes=[(rows, 8, 1, hidden)], output_dtypes=[mx.bfloat16])[0]
+
+
 def _qwen_moe_group_ffn(xr: mx.array, rhs: mx.array, wk: mx.array, p1, p3, p2, *, grouped=True) -> mx.array:
     """Qwen3 SwiGLU with flattened sorted pairs or direct [batch, top_k] indexing."""
-    g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=grouped)
-    if p3 is None:
-        g, u = mx.split(g, 2, axis=-1)
+    if (not grouped and p3 is None and p1[3] == 4 and xr.dtype == mx.bfloat16
+            and 2 <= rhs.shape[0] <= 4 and rhs.shape[1] == 8
+            and xr.shape[-1] % 512 == 0 and p1[0].shape[1] % 8 == 0):
+        act = _shared_gate_up(xr, rhs, p1)
     else:
-        u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
-    act = (nn.silu(g) * u).astype(xr.dtype)
+        g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p1[3], sorted_indices=grouped)
+        if p3 is None:
+            g, u = mx.split(g, 2, axis=-1)
+        else:
+            u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p3[3], sorted_indices=grouped)
+        act = (nn.silu(g) * u).astype(xr.dtype)
     o = mx.gather_qmm(act, *p2[:3], rhs_indices=rhs, transpose=True, group_size=F.GROUP, bits=p2[3], sorted_indices=grouped)
     values = o.reshape(-1, o.shape[-1])
     if grouped:

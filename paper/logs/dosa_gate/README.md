@@ -90,3 +90,27 @@ infer a robust gain. All selections matched tiled dense. A separate
 [all-layer replay](pilot_reuse.json) matched exhaustive Top-K in every
 layer, 7500.2 vs 1185.0 ms. This 6.33× includes candidate pruning and
 radix selection, not just the pilot change.
+
+### Fusing ballot expansion and exact refinement under memory pressure
+
+After screening, count set bits per 4,096 keys and prefix-sum the counts
+per query. Each threadgroup expands one tile into local 16-bit offsets,
+gathers those keys and writes the ordered ID and BF16 score together.
+The group never reloads a global survivor ID. The prefix sums also let
+us allocate the output arrays at the peak non-overflow count rather than
+the configured cap. Screening GEMM and final Top-K remain separate.
+
+1M trace replay, 256 queries, M4 Air, same input generation as above.
+Forced kernel comparison against a3b1c04, warmup then A/B/B/A, milliseconds.
+All selections matched tiled dense. Sizes are ID + score allocations only,
+not peak process memory. The fused path also uses a 128 KiB tile-end array.
+
+| Layer | Fixed / fused / fused / fixed | Fixed scratch | Fused scratch |
+|---|---|---:|---:|
+| L08 | 359 / 370 / 374 / 362 | 107.63 MiB | 105.09 MiB |
+| L14 | 356 / 363 / 364 / 353 | 107.63 MiB | 76.63 MiB |
+
+The fixed groups balance work better. Fusion cost 2.5–3.2% on these
+slabs, so only use it if active MLX allocations plus the fixed scratch
+would exceed Metal's recommended working set. We tested dispatch with
+a simulated memory limit; the table does not measure paging speedups.

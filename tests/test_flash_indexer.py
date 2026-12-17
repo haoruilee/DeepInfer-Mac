@@ -295,14 +295,19 @@ def test_long_slab_dispatch_preserves_topk(monkeypatch):
 
     keys = sample((131072, 128))
     vis = mx.arange(131057, 131073)
-    w = mx.ones((16, 32), dtype=mx.bfloat16)
     q = sample((16, 32, 128))
-    for coherent in (False, True):
+    w = mx.broadcast_to(sample((1, 32)), (16, 32))
+    for coherent, pressure in [(False, False), (True, None), (True, False), (True, True)]:
+        weights = mx.ones_like(w) if pressure is None else w
+        if pressure:
+            monkeypatch.setattr(mx, "get_active_memory", lambda: 1 << 50)
         queries = mx.broadcast_to(q[:1], q.shape) if coherent else q
         profile = {}
-        got = run_flash_indexer(attn, queries, w, vis, keys, len(keys), Shared(), profile=profile)
-        expected, _ = attn._index_block(queries, w, vis, keys, len(keys), Shared(), 0, 16)
+        got = run_flash_indexer(attn, queries, weights, vis, keys, len(keys), Shared(), profile=profile)
+        expected, _ = attn._index_block(queries, weights, vis, keys, len(keys), Shared(), 0, 16)
         assert ("pilot_failed_rows" in profile) == coherent
+        if coherent and pressure is not None:
+            assert profile["slabs"][0]["fused"] == pressure
         np.testing.assert_array_equal(np.array(got), np.array(expected))
 
 
@@ -315,3 +320,23 @@ def test_million_key_reference_keeps_rows_independent():
         scores[i, pos:pos+2] = 1
     indices = mx.sort(topk_positions(scores, 2), axis=1)
     np.testing.assert_array_equal(np.array(indices), [[p, p+1] for p in locations])
+
+
+def test_fused_refine_dense_empty_and_partial_tiles():
+    from deepinfer_mac.model.flash_indexer_mlx import _compact_refine_kernel, _tile_counts
+    from deepinfer_mac.model.ops import index_head_sum
+
+    # Full 4096-key tile, empty middle tile, then two bits in the last word.
+    words = mx.array([[0xffffffff] * 128 + [0] * 128 + [5]], mx.uint32)
+    ends = mx.cumsum(_tile_counts(words), axis=1)
+    assert ends.tolist() == [[4096, 4096, 4098]]
+    q = mx.random.normal((1, 32, 128)).astype(mx.bfloat16)
+    w = mx.random.normal((1, 32)).astype(mx.bfloat16)
+    k = mx.random.normal((8195, 128)).astype(mx.bfloat16)
+    scores, ids = _compact_refine_kernel()(
+        inputs=[q, w, k, words, ends, mx.array([0], mx.uint8), mx.array([8195]), mx.array([4098])],
+        grid=(3 * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(1, 4098)] * 2, output_dtypes=[mx.bfloat16, mx.int32])
+    assert ids.tolist() == [list(range(4096)) + [8192, 8194]]
+    expected = index_head_sum(mx.einsum("lhd,td->lht", q, k), w)
+    assert mx.array_equal(scores, expected[:, ids[0]]).item()

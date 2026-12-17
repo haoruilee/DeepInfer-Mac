@@ -1274,19 +1274,29 @@ def _screen_bitmask_simd_kernel():
 
 
 @lru_cache(maxsize=None)
-def _pilot_count_kernel():
-    """Count a 4096-key pilot in one SIMD group per row."""
+def _tile_counts_kernel():
+    """One SIMD group counts 4096 screened keys; tail words are masked."""
     return mx.fast.metal_kernel(
-        name="flash_pilot_count", input_names=["words"], output_names=["counts"],
+        name="flash_tile_counts", input_names=["words"], output_names=["counts"],
         source="""
-            uint r = threadgroup_position_in_grid.x;
+            uint r = threadgroup_position_in_grid.y;
+            uint tile = threadgroup_position_in_grid.x;
             uint lane = thread_position_in_threadgroup.x;
+            uint nw = words_shape[1];
             uint n = 0;
-            for (uint j = 0; j < 128; j += 32)
-                n += popcount(words[r * 128 + j + lane]);
+            for (uint j = tile * 128 + lane; j < min(nw, (tile + 1) * 128); j += 32)
+                n += popcount(words[r * nw + j]);
             n = simd_sum(n);
-            if (lane == 0) counts[r] = n;
+            if (lane == 0) counts[r * ((nw + 127) / 128) + tile] = n;
         """)
+
+
+def _tile_counts(words):
+    rows, nw = words.shape
+    tiles = (nw + 127) // 128
+    return _tile_counts_kernel()(
+        inputs=[words], grid=(tiles * 32, rows, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(rows, tiles)], output_dtypes=[mx.int32])[0]
 
 
 @lru_cache(maxsize=None)
@@ -1366,19 +1376,41 @@ def _compact_bitmask_kernel():
 
 
 @lru_cache(maxsize=None)
-def _score_keys_at_kernel():
-    """Hardware `simdgroup_bfloat8x8` Key-Level Gathered Refinement (`score_keys_at_bf16`)."""
+def _compact_refine_kernel(fused=True):
+    """Expand each ballot tile in local memory and score it before writing IDs."""
     src = """
-        uint group_idx = threadgroup_position_in_grid.x; // 256 keys per threadgroup (8 tiles of 8 keys per sg)
+        uint tile = threadgroup_position_in_grid.x;
         uint r = threadgroup_position_in_grid.y;
-        uint tid = thread_position_in_threadgroup.x;     // 0..127
-        uint sg = tid >> 5;                              // 0..3
-        uint lane = tid & 31;                            // 0..31
+        uint tid = thread_position_in_threadgroup.x;
+        uint sg = tid >> 5;
+        uint lane = tid & 31;
+        if (overflow[r]) return;
+        #if FUSED
+        uint t = r * ends_shape[1] + tile;
+        int base = tile ? ends[t - 1] : 0;
+        int cnt = ends[t] - base;
+        if (!cnt) return;
+        int Cap = pitch[0];
+        uint wi = tile * 128 + tid;
+        uint mask = wi < uint(words_shape[1]) ? words[r * words_shape[1] + wi] : 0;
+        uint n = popcount(mask);
+        uint offset = simd_prefix_exclusive_sum(n);
+        threadgroup uint sizes[4];
+        threadgroup ushort local_ids[4096];
+        if (lane == 31) sizes[sg] = offset + n;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = 0; i < sg; ++i) offset += sizes[i];
+        while (mask) {
+            local_ids[offset++] = ushort(tid * 32 + ctz(mask));
+            mask &= mask - 1;
+        }
 
+        #else
         int Cap = key_ids_shape[1];
-        int cnt = (overflow[r] != 0) ? 0 : counts[r];
-        int base_group = (int)(group_idx * 256);
-        if (base_group >= cnt) return;
+        int base = tile * 256;
+        int cnt = min(256, counts[r] - base);
+        if (cnt <= 0) return;
+        #endif
 
         threadgroup bfloat q_sh[32 * 128];
         threadgroup float w_sh[32];
@@ -1397,13 +1429,19 @@ def _score_keys_at_kernel():
         int T = k_shape[0];
         int vis = visible[r];
 
-        for (uint sub = 0; sub < 8; sub++) {
-            int slot0 = base_group + (int)((sg * 8 + sub) * 8);
-            if (slot0 >= cnt) break;
-
+        #if FUSED
+        for (int slot0 = int(sg * 8); slot0 < cnt; slot0 += 32) {
+        #else
+        for (int slot0 = int(sg * 64); slot0 < min(cnt, int(sg * 64 + 64)); slot0 += 8) {
+        #endif
             int kid_lane = -1;
             if (lane < 8 && (slot0 + (int)lane) < cnt) {
-                kid_lane = key_ids[(size_t)r * Cap + slot0 + (int)lane];
+                #if FUSED
+                kid_lane = int(tile * 4096 + local_ids[slot0 + lane]);
+                ids[(size_t)r * Cap + base + slot0 + lane] = kid_lane;
+                #else
+                kid_lane = key_ids[(size_t)r * Cap + base + slot0 + lane];
+                #endif
             }
             for (uint g = 0; g < 4; g++) {
                 uint idx_u4 = lane + g * 32;
@@ -1440,24 +1478,26 @@ def _score_keys_at_kernel():
 
             if (lane < 8 && (slot0 + (int)lane) < cnt) {
                 if (kid_lane < 0 || kid_lane >= vis || kid_lane >= T) {
-                    out[(size_t)r * Cap + slot0 + lane] = as_type<bfloat>((ushort)0xFF80);
+                    out[(size_t)r * Cap + base + slot0 + lane] = as_type<bfloat>((ushort)0xFF80);
                 } else {
                     float s = 0.0f;
                     for (int h = 0; h < 32; h++) {
                         float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
                         s += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
                     }
-                    out[(size_t)r * Cap + slot0 + lane] = static_cast<bfloat>(s);
+                    out[(size_t)r * Cap + base + slot0 + lane] = static_cast<bfloat>(s);
                 }
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_score_keys_at_bf16",
-        input_names=["q", "w", "k", "key_ids", "counts", "overflow", "visible"],
-        output_names=["out"],
-        header=_METAL_HEADER,
+        name="flash_compact_refine_bf16" if fused else "flash_score_keys_at_bf16",
+        input_names=["q", "w", "k"] + (
+            ["words", "ends", "overflow", "visible", "pitch"] if fused
+            else ["key_ids", "counts", "overflow", "visible"]),
+        output_names=["out", "ids"] if fused else ["out"],
+        header=_METAL_HEADER + f"\n#define FUSED {int(fused)}\n",
         source=src,
     )
 
@@ -2239,9 +2279,7 @@ def _dosa_slab(
         pilot = screen(start, start + sample)
         limit = max(1, (cap * sample + T_s - 1) // T_s)
         # Count directly from ballot words; the pilot needs no survivor IDs.
-        pilot_counts = _pilot_count_kernel()(
-            inputs=[pilot], grid=(R * 32, 1, 1), threadgroup=(32, 1, 1),
-            output_shapes=[(R,)], output_dtypes=[mx.int32])[0]
+        pilot_counts = _tile_counts(pilot)[:, 0]
         failed = (pilot_counts > limit) | (admit == 0)
         rejected = int(mx.sum(failed).item())
         if profile is not None:
@@ -2262,18 +2300,22 @@ def _dosa_slab(
         word_chunks = tiles(0, T_s)
     keep_words = word_chunks[0] if len(word_chunks) == 1 else mx.concatenate(word_chunks, axis=-1)
 
-    # 5. Compact certified survivors, with exact dense recovery below.
-    surv_ids, counts, overflow = _compact_bitmask_kernel()(
-        inputs=[keep_words, admit, mx.array([cap], dtype=mx.int32)],
-        grid=(R * 128, 1, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(R, cap), (R,), (R,)],
-        output_dtypes=[mx.int32, mx.int32, mx.int32],
-    )
-
-    # Check actual max survivor count & overflow fraction before launching scattered gather!
-    # One synchronization for both launch sizing and exact recovery.
-    # Only two int32 vectors (at most 2 KiB per slab) cross to the host.
+    # Fixed-size gathers balance work better. When their worst-case scratch
+    # would exceed Metal's working set, allocate only the observed peak.
+    scratch = R * cap * 6  # int32 ID + BF16 score
+    fused = mx.get_active_memory() + scratch > mx.device_info()["max_recommended_working_set_size"]
+    if fused:
+        ends = mx.cumsum(_tile_counts(keep_words), axis=1)
+        counts = ends[:, -1]
+        overflow = ((counts > cap) | (admit == 0)).astype(mx.int32)
+    else:
+        surv_ids, counts, overflow = _compact_bitmask_kernel()(
+            inputs=[keep_words, admit, mx.array([cap], dtype=mx.int32)],
+            grid=(R * 128, 1, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(R, cap), (R,), (R,)],
+            output_dtypes=[mx.int32, mx.int32, mx.int32],
+        )
     import numpy as np
 
     mx.eval(counts, overflow)
@@ -2284,7 +2326,7 @@ def _dosa_slab(
     max_cnt = int(survivors.max())
     if profile is not None:
         profile.setdefault("slabs", []).append(dict(rows=R, keys=T_s, overflow=ov_cnt,
-            exact_survivors=int(survivors.sum()), peak=max_cnt, hot=S_hot,
+            exact_survivors=int(survivors.sum()), peak=max_cnt, hot=S_hot, fused=fused,
             dense_recovery=ov_cnt * 8 > R))
     if ov_cnt * 8 > R:
         # >12.5% of rows exceeded the profitable scattered-gather budget -> run streaming dense slab & signal caller!
@@ -2295,17 +2337,22 @@ def _dosa_slab(
 
     any_overflow = ov_cnt > 0
 
-    # 6. Key-Level Gathered `simdgroup_bfloat8x8` Refinement on `[0 .. max_cnt)`!
-    # Keep the compactor's row pitch in both arrays. Only launch groups
-    # covering live entries; merge and block-max never read past counts[r].
-    groups = max(1, (max_cnt + 255) // 256)
-    surv_scores = _score_keys_at_kernel()(
-        inputs=[q, w, k_slab, surv_ids, counts, overflow, vis],
-        grid=(groups * 128, R, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(R, cap)],
-        output_dtypes=[mx.bfloat16],
-    )[0]
+    if fused:
+        # 6. No global ID round trip between ballot expansion and exact scoring.
+        pitch = max(1, max_cnt)
+        surv_scores, surv_ids = _compact_refine_kernel()(
+            inputs=[q, w, k_slab, keep_words, ends, overflow, vis, mx.array([pitch], dtype=mx.int32)],
+            grid=(ends.shape[1] * 128, R, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(R, pitch), (R, pitch)],
+            output_dtypes=[mx.bfloat16, mx.int32],
+        )
+    else:
+        groups = max(1, (max_cnt + 255) // 256)
+        surv_scores = _compact_refine_kernel(False)(
+            inputs=[q, w, k_slab, surv_ids, counts, overflow, vis],
+            grid=(groups * 128, R, 1), threadgroup=(128, 1, 1),
+            output_shapes=[(R, cap)], output_dtypes=[mx.bfloat16])[0]
 
     # 7. Exact Sorted 2-Stream Merge Top-K (HOT + Survivors)
     idx = _merge_hot_and_surv_topk_kernel()(
