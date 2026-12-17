@@ -442,3 +442,25 @@ because short jobs trade first-reply latency for higher burst throughput.
 ```sh
 PYTHONPATH=. python experiments/qwen_streamed_burst.py "$SLAB" short --requests 64 --compact-rows 64
 ```
+
+## Four residual outputs from one Metal pass
+
+[Long-prefill replay](deepseek-mhc-prefill.jsonl) on a 24 GiB M4 Air,
+using the 338 GiB DeepSeek checkpoint, a 3.4 GiB slab, packed KV and the
+same bounded-replay 16,384-token corpus. The original mHC post-mix forms
+a temporary tensor with axes for input and output streams. The fused
+kernel keeps ordered FP32 products in registers and writes the four
+results once. At 16,384 rows and 5,120 channels, its isolated operator
+takes 17.1–18.2 ms instead of 44.6–48.5 ms in the first fused version;
+both match the original BF16 outputs bit for bit. The new kernel
+acts only on wide blocks.
+
+With a 16,384-token chunk, the production path takes 227.25 s to first
+token instead of 261.50 s, peaks at 22.30 instead of 23.89 GiB, requests
+the same 158.05 GB of expert payload and generates all 16 reference IDs.
+With 8,192-token chunks the first fused version measured 222.58 s and
+17.24 GiB (legacy 237.00/247.03 s and 19.11 GiB). These are separate
+chunk configurations; the repeated kernels do not multiply their wins.
+
+Use `--corpus-root` on `experiments/deepseek_prefill_width.py` to keep
+the source text fixed when comparing versions of the execution code.

@@ -1044,17 +1044,18 @@ class Block:
 
     def __call__(self, x, positions, pre_mix, st: SeqState, ring: Ring, sh: Shared, image_mask=None, start: int = 0, floor: int = 0):
         eps = self.a.norm_eps
+        hc_post = ops.hc_post_metal if x.shape[0] >= 512 and mx.default_device() == mx.gpu else self.hc_post
         residual = x
         attn_pre, attn_post, attn_comb = self.hc_mixes(x, "attn")
         h = rms_norm(self.hc_pre(x, pre_mix), self.attn_norm, eps)
         h = self.attn(h, positions, st, ring, sh, start, floor)
-        x = self.hc_post(h, residual, attn_post, attn_comb)
+        x = hc_post(h, residual, attn_post, attn_comb)
 
         residual = x
         ffn_pre, ffn_post, ffn_comb = self.hc_mixes(x, "ffn")
         h = rms_norm(self.hc_pre(x, attn_pre), self.ffn_norm, eps)
         h = self.ffn(h, image_mask)
-        x = self.hc_post(h, residual, ffn_post, ffn_comb)
+        x = hc_post(h, residual, ffn_post, ffn_comb)
         return x, ffn_pre
 
 

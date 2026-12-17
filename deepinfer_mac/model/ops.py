@@ -164,6 +164,39 @@ def _hc_split_sinkhorn(mixes: mx.array, scale: mx.array, base: mx.array, hc: int
     return pre, post, comb
 
 
+@lru_cache(maxsize=1)
+def _hc_post_kernel():
+    return mx.fast.metal_kernel(
+        name="hc_post_four_outputs",
+        input_names=["hidden", "residual", "post", "comb"],
+        output_names=["out"],
+        header="#pragma clang fp contract(off)\n",
+        source="""
+            uint d = thread_position_in_grid.x;
+            uint r = thread_position_in_grid.y;
+            uint dim = hidden_shape[1];
+            size_t base = size_t(r) * 4 * dim + d;
+            const device float4* matrix = reinterpret_cast<const device float4*>(comb) + r * 4;
+            float4 acc = float(residual[base]) * matrix[0];
+            for (uint j = 1; j < 4; ++j)
+                acc += float(residual[base + j * dim]) * matrix[j];
+            acc += float(hidden[size_t(r) * dim + d]) * reinterpret_cast<const device float4*>(post)[r];
+            for (uint k = 0; k < 4; ++k)
+                out[base + k * dim] = OUT(acc[k]);
+        """,
+    )
+
+
+def hc_post_metal(hidden, residual, post, comb):
+    """Reuse each residual load across four outputs, preserving the ordered FP32 sums."""
+    rows, dim = hidden.shape
+    return _hc_post_kernel()(
+        inputs=[hidden, residual, post, comb], template=[("OUT", hidden.dtype)],
+        grid=(dim, rows, 1), threadgroup=(256, 1, 1),
+        output_shapes=[residual.shape], output_dtypes=[hidden.dtype],
+    )[0]
+
+
 # ------------------------------------------------------------------------------ attention
 
 
