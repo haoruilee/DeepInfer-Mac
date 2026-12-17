@@ -5,7 +5,6 @@ Run in a fresh process per revision: PYTHONPATH=. python experiments/qwen_stream
 import asyncio
 import json
 from pathlib import Path
-import sys
 from time import perf_counter
 
 import httpx
@@ -13,13 +12,27 @@ import httpx
 from deepinfer_mac.qwen_server import create_qwen_app
 
 
-async def replay(root):
+MIXED = [
+    ("What is the capital of Japan?", "Tokyo"),
+    ("What is 17 times 6?", "102"),
+    ("What is the chemical symbol for gold?", "Au"),
+    ("Which planet is known as the Red Planet?", "Mars"),
+    ("Translate the Spanish word gato to English.", "cat"),
+    ("How many bits are in a byte?", "8"),
+    ("Which Python keyword defines a function?", "def"),
+    ("Who wrote Hamlet? Give only the surname.", "Shakespeare"),
+]
+
+
+async def replay(root, mixed=False):
     app = create_qwen_app(root, 0.5)
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         async def ask(i, count):
             content = "Copy only the following numbers: " + " ".join(str(i + j) for j in range(12))
+            if mixed and i < len(MIXED):
+                content = MIXED[i][0] + " Return only the answer."
             response = await client.post("/v1/chat/completions", json={
                 "messages": [dict(role="user", content=content)], "max_tokens": count})
             response.raise_for_status()
@@ -32,8 +45,12 @@ async def replay(root):
         store = app.state.backend.model.store
         before = store.stats.copy()
         start = perf_counter()
-        results = await asyncio.gather(*(ask(i, n) for i, n in enumerate((6, 8, 10, 12))))
+        lengths = [8] * len(MIXED) if mixed else (6, 8, 10, 12)
+        results = await asyncio.gather(*(ask(i, n) for i, n in enumerate(lengths)))
         elapsed = perf_counter() - start
+        if mixed:
+            for result, (_, answer) in zip(results, MIXED):
+                result["correct"] = result["text"].strip().casefold() == answer.casefold()
         stats = (await client.get("/stats")).json()
         print(json.dumps(dict(seconds=elapsed, results=results, max_rows=stats["scheduler"]["max_rows"],
                               store_bytes=store.stats["bytes"] - before["bytes"],
@@ -41,4 +58,10 @@ async def replay(root):
 
 
 if __name__ == "__main__":
-    asyncio.run(replay(Path(sys.argv[1]).expanduser()))
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("--mixed", action="store_true", help="eight short, separately scored topics")
+    args = parser.parse_args()
+    asyncio.run(replay(args.model.expanduser(), args.mixed))

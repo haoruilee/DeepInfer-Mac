@@ -38,6 +38,12 @@ class Chat(BaseModel):
     stream: bool = False
 
 
+def compact_request(chat):
+    """Bound the padded KV footprint of extended waves without tokenizing on the event loop."""
+    return (chat.max_tokens <= 128 and len(chat.messages) == 1
+            and len(chat.messages[0].content.encode("utf-8")) <= 256)
+
+
 class ReplyQueue(asyncio.Queue):
     cancelled = False
     skips = 0
@@ -266,7 +272,9 @@ class RollingBatch:
         backend = self.backend
         model = backend.model
         pending = list(self.prefills.items())
-        budget = max(1, 256 // len(pending))
+        # Eight short prompts can share one expert sweep instead of two.
+        limit = 512 if len(pending) > 4 else 256
+        budget = max(1, limit // len(pending))
         ids, lengths, histories = [], [], []
         for _, state in pending:
             if state.suffix is None:
@@ -432,7 +440,16 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
                     for row in cancelled:
                         del jobs[row]
                     additions = []
-                    for row in range(capacity):
+                    # Drain a wide wave to fewer than four active rows before
+                    # admitting a long prompt. Live slot IDs need not be dense.
+                    limit = capacity
+                    if (rolling and not backend.resident
+                            and all(out.compact for out in jobs.values())
+                            and all(out.compact for _, out in backlog)):
+                        limit = 8
+                    for row in range(limit):
+                        if len(jobs) >= limit:
+                            break
                         if row in jobs:
                             continue
                         while backlog:
@@ -486,6 +503,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
 
     async def pieces(chat):
         out = ReplyQueue()
+        out.compact = compact_request(chat)
         stats["queued"] += 1
         pending.put_nowait((chat, out))
         try:

@@ -70,6 +70,13 @@ def test_online_refill_preserves_independent_streams(tmp_path, paged, streamed):
             if streamed:
                 assert stats["prefix_bytes"] == 0
                 assert stats["scheduler"]["store_bytes"] > 0
+                # The ninth, long request arrives behind a full eight-row
+                # wave and must not replace a still-live high-numbered slot.
+                short = [(n, 2 + n % 4) for n in range(8)] + [(11, 3, 268)]
+                expected = [await ask(*job) for job in short]
+                actual = await asyncio.gather(*(ask(*job) for job in short))
+                assert actual == expected
+                assert (await client.get("/stats")).json()["scheduler"]["max_rows"] == 8
                 return
             assert stats["prefix_bytes"] > 0
             assert await ask(6, 3, 268) == expected[5]
