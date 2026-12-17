@@ -327,3 +327,15 @@ in 4.56 s versus 6.16 s on the faster feasible serial configuration
 (**1.35×**); all 158 IDs matched. Prefix build time was about 18.9 s on
 both paths. The copying arm has one repeat for the new path. These are
 matched warm-document bursts, not general decode comparisons.
+
+## Resident eight-way decode: reuse weight loads within a SIMD group
+
+[Same-checkpoint ABBA](qwen30-shared-eight.jsonl). Each Q4 expert's
+gate/up and down tiles are loaded once for all rows in an eight-request
+wave that routed to it. Two 32-lane votes locate those rows without
+sorting or changing router-order accumulation. The sorted before
+arm measured 92.64/92.98 tok/s; the new path reached 96.80/96.44 tok/s
+with the same 1,024 generated IDs. An interleaved same-M4 MLX-LM
+repeat reached 94.21 tok/s (about 2.6% behind the new path). Both
+engines scored 8/8 on the short questions, but they produced the
+same ID in only 500 of the 1,024 continuation positions.

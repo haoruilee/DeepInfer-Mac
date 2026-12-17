@@ -414,7 +414,7 @@ def test_shared_q4_gate_up_preserves_router_order():
     mx.random.seed(17)
     weights = mx.random.normal((32, 128, 2048)).astype(mx.bfloat16) * 0.02
     packed = mx.quantize(weights, group_size=64, bits=4)
-    for rows, stride in [(1, 8), (2, 4), (3, 1), (4, 8), (4, 0)]:
+    for rows, stride in [(1, 8), (2, 4), (3, 1), (4, 8), (4, 0), (8, 3), (8, 0)]:
         x = mx.random.normal((rows, 1, 1, 2048)).astype(mx.bfloat16)
         slots = mx.array([[i * stride + (j + i) % 8 for j in range(8)]
                           for i in range(rows)], dtype=mx.uint32)
@@ -430,13 +430,14 @@ def test_shared_down_weighting_matches_gather_mix():
     mx.random.seed(19)
     down = mx.random.normal((32, 2048, 768)).astype(mx.bfloat16) * 0.02
     packed = mx.quantize(down, group_size=64, bits=4)
-    x = mx.random.normal((4, 8, 1, 768)).astype(mx.bfloat16)
-    w = mx.softmax(mx.random.normal((4, 8)), axis=-1)
+    x = mx.random.normal((8, 8, 1, 768)).astype(mx.bfloat16)
+    w = mx.softmax(mx.random.normal((8, 8)), axis=-1)
     for stride in (0, 4, 8):
-        slots = mx.array([[i * stride + (i + j) % 8 for j in range(8)] for i in range(4)], mx.uint32)
+        slots = mx.array([[(i * stride + (i + j) % 8) % 32 for j in range(8)] for i in range(8)], mx.uint32)
         o = mx.gather_qmm(x, *packed, rhs_indices=slots, transpose=True, group_size=64, bits=4)
+        assert mx.array_equal(q._down_mix(x, slots, None, (*packed, 4)), o.reshape(8, 8, 2048)).item()
         expected = q._moe_mix_kernel()(
-            inputs=[o.reshape(4, 8, 2048), w], grid=(2048, 4, 1),
+            inputs=[o[:4].reshape(4, 8, 2048), w[:4]], grid=(2048, 4, 1),
             threadgroup=(256, 1, 1), output_shapes=[(4, 2048)], output_dtypes=[mx.bfloat16])[0]
         for n in (2, 3, 4):
             assert mx.array_equal(q._down_mix(x[:n], slots[:n], w[:n], (*packed, 4)), expected[:n]).item()
