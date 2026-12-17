@@ -1,6 +1,7 @@
-"""Replicated DeepSeek greedy generation with rank-sharded independent index scoring."""
+"""Replicated DeepSeek with query-sharded prefill and key-sharded decode."""
 import argparse
 import json
+import os
 from pathlib import Path
 
 from .batch import Mesh
@@ -15,6 +16,8 @@ def main():
     parser.add_argument("--port", type=int, default=5600)
     parser.add_argument("--shard-kv", action="store_true", help="stripe compressed KV pages across ranks")
     parser.add_argument("--packed-kv", action="store_true", help="store and transmit compressed KV in its original FP4 codes")
+    parser.add_argument("--index-axis", choices=("auto", "key"),
+                        help="auto splits wide prefills by query and narrow decode by key; key uses only key sharding")
     parser.add_argument("--cache-gb", type=float)
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("prompt", help="identical raw prompt on every rank")
@@ -22,6 +25,8 @@ def main():
     hosts = args.hosts.split(",")
     if not 0 <= args.rank < len(hosts):
         parser.error("--rank must index --hosts")
+    if args.index_axis is not None:
+        os.environ["DEEPINFER_INDEX_SHARD_AXIS"] = args.index_axis
     mesh = Mesh(args.rank, hosts, args.port)
     llm = LLM(args.model, expert_cache_gb=args.cache_gb, index_mesh=mesh, speculative=False,
               shard_kv=args.shard_kv, packed_kv=args.packed_kv)

@@ -367,17 +367,26 @@ def blocks_to_bool_mask(block_ids: mx.array, T: int, block: int = 8) -> mx.array
 # ------------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=None)
-def _score_blocks_kernel():
+@lru_cache(maxsize=2)
+def _score_blocks_kernel(dense=False):
     src = """
+        #if DENSE
+        uint blk_group = threadgroup_position_in_grid.x / q_shape[0];
+        uint r = threadgroup_position_in_grid.x % q_shape[0];
+        #else
         uint blk_group = threadgroup_position_in_grid.x; // 32 blocks (256 keys) per threadgroup
         uint r = threadgroup_position_in_grid.y;
+        #endif
         uint tid = thread_position_in_threadgroup.x;     // 0..127
         uint sg = tid >> 5;                              // 0..3
         uint lane = tid & 31;                            // 0..31
 
         int T = k_shape[0];
+        #if DENSE
+        int NB = (T + 7) / 8;
+        #else
         int NB = blocks_shape[1];
+        #endif
         int vis = visible[r];
 
         threadgroup bfloat q_sh[32 * 128];
@@ -397,7 +406,11 @@ def _score_blocks_kernel():
         for (uint sub = 0; sub < 8; sub++) {
             int b_idx = (int)(blk_group * 32 + sg * 8 + sub);
             if (b_idx >= NB) break;
+            #if DENSE
+            int blk_id = b_idx;
+            #else
             int blk_id = blocks[(size_t)r * NB + b_idx];
+            #endif
             device bfloat* out_ptr = out + ((size_t)r * NB + b_idx) * 8;
             if (blk_id < 0 || blk_id * 8 >= vis) {
                 if (lane < 8) out_ptr[lane] = as_type<bfloat>((ushort)0xFF80);
@@ -463,12 +476,23 @@ def _score_blocks_kernel():
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_score_blocks_bf16",
-        input_names=["q", "w", "k", "blocks", "visible"],
+        name="flash_score_dense_low_memory" if dense else "flash_score_blocks_bf16",
+        input_names=["q", "w", "k"] + ([] if dense else ["blocks"]) + ["visible"],
         output_names=["out"],
-        header=_METAL_HEADER,
+        header=f"#define DENSE {int(dense)}\n" + _METAL_HEADER,
         source=src,
     )
+
+
+def _dense_block_scores(q, w, keys, visible):
+    """Keep the score's head reduction in each Metal group, with no [R,H,T] scratch."""
+    n = len(keys)
+    blocks = (n + 7) // 8
+    groups = (blocks + 31) // 32
+    return _score_blocks_kernel(True)(
+        inputs=[q, w, keys, visible.astype(mx.int32)],
+        grid=(groups * len(q) * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
 @lru_cache(maxsize=1)
@@ -2095,7 +2119,16 @@ def _dense_slab(
         empty_cb = mx.full((R, 0), -1, dtype=mx.int32) if is_candidate_source else None
         return empty_idx, empty_cb
 
-    scores = _dense_slc_scores(q, w, k_slab)
+    # Keep the fast GEMM path in the normal case. With several outstanding
+    # score tiles its peak can approach [R,H,T]; switch only when that
+    # working set would crowd out the model and its live caches.
+    score_bytes = 2 * R * T_s * (q.shape[1] + 1)
+    if (score_bytes >= 1 << 30 and q.shape[1:] == (32, 128)
+            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+            and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]):
+        scores = _dense_block_scores(q, w, k_slab, vis)
+    else:
+        scores = _dense_slc_scores(q, w, k_slab)
     cand_blocks = None
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
@@ -2513,6 +2546,30 @@ def _balance_index(mesh, rates):
     mesh.index_cuts = [0.0] + [
         0.75 * old[i] + 0.25 * sum(rates[:i]) / total for i in range(1, mesh.world)
     ] + [1.0]
+
+
+def distributed_query_topk(attn, q, w, visible, keys, mesh):
+    """Assign causal query ranges to ranks; share only final global IDs."""
+    import numpy as np
+
+    rows = len(q)
+    # Early prefill rows see fewer keys. Balance the scan's actual area
+    # while leaving at least one row for each rank.
+    work = np.cumsum(np.maximum(np.asarray(visible), 1), dtype=np.int64)
+    cuts = [0]
+    for i in range(1, mesh.world):
+        cut = int(np.searchsorted(work, work[-1] * i // mesh.world, side="right"))
+        cuts.append(max(cuts[-1] + 1, min(cut, rows - (mesh.world - i))))
+    cuts.append(rows)
+    lo, hi = cuts[mesh.rank:mesh.rank+2]
+    idx = run_flash_indexer(attn, q[lo:hi], w[lo:hi], visible[lo:hi], keys, len(keys), None)
+    # No scores cross the link: every assigned row already saw the full
+    # visible key range and resolved its own score and position ties.
+    dtype = mx.uint16 if len(keys) <= 65535 else mx.int32
+    local = np.asarray((idx + 1).astype(dtype))
+    blocks = mesh.exchange({rank: [local] for rank in mesh.peers})
+    blocks[mesh.rank] = [local]
+    return mx.concatenate([mx.array(blocks[i][0]) for i in range(mesh.world)], axis=0).astype(mx.int32) - 1
 
 
 def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):

@@ -562,11 +562,13 @@ class Attention:
         # When every key fits in Top-K, exchanging winners cannot prune work.
         if (self.index_mesh is not None and self.index_mesh.world > 1
                 and T >= self.index_mesh.world and T > a.index_topk):
-            from .flash_indexer_mlx import distributed_index_topk, index_span
+            from .flash_indexer_mlx import distributed_index_topk, distributed_query_topk, index_span
 
             mesh = self.index_mesh
-            lo, hi = index_span(mesh, T)
             sh.collective = True
+            if L >= 8 * mesh.world and os.environ.get("DEEPINFER_INDEX_SHARD_AXIS") != "key":
+                return distributed_query_topk(self, q, w, visible, index_k, mesh)
+            lo, hi = index_span(mesh, T)
             return distributed_index_topk(self, q, w, visible, index_k[lo:hi], lo, mesh)
         if flash_indexer_enabled() and T >= 2048:
             return run_flash_indexer(self, q, w, visible, index_k, T, sh)

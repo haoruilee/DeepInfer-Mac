@@ -445,6 +445,21 @@ def test_index_balance_tracks_speed_without_gaps():
     assert 2.9 < lengths[1] / lengths[0] < 3.1
 
 
+def test_dense_block_scorer_preserves_half_open_visibility_and_score_bits():
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_block_scores, _dense_slc_scores
+
+    q = fp4_act_quant(mx.random.normal((5, 32, 128), key=mx.random.key(55)).astype(mx.bfloat16))
+    keys = fp4_act_quant(mx.random.normal((1033, 128), key=mx.random.key(61)).astype(mx.bfloat16))
+    w = mx.random.normal((5, 32), key=mx.random.key(38)).astype(mx.bfloat16)
+    visible = mx.array([0, 7, 513, 1029, 1033], mx.int32)
+    reach = mx.arange(len(keys))[None, :] < visible[:, None]
+    expected = mx.where(reach, _dense_slc_scores(q, w, keys), mx.array(-mx.inf, mx.bfloat16))
+    actual = _dense_block_scores(q, w, keys, visible)
+    assert mx.array_equal(actual, expected).item()
+    assert mx.array_equal(radix_topk_sorted(actual, visible, 64),
+                          radix_topk_sorted(expected, visible, 64)).item()
+
+
 def test_partitioned_decode_matches_dense_across_boundaries():
     from deepinfer_mac.model.flash_indexer_mlx import _dense_slc_scores
     from deepinfer_mac.model.ops import index_head_sum

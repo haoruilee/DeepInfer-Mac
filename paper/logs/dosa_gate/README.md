@@ -143,7 +143,9 @@ bytes for this case.
 All-gathering all local BF16 scores instead would send at least 73,728
 bytes per rank. This is a byte calculation, not a physical-network timing.
 
-### Replicated DeepSeek generation with key-sharded index scoring
+<a id="replicated-deepseek-generation-with-key-sharded-index-scoring"></a>
+
+### Replicated DeepSeek generation with hybrid index scoring
 
 On a trusted private network, run the following on both hosts with the
 same model, raw prompt and generation settings. Set rank to 0 on the
@@ -160,13 +162,28 @@ For Python, pass a `deepinfer_mac.batch.Mesh(rank, hosts, port)` as
 `LLM(..., index_mesh=mesh, speculative=False)` on each rank. All ranks
 call `generate` with identical inputs in order. Rank 0 samples and
 broadcasts the next token. The reported index payload counts array bytes,
-not headers or control messages. Independent 32×128 index layers shard
-scoring by compressed-key range during prefill and decode. Prefixes where all keys fit in Top-K,
+not headers or control messages. Independent 32×128 index layers split
+wide prefills into contiguous query ranges, balanced by the number of
+visible query–key pairs. Every assigned query scores its full key
+history, so only the final global IDs cross the wire. With fewer than
+eight queries per rank, including single-token decode, ranks keep the
+key-sharded selection and merge. Set `--index-axis key` on all ranks
+to measure the key-only policy.
+
+In [physical Mac replays](../night18/deepseek-query-axis.jsonl), query
+sharding replaced key sharding on the wide prefill steps. At 4K on two
+Macs, total index payload fell from 50.52 to 12.78 MB and mean first
+token from 83.37 to 73.21 s. At 8K on three Macs, it fell from 302.40
+to 50.77 MB and 135.28 to 125.00 s. All output IDs agreed on every
+rank. This change reduces prefill traffic; it leaves narrow decode's
+key-sharded algorithm unchanged.
+
+Prefixes where all keys fit in Top-K,
 prefixes with fewer keys than ranks and candidate-producing/consuming
 layers stay local. By default all KV storage is replicated. Each rank needs
 the same checkpoint. Two and four local TCP processes generating from a tiny
 converted model matched single-process greedy IDs in
-`tests/test_distributed_index.py`; this does not establish a multi-host speedup.
+`tests/test_distributed_index.py`.
 
 For long contexts, add `--shard-kv` on every rank (Python: `shard_kv=True`).
 Ranks stripe compressed values in 16-row pages. Every chunk uses
@@ -187,3 +204,16 @@ In the four-rank loopback test with 8,192 rows of width 128, each value
 buffer holds 2,048 rows (512 KiB instead of 2 MiB). For four distinct
 selections spanning all owners plus a duplicate and padding, each rank
 sends 12 bytes of requests and 768 bytes of responses.
+
+### Low-memory dense scoring
+
+The dense fallback can reduce heads inside the Metal group instead of
+retaining the GEMM's row-by-head score tiles. It uses this path when
+the estimated temporary plus active MLX allocations would exceed the
+recommended working set. [M3 capture replay](../night18/deepseek-low-memory-index.jsonl):
+on 256 real queries with 65,664 compressed keys (a 131K input), the
+same indices take 75.23 ms instead of 67.91 ms, but peak Metal
+allocation falls from 1,163 to 53 MB. Repeating the captured keys four
+times tests a larger, trace-derived input: 4,482 becomes 221 MB and
+250.76 becomes 299.11 ms, with no mismatched positions in either case.
+Use ordinary tiled scoring when that working set fits.

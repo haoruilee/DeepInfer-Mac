@@ -46,6 +46,41 @@ def test_distributed_generation(tmp_path, world, shard, packed):
                 worker.wait()
 
 
+@pytest.mark.parametrize("keys", [2049, 65537])
+def test_query_sharding_gathers_final_ragged_rows(keys):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    import mlx.core as mx
+    from deepinfer_mac.batch import Mesh
+    from deepinfer_mac.model.flash_indexer_mlx import distributed_query_topk, run_flash_indexer
+    from deepinfer_mac.model.ops import fp4_act_quant
+
+    rows, world, top = 36, 4, 32
+    a = SimpleNamespace(index_n_heads=32, index_head_dim=128,
+                        index_topk=top, candidate_block_size=8, candidate_topk_blocks=2048)
+    attn = SimpleNamespace(a=a, uses_candidates=False, is_candidate_source=False)
+    q = fp4_act_quant(mx.random.normal((rows, 32, 128), key=mx.random.key(99)).astype(mx.bfloat16))
+    w = mx.random.normal((rows, 32), key=mx.random.key(32)).astype(mx.bfloat16)
+    k = fp4_act_quant(mx.random.normal((keys, 128), key=mx.random.key(71)).astype(mx.bfloat16))
+    visible = (mx.arange(rows, dtype=mx.int32) * keys + rows - 2) // (rows - 1)
+    expected = run_flash_indexer(attn, q, w, visible, k, keys, None)
+    mx.eval(q, w, k, visible, expected)
+
+    def run(rank):
+        mesh = Mesh(rank, ["127.0.0.1"] * world, 19637)
+        try:
+            actual = distributed_query_topk(attn, q, w, visible, k, mesh)
+            assert mx.array_equal(actual, expected).item()
+            return mesh.sent
+        finally:
+            for sock in mesh.socks.values():
+                sock.close()
+
+    with ThreadPoolExecutor(world) as pool:
+        sent = list(pool.map(run, range(world)))
+    assert sum(sent) == rows * (world - 1) * top * (2 if keys <= 65535 else 4)
+
+
 @pytest.mark.parametrize("packed", [False, True])
 def test_striped_kv_rollback_and_sparse_transfer(packed):
     from concurrent.futures import ThreadPoolExecutor
