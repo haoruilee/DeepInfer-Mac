@@ -1,6 +1,6 @@
 {
   "snapshot_date": "2026-12-18",
-  "source_git_commit": "9d8a39159206322a9443a10dcf527dae93417227",
+  "source_git_commit": "4437d32dae508a202ed0cfb91fb0e8005f1f819b",
   "title": "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop",
   "authors": "Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.)",
   "equal_contribution": [
