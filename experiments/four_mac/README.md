@@ -1,5 +1,8 @@
 # Four-Mac performance campaign
 
+For the prioritized experimental schedule, hourly monitoring, and agent
+handoff, see the [Chinese operations runbook](RUNBOOK_zh.md).
+
 A single controller runs the current inference engine on four physical Macs,
 using the installed model files, and collects matched performance results.
 The same configuration works for the short commissioning run, the core
