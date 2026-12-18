@@ -1,6 +1,6 @@
 """Single-owner Qwen3 greedy chat endpoint for converted Mac slabs."""
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from functools import partial
@@ -64,6 +64,8 @@ class Backend:
         self.peak_shared_pages = 0
         self.peak_borrowed_pages = 0
         self.mixed_steps = 0
+        self.peak_contiguous_kv_bytes = 0
+        self.contiguous_kv_copy_bytes = 0
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
         self.eos = self.tokenizer.token_to_id("<|im_end|>")
         self.draft_tokens = draft_tokens
@@ -255,22 +257,6 @@ class RollingBatch:
             self.stream.close()
             self.stream = None
 
-    def detach(self):
-        # _decode_steps pipelines one token ahead. Slice to the number of
-        # inputs actually consumed, never to the speculative device cursor.
-        if self.wave is None:
-            return
-        self.close()
-        for index, row in enumerate(self.order):
-            if row not in self.rows or self.rows[row].kv is not None:
-                continue
-            state = self.rows[row]
-            n = state.position
-            state.kv = qwen.SeqKV(n, *(
-                {i: x[index:index+1, :, :n, :] for i, x in cache.items()}
-                for cache in (self.wave.k_cache, self.wave.v_cache)))
-        self.wave = None
-
     def start_decode(self):
         from mlx import core as mx
 
@@ -293,29 +279,25 @@ class RollingBatch:
         self.stream = qwen._decode_steps(model, self.wave, self.slots, tokens, length)
 
     def bind_contiguous(self, model):
-        import numpy as np
-
-        # Refill a vacant slot in place when the new sequence fits. Discard
-        # any device lookahead by restoring each committed input position.
-        if self.wave is not None:
-            self.close()
-            fits = set(self.order) == self.rows.keys() and all(
-                s.position + s.remaining <= self.wave.max_cap for s in self.rows.values())
-            if not fits:
-                self.detach()
+        # Preserve surviving physical slots. New requests fill holes first;
+        # row membership and committed write positions are independent of
+        # the device's one-token resident lookahead.
+        self.close()
         if self.wave is None:
-            self.order = list(self.rows)
-            caches = [state.kv for state in self.rows.values()]
-            ragged = len({kv.length for kv in caches}) > 1
-            length = max(state.remaining for state in self.rows.values())
-            self.wave = qwen.WaveKVState(model.a, caches, [1] * len(caches), model.lo, model.hi,
-                                         max_new=length, ragged=ragged)
-        else:
-            self.wave.ragged = True
-            self.wave.pos = np.array([self.rows[r].position for r in self.order], dtype=np.int32)
-            for i, row in enumerate(self.order):
-                if self.rows[row].kv is not None:
-                    self.wave.swap_slot(i, 1, self.rows[row].kv, model.a)
+            self.wave = qwen.RollingKVState(model.a, model.lo, model.hi)
+            self.order = []
+        previous = {row: i for i, row in enumerate(self.order)}
+        arrivals = deque(row for row, state in self.rows.items() if state.kv is not None)
+        order = []
+        for row in self.order:
+            if row in self.rows and self.rows[row].kv is None:
+                order.append(row)
+            elif arrivals:
+                order.append(arrivals.popleft())
+        order.extend(arrivals)
+        sources = [self.rows[row].kv if self.rows[row].kv is not None else previous[row] for row in order]
+        slots = self.wave.rebind(sources, [self.rows[row].position for row in order])
+        self.order = [order[j] for j in slots]
 
     def finish_prefill(self, row, state, session, first, events, *, cached=False):
         backend = self.backend
@@ -502,6 +484,7 @@ class RollingBatch:
 
     def advance(self, additions, cancelled, fork=None, fresh=None):
         backend = self.backend
+        copied = self.wave.retained_copy_bytes if isinstance(self.wave, qwen.RollingKVState) else 0
         if backend.resident and self.slots is None:
             self.slots = backend.model.resident_slot_table()
         for row in cancelled:
@@ -533,6 +516,9 @@ class RollingBatch:
                     del self.rows[row]
             if len(self.rows) != len(self.order):
                 self.close()
+        if isinstance(self.wave, qwen.RollingKVState):
+            backend.contiguous_kv_copy_bytes += self.wave.retained_copy_bytes - copied
+            backend.peak_contiguous_kv_bytes = max(backend.peak_contiguous_kv_bytes, self.wave.peak_bytes)
         return events
 
 
@@ -601,6 +587,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         backend = app.state.backend
         stats["store_bytes"] = backend.model.store.stats["bytes"]
         stats["mixed_steps"] = backend.mixed_steps
+        stats["contiguous_kv_copy_bytes"] = backend.contiguous_kv_copy_bytes
+        stats["peak_contiguous_kv_bytes"] = backend.peak_contiguous_kv_bytes
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
                     paged=backend.paged, peak_shared_pages=backend.peak_shared_pages,
                     peak_borrowed_pages=backend.peak_borrowed_pages)

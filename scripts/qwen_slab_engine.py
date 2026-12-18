@@ -387,10 +387,13 @@ class QwenGQA:
             q, k = self._rotate(q, cursor.offsets), self._rotate(k, cursor.offsets)
             k_cache[cursor.write] = k.squeeze(2).astype(mx.bfloat16)
             v_cache[cursor.write] = v.squeeze(2).astype(mx.bfloat16)
-            o = mx.fast.scaled_dot_product_attention(
-                q, k_cache[:, :, :cursor.limit, :], v_cache[:, :, :cursor.limit, :],
-                scale=self.scale, mask=cursor.mask
-            )
+            if isinstance(cursor, RollingCursor):
+                o = cursor.attend(q, k_cache, v_cache, self.scale)
+            else:
+                o = mx.fast.scaled_dot_product_attention(
+                    q, k_cache[:, :, :cursor.limit, :], v_cache[:, :, :cursor.limit, :],
+                    scale=self.scale, mask=cursor.mask
+                )
         o = o.transpose(0, 2, 1, 3).reshape(B, a.n_heads * a.head_dim)
         return self.o_proj(o)
 
@@ -1514,6 +1517,149 @@ class WaveKVState:
 
     def nbytes(self) -> int:
         return sum(x.nbytes for x in self.k_cache.values()) + sum(x.nbytes for x in self.v_cache.values())
+
+
+def _contiguous_runs(slots):
+    """Logical query intervals mapped to consecutive physical KV rows."""
+    runs = []
+    begin = 0
+    for i in range(1, len(slots) + 1):
+        if i == len(slots) or slots[i] != slots[i - 1] + 1:
+            runs.append((slice(begin, i), slice(slots[begin], slots[i - 1] + 1)))
+            begin = i
+    return runs
+
+
+class RollingCursor(RaggedCursor):
+    """Write and attend directly to live spans of a persistent row arena."""
+
+    def __init__(self, positions, n_kv_heads, slots):
+        super().__init__(positions, n_kv_heads)
+        self.write = (mx.array(slots, mx.int32)[:, None], *self.write[1:])
+        self.runs = _contiguous_runs(slots)
+
+    def attend(self, q, keys, values, scale):
+        result = [mx.fast.scaled_dot_product_attention(
+            q[logical], keys[physical, :, :self.limit], values[physical, :, :self.limit],
+            scale=scale, mask=self.mask[logical]) for logical, physical in self.runs]
+        return result[0] if len(result) == 1 else mx.concatenate(result, axis=0)
+
+
+class RollingKVState:
+    """Persistent contiguous KV slots with on-demand time-axis expansion.
+
+    A departing row releases its slot; a new prompt fills that slot.
+    Attention reads consecutive live spans in place. Resize copies occur
+    when dimensions grow, or when compaction releases a large dead arena.
+    """
+
+    def __init__(self, a, lo, hi):
+        self.a = a
+        self.lo, self.hi = lo, hi
+        self.capacity, self.max_cap = 0, 0
+        self.slots = []
+        self.k_cache, self.v_cache = {}, {}
+        self.last_ids, self.recurrent = {}, {}
+        self.retained_copy_bytes = 0
+        self.peak_bytes = 0
+
+    @staticmethod
+    def _rounded(n):
+        return ((n + 31) // 32) * 32
+
+    def _resize(self, rows, cap, transfers):
+        # Group equal lengths so uniform waves copy each live span with one
+        # indexed assignment. Ragged rows transfer only committed tokens.
+        groups = {}
+        for dst, src, length in transfers:
+            groups.setdefault(length, []).append((dst, src))
+        a = self.a
+        for cache in (self.k_cache, self.v_cache):
+            for i in range(self.lo, self.hi):
+                old = cache.get(i)
+                buf = mx.zeros((rows, a.n_kv_heads, cap, a.head_dim), mx.bfloat16)
+                for length, pairs in groups.items():
+                    dst, src = zip(*pairs)
+                    if len(pairs) == 1:
+                        buf[dst[0]:dst[0]+1, :, :length] = old[src[0]:src[0]+1, :, :length]
+                    else:
+                        buf[mx.array(dst), :, :length] = old[mx.array(src), :, :length]
+                    self.retained_copy_bytes += len(pairs) * length * a.n_kv_heads * a.head_dim * 2
+                cache[i] = buf
+        self.capacity, self.max_cap = rows, cap
+
+    def _expanded(self, required):
+        return self._rounded(max(required + 32, self.max_cap + max(32, self.max_cap // 4)))
+
+    def _evaluate(self):
+        mx.eval(*self.k_cache.values(), *self.v_cache.values())
+        self.peak_bytes = max(self.peak_bytes, self.nbytes())
+
+    def rebind(self, sources, positions):
+        """Bind old logical row indices and fresh SeqKV objects; return slot order."""
+        kept = {j: self.slots[src] for j, src in enumerate(sources) if isinstance(src, int)}
+        arriving = {j: src for j, src in enumerate(sources) if isinstance(src, SeqKV)}
+        required = max(positions) + 1
+        count = len(sources)
+        cap = self.max_cap
+        if required > cap:
+            cap = self._expanded(required)
+        elif required * 2 < cap and len(kept) != len(self.slots):
+            cap = self._rounded(required + 32)
+        changed = bool(arriving) or len(kept) != len(self.slots)
+        # Keep holes available for refills. Compact when time capacity
+        # changes, the arena is mostly empty, or fragmentation would cost
+        # more than four native attention launches per layer.
+        compact = (cap != self.max_cap or count > self.capacity
+                   or count * 3 < self.capacity)
+        assigned = dict(kept)
+        if not compact:
+            occupied = set(kept.values())
+            free = iter(j for j in range(self.capacity) if j not in occupied)
+            assigned.update((j, next(free)) for j in arriving)
+            compact = len(_contiguous_runs(sorted(assigned.values()))) > 4
+        if compact:
+            order = sorted(kept, key=kept.get) + list(arriving)
+            assigned = {j: slot for slot, j in enumerate(order)}
+            transfers = [(assigned[j], src, positions[j]) for j, src in kept.items()]
+            self._resize(count, cap, transfers)
+        else:
+            order = sorted(assigned, key=assigned.get)
+        if changed:
+            self.last_ids.clear()
+            self.recurrent.clear()
+        for i in range(self.lo, self.hi):
+            for j, kv in arriving.items():
+                key, value = kv.layer(i)
+                dst = assigned[j]
+                self.k_cache[i][dst:dst+1, :, :kv.length] = key
+                self.v_cache[i][dst:dst+1, :, :kv.length] = value
+        self.slots = [assigned[j] for j in order]
+        self.positions = np.array([positions[j] for j in order], dtype=np.int32)
+        self.ragged = changed and bool(kept) or min(positions) != max(positions)
+        if compact or arriving:
+            self._evaluate()
+        return order
+
+    @property
+    def pos(self):
+        required = int(self.positions.max()) + 1
+        if required > self.max_cap:
+            transfers = [(dst, src, int(self.positions[dst])) for dst, src in enumerate(self.slots)]
+            self._resize(len(self.slots), self._expanded(required), transfers)
+            self.slots = list(range(len(self.slots)))
+            self._evaluate()
+        if len(self.slots) == self.capacity:
+            if not self.ragged:
+                return int(self.positions[0])
+            return RaggedCursor(self.positions, self.a.n_kv_heads)
+        return RollingCursor(self.positions, self.a.n_kv_heads, self.slots)
+
+    def advance(self):
+        self.positions = self.positions + 1
+
+    def nbytes(self):
+        return sum(x.nbytes for cache in (self.k_cache, self.v_cache) for x in cache.values())
 
 
 def _prefill_layout(lens, histories, group_fresh):

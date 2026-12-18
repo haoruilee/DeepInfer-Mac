@@ -279,10 +279,15 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 16
 This backend accepts greedy text chat at `/v1/chat/completions` (temperature
 zero, streaming or ordinary JSON). Greedy MoE replicas start with a
 2 ms collection window and normally decode up to four requests together.
-Prefill chunks are interleaved with active decode rows. The scheduler reuses a
-vacant KV slot when the new request fits and rebuilds the wave otherwise.
-`/stats` reports admissions into a running batch as `scheduler.refills` and
-joint streamed sweeps as `scheduler.mixed_steps`.
+Prefill chunks are interleaved with active decode rows. The contiguous KV
+arena keeps surviving physical slots, fills vacancies, and grows along the
+time axis as tokens are generated. Native GQA reads consecutive live spans.
+A [real-weight staggered replay](paper/logs/dec18-five-optimizations/#2-persistent-rolling-kv-slots)
+measures 3.67× faster admissions and 5.99× less retained-history copying.
+`/stats` reports admissions as `scheduler.refills`, joint streamed sweeps
+as `scheduler.mixed_steps`, explicit history transfers as
+`scheduler.contiguous_kv_copy_bytes`, and peak arena tensor size as
+`scheduler.peak_contiguous_kv_bytes`.
 
 Resident replicas reuse the previous prompt's exact matching prefix and
 keep up to 256 MiB of immutable 64-token pages for earlier prompts with

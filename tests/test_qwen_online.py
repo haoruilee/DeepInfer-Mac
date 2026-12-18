@@ -170,6 +170,55 @@ def test_mixed_sweep_keeps_independent_prompt_and_decode_histories(tmp_path):
         model.close()
 
 
+def test_rolling_arena_reuses_physical_slots_and_grows_at_the_write_boundary(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = qwen.QwenSlabModel(root, cache_gb=0.01, cold_start=False)
+    try:
+        slots = model.resident_slot_table()
+        prompts = [[5] * 31, [7] * 20, [9] * 12]
+        _, kvs, _ = qwen.prefill_stage_batch(model, model.embed(sum(prompts, [])),
+                                              list(map(len, prompts)), resident_slots=slots)
+        wave = qwen.RollingKVState(model.a, model.lo, model.hi)
+        assert wave.rebind(kvs, [31, 20, 12]) == [0, 1, 2]
+        fixed = qwen.WaveKVState(model.a, kvs, [1, 1, 1], model.lo, model.hi, 100, ragged=True)
+        # Leave a hole between two live rows, then reuse it for a new prompt.
+        assert wave.rebind([0, 2], [31, 12]) == [0, 1]
+        assert wave.slots == [0, 2]
+        assert wave.retained_copy_bytes == 0
+        x = model.embed([51, 53])
+        actual = qwen.step_stage_wave(model, wave, x, resident_slots=slots)
+        control = qwen.WaveKVState(model.a, [kvs[0], kvs[2]], [1, 1], model.lo, model.hi, 100, ragged=True)
+        ref = qwen.step_stage_wave(model, control, x, resident_slots=slots)
+        assert mx.array_equal(actual, ref).item()
+        assert wave.rebind([0, 1, kvs[1]], [32, 13, 20]) == [0, 2, 1]
+        assert wave.slots == [0, 1, 2]
+        assert wave.retained_copy_bytes == 0
+        # Rebuild the fixed reference in the same physical order at the
+        # committed cursor, then decode past the growing arena's boundary.
+        for row, src in ((0, 0), (2, 1)):
+            for i in model.layers:
+                n = int(control.pos[src])
+                fixed.k_cache[i][row:row+1, :, :n] = control.k_cache[i][src:src+1, :, :n]
+                fixed.v_cache[i][row:row+1, :, :n] = control.v_cache[i][src:src+1, :, :n]
+            fixed.pos[row] += 1
+        initial = wave.max_cap
+        for _ in range(initial - 32 + 2):
+            hx = model.embed([13, 17, 19])
+            a = qwen.step_stage_wave(model, wave, hx, resident_slots=slots)
+            b = qwen.step_stage_wave(model, fixed, hx, resident_slots=slots)
+            assert mx.array_equal(a, b).item()
+        assert wave.max_cap > initial
+        assert wave.retained_copy_bytes > 0
+        assert wave.positions.tolist() == fixed.pos.tolist()
+        for i in model.layers:
+            for j, n in enumerate(wave.positions):
+                assert mx.array_equal(wave.k_cache[i][j, :, :n], fixed.k_cache[i][j, :, :n]).item()
+                assert mx.array_equal(wave.v_cache[i][j, :, :n], fixed.v_cache[i][j, :, :n]).item()
+    finally:
+        model.close()
+
+
 @pytest.fixture
 def tokenized_slab(tmp_path):
     root = tmp_path / "slab"

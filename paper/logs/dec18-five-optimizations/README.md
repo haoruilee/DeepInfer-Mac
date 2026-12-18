@@ -13,9 +13,9 @@ separate causal history. New requests emit their first token in the mixed
 sweep and join the following decode step. The normal prefill and decode
 paths remain available for homogeneous batches.
 
-For prompt routes (P_l) and decode routes (D_l) at layer (l), a
+For prompt routes $P_l$ and decode routes $D_l$ at layer $l$, a
 cold streamed pass over disjoint cache leases saves up to
-(b_l |P_l \cap D_l|) bytes, where (b_l) is the stored size of one
+$b_l |P_l \cap D_l|$ bytes, where $b_l$ is the stored size of one
 expert. Actual traffic depends on slab hits and read-ahead.
 
 The paired ABBA replay uses all 48 layers, a 512 MiB expert slab, equal
@@ -39,3 +39,43 @@ Reproduce with `PYTHONPATH=. python experiments/qwen_mixed_sweep_ab.py "$SLAB"`
 and add `--wide` for the second case. The online regression suite also
 checks independent prompt histories, chunked arrivals, slot reuse, mixed
 request completion and waves up to 512 rows.
+
+## 2. Persistent rolling KV slots
+
+[MLX-LM's batched cache](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/models/cache.py)
+motivates keeping generation state across admissions. The contiguous Qwen
+arena now preserves physical rows, fills freed slots, stores only a
+32-token write reserve, and expands the time dimension geometrically as
+generation progresses. Native GQA reads consecutive active slot ranges.
+Compaction occurs at dimension growth, after the arena becomes mostly
+empty, or when fragmentation would create more than four attention
+launches per layer.
+
+A paired ABBA replay constructs 4,096 tokens of KV using actual
+Qwen3-30B layers 0–3. It performs 12 identical admission, departure,
+replacement and decode cycles per arm, including ragged long documents.
+The previous allocator reserves the longest generation budget for all
+rows and rebuilds their KV on membership changes. The new arena transfers
+only committed live histories during resize.
+
+| Metric (four layers, 12 cycles) | Previous | Persistent slots | Improvement |
+|---|---:|---:|---:|
+| Admission/bind time | 73.24 ms | 19.93 ms | 3.67× |
+| Bind + decode time | 137.92 ms | 80.94 ms | 1.70× |
+| Explicit retained KV copies | 391.20 MiB | 65.31 MiB | 5.99× less |
+| Peak arena tensor size | 256.13 MiB | 130.00 MiB | 1.97× smaller |
+| Peak Metal allocation above initial active memory | 450.60 MiB | 178.53 MiB | 2.52× smaller |
+
+The real-weight hidden states and all sampled live KV values agree
+exactly across all four trials. The growth-boundary regression compares
+the complete committed KV against the fixed arena. A full 48-layer
+8 + 2 mixed-request [replay with persistent slots](mixed-wide-rolling.jsonl)
+also reproduces every previous output token and SSD byte count.
+
+The first compact-and-gather [screening](rolling-kv-screening.jsonl)
+increased survivor transfer volume because ragged padded rows were
+gathered at every admission. Mapping native attention to physical spans
+eliminated that extra movement. See [accepted paired replay](rolling-kv.jsonl);
+reproduce with `PYTHONPATH=. python experiments/qwen_rolling_kv_ab.py "$SLAB"`.
+Copy counts describe explicit live-history transfers, while the Metal
+peak includes transient allocations and active model buffers.
