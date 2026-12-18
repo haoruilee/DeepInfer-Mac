@@ -314,7 +314,14 @@ set the converted slab's `config.json` to use static YaRN. The tested
 for ordinary short requests. See the
 [41K seed and warm-lookup measurements](paper/logs/night18/#qwen-41k-context).
 The lossless BF16 prefix-compression prototype is available as an experiment
-patch there; the standard serving cache uses BF16 contiguous or shared pages.
+patch there. For memory-limited contiguous greedy MoE serving, add
+`--kv-bits 8` to compress the live decode arena with affine Q8 groups.
+The fused Metal attention reads packed codes directly and shares
+dequantized vectors across query heads. The arena occupies 56.25% of
+the BF16 tensor bytes; a [real-weight 16K-context replay](paper/logs/dec18-five-optimizations/#3-packed-q8-kv)
+measures 1.12× faster four-row decode through four layers. BF16 remains
+the default for precision-sensitive decoding; Q8 trades precision for capacity,
+while prompt construction and stored prompt pages retain BF16.
 
 For queued compact requests with all experts resident, use
 `--resident-compact-rows 8`, `16`, or `32`. With Qwen3-30B-A3B, `--cache-gb 16`
@@ -476,6 +483,7 @@ Regenerate all figures from the published experiment records with `python script
 | `--prefill-chunk N` | 4,096 (DeepSeek single request), 256 (Qwen single resident; wide workers adapt) | Wider chunks share more expert reads but use more temporary memory. See the [16K DeepSeek width and mHC replay](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt). |
 | `--packed-kv` | off, DeepSeek | Preserve original FP4 compressed KV codes; unpack only selected rows. |
 | `--paged-attention` | off, Qwen resident | Share full KV pages and grow private tails on demand. Requires resident greedy MoE. |
+| `--kv-bits 8` | 16 (BF16), Qwen MoE | Affine Q8 live contiguous decode cache with fused packed attention; choose this for memory-constrained greedy serving. |
 | `--resident-compact-rows` / `--compact-rows` | 4 / 16, Qwen | Resident wave up to 32, streamed wave up to 512. |
 | `--skip-miss 0.08` | off | Skip an uncached expert carrying < 8% of a token's routing weight. Earlier, non-interleaved measurement: +19% decode speed; top-1 agreement 91.2% → 88.8%. |
 | `--skip-miss 0.12` | off | +29% decode speed, agreement 88.8%, NLL +13%. |

@@ -40,6 +40,7 @@ from deepinfer_mac import pipeline as PL  # noqa: E402
 from deepinfer_mac import scaling as SC  # noqa: E402
 from deepinfer_mac.model.ops import rope_table
 from deepinfer_mac.paged_attention import PageCursor
+from deepinfer_mac import qwen_quantized_kv as Q8
 from deepinfer_mac.store import ExpertStore  # noqa: E402
 from hw_profiler import HardwareProfiler, analyze_moe_routing_histogram, flush_apfs_vnode_ubc  # noqa: E402
 
@@ -374,6 +375,22 @@ class QwenGQA:
         if isinstance(pos, PageCursor):
             q, k = self._rotate(q, pos.offsets), self._rotate(k, pos.offsets)
             o = pos.attend(q, k, v, k_cache, v_cache, prefix=prefix)
+        elif k_cache.dtype == mx.uint32:
+            if isinstance(pos, (int, np.integer)):
+                p = int(pos)
+                q, k = self._rotate(q, p), self._rotate(k, p)
+                k_cache[:, :, p:p+1], v_cache[:, :, p:p+1] = Q8.quantize_pair(k, v)
+                positions = mx.full((B,), p, mx.int32)
+                physical = mx.arange(B, dtype=mx.int32)
+                length = p + 1
+            else:
+                cursor = pos if isinstance(pos, RaggedCursor) else RaggedCursor(pos, a.n_kv_heads)
+                q, k = self._rotate(q, cursor.offsets), self._rotate(k, cursor.offsets)
+                packed_k, packed_v = Q8.quantize_pair(k, v)
+                k_cache[cursor.write] = packed_k.squeeze(2)
+                v_cache[cursor.write] = packed_v.squeeze(2)
+                positions, physical, length = cursor.offsets, cursor.write[0].reshape(-1), cursor.limit
+            o = Q8.attention(q, k_cache, v_cache, positions, physical, length)
         elif isinstance(pos, (int, np.integer)):
             p = int(pos)
             q, k = self._rotate(q, p), self._rotate(k, p)
@@ -1553,9 +1570,12 @@ class RollingKVState:
     when dimensions grow, or when compaction releases a large dead arena.
     """
 
-    def __init__(self, a, lo, hi):
+    def __init__(self, a, lo, hi, kv_bits=16):
         self.a = a
         self.lo, self.hi = lo, hi
+        self.kv_bits = kv_bits
+        self.width = a.head_dim // Q8.GROUP * Q8.WORDS if kv_bits == 8 else a.head_dim
+        self.dtype = mx.uint32 if kv_bits == 8 else mx.bfloat16
         self.capacity, self.max_cap = 0, 0
         self.slots = []
         self.k_cache, self.v_cache = {}, {}
@@ -1577,14 +1597,14 @@ class RollingKVState:
         for cache in (self.k_cache, self.v_cache):
             for i in range(self.lo, self.hi):
                 old = cache.get(i)
-                buf = mx.zeros((rows, a.n_kv_heads, cap, a.head_dim), mx.bfloat16)
+                buf = mx.zeros((rows, a.n_kv_heads, cap, self.width), self.dtype)
                 for length, pairs in groups.items():
                     dst, src = zip(*pairs)
                     if len(pairs) == 1:
                         buf[dst[0]:dst[0]+1, :, :length] = old[src[0]:src[0]+1, :, :length]
                     else:
                         buf[mx.array(dst), :, :length] = old[mx.array(src), :, :length]
-                    self.retained_copy_bytes += len(pairs) * length * a.n_kv_heads * a.head_dim * 2
+                    self.retained_copy_bytes += len(pairs) * length * a.n_kv_heads * self.width * self.dtype.size
                 cache[i] = buf
         self.capacity, self.max_cap = rows, cap
 
@@ -1632,8 +1652,13 @@ class RollingKVState:
             for j, kv in arriving.items():
                 key, value = kv.layer(i)
                 dst = assigned[j]
+                if self.kv_bits == 8:
+                    key, value = Q8.quantize_pair(key, value)
                 self.k_cache[i][dst:dst+1, :, :kv.length] = key
                 self.v_cache[i][dst:dst+1, :, :kv.length] = value
+            if self.kv_bits == 8 and arriving:
+                # Finish each layer's upload before packing the next one.
+                mx.eval(self.k_cache[i], self.v_cache[i])
         self.slots = [assigned[j] for j in order]
         self.positions = np.array([positions[j] for j in order], dtype=np.int32)
         self.ragged = changed and bool(kept) or min(positions) != max(positions)

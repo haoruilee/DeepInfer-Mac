@@ -72,7 +72,12 @@ router emits normalized Top-8 weights and physical expert slots in one SIMD pass
 When weights stream, wide BF16 expert pairs with FP32 weighted reduction amortize SSD reads across
 many independent rows. Each row retains its own causal attention history.
 
-The worker in `deepinfer_mac/qwen_server.py` interleaves prefill and decode, and refills vacant rows.
+The worker in `deepinfer_mac/qwen_server.py` combines SSD-backed prefill chunks and live decode tokens
+in a single expert sweep. Their separate attention histories meet at the layer router, where each
+shared expert can serve both kinds of work from one slab lease. The default contiguous arena keeps
+surviving physical slots, fills vacancies and expands the time dimension as generation proceeds.
+Native GQA reads consecutive live spans, so a departure can release a slot without rebuilding
+every other request.
 Resident compact waves default to four rows and can grow to 32; streamed compact waves default to 16
 and can grow to 512. A compact request is one message of at most 256 UTF-8 bytes, with an output cap
 of 128 tokens. The streamed 128-request study finished in 17.15 s rather than 99.01 s at width 16.
@@ -91,6 +96,12 @@ The four-query, 25,776-token warm lookup took 3.05–3.22 s with page borrowing 
 Paged attention remains off by default; changing reduction order can change tokens. The static-YaRN
 41K BF16 prefix compression is a separate [experimental patch](../paper/logs/night18/#qwen-41k-context),
 while the released cache supports the contiguous and shared-page paths.
+With `--kv-bits 8`, the contiguous live arena packs each 32 BF16 channels into eight Q8 code
+words plus a BF16 scale/bias word. A single SIMD dispatch packs K and V; the split-context
+attention reads the packed physical slots and reuses each affine decode across four query heads
+when the GQA geometry allows it. Prefill and the prompt page cache retain BF16. The
+[real-weight serving follow-up](../paper/logs/dec18-five-optimizations/) measures the mixed sweeps,
+rolling arena and Q8 decode tradeoff.
 Static YaRN uses the shared inverse-frequency table with precise Metal sine and cosine reduction for
 long positions, including ragged batches.
 

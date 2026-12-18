@@ -58,8 +58,11 @@ class ReplyQueue(asyncio.Queue):
 
 
 class Backend:
-    def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False, *, prefill_chunk=None):
+    def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False, *, prefill_chunk=None, kv_bits=16):
         self.paged = paged
+        self.kv_bits = kv_bits
+        if kv_bits not in (8, 16):
+            raise ValueError("Qwen KV precision is 8 or 16 bits")
         self.prefill_chunk = prefill_chunk
         self.peak_shared_pages = 0
         self.peak_borrowed_pages = 0
@@ -86,6 +89,9 @@ class Backend:
         if paged and (draft_tokens or not self.resident or self.model.a.head_dim not in (32, 64, 128)):
             self.model.close()
             raise ValueError("paged attention requires resident greedy Qwen with head dimension 32, 64 or 128")
+        if kv_bits == 8 and (paged or draft_tokens or not self.model.a.is_moe or self.model.a.head_dim not in (32, 64, 128)):
+            self.model.close()
+            raise ValueError("8-bit KV requires contiguous greedy Qwen MoE with head dimension 32, 64 or 128")
         if draft_tokens and not self.resident:
             self.model.close()
             raise ValueError("Qwen speculation requires enough cache for all experts")
@@ -194,6 +200,11 @@ class Backend:
             self.history.popitem(last=False)
 
     def generate(self, chat):
+        if self.kv_bits == 8:
+            for events in self.batch([chat]):
+                for _, text, finish in events:
+                    yield text, finish
+            return
         encoded = self.encode(chat)
         first = self.restore_complete_prompt(encoded) if self.resident and not self.draft_tokens else None
         if first is not None:
@@ -222,7 +233,7 @@ class Backend:
 
     def batch(self, chats):
         """Offline entry point using the same worker as the HTTP scheduler."""
-        if len(chats) == 1:
+        if len(chats) == 1 and self.kv_bits == 16:
             for text, finish in self.generate(chats[0]):
                 yield [(0, text, finish)]
             return
@@ -284,7 +295,7 @@ class RollingBatch:
         # the device's one-token resident lookahead.
         self.close()
         if self.wave is None:
-            self.wave = qwen.RollingKVState(model.a, model.lo, model.hi)
+            self.wave = qwen.RollingKVState(model.a, model.lo, model.hi, self.backend.kv_bits)
             self.order = []
         previous = {row: i for i, row in enumerate(self.order)}
         arrivals = deque(row for row, state in self.rows.items() if state.kv is not None)
@@ -557,7 +568,7 @@ def choose_request(backlog, history, active):
 
 
 def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False,
-                    paged=False, prefill_chunk=None, compact_rows=16, resident_compact_rows=4):
+                    paged=False, prefill_chunk=None, compact_rows=16, resident_compact_rows=4, kv_bits=16):
     root = Path(root)
     pending = asyncio.Queue()
     stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
@@ -567,7 +578,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         with ThreadPoolExecutor(1) as worker:
             loop = asyncio.get_running_loop()
             backend = await loop.run_in_executor(
-                worker, partial(Backend, root, cache_gb, draft_tokens, draft_root, paged, prefill_chunk=prefill_chunk))
+                worker, partial(Backend, root, cache_gb, draft_tokens, draft_root, paged,
+                                prefill_chunk=prefill_chunk, kv_bits=kv_bits))
             if resident_compact_rows > 4 and (not backend.resident or draft_tokens or expert_affinity):
                 await loop.run_in_executor(worker, backend.model.close)
                 raise ValueError("wide resident waves require resident greedy Qwen without expert affinity")
@@ -590,7 +602,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         stats["contiguous_kv_copy_bytes"] = backend.contiguous_kv_copy_bytes
         stats["peak_contiguous_kv_bytes"] = backend.peak_contiguous_kv_bytes
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
-                    paged=backend.paged, peak_shared_pages=backend.peak_shared_pages,
+                    paged=backend.paged, kv_bits=backend.kv_bits, peak_shared_pages=backend.peak_shared_pages,
                     peak_borrowed_pages=backend.peak_borrowed_pages)
 
     @app.get("/v1/models")

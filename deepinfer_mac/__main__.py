@@ -77,6 +77,8 @@ def chat(a):
 def serve(a):
     import uvicorn
 
+    if a.kv_bits == 8 and a.backend != "qwen":
+        raise ValueError("--kv-bits 8 requires --backend qwen")
     if a.paged_attention and a.backend != "qwen":
         raise ValueError("--paged-attention requires --backend qwen")
     if a.compact_rows is not None and a.backend != "qwen":
@@ -92,7 +94,7 @@ def serve(a):
         width = a.spec_k if a.spec or a.draft_model else 0
         app = create_qwen_app(a.model, a.cache_gb if a.cache_gb is not None else 4, width, a.draft_model,
                               paged=a.paged_attention, prefill_chunk=a.prefill_chunk, compact_rows=a.compact_rows or 16,
-                              resident_compact_rows=a.resident_compact_rows or 4)
+                              resident_compact_rows=a.resident_compact_rows or 4, kv_bits=a.kv_bits)
         return uvicorn.run(app, host=a.host, port=a.port, log_level="info")
 
     from .server import create_app
@@ -139,6 +141,8 @@ def main(argv=None):
         if name == "serve":
             p.add_argument("--backend", choices=["deepseek", "qwen"], default="deepseek")
             p.add_argument("--paged-attention", action="store_true", help="read resident Qwen decode KV directly through Metal page tables")
+            p.add_argument("--kv-bits", type=int, choices=(8, 16), default=16,
+                           help="Qwen contiguous decode KV precision (8: affine quantization, 16: BF16)")
             p.add_argument("--compact-rows", type=int, choices=(16, 32, 64, 128, 256, 512),
                            help="maximum SSD-streamed Qwen compact wave (default: 16)")
             p.add_argument("--resident-compact-rows", type=int, choices=(4, 8, 16, 32),

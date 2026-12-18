@@ -1,13 +1,15 @@
 """Resident Qwen scheduling, page lifetime and fairness."""
 import asyncio
+from collections import deque
 
 import httpx
 import pytest
 import mlx.core as mx
+import numpy as np
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from test_cross_model_generality import _make_synthetic_qwen_checkpoint, convert_checkpoint
-from deepinfer_mac import qwen_server
+from deepinfer_mac import qwen_server, qwen_quantized_kv as Q8
 from deepinfer_mac.qwen_pages import PromptPages
 from deepinfer_mac.qwen_server import Backend, Chat, ReplyQueue, choose_request, create_qwen_app, qwen
 
@@ -219,6 +221,52 @@ def test_rolling_arena_reuses_physical_slots_and_grows_at_the_write_boundary(tmp
         model.close()
 
 
+def test_q8_direct_attention_matches_dequantized_reference_for_ragged_slots():
+    mx.random.seed(42)
+    q = mx.random.normal((2, 32, 1, 128)).astype(mx.bfloat16)
+    k = mx.random.normal((3, 4, 2080, 128)).astype(mx.bfloat16)
+    v = mx.random.normal(k.shape).astype(mx.bfloat16)
+    keys, values = Q8.quantize_pair(k, v)
+    slots = mx.array([0, 2], mx.int32)
+    positions = mx.array([1003, 2048], mx.int32)
+    mask = mx.arange(2049)[None, None, None, :] <= positions[:, None, None, None]
+    for original, packed in ((k, keys), (v, values)):
+        assert all(mx.array_equal(a, b).item() for a, b in zip(
+            Q8.unpack(packed), mx.quantize(original, group_size=Q8.GROUP, bits=8), strict=True))
+    unpacked_k, unpacked_v = (mx.dequantize(*Q8.unpack(c), group_size=Q8.GROUP, bits=8)[slots, :, :2049]
+                              for c in (keys, values))
+    ref = mx.fast.scaled_dot_product_attention(q, unpacked_k, unpacked_v, scale=128**-0.5, mask=mask)
+    actual = Q8.attention(q, keys, values, positions, slots, 2049)
+    assert mx.allclose(actual, ref, rtol=0.025, atol=0.003).item()
+    assert keys.nbytes * 16 == k.nbytes * 9
+
+
+def test_q8_rolling_growth_preserves_quantized_prefix(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = qwen.QwenSlabModel(root, cache_gb=0.01, cold_start=False)
+    try:
+        slots = model.resident_slot_table()
+        _, kvs, _ = qwen.prefill_stage_batch(model, model.embed([3] * 29 + [5] * 19), [29, 19],
+                                              resident_slots=slots)
+        wave = qwen.RollingKVState(model.a, model.lo, model.hi, kv_bits=8)
+        wave.rebind(kvs, [29, 19])
+        before = [Q8.quantize_pair(kv.k[i], kv.v[i]) for kv in kvs for i in model.layers]
+        initial = wave.max_cap
+        for _ in range(initial - 29 + 2):
+            h = qwen.step_stage_wave(model, wave, model.embed([11, 13]), resident_slots=slots)
+            mx.eval(h)
+        assert wave.max_cap > initial
+        assert wave.retained_copy_bytes > 0
+        for row, kv in enumerate(kvs):
+            for i in model.layers:
+                for ref, actual in zip(before[row * len(model.layers) + i],
+                                       (wave.k_cache[i], wave.v_cache[i]), strict=True):
+                    assert mx.array_equal(ref, actual[row:row+1, :, :kv.length]).item()
+    finally:
+        model.close()
+
+
 @pytest.fixture
 def tokenized_slab(tmp_path):
     root = tmp_path / "slab"
@@ -250,10 +298,11 @@ def test_live_completed_prompt_replay_beyond_page_budget(tokenized_slab, monkeyp
         backend.model.close()
 
 
-@pytest.mark.parametrize("paged,streamed", [(False, False), (True, False), (False, True)])
-def test_online_refill_preserves_independent_streams(tokenized_slab, paged, streamed):
+@pytest.mark.parametrize("paged,streamed,kv_bits", [
+    (False, False, 16), (True, False, 16), (False, True, 16), (False, False, 8)])
+def test_online_refill_preserves_independent_streams(tokenized_slab, paged, streamed, kv_bits):
     root = tokenized_slab
-    app = create_qwen_app(root, 262144 / 2**30 if streamed else 0.01, paged=paged)
+    app = create_qwen_app(root, 262144 / 2**30 if streamed else 0.01, paged=paged, kv_bits=kv_bits)
 
     async def run():
         async with app.router.lifespan_context(app), httpx.AsyncClient(
@@ -274,6 +323,7 @@ def test_online_refill_preserves_independent_streams(tokenized_slab, paged, stre
             assert stats["scheduler"]["refills"] >= 2
             assert stats["scheduler"]["completed"] == 14
             assert stats["resident"] == (not streamed)
+            assert stats["kv_bits"] == kv_bits
             assert stats["scheduler"]["max_rows"] == 4
             if streamed:
                 assert stats["prefix_bytes"] == 0
@@ -294,6 +344,66 @@ def test_online_refill_preserves_independent_streams(tokenized_slab, paged, stre
             assert stats["prefix_bytes"] > 0
             assert await ask(6, 3, 268) == expected[5]
             assert (await client.get("/stats")).json()["reused_tokens"] >= 256
+
+    asyncio.run(run())
+
+
+def test_streamed_q8_refills_preserve_logits_on_equal_token_histories(tokenized_slab, monkeypatch):
+    app = create_qwen_app(tokenized_slab, 262144 / 2**30, kv_bits=8)
+
+    async def run():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            backend = app.state.backend
+            head, emit = backend.model.head, qwen_server.Row.emit
+            waiting = deque()
+            captured = {}
+            phase = "serial"
+
+            def record_head(h):
+                logits = head(h)
+                waiting.extend(np.array(logits.astype(mx.float32)))
+                return logits
+
+            def record_emit(state, row, token, backend, events):
+                key = (phase, state.chat.messages[0].content)
+                captured.setdefault(key, []).append((token, waiting.popleft()))
+                return emit(state, row, token, backend, events)
+
+            monkeypatch.setattr(backend.model, "head", record_head)
+            monkeypatch.setattr(qwen_server.Row, "emit", record_emit)
+            jobs = [(1, 2, 4), (2, 12, 4), (3, 5, 4), (4, 8, 4),
+                    (5, 4, 4), (6, 3, 268), (7, 1, 4)]
+
+            async def ask(n, limit, repeat):
+                res = await client.post("/v1/chat/completions", json={
+                    "messages": [dict(role="user", content=(str(n)+" ")*repeat)], "max_tokens": limit})
+                res.raise_for_status()
+                assert res.json()["choices"][0]["finish_reason"] == "length"
+
+            for job in jobs:
+                await ask(*job)
+            phase = "mixed"
+            await asyncio.gather(*(ask(*job) for job in jobs))
+            for n, limit, repeat in jobs:
+                prompt = (str(n)+" ")*repeat
+                separate, mixed = captured["serial", prompt], captured["mixed", prompt]
+                assert len(separate) == len(mixed) == limit
+                for (a, left), (b, right) in zip(separate, mixed, strict=True):
+                    # Different FFN shapes may move a near-tied BF16 logit
+                    # by one ULP. Compare the logits for equal token histories;
+                    # the two greedy continuations then have distinct inputs.
+                    assert np.linalg.norm(left - right) <= 0.04 * np.linalg.norm(left)
+                    if a != b:
+                        assert left[a] - left[b] <= 0.025
+                        assert right[b] - right[a] <= 0.025
+                        break
+            stats = (await client.get("/stats")).json()
+            assert stats["kv_bits"] == 8
+            assert stats["scheduler"]["mixed_steps"] > 0
+            assert stats["scheduler"]["refills"] >= 2
+            assert stats["scheduler"]["completed"] == 14
 
     asyncio.run(run())
 

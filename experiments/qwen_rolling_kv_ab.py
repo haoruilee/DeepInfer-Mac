@@ -72,7 +72,7 @@ class SplitArena(RollingBatch):
 
 
 def replay(model, slots, prefix, tokens, rolling):
-    batch = (RollingBatch if rolling else SplitArena)(SimpleNamespace(model=model))
+    batch = (RollingBatch if rolling else SplitArena)(SimpleNamespace(model=model, kv_bits=16))
     gc.collect()
     mx.clear_cache()
     mx.reset_peak_memory()
