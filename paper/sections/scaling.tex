@@ -165,8 +165,25 @@ for $1\le N\le L$ stages in one pipeline pod, and $K\,\Theta(L,\dots)$ across $K
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{figures/scaling.pdf}
-\caption{(a) Burst GPU power ($p_{90}$) versus active GPU clock across \ScaleThermSamples{} \texttt{powermetrics} samples on M4 and M3 MacBook Airs; removing idle slack ($u\!:\!0.68\to 1.0$) forces DVFS down the $f^{1.88}$ curve to meet the passive thermal budget $P_{\mathrm{th}}$. (b) Measured aggregate decode throughput across 1--4 24\,GB MacBook Airs for wave pipelining (\texttt{v5} fan-cooled and \texttt{v4} passive) against Expert Parallelism, conventional LRU+FIFO MoE offloading, a FlexGen four-stage weight-major sweep and an Exo-style 1-wave ring. (c) Multi-regime scaling law across a single 40-stage wave-pipeline pod ($N\le 40$) and data-parallel pods ($N>40$), overlaid with measured $N=1$--$4$ points.}
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.2pt}\includegraphics[scale=0.44]{figures/scaling_a.pdf}\\[-0.5pt]
+{\footnotesize \textbf{(a)} Burst GPU power versus clock.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.44]{figures/scaling_b.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} Measured 1--4 laptop scaling.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\vspace*{1.1pt}\includegraphics[scale=0.44]{figures/scaling_c.pdf}\\[-1.5pt]
+{\footnotesize \textbf{(c)} Multi-pod scaling projection.}
+\end{minipage}
+\caption{Thermal DVFS coupling, measured 1--4 Mac scaling and analytical multi-pod projections for the 338\,GiB MoE.
+(a) Burst GPU power ($p_{90}$) versus active clock across \ScaleThermSamples{} \texttt{powermetrics} samples on M4 and M3 MacBook Airs; removing stage idle slack ($u\!:\!0.68\to 1.0$) drives DVFS down the $f^{1.88}$ curve toward the passive thermal ceiling $P_{\mathrm{th}}$.
+(b) Aggregate decode throughput across one to four 24\,GB MacBook Airs for wave pipelining on shared and 64-distinct prompts compared with Expert Parallelism, conventional LRU+FIFO offloading, a FlexGen four-stage sweep and an Exo single-wave ring.
+(c) Analytical scaling law across a 40-stage pipeline pod ($N\le 40$) and data-parallel pods ($N>40$), overlaid with measured $N=1$--$4$ hardware points.}
 \label{fig:scaling}
 \end{figure}
 
@@ -277,8 +294,31 @@ R7 & Endpoint host-placement inversion (desktop M4 \texttt{.1} on \texttt{29-39+
 
 \begin{figure}[!t]
 \centering
-\includegraphics[width=\linewidth]{figures/ablation.pdf}
-\caption{(a) Strictly controlled 7-rung single-variable 4-Mac ablation waterfall ($B=2560$, $4.0\,\mathrm{GiB}$ slab, 16 steps), showing monotonic throughput gains (\AblRZeroSteady{} $\to$ \AblRSixSteady{}\,tok/s steady-state, \AblWaterfallTotalSpdSteadyX$\times$) and $-\AblWaterfallSSDSavePct\%$ NVMe read reduction at constant memory. (b) Measured 4-Mac Thunderbolt \texttt{bridge0} communication cost: 4-wave boundary handoffs (\AblTBWaveAlignedMs{}--\AblTBWaveFoldedMs{}\,ms, $\le 0.27\%$ of stage time) vs.\ 72-collective MoE EP (\AblTBEPCommStepS{}\,s/step, \AblTBEPOverWaveX$\times$ higher). (c) Out-of-core \AblIOStreamGB{}\,GB expert streaming on 24\,GB M4 unified memory: zero-copy \texttt{F\_NOCACHE} \texttt{preadv} (\AblIONocGBs{}\,GB/s, $0$\,GB OS cache bloat) vs.\ buffered \texttt{preadv} and Prima.cpp-style OS \texttt{mmap} (\AblIOMmapGBs{}\,GB/s, \AblIOSpdOverMmapX$\times$ slower). (d) Corollary~\ref{cor:dvfs-inversion} DVFS control-law inversion on fanless M4 MacBook Air: GPU keep-warm accelerates sub-ms $B=1$ bursts (\AblKWMicroSpdX$\times$) but degrades sustained multi-second wave compute by \AblKWSlowdownSteadyPct\%.}
+\begin{minipage}[t]{0.505\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.50]{figures/ablation_a.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} Seven-rung 4-Mac cumulative waterfall.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.475\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.5pt}\includegraphics[scale=0.50]{figures/ablation_b.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} Thunderbolt wave handoff versus collectives.}
+\end{minipage}\\[6pt]
+\begin{minipage}[t]{0.505\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.50]{figures/ablation_c.pdf}\\[-2pt]
+{\footnotesize \textbf{(c)} Out-of-core unified-memory I/O paths.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.475\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.5pt}\includegraphics[scale=0.50]{figures/ablation_d.pdf}\\[-3.5pt]
+{\footnotesize \textbf{(d)} Fanless DVFS keep-warm inversion.}
+\end{minipage}
+\caption{Controlled four-Mac ablation waterfall and Apple Silicon unified-memory micro-benchmarks.
+(a) Single-variable 4-Mac waterfall ($B=2560$, 4.0\,GiB slab, 16 steps), raising steady-state throughput from \AblRZeroSteady{} to \AblRSixSteady{}\,tok/s (\AblWaterfallTotalSpdSteadyX$\times$) and cutting cluster NVMe traffic by \AblWaterfallSSDSavePct\% at constant memory.
+(b) Measured 4-Mac Thunderbolt \texttt{bridge0} wire time per step: four-wave boundary handoffs (\AblTBWaveAlignedMs{}--\AblTBWaveFoldedMs{}\,ms) versus 72-collective MoE Expert Parallelism (\AblTBEPCommStepS{}\,s, \AblTBEPOverWaveX$\times$ higher).
+(c) Cold \AblIOStreamGB{}\,GB expert streaming on 24\,GB M4 unified memory: zero-copy \texttt{F\_NOCACHE} \texttt{preadv} (\AblIONocGBs{}\,GB/s, zero OS cache bloat) versus buffered \texttt{preadv} and OS \texttt{mmap} (\AblIOMmapGBs{}\,GB/s).
+(d) Sustained multi-second wave compute on a fanless M4 MacBook Air, where thermal-slack resting maintains \AblKWSlackTFLOPS{}\,TFLOP/s while GPU keep-warm increases steady-state burst time by \AblKWSlowdownSteadyPct\%.}
 \label{fig:ablation}
 \end{figure}
 
@@ -381,8 +421,43 @@ A natural systems question is whether \method{}'s gains depend on DeepSeek-V4.1-
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\linewidth]{figures/generality.pdf}
-\caption{Cross-architecture generality and multi-level hardware profiling across 1--4 fanless 24\,GB MacBook Airs (\texttt{paper/logs/cross\_model\_generality.json} and \texttt{paper/logs/cross\_model\_deep\_profiling.json}). (a)~$1\to 4$ Mac scaling at matched per-wave batch $B_{\mathrm{wave}}=256$ across three distinct architectures (MLA/YOCO 748.5B MoE, Standard GQA 30.5B 128-Expert MoE, and 100\% Dense 14.8B GQA). (b)~Four-Mac scheduling paradigm comparison ($W=1$ Exo/Prima ring, $W=4$ unanchored LRU / FlexGen sweep, and our full $W=4$ anchored + coupled-DP engine) across non-DeepSeek weights and 700B/405B-scale structural modes. (c)~Synchronized Metal per-operator and exposed NVMe I/O wait breakdown across prefill ($L=512$) and decode ($B\in\{1,256\}$). (d)~Empirical trained \texttt{Qwen3-30B-A3B} 128-expert router skew versus uniform coupon-collector theory and 4-Mac NVMe traffic reduction. (e)~$>24\,\mathrm{GB}$ unified-memory pressure ($+11.5\,\mathrm{GiB}$ wired active KV) showing OS \texttt{mmap} collapse via \texttt{vm\_compressor} thrashing versus zero-copy \texttt{F\_NOCACHE} slabs. (f)~Apple PMU whole-board energy amortization ($\mathrm{J/tok}$) and Standard GQA ragged + 24-byte in-flight EOS hot-swap goodput gains.}
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.2pt}\includegraphics[scale=0.44]{figures/generality_a.pdf}\\[2.2pt]
+{\footnotesize \textbf{(a)} Cross-family 1--4 Mac scaling.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.44]{figures/generality_b.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} Four-Mac schedulers.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.2pt}\includegraphics[scale=0.44]{figures/generality_c.pdf}\\[-1.5pt]
+{\footnotesize \textbf{(c)} Operator and NVMe share.}
+\end{minipage}\\[6pt]
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.44]{figures/generality_d.pdf}\\[-0.5pt]
+{\footnotesize \textbf{(d)} Trained 128-expert router skew.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.2pt}\includegraphics[scale=0.44]{figures/generality_e.pdf}\\[-2pt]
+{\footnotesize \textbf{(e)} I/O under 11.5\,GiB KV.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.2pt}\includegraphics[scale=0.44]{figures/generality_f.pdf}\\[3.0pt]
+{\footnotesize \textbf{(f)} Whole-board energy per token.}
+\end{minipage}
+\caption{Cross-architecture generality and hardware profiling across one to four fanless 24\,GB MacBook Airs.
+(a) Distributed scaling from one to four Macs at matched per-wave batch $B_{\mathrm{wave}}=256$ across DeepSeek-V4.1-Flash 748B MoE, Qwen3-30B-A3B 128-expert GQA MoE and Qwen3-14B dense GQA.
+(b) Four-Mac steady-state throughput comparing a single-wave ring, a four-wave unanchored LRU or FlexGen sweep and our anchored wave engine with coupled dynamic-programming stage splits.
+(c) Synchronized Metal operator and exposed NVMe wait shares across single-stream decode ($B=1$), batched decode ($B=256$) and 512-token prefill.
+(d) Empirical active-expert saturation on Qwen3-30B-A3B versus uniform coupon-collector theory, where Zipf skew cuts four-Mac NVMe reads by 18\%.
+(e) Decode throughput when out-of-core weights share 24\,GB unified memory with 11.5\,GiB of wired KV buffers, contrasting OS \texttt{mmap} page-fault thrashing with zero-copy \texttt{F\_NOCACHE} slabs.
+(f) Apple PMU whole-board energy per generated token from single-stream $B=1$ to four-Mac wave execution.}
 \label{fig:generality}
 \end{figure}
 

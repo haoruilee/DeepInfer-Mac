@@ -76,8 +76,20 @@ The working set remains much smaller than the checkpoint. Across these requests,
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{figures/working_set.pdf}
-\caption{Checkpoint storage and measured working memory. Left: the stored checkpoint is much larger than physical memory. Right: process footprint during the requests, with request boundaries marked. The footprint includes more than the expert cache and is sampled rather than an exact peak measurement. Host swap activity is reported separately.}
+\begin{minipage}[t]{0.525\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.48]{figures/working_set_a.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} Checkpoint storage versus live working memory.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.455\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.48]{figures/working_set_b.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} Sampled process footprint across five requests.}
+\end{minipage}
+\caption{Checkpoint storage and measured working memory on a 24\,GB M4 MacBook Air.
+(a) The 337.6\,GiB checkpoint exceeds physical unified memory by an order of magnitude, while the active process footprint and 4.5\,GiB expert slab stay within the 24\,GB budget.
+(b) Sampled process footprint across three generation prompts and two long-context retrieval requests, with vertical dashed lines marking request boundaries.
+The thick curve smooths the 0.5-second samples; host swap counters are reported separately in Appendix~\ref{app:measurement}.}
 \label{fig:working-set}
 \end{figure}
 
@@ -107,8 +119,8 @@ Schedule & Tokens/s & \shortstack{Relative\\time} & \shortstack{Expert payload\\
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{figures/matched_schedules.pdf}
-\caption{The incremental effect of next-layer speculation, relative to resident-expert overlap alone. Each point is one prompt--round pair with the same continuation and initial cache state; short horizontal bars mark medians. The dashed line at one marks equal time. Rotation balances schedule position; heat and shared desktop activity contribute to block-to-block variation.}
+\includegraphics[scale=0.62]{figures/matched_schedules.pdf}
+\caption{Incremental latency reduction from demand-first next-layer speculation relative to resident-expert overlap alone. Each marker shows one prompt--round block starting from identical continuation tokens and cache state; horizontal blue bars mark per-prompt medians, and the dashed reference line at 1.00 indicates equal elapsed time. Schedule order rotates across rounds to balance thermal and shared-desktop drift.}
 \label{fig:matched}
 \end{figure}
 

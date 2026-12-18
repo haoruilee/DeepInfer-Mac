@@ -12,6 +12,48 @@
 \definecolor{dsblue}{HTML}{2A78D6}
 \definecolor{dsorange}{HTML}{EB6834}
 \definecolor{dsgray}{HTML}{8A8984}
+\definecolor{hdink}{HTML}{1F1F1F}
+\definecolor{hdgray}{HTML}{595959}
+\definecolor{hdlane}{HTML}{F6F6F6}
+\definecolor{hdrose}{HTML}{DB687B}
+\definecolor{hdnavy}{HTML}{143973}
+\definecolor{hdnavyhero}{HTML}{214685}
+\definecolor{hdamber}{HTML}{F5A83C}
+\definecolor{hdinput}{HTML}{594E54}
+\pgfdeclarelayer{hdframes}
+\pgfdeclarelayer{hdshadows}
+\pgfsetlayers{hdframes,hdshadows,main}
+\newcommand\hdboxshadow[1]{%
+  \pgfextra{%
+    \begin{pgfonlayer}{hdshadows}%
+      \foreach \hdd/\hdo in {1.60/0.016,1.10/0.024,0.60/0.036,0.15/0.044,-0.35/0.046,-0.90/0.035}{%
+        \pgfmathsetmacro\hdr{max(0.3,#1+\hdd)}%
+        \fill[black,fill opacity=\hdo,rounded corners=\hdr pt]
+          ([xshift=1.1pt-\hdd pt,yshift=-1.5pt-\hdd pt]\tikzlastnode.south west) rectangle
+          ([xshift=1.1pt+\hdd pt,yshift=-1.5pt+\hdd pt]\tikzlastnode.north east);
+      }%
+    \end{pgfonlayer}%
+  }%
+}
+\tikzset{
+  hdhead/.tip={Stealth[length=5.2pt,width=5.2pt,inset=1.25pt]},
+  hdshadow/.style={append after command={\hdboxshadow{#1}}},
+  hdshadow/.default=2.8,
+  hdbase/.style={draw, line width=1.1pt, fill=white, rounded corners=2.8pt, text=hdink,
+    inner xsep=6pt, inner ysep=4.5pt, align=center, font=\footnotesize},
+  hdfrozen/.style={hdbase, draw=hdnavy, hdshadow},
+  hdcompute/.style={hdbase, draw=hdrose, hdshadow},
+  hdneutral/.style={hdbase, draw=hdgray, hdshadow},
+  hdhero/.style={hdbase, draw=white, line width=1.2pt, fill=hdnavyhero, text=white, hdshadow},
+  hdinputsq/.style={draw=black, line width=1.05pt, fill=hdinput, text=white, sharp corners,
+    minimum size=20pt, inner sep=0pt, font=\normalsize, hdshadow=0.3},
+  hdlanebox/.style={fill=hdlane, draw=none, rounded corners=4pt, inner xsep=8pt, inner ysep=7pt},
+  hddata/.style={draw=hdgray, line width=1.1pt, -hdhead, rounded corners=4pt},
+  hdmiss/.style={draw=hdamber, line width=1.1pt, dash pattern=on 3.2pt off 2.8pt, -hdhead, rounded corners=4pt},
+  hddma/.style={draw=hdamber, line width=1.15pt, -hdhead, rounded corners=4pt},
+  hdpill/.style={fill=white, draw=none, rounded corners=2pt, inner xsep=2.5pt, inner ysep=1pt,
+    font=\scriptsize\itshape, text=hdink}
+}
 \newcommand{\parahead}[1]{\paragraph{#1}}
 
 \hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=black,

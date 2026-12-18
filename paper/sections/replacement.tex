@@ -22,8 +22,19 @@ Figure~\ref{fig:replacement}a shows the replay. At the recorded capacity, the ru
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{figures/replacement.pdf}
-\caption{(a) Decode hit rate when the recorded routing is replayed with each policy, as a function of capacity relative to the recorded \PolicyLargeCache{}\,GiB. Belady's algorithm uses future requests and bounds any online policy. (b) Decode throughput of the real system with speculation on, in matched blocks that differ only in the replacement rule. Each point aggregates six blocks of 16 tokens (nine at 3.0 and 4.5\,GiB).}
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.5pt}\includegraphics[scale=0.50]{figures/replacement_a.pdf}\\[0.5pt]
+{\footnotesize \textbf{(a)} Replay decode hit rate across cache budgets.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.50]{figures/replacement_b.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} Measured decode throughput on real hardware.}
+\end{minipage}
+\caption{Cyclic expected-next-use replacement versus LRU across expert-slab capacities on a 24\,GB M3 MacBook Air.
+(a) Trace-driven decode hit rate relative to the recorded \PolicyLargeCache{}\,GiB slab budget; Belady's offline policy bounds any online rule, and cyclic replacement avoids the sub-sweep thrashing cliff of global LRU.
+(b) Measured decode throughput in matched blocks with speculation enabled, aggregating six 16-token blocks per capacity and nine blocks at 3.0 and 4.5\,GiB.}
 \label{fig:replacement}
 \end{figure}
 
@@ -87,7 +98,18 @@ Figure~\ref{fig:progress} puts the steps together. In the matched blocks, overla
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{figures/progress.pdf}
-\caption{Decode throughput across the optimizations. (a) Numbers reported in the repository at each milestone; the first is extrapolated from the first converted layers, and machine, cache accounting and token stream differ between points, making this a record of milestones under different conditions. (b) Matched blocks at \PolicyLargeCache{}\,GiB of reserved expert capacity, adding one technique at a time: the same tokens and start state in every configuration (Tables~\ref{tab:matched} and~\ref{tab:m3matched}).}
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.50]{figures/progress_a.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} Uncontrolled repository milestones.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.50]{figures/progress_b.pdf}\\[4.2pt]
+{\footnotesize \textbf{(b)} Matched single-stream ablation blocks.}
+\end{minipage}
+\caption{Single-stream decode throughput across single-device optimizations.
+(a) Historical repository milestones from an early layer-extrapolated estimate to the combined single-stream engine; host load, cache accounting and prompts vary across points.
+(b) Strictly matched decode blocks at \PolicyLargeCache{}\,GiB of reserved expert capacity on the M4 and M3 laptops, activating resident-expert overlap, demand-first speculation and cyclic replacement one step at a time on identical token streams.}
 \label{fig:progress}
 \end{figure}

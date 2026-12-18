@@ -648,109 +648,156 @@ def main():
     }
     (LOGS / "scaling_summary.json").write_text(json.dumps(summary_out, indent=2) + "\n")
 
-    # --- 3-panel figure ---
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(6.75, 2.46), gridspec_kw={"width_ratios": [0.98, 1.14, 1.08]})
+    # --- 3 standalone house-style panels (scaling_a, scaling_b, scaling_c) ---
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from house_style import PALETTE as _P, apply_style as _apply, new_panel as _panel, save_panel as _save, style_legend as _leg
+
+    _apply()
 
     # Panel (a): Empirical DVFS power-frequency law + thermal duty-cycle operating points.
+    fig1, ax1 = _panel("third")
     f_grid = np.linspace(640, 1400, 120)
-    ax1.plot(f_grid, 13.8 * (f_grid / 1375.0) ** 1.88, "-", color=C_M4, lw=1.1, label=r"M4 fit ($f^{1.88}$)")
-    ax1.plot(f_grid, 9.2 * (f_grid / 1320.0) ** 1.62, "--", color=C_M3, lw=1.0, label=r"M3 fit ($f^{1.62}$)")
-    for host, col, mk in (("M4", C_M4, "s"), ("M3", C_M3, "o")):
+    ax1.axhline(5.65, color=_P["spine"], ls="--", lw=1.7, label=r"$P_{\mathrm{th}}\approx 5.6\,\mathrm{W}$")
+    ax1.plot(f_grid, 13.8 * (f_grid / 1375.0) ** 1.88, "-", color=_P["blue"], lw=2.5, label=r"M4 ($f^{1.88}$)")
+    ax1.plot(f_grid, 9.2 * (f_grid / 1320.0) ** 1.62, "--", color=_P["pink"], lw=2.3, label=r"M3 ($f^{1.62}$)")
+    for host, col, mk in (("M4", _P["blue"], "s"), ("M3", _P["pink"], "o")):
         bins = therm["dvfs_bins"][host]["bins"]
-        ax1.scatter([b["mean_mhz"] for b in bins], [b["p90_power_w"] for b in bins],
-                    color=col, marker=mk, s=19, zorder=3)
-    ax1.axhline(5.65, color="#888888", ls=":", lw=0.8)
-    ax1.text(1415, 4.85, r"$P_{\mathrm{th}}\!\approx\!5.6\,$W (cold)", fontsize=5.9, ha="right", color="#555555")
-    ax1.annotate("u=1.0\n(888-909)", (900, 6.1), xytext=(-14, 15), textcoords="offset points",
-                 fontsize=5.8, ha="center", arrowprops={"arrowstyle": "->", "lw": 0.5, "color": "#444444"})
-    ax1.annotate("u=0.68\n(1196)", (1180, 10.1), xytext=(-22, 13), textcoords="offset points",
-                 fontsize=5.8, ha="center", arrowprops={"arrowstyle": "->", "lw": 0.5, "color": "#444444"})
-    ax1.set_xlim(630, 1430)
-    ax1.set_ylim(2.2, 16.8)
-    ax1.set_xlabel("Active GPU clock (MHz)")
-    ax1.set_ylabel("Burst GPU power (W)")
-    ax1.set_title("(a) Passive-thermal DVFS coupling", loc="left")
-    ax1.legend(frameon=False, loc="upper left", fontsize=6.2)
+        ax1.scatter(
+            [b["mean_mhz"] for b in bins],
+            [b["p90_power_w"] for b in bins],
+            color=col,
+            marker=mk,
+            s=52,
+            edgecolors="white",
+            linewidths=0.9,
+            zorder=4,
+        )
+    ax1.annotate(
+        "u=1.0\n909 MHz",
+        (900, 6.1),
+        xytext=(-14, 18),
+        textcoords="offset points",
+        fontsize=11.0,
+        fontweight="bold",
+        ha="center",
+        arrowprops={"arrowstyle": "->", "lw": 1.3, "color": _P["spine"]},
+    )
+    ax1.annotate(
+        "u=0.68\n1196 MHz",
+        (1180, 10.1),
+        xytext=(-26, 15),
+        textcoords="offset points",
+        fontsize=11.0,
+        fontweight="bold",
+        ha="center",
+        arrowprops={"arrowstyle": "->", "lw": 1.3, "color": _P["spine"]},
+    )
+    ax1.set_xlim(620, 1440)
+    ax1.set_xticks([700, 950, 1200, 1400])
+    ax1.set_ylim(0, 16.8)
+    ax1.set_yticks([0, 4, 8, 12, 16])
+    ax1.set_xlabel("Active GPU Clock (MHz)")
+    ax1.set_ylabel("Burst GPU Power (W)")
+    _leg(ax1, loc="upper left", fontsize=11.2)
+    _save(fig1, OUT, "scaling_a")
 
-    # Panel (b): All measured 1-4 laptop scaling + peer algorithms (EP, LRU+FIFO, FlexGen, Exo).
-    c_lru, c_fg, c_v5 = "#c97a3a", "#506477", "#8a2d1b"
-    mix_mean = mix_n3.get("tok_s_all_mean", v5_m64_code["tok_s_all"])
-    mix_std = mix_n3.get("tok_s_all_std", 0.0)
-    ax2.plot([1, 2, 3, 4], [base, v5_p2s["tok_s_all"], v5_p3s_hom["tok_s_all"], v5s25["tok_s_all"]],
-             "-s", color=c_v5, ms=3.8, lw=1.25, label=f"Wave v5, 1P ({v5s25['tok_s_all']:.1f})")
-    ax2.scatter([4], [v4s25["tok_s_all"]], marker="s", facecolors="none", edgecolors=C_M4, s=20, lw=0.9, zorder=5,
-                label=f"Wave v4 passive ({v4s25['tok_s_all']:.1f})")
-    ax2.plot([1, 2, 3, 4], [base, v5_p2m64["tok_s_all"], v5_p3m_hom["tok_s_all"], v5_m64_code["tok_s_all"]],
-             "-D", color=C_AFF, ms=3.5, lw=1.15, zorder=6,
-             label=f"Wave v5, 64P ({v5_m64_code['tok_s_all']:.1f})")
-    if mix_std > 0:
-        ax2.errorbar([4], [mix_mean], yerr=[mix_std], fmt="none", ecolor=C_AFF, elinewidth=0.9, capsize=2.2, zorder=6)
-    ax2.plot([1, 2, 3, 4], [base, p2m["tok_s_all"], p3mb["tok_s_all"], p4mb["tok_s_all"]],
-             "-o", color=C_M3, ms=3.0, lw=0.9, label="Wave v3, 16P (B=2048)")
-    ax2.plot([3, 4], [ep3["tok_s_all"], ep4["tok_s_all"]], "--^", color=C_EP, ms=3.5, lw=0.95,
-             label="EP-3/4, 1P (120.2)")
-    ax2.scatter([4], [lf64["tok_s_all"]], marker="P", color=c_lru, s=22, zorder=5,
-                label="LRU+FIFO, 64P (88.8)")
-    ax2.scatter([4], [fg64["tok_s_all"]], marker="X", color=c_fg, s=21, zorder=5,
-                label="FlexGen, 64P (48.9)")
-    ax2.scatter([4], [exo64m["tok_s_all"]], marker="v", color=C_EXO, s=22, zorder=5,
-                label=f"Exo 1-wave, 64P ({exo64m['tok_s_all']:.1f})")
-    ax2.axhline(100 * base, color="#888888", ls=":", lw=0.8)
-    ax2.text(0.88, 100 * base - 12.0, "100x (127)", fontsize=5.5, ha="left", color="#555555")
-    ax2.annotate(f"{v5s25['tok_s_all']:.1f}\n({v5s25['speedup_all']:.0f}x)", (4, v5s25["tok_s_all"]), xytext=(-4, 5),
-                 textcoords="offset points", fontsize=5.7, ha="center", color=c_v5, fontweight="bold")
-    ax2.annotate(f"{v5_p3s_hom['tok_s_all']:.0f}", (3, v5_p3s_hom["tok_s_all"]), xytext=(-9, 4),
-                 textcoords="offset points", fontsize=5.6, ha="center", color=c_v5)
-    ax2.annotate(f"{v5_m64_code['tok_s_all']:.1f}", (4, v5_m64_code["tok_s_all"]), xytext=(5, 2),
-                 textcoords="offset points", fontsize=5.7, ha="left", color=C_AFF, fontweight="bold")
-    ax2.annotate("120.2", (4, ep4["tok_s_all"]), xytext=(5, -5),
-                 textcoords="offset points", fontsize=5.5, ha="left", color=C_EP)
-    ax2.annotate("88.8", (4, lf64["tok_s_all"]), xytext=(5, -4),
-                 textcoords="offset points", fontsize=5.5, ha="left", color=c_lru)
-    ax2.annotate("48.9", (4, fg64["tok_s_all"]), xytext=(5, 2),
-                 textcoords="offset points", fontsize=5.5, ha="left", color=c_fg)
-    ax2.annotate(f"{exo64m['tok_s_all']:.1f}", (4, exo64m["tok_s_all"]), xytext=(5, -6),
-                 textcoords="offset points", fontsize=5.5, ha="left", color=C_EXO)
+    # Panel (b): Measured 1-4 laptop scaling + peer algorithms.
+    fig2, ax2 = _panel("third")
+    ax2.axhline(100 * base, color=_P["spine"], ls="--", lw=1.6)
+    ax2.text(2.42, 100 * base + 5.5, "100x", fontsize=10.5, fontweight="bold", ha="right", color=_P["spine"])
+    ax2.plot(
+        [1, 2, 3, 4],
+        [base, v5_p2s["tok_s_all"], v5_p3s_hom["tok_s_all"], v5s25["tok_s_all"]],
+        "-s",
+        color=_P["blue"],
+        ms=7.8,
+        mec="white",
+        mew=0.9,
+        lw=2.7,
+        zorder=6,
+        label=f"Ours 1P ({v5s25['tok_s_all']:.0f})",
+    )
+    ax2.plot(
+        [1, 2, 3, 4],
+        [base, v5_p2m64["tok_s_all"], v5_p3m_hom["tok_s_all"], v5_m64_code["tok_s_all"]],
+        "-D",
+        color=_P["pink"],
+        ms=7.4,
+        mec="white",
+        mew=0.9,
+        lw=2.5,
+        zorder=6,
+        label=f"Ours 64P ({v5_m64_code['tok_s_all']:.0f})",
+    )
+    ax2.plot(
+        [3, 4],
+        [ep3["tok_s_all"], ep4["tok_s_all"]],
+        "--^",
+        color=_P["blue_dark"],
+        ms=7.2,
+        mec="white",
+        mew=0.8,
+        lw=2.1,
+        label="EP-3/4 (120)",
+    )
+    ax2.scatter([4], [lf64["tok_s_all"]], marker="P", color=_P["sweep"][2], edgecolors="white", linewidths=0.8, s=78, zorder=5, label="LRU+FIFO (89)")
+    ax2.scatter([4], [fg64["tok_s_all"]], marker="X", color=_P["dark_gray"], edgecolors="white", linewidths=0.8, s=74, zorder=5, label="FlexGen (49)")
+    ax2.scatter([4], [exo64m["tok_s_all"]], marker="v", color=_P["base_gray"], edgecolors=_P["dark_gray"], linewidths=1.0, s=74, zorder=5, label="Exo 1-Wave (46)")
+    ax2.annotate(
+        f"{v5s25['tok_s_all']:.1f}",
+        (4, v5s25["tok_s_all"]),
+        xytext=(-4, 7),
+        textcoords="offset points",
+        fontsize=11.5,
+        ha="center",
+        color=_P["blue_dark"],
+        fontweight="bold",
+    )
+    ax2.annotate(
+        f"{v5_m64_code['tok_s_all']:.1f}",
+        (4, v5_m64_code["tok_s_all"]),
+        xytext=(6, -3),
+        textcoords="offset points",
+        fontsize=11.5,
+        ha="left",
+        color=_P["pink_dark"],
+        fontweight="bold",
+    )
     ax2.set_xticks([1, 2, 3, 4])
-    ax2.set_xlim(0.8, 4.68)
-    ax2.set_ylim(0, 245)
+    ax2.set_xlim(0.75, 4.92)
+    ax2.set_ylim(0, 260)
+    ax2.set_yticks([0, 65, 130, 195, 260])
     ax2.set_xlabel("Laptops (N)")
-    ax2.set_ylabel("Aggregate decode (tok/s)")
-    ax2.set_title("(b) Measured 1-4 laptop & peers", loc="left")
-    ax2.legend(frameon=False, loc="upper left", fontsize=4.95, handlelength=1.1, labelspacing=0.14)
+    ax2.set_ylabel("Decode Throughput (tok/s)")
+    _leg(ax2, loc="upper left", fontsize=9.6)
+    _save(fig2, OUT, "scaling_b")
 
     # Panel (c): Multi-regime Scaling Law from 1x to 10,000x with measured N=1..4 overlay.
-    ax3.loglog(ns_all, dp_same, "-", color=C_M4, lw=1.2, label="Compute-thermal")
-    ax3.loglog(ns_all, dp_aff, "-", color=C_AFF, lw=1.1, label="Mixed + affinity")
-    ax3.loglog(ns_all, dp_mix, "--", color=C_M3, lw=0.95, label="Mixed (FIFO)")
-    ax3.scatter([1, 2, 3, 4], [base, v5_p2s["tok_s_all"], v5_p3s_hom["tok_s_all"], v5s25["tok_s_all"]],
-                color=c_v5, marker="s", s=16, zorder=5)
-    ax3.scatter([2, 3, 4], [v5_p2m64["tok_s_all"], v5_p3m_hom["tok_s_all"], v5_m64_code["tok_s_all"]],
-                color=C_AFF, marker="D", s=15, zorder=6)
-    ax3.scatter([2, 3, 4], [p2m["tok_s_all"], p3mb["tok_s_all"], p4mb["tok_s_all"]],
-                color=C_M3, marker="o", s=13, zorder=4)
-    ax3.axvline(40, color="#bbbbbb", ls="--", lw=0.7)
-    ax3.text(35, 22, "1 pod\n(40L)", fontsize=5.8, ha="right", color="#666666")
+    fig3, ax3 = _panel("third")
+    ax3.axvline(40, color=_P["sep"], ls="--", lw=1.6)
+    ax3.text(34, 3800.0, "1 Pod\n(40L)", fontsize=10.5, fontweight="bold", ha="right", color=_P["spine"])
     for mult, lab in ((100, "100x"), (1000, "1,000x"), (10000, "10,000x")):
         y = mult * base
-        ax3.axhline(y, color="#cccccc", ls=":", lw=0.7, zorder=1)
-        ax3.text(1.12, y * 1.15, lab, fontsize=5.8, color="#555555")
+        ax3.axhline(y, color=_P["grid"], ls="--", lw=1.1, zorder=1)
+        ax3.text(1.15, y * 1.18, lab, fontsize=10.5, fontweight="bold", color=_P["spine"])
+    ax3.loglog(ns_all, dp_same, "-", color=_P["blue"], lw=2.6, label="Shared Prefix")
+    ax3.loglog(ns_all, dp_aff, "-", color=_P["pink"], lw=2.4, label="Mixed + Affinity")
+    ax3.loglog(ns_all, dp_mix, "--", color=_P["sweep"][2], lw=2.0, label="Mixed (FIFO)")
+    ax3.scatter([1, 2, 3, 4], [base, v5_p2s["tok_s_all"], v5_p3s_hom["tok_s_all"], v5s25["tok_s_all"]],
+                color=_P["blue"], edgecolors="white", linewidths=0.8, marker="s", s=54, zorder=5)
+    ax3.scatter([2, 3, 4], [v5_p2m64["tok_s_all"], v5_p3m_hom["tok_s_all"], v5_m64_code["tok_s_all"]],
+                color=_P["pink"], edgecolors="white", linewidths=0.8, marker="D", s=50, zorder=6)
+    ax3.grid(False)
     ax3.set_xlim(0.9, 440)
-    ax3.set_ylim(1.0, 28000)
-    ax3.set_xlabel("Laptops N (pods of 40 past N=40)")
-    ax3.set_ylabel("Aggregate decode (tok/s)")
-    ax3.set_title("(c) Fanless scaling law", loc="left")
-    ax3.legend(frameon=False, loc="lower right", fontsize=6.0, handlelength=1.25, labelspacing=0.25)
-
-    for ax in (ax1, ax2, ax3):
-        ax.grid(axis="y", color="#e6e5e1", lw=0.5)
-        ax.set_axisbelow(True)
-    fig.tight_layout(w_pad=1.15)
-    fig.savefig(OUT / "scaling.pdf")
-    fig.savefig(OUT / "scaling.png", dpi=180)
+    ax3.set_ylim(1.0, 32000)
+    ax3.set_xlabel("Laptops (N, pods of 40)")
+    ax3.set_ylabel("Decode Throughput (tok/s)")
+    _leg(ax3, loc="lower right", fontsize=10.8)
+    _save(fig3, OUT, "scaling_c")
     print(
         f"wrote results_scaling.tex (2-3 Mac MAPE={mape_23_pct:.2f}%, 2-4 Mac zero-refit MAPE={mape_all_pct:.2f}%), "
-        f"figures/scaling.pdf"
+        f"figures/scaling_{{a,b,c}}.{{pdf,png}}"
     )
 
 

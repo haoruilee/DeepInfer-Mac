@@ -188,11 +188,24 @@ def main():
         + "\n"
     )
 
-    # --- 4-Panel Publication Figure (paper/figures/ablation.pdf) ---
-    fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(7.1, 4.15))
-    plt.subplots_adjust(wspace=0.52, hspace=0.46)
+    # --- 4 standalone house-style panels (ablation_a..ablation_d) ---
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from house_style import (
+        PALETTE as _P,
+        apply_style as _apply,
+        color_yaxis as _cy,
+        hatched_bars as _hbars,
+        new_panel as _panel,
+        save_panel as _save,
+        style_legend as _leg,
+    )
+
+    _apply()
 
     # Panel (a): 7-Rung Controlled 4-Mac Waterfall (Steady & All-Step tok/s + NVMe GB/wave)
+    fig1, ax1 = _panel("half_dual")
+    ax1r = ax1.twinx()
     xs = np.arange(len(rungs))
     lbls = [lbl for _, lbl in rungs]
     all_toks = [runs[k]["tok_s_all"] for k, _ in rungs]
@@ -200,37 +213,51 @@ def main():
     ssd_gbs = [runs[k]["cluster_gb_per_wave_step"] for k, _ in rungs]
 
     w = 0.36
-    ax1.bar(xs - w / 2, all_toks, width=w, color="#a8c9ea", edgecolor=C_BLUE, lw=0.65, label="All-step tok/s")
-    bars_st = ax1.bar(xs + w / 2, std_toks, width=w, color="#b8dca0", edgecolor=C_GREEN, lw=0.65, label="Steady tok/s")
-    for idx_b in (0, 1, 2, 3, 6):
-        b = bars_st[idx_b]
-        ax1.text(b.get_x() + b.get_width() / 2, b.get_height() + 2.2, f"{std_toks[idx_b]:.0f}",
-                 ha="center", va="bottom", fontsize=5.5, color=C_GREEN, fontweight="bold")
-    ax1.set_xticks(xs, lbls, fontsize=5.6)
-    ax1.set_ylabel("Decode throughput (tok/s)")
-    ax1.set_ylim(0, max(all_toks) * 1.25)
-    ax1.set_title("(a) 4-Mac single-variable waterfall (B=2560)", loc="left")
-
-    ax1r = ax1.twinx()
-    ax1r.spines["top"].set_visible(False)
-    ax1r.spines["right"].set_linewidth(0.6)
-    ax1r.plot(xs, ssd_gbs, "-o", color=C_RED, ms=3.2, lw=1.1, label="NVMe GB/wave")
-    ax1r.set_ylabel("Cluster NVMe (GB/wave)", color=C_RED, fontsize=7.2)
-    ax1r.tick_params(axis="y", colors=C_RED, labelsize=6.5)
-    ax1r.set_ylim(0, max(ssd_gbs) * 1.28)
-    h1, l1 = ax1.get_legend_handles_labels()
-    h2, l2 = ax1r.get_legend_handles_labels()
-    ax1.legend(h1 + h2, l1 + l2, frameon=False, loc="upper left", fontsize=5.3, ncol=2)
+    b_all = _hbars(ax1, xs - w / 2, all_toks, w, _P["blue_light"], hatch="///", label="All-Step (tok/s)")
+    b_std = ax1.bar(xs + w / 2, std_toks, width=w, color=_P["blue"], edgecolor=_P["blue"], lw=0.6, label="Steady (tok/s)")
+    ln_nv = ax1r.plot(
+        xs,
+        ssd_gbs,
+        "-o",
+        color=_P["pink"],
+        ms=7.8,
+        mec="white",
+        mew=1.0,
+        lw=2.6,
+        label="NVMe (GB/wave)",
+    )
+    import matplotlib.patheffects as _pe
+    ax1r.grid(False)
+    for idx_b in (0, 1, 2, 5, 6):
+        b = b_std[idx_b]
+        ax1.annotate(
+            f"{std_toks[idx_b]:.0f}",
+            (b.get_x() + b.get_width() / 2, b.get_height()),
+            xytext=(3, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=10.4,
+            fontweight="bold",
+            color=_P["blue_dark"],
+            path_effects=[_pe.withStroke(linewidth=2.2, foreground="white")],
+        )
+    ax1.set_xlim(-0.55, 6.62)
+    ax1.set_xticks(xs, lbls, fontsize=11.8)
+    ax1.set_ylabel("Decode Throughput (tok/s)")
+    ax1.set_ylim(0, 200)
+    ax1.set_yticks([0, 50, 100, 150, 200])
+    _cy(ax1, _P["blue_text"])
+    ax1r.set_ylabel("Cluster NVMe (GB/wave)")
+    ax1r.set_ylim(0, 320)
+    ax1r.set_yticks([0, 80, 160, 240, 320])
+    _cy(ax1r, _P["pink_text"])
+    _leg(ax1, handles=[b_all, b_std, ln_nv[0]], labels=["All-Step", "Steady", "NVMe GB/w"], loc="upper left", ncol=3, fontsize=10.8)
+    _save(fig1, OUT, "ablation_a")
 
     # Panel (b): Multi-Hop Thunderbolt Transport vs. Collective Barriers (Proposition 3)
-    comm_lbls = [
-        "1-Hop\nP2P",
-        "3-Hop\nP2P",
-        "4-Wave\n1-Hop",
-        "4-Wave\nFolded",
-        "MoE EP\n(72x)",
-        "Dense TP\n(80x)",
-    ]
+    fig2, ax2 = _panel("half")
+    comm_lbls = ["1-Hop\nP2P", "3-Hop\nP2P", "4-Wave\n1-Hop", "4-Wave\nFolded", "MoE EP\n72x", "Dense TP\n80x"]
     xc = np.arange(len(comm_lbls))
     comm_ms = [
         p2p64["1_hop_r0_to_r1"]["mean_ms"],
@@ -240,27 +267,29 @@ def main():
         bud["ep_72_collectives_comm_only_s_per_step"] * 1e3,
         bud["tp_80_collectives_comm_only_s_per_step"] * 1e3,
     ]
-    cols_c = ["#b8dca0", "#d3e6b8", "#a8c9ea", "#f7e08f", "#e8b4d9", "#f2b6ae"]
-    edgs_c = [C_GREEN, C_GREEN, C_BLUE, C_GOLD, C_PURP, C_RED]
-    bc = ax2.bar(xc, comm_ms, width=0.56, color=cols_c, edgecolor=edgs_c, lw=0.7)
+    b_ours = ax2.bar(xc[:4], comm_ms[:4], width=0.52, color=_P["blue"], edgecolor=_P["blue"], lw=0.6, label="Wave Handoff (Ours)")
+    b_coll = _hbars(ax2, xc[4:], comm_ms[4:], 0.52, _P["pink_light"], hatch="///", label="Sync. Collectives")
     ax2.set_yscale("log")
-    for b, val in zip(bc, comm_ms):
+    for b, val in zip(list(b_ours) + list(b_coll), comm_ms):
         lbl = f"{val:.0f}ms" if val < 200 else f"{val/1e3:.2f}s"
-        ax2.text(b.get_x() + b.get_width() / 2, val * 1.18, lbl,
-                 ha="center", va="bottom", fontsize=5.4, fontweight="bold")
-    ax2.set_xticks(xc, comm_lbls, fontsize=5.7)
-    ax2.set_ylabel("Comm. cost / wave or step (ms)")
-    ax2.set_ylim(8, 12500)
-    ax2.set_title(f"(b) Wave vs. EP/TP wire stall ({bud['comm_amplification_ep_over_wave_x']:.1f}x lower)", loc="left")
-    ax2.text(
-        0.03, 0.93,
-        f"4-Wave: {bud['wave_aligned_pct_of_22s_stage']:.2f}-{bud['wave_folded_pct_of_22s_stage']:.2f}% of 22s stage",
-        transform=ax2.transAxes, ha="left", va="top", fontsize=5.4,
-        bbox={"boxstyle": "round,pad=0.2", "facecolor": "#f8f8f6", "edgecolor": "#cccccc", "lw": 0.5},
-    )
+        ax2.annotate(
+            lbl,
+            (b.get_x() + b.get_width() / 2, val * 1.18),
+            ha="center",
+            va="bottom",
+            fontsize=11.2,
+            fontweight="bold",
+        )
+    ax2.set_xticks(xc, comm_lbls, fontsize=11.8)
+    ax2.set_ylabel("Wire Time per Step (ms, log)")
+    ax2.set_ylim(6, 14000)
+    _leg(ax2, loc="upper left", fontsize=11.5)
+    _save(fig2, OUT, "ablation_b")
 
     # Panel (c): Unified-Memory Out-of-Core Expert Storage Path (mmap vs UBC vs F_NOCACHE)
-    io_lbls = ["OS mmap\n(Prima-style)", "OS PageCache\npreadv", "Zero-copy\nF_NOCACHE"]
+    fig3, ax3 = _panel("half_dual")
+    ax3r = ax3.twinx()
+    io_lbls = ["OS mmap", "PageCache\npreadv", "Zero-Copy\nF_NOCACHE"]
     xi = np.arange(3)
     io_gbps = [st_mm["effective_gbps"], st_buf["effective_gbps"], st_noc["effective_gbps"]]
     io_bloat = [
@@ -268,56 +297,90 @@ def main():
         max(0.0, st_buf["file_backed_delta_gb"]) + max(0.0, st_buf["compressor_delta_gb"]),
         max(0.0, st_noc["file_backed_delta_gb"]) + max(0.0, st_noc["compressor_delta_gb"]),
     ]
-    wi = 0.34
-    bi1 = ax3.bar(xi - wi / 2, io_gbps, width=wi, color=["#d9d9d9", "#f7e08f", "#b8dca0"],
-                  edgecolor=[C_GRAY, C_GOLD, C_GREEN], lw=0.7, label="Stream GB/s")
+    wi = 0.35
+    bi1 = ax3.bar(
+        xi - wi / 2,
+        io_gbps,
+        width=wi,
+        color=[_P["blue_light"], _P["blue_light"], _P["blue"]],
+        edgecolor=[_P["hatch_edge"], _P["hatch_edge"], _P["blue"]],
+        lw=0.8,
+        label="Stream Rate (GB/s)",
+    )
+    bi2 = _hbars(ax3r, xi + wi / 2, io_bloat, wi, _P["pink_light"], hatch="///", label="OS Cache Bloat (GB)")
+    ax3r.grid(False)
     for b in bi1:
-        ax3.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.06, f"{b.get_height():.2f}",
-                 ha="center", va="bottom", fontsize=5.7, fontweight="bold")
-    ax3.set_xticks(xi, io_lbls, fontsize=6.1)
-    ax3.set_ylabel("Effective stream (GB/s)")
-    ax3.set_ylim(0, max(io_gbps) * 1.46)
-    ax3.set_title("(c) Unified-memory expert streaming (>24 GB)", loc="left")
-
-    ax3r = ax3.twinx()
-    ax3r.spines["top"].set_visible(False)
-    ax3r.spines["right"].set_linewidth(0.6)
-    ax3r.bar(xi + wi / 2, io_bloat, width=wi, color="#f2b6ae", edgecolor=C_RED, lw=0.65, label="UBC+Comp. bloat (GB)")
-    ax3r.set_ylabel("OS cache+comp. bloat (GB)", color=C_RED, fontsize=7.0)
-    ax3r.tick_params(axis="y", colors=C_RED, labelsize=6.5)
-    ax3r.set_ylim(0, max(max(io_bloat) * 1.32, 1.0))
-    h3a, l3a = ax3.get_legend_handles_labels()
-    h3b, l3b = ax3r.get_legend_handles_labels()
-    ax3.legend(h3a + h3b, l3a + l3b, frameon=False, loc="upper left", fontsize=5.4)
+        ax3.annotate(
+            f"{b.get_height():.2f}",
+            (b.get_x() + b.get_width() / 2, b.get_height()),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=11.5,
+            fontweight="bold",
+            color=_P["blue_dark"],
+        )
+    for b in bi2:
+        ax3r.annotate(
+            f"{b.get_height():.1f}",
+            (b.get_x() + b.get_width() / 2, b.get_height()),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=11.5,
+            fontweight="bold",
+            color=_P["pink_dark"],
+        )
+    ax3.set_xticks(xi, io_lbls, fontsize=12.2)
+    ax3.set_ylabel("Effective Stream (GB/s)")
+    ax3.set_ylim(0, 4.8)
+    ax3.set_yticks([0.0, 1.2, 2.4, 3.6, 4.8])
+    _cy(ax3, _P["blue_text"])
+    ax3r.set_ylabel("OS Cache Bloat (GB)")
+    ax3r.set_ylim(0, 9.6)
+    ax3r.set_yticks([0.0, 2.4, 4.8, 7.2, 9.6])
+    _cy(ax3r, _P["pink_text"])
+    _leg(ax3, handles=[bi1[2], bi2], labels=["Stream Rate (GB/s)", "OS Cache Bloat (GB)"], loc="upper left", fontsize=11.2)
+    _save(fig3, OUT, "ablation_c")
 
     # Panel (d): Fanless DVFS Control-Law Inversion (Thermal-Slack Rest vs MiniMesh GPU Keep-Warm)
+    fig4, ax4 = _panel("half")
     cyc_sl = [r["cycle"] + 1 for r in sl_s["trace"]]
     tf_sl = [r["active_tflops"] for r in sl_s["trace"]]
     cyc_km = [r["cycle"] + 1 for r in km_s["trace"]]
     tf_km = [r["active_tflops"] for r in km_s["trace"]]
 
-    ax4.plot(cyc_sl, tf_sl, "-o", color=C_GREEN, ms=2.4, lw=1.15, label=f"Thermal-slack rest ({sl_s['steady_second_half_tflops']:.2f} TF/s)")
-    ax4.plot(cyc_km, tf_km, "-s", color=C_RED, ms=2.4, lw=1.15, label=f"GPU keep-warm spin ({km_s['steady_second_half_tflops']:.2f} TF/s)")
-    ax4.set_xlabel("Sustained stage cycle (1.0s active + 1.6s wait)")
-    ax4.set_ylabel("Active Metal TFLOP/s")
-    ymin = min(min(tf_sl), min(tf_km)) * 0.90
-    ymax = max(max(tf_sl), max(tf_km)) * 1.12
-    ax4.set_ylim(ymin, ymax)
-    ax4.set_title("(d) Fanless DVFS inversion vs. Keep-Warm", loc="left")
-    ax4.legend(frameon=False, loc="lower left", fontsize=5.4)
-    ax4.text(
-        0.98, 0.93,
-        f"Sub-ms B=1 burst: keep-warm {kw_micro['keep_warm_microburst_speedup_x']:.2f}x\n"
-        f"Sustained fanless stage: {kw_sust['comparison']['keep_warm_steady_slowdown_pct']:+.1f}% slower",
-        transform=ax4.transAxes, ha="right", va="top", fontsize=5.3,
-        bbox={"boxstyle": "round,pad=0.22", "facecolor": "#f8f8f6", "edgecolor": "#cccccc", "lw": 0.5},
+    ax4.plot(
+        cyc_sl,
+        tf_sl,
+        "-o",
+        color=_P["blue"],
+        ms=5.8,
+        mec="white",
+        mew=0.7,
+        lw=2.5,
+        label=f"Thermal-Slack Rest ({sl_s['steady_second_half_tflops']:.2f} TF/s)",
     )
-
-    OUT.mkdir(parents=True, exist_ok=True)
-    fig.savefig(OUT / "ablation.pdf")
-    fig.savefig(OUT / "ablation.png", dpi=200)
-    plt.close(fig)
-    print("Generated paper/results_ablation.tex, paper/figures/ablation.pdf, and paper/figures/ablation.png")
+    ax4.plot(
+        cyc_km,
+        tf_km,
+        "--s",
+        color=_P["pink"],
+        ms=5.8,
+        mec="white",
+        mew=0.7,
+        lw=2.3,
+        label=f"GPU Keep-Warm ({km_s['steady_second_half_tflops']:.2f} TF/s)",
+    )
+    ax4.set_xlabel("Sustained Stage Cycle")
+    ax4.set_ylabel("Active Compute (TFLOP/s)")
+    ax4.set_ylim(2.35, 3.15)
+    ax4.set_yticks([2.4, 2.6, 2.8, 3.0])
+    _leg(ax4, loc="lower left", fontsize=11.4)
+    _save(fig4, OUT, "ablation_d")
+    print("Generated paper/results_ablation.tex and paper/figures/ablation_{a,b,c,d}.{pdf,png}")
 
 
 if __name__ == "__main__":

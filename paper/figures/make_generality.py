@@ -133,12 +133,15 @@ def main() -> None:
     ]
     (PAPER / "results_generality.tex").write_text("".join(m_lines))
 
-    # 2. Render 6-panel publication figure
-    fig, axes = plt.subplots(2, 3, figsize=(10.8, 5.8))
-    plt.subplots_adjust(wspace=0.33, hspace=0.44)
+    # 2. Render 6 standalone house-style panels (generality_a..generality_f)
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from house_style import PALETTE as _P, apply_style as _apply, hatched_bars as _hbars, new_panel as _panel, save_panel as _save, style_legend as _leg
+
+    _apply()
 
     # Panel (a): Matched-B / Multi-Mac Scaling Speedup Across 3 Model Families
-    ax = axes[0, 0]
+    fig, ax = _panel("third")
     ns = np.array([1, 2, 3, 4])
     ds_b256 = v8["matched_B_scaling_matrix_shared_prefix"]["256"]
     sp_ds = [1.0, ds_b256["2"]["multi_node_speedup_vs_1mac_same_B"], ds_b256["3"]["multi_node_speedup_vs_1mac_same_B"], ds_b256["4"]["multi_node_speedup_vs_1mac_same_B"]]
@@ -156,20 +159,21 @@ def main() -> None:
         runs["q14b_3mac_weak_b768"]["tok_s_second_half"] / b1_q14,
         runs["q14b_4mac_w4_dp_full_b1024"]["tok_s_second_half"] / b1_q14,
     ]
-    ax.plot(ns, ns, "--", color=C_GRAY, lw=0.9, label="Ideal linear ($N\\times$)")
-    ax.plot(ns, sp_ds, "o-", color=C_GOLD, lw=1.6, ms=4.5, label="DeepSeek-V4.1 748.5B (MLA/YOCO MoE)")
-    ax.plot(ns, sp_q30, "s-", color=C_BLUE, lw=1.6, ms=4.5, label="Qwen3-30B-A3B (GQA 128-Exp MoE)")
-    ax.plot(ns, sp_q14, "^-", color=C_GREEN, lw=1.6, ms=4.5, label="Qwen3-14B (100% Dense GQA)")
+    ax.plot(ns, ns, "--", color=_P["base_gray"], lw=1.8, label="Linear (N)")
+    ax.plot(ns, sp_ds, "-o", color=_P["blue"], lw=2.6, ms=7.8, mec="white", mew=0.9, label="DeepSeek-748B")
+    ax.plot(ns, sp_q30, "-s", color=_P["pink"], lw=2.5, ms=7.5, mec="white", mew=0.9, label="Qwen3-30B MoE")
+    ax.plot(ns, sp_q14, "-^", color=_P["blue_dark"], lw=2.4, ms=7.8, mec="white", mew=0.9, label="Qwen3-14B Dense")
     ax.set_xticks(ns)
-    ax.set_xlabel("Number of 24 GB MacBook Airs ($N$)")
-    ax.set_ylabel("Cluster speedup vs. 1-Mac ($B=256$)")
-    ax.set_title("(a) 1–4 Mac Scaling Across 3 Model Families")
-    ax.legend(loc="upper left", frameon=False)
-    ax.grid(axis="y", linestyle=":", alpha=0.4)
+    ax.set_ylim(0.8, 4.8)
+    ax.set_yticks([1, 2, 3, 4])
+    ax.set_xlabel("24 GB Laptops (N)")
+    ax.set_ylabel("Speedup vs. 1-Mac")
+    _leg(ax, loc="upper left", fontsize=10.8)
+    _save(fig, OUT, "generality_a")
 
     # Panel (b): 4-Mac Distributed Scheduling Showdown Across Non-DeepSeek & Structural Modes
-    ax = axes[0, 1]
-    groups_lbl = ["Qwen3-30B\nGQA MoE", "Qwen3-14B\nDense GQA", "700B-Scale\nNon-YOCO", "405B-Scale\nDense FFN"]
+    fig, ax = _panel("third")
+    groups_lbl = ["Qwen\n30B", "Qwen\n14B", "700B\nNoYOCO", "405B\nDense"]
     w1_vals = [
         runs["q30b_4mac_w1_ring_lru_eq"]["tok_s_second_half"],
         runs["q14b_4mac_w1_ring_eq_b256"]["tok_s_second_half"],
@@ -189,39 +193,40 @@ def main() -> None:
         runs["s2_dense405b_w4_full_dp"]["tok_s_second_half"],
     ]
     xg = np.arange(len(groups_lbl))
-    bw_bar = 0.25
-    ax.bar(xg - bw_bar, w1_vals, bw_bar, color=C_RED, label="$W=1$ Ring (Exo/Prima)")
-    ax.bar(xg, mid_vals, bw_bar, color=C_GRAY, label="$W=4$ LRU / FlexGen")
-    bars_f = ax.bar(xg + bw_bar, full_vals, bw_bar, color=C_GREEN, label="Ours ($W=4$ + Anch./DP)")
+    bw_bar = 0.26
+    _hbars(ax, xg - bw_bar, w1_vals, bw_bar, _P["pink_light"], hatch="///", label="W=1 Ring")
+    ax.bar(xg, mid_vals, bw_bar, color=_P["blue_light"], edgecolor=_P["hatch_edge"], lw=0.7, label="W=4 LRU/Flex")
+    bars_f = ax.bar(xg + bw_bar, full_vals, bw_bar, color=_P["blue"], edgecolor=_P["blue"], lw=0.6, label="Ours (W=4+DP)")
     for bi, b_rect in enumerate(bars_f):
         mult = full_vals[bi] / max(w1_vals[bi], 1e-6)
-        ax.text(
-            b_rect.get_x() + b_rect.get_width() / 2.0,
-            b_rect.get_height() + max(full_vals) * 0.018,
+        ax.annotate(
             f"{mult:.1f}x",
+            (b_rect.get_x() + b_rect.get_width() / 2.0, b_rect.get_height()),
+            xytext=(0, 2.5),
+            textcoords="offset points",
             ha="center",
             va="bottom",
-            fontsize=6.0,
+            fontsize=10.8,
             fontweight="bold",
-            color=C_DARK,
+            color=_P["blue_dark"],
         )
-    ax.set_xticks(xg)
-    ax.set_xticklabels(groups_lbl, fontsize=6.3)
-    ax.set_ylabel("Steady 4-Mac throughput (tok/s)")
-    ax.set_ylim(0, max(full_vals) * 1.38)
-    ax.set_title("(b) 4-Mac Scheduling Paradigm Showdown")
-    ax.legend(loc="upper right", frameon=False, fontsize=5.5)
-    ax.grid(axis="y", linestyle=":", alpha=0.4)
+    ax.set_xticks(xg, groups_lbl, fontsize=11.5)
+    ax.set_xlabel("Architecture Mode")
+    ax.set_ylabel("4-Mac Steady (tok/s)")
+    ax.set_ylim(0, 420)
+    ax.set_yticks([0, 105, 210, 315, 420])
+    _leg(ax, loc="upper right", fontsize=10.2)
+    _save(fig, OUT, "generality_b")
 
-    # Panel (c): Micro-Architectural Per-Operator Breakdown (Prefill L=512 vs Decode B=1, 64, 256)
-    ax = axes[0, 2]
+    # Panel (c): Micro-Architectural Per-Operator Breakdown
+    fig, ax = _panel("third")
     op_cases = [
-        ("14B\nB=1", dp_q14["decode_batch_and_energy_sweep"]["1"]["operators_pct"]),
-        ("14B\nB=256", dp_q14["decode_batch_and_energy_sweep"]["256"]["operators_pct"]),
-        ("14B\nPF512", dp_q14["prefill_operator_breakdown"]["512"]["operators_pct"]),
-        ("30B\nB=1", dp_q30["decode_batch_and_energy_sweep"]["1"]["operators_pct"]),
-        ("30B\nB=256", dp_q30["decode_batch_and_energy_sweep"]["256"]["operators_pct"]),
-        ("30B\nPF512", dp_q30["prefill_operator_breakdown"]["512"]["operators_pct"]),
+        ("14B\nB1", dp_q14["decode_batch_and_energy_sweep"]["1"]["operators_pct"]),
+        ("14B\n256", dp_q14["decode_batch_and_energy_sweep"]["256"]["operators_pct"]),
+        ("14B\nPF", dp_q14["prefill_operator_breakdown"]["512"]["operators_pct"]),
+        ("30B\nB1", dp_q30["decode_batch_and_energy_sweep"]["1"]["operators_pct"]),
+        ("30B\n256", dp_q30["decode_batch_and_energy_sweep"]["256"]["operators_pct"]),
+        ("30B\nPF", dp_q30["prefill_operator_breakdown"]["512"]["operators_pct"]),
     ]
     xc = np.arange(len(op_cases))
     gqa_p = np.array([c["gqa_qkv_qknorm_rope_pct"] + c["gqa_sdpa_oproj_pct"] for _, c in op_cases])
@@ -230,19 +235,20 @@ def main() -> None:
     ffn_p = np.array([c["ffn_qmm_pct"] for _, c in op_cases])
     oth_p = np.maximum(0.0, 100.0 - (gqa_p + rt_p + io_p + ffn_p))
 
-    ax.bar(xc, io_p, 0.56, color=C_RED, label="Exposed NVMe")
-    ax.bar(xc, ffn_p, 0.56, bottom=io_p, color=C_BLUE, label="SwiGLU / qmm")
-    ax.bar(xc, gqa_p, 0.56, bottom=io_p + ffn_p, color=C_GREEN, label="GQA (RoPE+SDPA)")
-    ax.bar(xc, rt_p + oth_p, 0.56, bottom=io_p + ffn_p + gqa_p, color=C_GOLD, label="Router + Norm")
-    ax.set_xticks(xc)
-    ax.set_xticklabels([lbl for lbl, _ in op_cases], fontsize=6.3)
-    ax.set_ylabel("Execution time share (%)")
-    ax.set_ylim(0, 134)
-    ax.set_title("(c) Per-Operator & NVMe Overlap Profile")
-    ax.legend(loc="upper center", frameon=False, ncol=2, fontsize=5.3, columnspacing=0.8)
+    ax.bar(xc, io_p, 0.56, color=_P["pink"], label="NVMe Wait")
+    ax.bar(xc, ffn_p, 0.56, bottom=io_p, color=_P["blue"], label="SwiGLU/qmm")
+    ax.bar(xc, gqa_p, 0.56, bottom=io_p + ffn_p, color=_P["blue_light"], label="GQA")
+    ax.bar(xc, rt_p + oth_p, 0.56, bottom=io_p + ffn_p + gqa_p, color=_P["sweep"][0], label="Router+Norm")
+    ax.set_xticks(xc, [lbl for lbl, _ in op_cases], fontsize=11.0)
+    ax.set_xlabel("Model & Workload")
+    ax.set_ylabel("Time Share (%)")
+    ax.set_ylim(0, 138)
+    ax.set_yticks([0, 25, 50, 75, 100])
+    _leg(ax, loc="upper center", ncol=2, fontsize=9.8, columnspacing=0.7)
+    _save(fig, OUT, "generality_c")
 
-    # Panel (d): Qwen3-30B-A3B 128-Expert Routing Coupon-Collector & 4-Mac NVMe Savings
-    ax = axes[1, 0]
+    # Panel (d): Qwen3-30B-A3B 128-Expert Routing Coupon-Collector
+    fig, ax = _panel("third")
     bs_list = [1, 16, 64, 256]
     emp_frac = [
         dp_q30["decode_batch_and_energy_sweep"][str(b)]["moe_routing_profile"]["active_expert_fraction"] * 100.0
@@ -253,63 +259,58 @@ def main() -> None:
         for b in bs_list
     ]
     xb = np.arange(len(bs_list))
-    ax.plot(xb, th_frac, "o--", color=C_GRAY, lw=1.2, ms=4.2, label="Coupon theory $1-(1-8/128)^B$")
-    ax.plot(xb, emp_frac, "s-", color=C_BLUE, lw=1.6, ms=4.8, label="Empirical Qwen3-30B-A3B %")
-    mp256 = dp_q30["decode_batch_and_energy_sweep"]["256"]["moe_routing_profile"]
-    lru_ssd = runs["q30b_4mac_w4_lru_fifo_eq"]["cluster_ssd_gb_per_wave"]
-    anc_ssd = runs["q30b_4mac_w4_anchors_aff_eq"]["cluster_ssd_gb_per_wave"]
-    ssd_red_pct = (1.0 - anc_ssd / lru_ssd) * 100.0
-    ax.text(
-        0.31,
-        0.06,
-        f"Trained router skew (B=256):\nTop-10% experts = {mp256['top10pct_experts_token_share_pct']:.1f}% tokens\n"
-        f"$I_{{\\mathrm{{exp}}}}={mp256['expert_load_imbalance_I_exp_mean']:.2f}$, Gini={mp256['gini_skew_mean']:.2f}\n"
-        f"4-Mac NVMe: {lru_ssd:.1f}$\\to${anc_ssd:.1f} GB/w (-{ssd_red_pct:.1f}%)",
-        transform=ax.transAxes,
-        fontsize=5.5,
-        bbox={"boxstyle": "round,pad=0.25", "facecolor": "#f7fafc", "edgecolor": "#cbd5e0", "lw": 0.5},
+    ax.plot(xb, th_frac, "--o", color=_P["base_gray"], lw=2.2, ms=7.2, mec="white", mew=0.8, label="Uniform Theory")
+    ax.plot(xb, emp_frac, "-s", color=_P["blue"], lw=2.6, ms=7.8, mec="white", mew=0.9, label="Qwen3-30B Emp.")
+    ax.annotate(
+        "-18% 4-Mac\nNVMe Reads",
+        xy=(2.0, emp_frac[2] - 2.0),
+        xytext=(2.15, 56.0),
+        fontsize=10.6,
+        fontweight="bold",
+        color=_P["blue_dark"],
+        ha="center",
+        arrowprops=dict(arrowstyle="->", color=_P["blue_dark"], lw=1.3),
     )
-    ax.set_xticks(xb)
-    ax.set_xticklabels([f"B={b}" for b in bs_list])
-    ax.set_ylabel("Active experts per layer (%)")
-    ax.set_ylim(0, 126)
-    ax.set_title("(d) Qwen3-30B-A3B Router Skew & NVMe Traffic")
-    ax.legend(loc="upper left", frameon=False, fontsize=5.5)
-    ax.grid(axis="y", linestyle=":", alpha=0.4)
+    ax.set_xticks(xb, [str(b) for b in bs_list])
+    ax.set_xlabel("Wave Batch Size (B)")
+    ax.set_ylabel("Active Experts (%)")
+    ax.set_ylim(0, 120)
+    ax.set_yticks([0, 30, 60, 90, 120])
+    _leg(ax, loc="lower right", fontsize=10.8)
+    _save(fig, OUT, "generality_d")
 
     # Panel (e): Unified-Memory Pressure (>24 GB Working Set) I/O Ablation
-    ax = axes[1, 1]
+    fig, ax = _panel("third")
     um14 = dp_q14["unified_memory_pressure_io_ablation"]
     um30 = dp_q30["unified_memory_pressure_io_ablation"]
     io_keys = ["os_mmap", "buffered_preadv_pagecache", "zerocopy_fnocache_slab"]
-    io_names = ["OS mmap\n(Prima/llama)", "Buffered\npreadv", "Zero-copy\nF_NOCACHE"]
+    io_names = ["OS\nmmap", "Page\nCache", "Zero-Copy\nF_NOCACHE"]
     xio = np.arange(3)
     v14 = [um14[k]["decode_tok_s"] for k in io_keys]
     v30 = [um30[k]["decode_tok_s"] for k in io_keys]
-    ax.bar(xio - 0.17, v14, 0.34, color=C_GREEN, label="Qwen3-14B Dense (+11.5 GiB KV)")
-    ax.bar(xio + 0.17, v30, 0.34, color=C_BLUE, label="Qwen3-30B MoE (+11.5 GiB KV)")
-    comp_m = um30["os_mmap"]["hw_profile"]["unified_memory_vm"]["compressor_after_gib"]
-    comp_f = um30["zerocopy_fnocache_slab"]["hw_profile"]["unified_memory_vm"]["compressor_after_gib"]
-    ax.text(
-        0.03,
-        0.70,
-        f"VM compressor: {comp_m:.1f} GiB (mmap)\nvs {comp_f:.2f} GiB (F_NOCACHE, 3.7x faster)",
-        transform=ax.transAxes,
-        fontsize=5.4,
-        color=C_DARK,
-        bbox={"boxstyle": "round,pad=0.2", "facecolor": "#f7fafc", "edgecolor": "#cbd5e0", "lw": 0.4},
-    )
-    ax.set_xticks(xio)
-    ax.set_xticklabels(io_names, fontsize=6.3)
-    ax.set_ylabel("Decode throughput under KV pressure (tok/s)")
-    ax.set_ylim(0, max(max(v14), max(v30)) * 1.44)
-    ax.set_title("(e) >24 GB Unified-Memory Pressure I/O")
-    ax.legend(loc="upper left", frameon=False, fontsize=5.5)
-    ax.grid(axis="y", linestyle=":", alpha=0.4)
+    b14 = ax.bar(xio - 0.18, v14, 0.35, color=_P["blue"], edgecolor=_P["blue"], lw=0.6, label="Qwen3-14B")
+    b30 = _hbars(ax, xio + 0.18, v30, 0.35, _P["pink_light"], hatch="///", label="Qwen3-30B")
+    for b in (b14[2], b30[2]):
+        ax.annotate(
+            f"{b.get_height():.1f}",
+            (b.get_x() + b.get_width() / 2, b.get_height()),
+            xytext=(0, 2.5),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=11.0,
+            fontweight="bold",
+        )
+    ax.set_xticks(xio, io_names, fontsize=11.5)
+    ax.set_xlabel("Storage Path (+11.5 GiB KV)")
+    ax.set_ylabel("Decode Rate (tok/s)")
+    ax.set_ylim(0, max(max(v14), max(v30)) * 1.42)
+    _leg(ax, loc="upper left", fontsize=10.8)
+    _save(fig, OUT, "generality_e")
 
-    # Panel (f): Apple PMU Whole-Board Energy Amortization (J/tok) & Ragged GQA Goodput
-    ax = axes[1, 2]
-    reg_names = ["1-Mac\nB=1", "1-Mac\nB=16", "1-Mac\nB=64", "1-Mac\nB=256", "4-Mac\nFull"]
+    # Panel (f): Apple PMU Whole-Board Energy Amortization (J/tok)
+    fig, ax = _panel("third")
+    reg_names = ["B=1", "B=16", "B=64", "B=256", "4-Mac"]
     xr = np.arange(len(reg_names))
     j14 = [
         dp_q14["decode_batch_and_energy_sweep"]["1"]["joules_per_token"],
@@ -325,31 +326,27 @@ def main() -> None:
         dp_q30["decode_batch_and_energy_sweep"]["256"]["joules_per_token"],
         runs["q30b_4mac_w4_full_dp"]["cluster_telemetry"]["joules_per_token"],
     ]
-    ax.plot(xr, j14, "^-", color=C_GREEN, lw=1.6, ms=4.5, label="Qwen3-14B Dense (PMU J/tok)")
-    ax.plot(xr, j30, "s-", color=C_BLUE, lw=1.6, ms=4.5, label="Qwen3-30B-A3B MoE (PMU J/tok)")
+    ax.plot(xr, j14, "-^", color=_P["blue_dark"], lw=2.5, ms=7.8, mec="white", mew=0.9, label="Qwen3-14B")
+    ax.plot(xr, j30, "-s", color=_P["pink"], lw=2.5, ms=7.6, mec="white", mew=0.9, label="Qwen3-30B")
     ax.set_yscale("log")
-    ax.set_xticks(xr)
-    ax.set_xticklabels(reg_names, fontsize=6.3)
-    ax.set_ylabel("Whole-board energy (J / token, log)")
-    ax.set_ylim(0.06, 25.0)
-    ax.set_title("(f) Apple PMU Energy & GQA Ragged Goodput")
-    ax.text(
-        0.03,
-        0.05,
-        f"Ragged + 24B EOS Hot-Swap vs Padded:\n"
-        f"Qwen3-14B: {dh['q14b_ragged_ttft_speedup_x']:.2f}x TTFT, {dh['q14b_ragged_useful_goodput_speedup_x']:.2f}x goodput\n"
-        f"Qwen3-30B: {dh['q30b_ragged_ttft_speedup_x']:.2f}x TTFT, {dh['q30b_ragged_useful_goodput_speedup_x']:.2f}x goodput",
-        transform=ax.transAxes,
-        fontsize=5.3,
-        bbox={"boxstyle": "round,pad=0.22", "facecolor": "#f7fafc", "edgecolor": "#cbd5e0", "lw": 0.5},
+    ax.annotate(
+        f"{j14[-1]:.2f} J",
+        (xr[-1], j14[-1]),
+        xytext=(-6, -16),
+        textcoords="offset points",
+        ha="center",
+        fontsize=10.6,
+        fontweight="bold",
+        color=_P["blue_dark"],
     )
-    ax.legend(loc="upper right", frameon=False, fontsize=5.5)
-    ax.grid(axis="y", linestyle=":", alpha=0.4)
-
-    fig.savefig(OUT / "generality.pdf")
-    fig.savefig(OUT / "generality.png", dpi=240)
-    plt.close(fig)
-    print(f"Wrote {PAPER / 'results_generality.tex'} and {OUT / 'generality.pdf'}")
+    ax.set_xlim(-0.3, 4.42)
+    ax.set_xticks(xr, reg_names, fontsize=11.5)
+    ax.set_xlabel("Serving Configuration")
+    ax.set_ylabel("Board Energy (J/tok, log)")
+    ax.set_ylim(0.08, 28.0)
+    _leg(ax, loc="upper right", fontsize=10.8)
+    _save(fig, OUT, "generality_f")
+    print(f"Wrote {PAPER / 'results_generality.tex'} and generality_{{a..f}}.{{pdf,png}}")
 
 
 if __name__ == "__main__":

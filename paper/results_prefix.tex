@@ -2,10 +2,22 @@
 \paragraph{Equal sample budget.}
 Four replicas each draw 1,024 continuations of the same lighthouse story prompt at temperature 0.6 for 12 tokens. Both runs produce 49,152 tokens. With model loading, prefill and file writes included, the prefix tree takes 132.6 versus 260.4 seconds (1.96$\times$). It executes 1,313 transformer rows instead of 45,056, but requests 1.49 versus 1.39 TB of experts. We observe 160 versus 169 distinct strings. The largest MLX allocation peak falls from 15.74 to 12.27 GiB. These are single runs in tree-then-flat order; Figure~\ref{fig:prefix} separates per-step work from the controller timer.
 
-\begin{figure}[htbp]
+\begin{figure}[t]
 \centering
-\includegraphics[width=\linewidth]{figures/prefix.pdf}
-\caption{One prompt, 1,024 samples per laptop. Lines show means and bands span the four machines. Prefill produces the first token. The next eleven steps expose how the rising expert payload limits the return from sharing computation.}
+\begin{minipage}[t]{0.485\textwidth}
+\centering
+\includegraphics[height=1.68in]{figures/prefix_a.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} Step latency across four Macs.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\centering
+\includegraphics[height=1.68in]{figures/prefix_b.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} Requested expert payload per step.}
+\end{minipage}
+\caption{Prefix coalescing versus flat batching across four 24\,GB MacBook Airs at 1,024 samples per laptop.
+(a) Coalescing identical live prefixes reduces per-step latency while early prefixes remain shared.
+(b) Requested expert payload increases as sampled trajectories diverge across the eleven decode steps, bounding the late-step speedup.
+Solid and dashed lines show four-laptop means; shaded bands span the minimum and maximum replicas.}
 \label{fig:prefix}
 \end{figure}
 

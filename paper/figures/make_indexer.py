@@ -174,10 +174,15 @@ def main():
         + "\n"
     )
 
-    # --- 3-panel publication figure (paper/figures/indexer.pdf) ---
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(7.05, 2.35), gridspec_kw={"width_ratios": [1.12, 1.15, 1.0]})
+    # --- 3 standalone house-style panels (indexer_a..indexer_c) ---
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from house_style import PALETTE as _P, apply_style as _apply, hatched_bars as _hbars, new_panel as _panel, save_panel as _save, style_legend as _leg
+
+    _apply()
 
     # Panel (a): Effective MFU (%) across 16K..2M vs 100% Apple M4 physical BF16 ceiling
+    fig1, ax1 = _panel("third")
     ctx_keys_low = ["16384", "32768", "65536", "131072", "262144", "524288"]
     ctx_lbls = ["16K", "32K", "64K", "128K", "256K", "512K", "1M", "2M"]
     xs = np.arange(len(ctx_lbls))
@@ -195,25 +200,34 @@ def main():
         ext[k]["yoco_nonfinal_chunk"]["effective_mfu_pct_dosa"] for k in ("1048576", "2097152")
     ]
 
-    ax1.plot(xs, fast_mfu, "-s", color=C_TWO, ms=3.5, lw=1.25, label="8-layer FlashIndexer")
-    ax1.plot(xs, yoco_mfu, "-^", color=C_YOCO, ms=3.3, lw=1.05, label="YOCO hoisted chunk")
-    ax1.plot(xs, base_mfu, "--o", color=C_BASE, ms=3.0, lw=0.95, label="Baseline MLX")
-    ax1.axhline(100.0, color="#444444", ls=":", lw=0.85)
-    ax1.text(3.8, 84.0, "100% M4 roof", fontsize=5.4, color="#333333")
-    for idx_pt in (2, 5, 6, 7):
-        dy = 5
-        dx = 0 if idx_pt != 7 else -2
-        ax1.annotate(f"{fast_mfu[idx_pt]:.0f}%", (xs[idx_pt], fast_mfu[idx_pt]), xytext=(dx, dy),
-                     textcoords="offset points", ha="center", fontsize=5.4, color=C_TWO, fontweight="bold")
-    ax1.set_xticks(xs, ctx_lbls, fontsize=6.1)
-    ax1.set_ylim(0, 238)
-    ax1.set_xlabel("Context length (tokens)")
+    ax1.axhline(100.0, color=_P["spine"], ls="--", lw=1.7)
+    ax1.text(3.8, 76.0, "100% M4 Roof", fontsize=10.8, fontweight="bold", color=_P["spine"])
+    ax1.plot(xs, fast_mfu, "-s", color=_P["blue"], ms=7.6, mec="white", mew=0.9, lw=2.6, label="FlashIndexer + DoSA")
+    ax1.plot(xs, yoco_mfu, "-^", color=_P["pink"], ms=7.4, mec="white", mew=0.9, lw=2.3, label="YOCO Hoisted")
+    ax1.plot(xs, base_mfu, "--o", color=_P["base_gray"], ms=7.0, mec="white", mew=0.8, lw=2.1, label="Baseline MLX")
+    for idx_pt in (2, 5, 7):
+        dx = -7 if idx_pt == 7 else (-6 if idx_pt == 5 else 0)
+        ax1.annotate(
+            f"{fast_mfu[idx_pt]:.0f}%",
+            (xs[idx_pt], fast_mfu[idx_pt]),
+            xytext=(dx, 7),
+            textcoords="offset points",
+            ha="center",
+            fontsize=10.8,
+            color=_P["blue_dark"],
+            fontweight="bold",
+        )
+    ax1.set_xlim(-0.35, 7.55)
+    ax1.set_xticks(xs[::2], ctx_lbls[::2])
+    ax1.set_ylim(0, 240)
+    ax1.set_yticks([0, 60, 120, 180, 240])
+    ax1.set_xlabel("Context Length (tokens)")
     ax1.set_ylabel("Effective MFU (%)")
-    ax1.set_title("(a) Breaking 200% dense MFU", loc="left")
-    ax1.legend(frameon=False, loc="upper left", fontsize=5.3)
+    _leg(ax1, loc="upper left", fontsize=10.5)
+    _save(fig1, OUT, "indexer_a")
 
     # Panel (b): Component Ablation & 1M-2M DoSA-Metal Crossover (64K..2M)
-    abl_low = ["65536", "131072", "262144", "524288"]
+    fig2, ax2 = _panel("third")
     abl_lbls = ["64K", "128K", "256K", "512K", "1M", "2M"]
     xa = np.arange(len(abl_lbls))
     w = 0.25
@@ -230,54 +244,64 @@ def main():
         ext[k]["speedup_over_baseline"]["3b_production_quantile_dosa"] for k in ("524288", "1048576", "2097152")
     ]
 
-    ax2.bar(xa - w, s_slc, width=w, color="#a9c4eb", edgecolor=C_SLC, lw=0.65, label="+SLC & 16b Radix")
-    b_two = ax2.bar(xa, s_two, width=w, color="#b8dca0", edgecolor=C_TWO, lw=0.65, label="+2-level Gather")
-    b_dos = ax2.bar(xa + w, s_dosa_forced, width=w, color="#f7e08f", edgecolor=C_DOSA, lw=0.65, label="+Forced 20h DoSA")
-    ax2.plot(xa[3:], s_prod[3:], "-D", color=C_YOCO, ms=3.2, lw=1.0, label="Quantile DoSA (prod.)")
-    ax2.axhline(1.0, color="#666666", ls="--", lw=0.6)
-    for idx_b in range(len(abl_lbls)):
-        if idx_b < 4:
-            b = b_two[idx_b]
-            ax2.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.14, f"{b.get_height():.1f}x",
-                     ha="center", va="bottom", fontsize=5.1, color=C_TWO, fontweight="bold")
-        else:
-            ax2.text(xa[idx_b], s_prod[idx_b] + 0.22, f"{s_prod[idx_b]:.1f}x",
-                     ha="center", va="bottom", fontsize=5.2, color=C_YOCO, fontweight="bold")
-    ax2.set_xticks(xa, abl_lbls, fontsize=6.2)
-    ax2.set_ylim(0, 9.6)
-    ax2.set_xlabel("Context length (tokens)")
-    ax2.set_ylabel("8-layer speedup vs. baseline")
-    ax2.set_title("(b) 1M-2M DoSA crossover (0 diffs)", loc="left")
-    ax2.legend(frameon=False, loc="upper left", fontsize=5.3)
+    _hbars(ax2, xa - w, s_slc, w, _P["blue_light"], hatch="///", label="+SLC & Radix")
+    b_two = ax2.bar(xa, s_two, width=w, color=_P["blue"], edgecolor=_P["blue"], lw=0.6, label="+2-Level Gather")
+    ax2.bar(xa + w, s_dosa_forced, width=w, color=_P["pink_light"], edgecolor=_P["pink_dark"], lw=0.7, label="+Forced DoSA")
+    ax2.plot(xa[3:], s_prod[3:], "-D", color=_P["pink"], ms=7.6, mec="white", mew=0.9, lw=2.5, label="DoSA-Metal")
+    for idx_b in (0, 3, 4, 5):
+        val = s_two[idx_b] if idx_b < 4 else s_prod[idx_b]
+        col = _P["blue_dark"] if idx_b < 4 else _P["pink_dark"]
+        ax2.annotate(
+            f"{val:.1f}x",
+            (xa[idx_b], val),
+            xytext=(0, 6),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=10.8,
+            color=col,
+            fontweight="bold",
+        )
+    ax2.set_xticks(xa, abl_lbls, fontsize=12.0)
+    ax2.set_ylim(0, 10.0)
+    ax2.set_yticks([0, 2.5, 5.0, 7.5, 10.0])
+    ax2.set_xlabel("Context Length (tokens)")
+    ax2.set_ylabel("8-Layer Speedup (x)")
+    _leg(ax2, loc="upper left", fontsize=10.0)
+    _save(fig2, OUT, "indexer_b")
 
-    # Panel (c): Per-layer latency at 2M tokens (log scale: 19,893 ms -> 80.1 ms = 248x on L24..L36!)
+    # Panel (c): Per-layer latency at 2M tokens (log scale)
+    fig3, ax3 = _panel("third")
     l_ids = [2, 8, 14, 20, 24, 28, 32, 36]
     l_names = [f"L{lid}" for lid in l_ids]
     xl = np.arange(len(l_ids))
     ms_base = [e2m["per_layer_ms"]["0_baseline_mlx"][str(lid)] for lid in l_ids]
     ms_fast = [e2m["per_layer_ms"]["3b_production_quantile_dosa"][str(lid)] for lid in l_ids]
-    ax3.bar(xl - 0.18, ms_base, width=0.35, color="#d9d9d9", edgecolor=C_BASE, lw=0.65, label="Baseline (121.9 s)")
-    ax3.bar(xl + 0.18, ms_fast, width=0.35, color="#b8dca0", edgecolor=C_TWO, lw=0.65, label="FlashIndexer (15.4 s)")
+    _hbars(ax3, xl - 0.19, ms_base, 0.36, _P["blue_light"], hatch="///", label="Baseline (121.9 s)")
+    ax3.bar(xl + 0.19, ms_fast, width=0.36, color=_P["blue"], edgecolor=_P["blue"], lw=0.6, label="Ours (15.4 s)")
     ax3.set_yscale("log")
+    import matplotlib.patheffects as _pe
     for i in (0, 4, 7):
         spd_i = ms_base[i] / ms_fast[i]
         lbl_i = f"{spd_i:.1f}x" if i == 0 else f"{spd_i:.0f}x"
-        ax3.text(xl[i] + 0.18, ms_fast[i] * 1.22, lbl_i, ha="center", va="bottom",
-                 fontsize=5.2, color=C_TWO, fontweight="bold")
-    ax3.set_xticks(xl, l_names, fontsize=6.2)
-    ax3.set_ylim(40, 58000)
-    ax3.set_xlabel("Indexer layer (N = 2M)")
-    ax3.set_ylabel("Chunk latency (ms, log)")
-    ax3.set_title("(c) 2M per-layer speedup", loc="left")
-    ax3.legend(frameon=False, loc="upper left", fontsize=5.2)
-
-    for ax in (ax1, ax2, ax3):
-        ax.grid(axis="y", color="#e6e5e1", lw=0.5)
-        ax.set_axisbelow(True)
-    fig.tight_layout(w_pad=0.9)
-    fig.savefig(OUT / "indexer.pdf")
-    fig.savefig(OUT / "indexer.png", dpi=220)
-    print(f"wrote results_indexer.tex and figures/indexer.pdf ({total_bench_Tests} configs, 0 Top-K diffs)")
+        ax3.annotate(
+            lbl_i,
+            (xl[i] + 0.22, ms_fast[i] * 1.28),
+            ha="center",
+            va="bottom",
+            fontsize=10.2,
+            color=_P["blue_dark"],
+            fontweight="bold",
+            path_effects=[_pe.withStroke(linewidth=2.4, foreground="white")],
+        )
+    ax3.set_xlim(-0.55, 7.65)
+    ax3.set_xticks(xl, l_names, fontsize=11.5)
+    ax3.set_ylim(25, 280000)
+    ax3.set_xlabel("Indexer Layer (2M Tokens)")
+    ax3.set_ylabel("Chunk Latency (ms, log)")
+    _leg(ax3, loc="upper right", fontsize=10.5)
+    _save(fig3, OUT, "indexer_c")
+    print(f"wrote results_indexer.tex and figures/indexer_{{a,b,c}}.{{pdf,png}} ({total_bench_Tests} configs, 0 Top-K diffs)")
 
 
 if __name__ == "__main__":

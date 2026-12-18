@@ -62,8 +62,25 @@ Implementing Lemma~\ref{lem:tau-pre} in Metal (\texttt{\_plan\_dosa\_kernel}, co
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=\linewidth]{figures/indexer.pdf}
-\caption{\texttt{FlashIndexer-MLX} on a 10-core 24\,GB Apple M4 MacBook Air (\IdxPeakTFLOPS{}\,TFLOP/s physical BF16 ceiling; $Q=1{,}024$ final-chunk queries; $0$ Top-$K$ mismatches across all \IdxTotalConfigs{} layer--context tests). (a) Dense-equivalent work per second exceeds the M4 dense BF16 reference rate at $64\mathrm{K}$ (\IdxMFUSixtyFourK\%) and climbs to \IdxMFUOneM\% at $1\mathrm{M}$ and \IdxMFUTwoM\% at $2\mathrm{M}$ tokens. (b) Component ablation from $64\mathrm{K}$ to $2\mathrm{M}$ tokens, demonstrating the empirical $1\mathrm{M}$--$2\mathrm{M}$ \texttt{DoSA-Metal} crossover. (c) Per-layer $2\mathrm{M}$ chunk latency (log scale), showing $\sim\!\IdxCandMsTwoM{}$\,ms (\IdxCandSpdTwoM$\times$) on gathered candidate layers L24--L36.}
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.44]{figures/indexer_a.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} Dense-equivalent MFU scaling.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\includegraphics[scale=0.44]{figures/indexer_b.pdf}\\[-1.0pt]
+{\footnotesize \textbf{(b)} Ablation and DoSA crossover.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.324\textwidth}
+\vspace{0pt}\centering
+\vspace*{2.2pt}\includegraphics[scale=0.44]{figures/indexer_c.pdf}\\[-1.0pt]
+{\footnotesize \textbf{(c)} Per-layer 2M-token latency.}
+\end{minipage}
+\caption{\texttt{FlashIndexer-MLX} and \texttt{DoSA-Metal} across 16K to 2M tokens on a 24\,GB M4 MacBook Air ($Q=1{,}024$ final-chunk queries, zero Top-$K$ mismatches across all \IdxTotalConfigs{} layer--context tests).
+(a) Effective dense-equivalent MFU relative to the \IdxPeakTFLOPS{}\,TFLOP/s M4 BF16 ceiling surpasses 100\% at 64K tokens (\IdxMFUSixtyFourK\%) and reaches \IdxMFUTwoM\% at 2M tokens.
+(b) Cumulative eight-layer speedup from 64K to 2M tokens, showing where certified \texttt{DoSA-Metal} screening overtakes pure two-level candidate gathering at 1M--2M tokens.
+(c) Per-layer chunk latency at 2M tokens on a logarithmic scale, reaching $\sim\!\IdxCandMsTwoM{}$\,ms (\IdxCandSpdTwoM$\times$ speedup) on candidate-gathered layers L24--L36.}
 \label{fig:indexer}
 \end{figure}
 

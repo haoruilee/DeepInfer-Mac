@@ -30,20 +30,44 @@ We use these results to select deployment settings by expert-union size, prefix 
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[
- font=\small,
- box/.style={draw=black!45, rounded corners=3pt, align=center, minimum height=1.05cm, inner sep=5pt},
- arr/.style={-{Stealth[length=5pt]}, line width=0.8pt},
- node distance=0.45cm]
- \node[box, fill=dsblue!8, text width=3.0cm] (dense) {Attention and routing\\Resident weights};
- \node[box, fill=dsblue!8, text width=3.0cm, right=of dense] (cache) {Selected experts\\Bounded GPU buffers};
- \node[box, fill=dsblue!8, text width=3.0cm, right=of cache] (compute) {Expert computation\\Next layer};
- \node[box, fill=dsorange!10, text width=7.2cm, below=1.0cm of cache] (disk) {Internal SSD: 338\,GiB checkpoint\\Routed experts and Engram rows remain on disk};
- \draw[arr] (dense) -- (cache);
- \draw[arr] (cache) -- (compute);
- \draw[arr, dsorange] (disk.north) -- node[right, font=\footnotesize] {read missing weights} (cache.south);
- \node[above=0.18cm of cache, font=\small\bfseries] {24\,GB unified memory, one GPU};
+\begin{tikzpicture}
+  \node[hdfrozen, text width=2.46cm, minimum height=1.10cm] (dense)
+    {\textbf{Attention \& Router}\\[1pt]{\scriptsize Resident weights (7.6\,GiB)}};
+  \node[hdhero, text width=2.62cm, minimum height=1.10cm, right=0.94cm of dense] (slab)
+    {\textbf{Unified-Memory Slab}\\[1pt]{\scriptsize Pinned active + cycle slots}};
+  \node[hdcompute, text width=2.46cm, minimum height=1.10cm, right=0.94cm of slab] (compute)
+    {\textbf{Gathered MoE}\\[1pt]{\scriptsize 1D-sorted \texttt{gather\_qmm}}};
+
+  \begin{pgfonlayer}{hdframes}
+    \node[hdlanebox, fit=(dense)(slab)(compute)] (umlane) {};
+  \end{pgfonlayer}
+  \node[font=\footnotesize\bfseries, text=hdink, above=3pt of umlane.north]
+    {24\,GB Unified Memory (Shared CPU \& Metal GPU)};
+
+  \node[hdinputsq, left=0.36cm of umlane.west] (hin) {$h_\ell$};
+  \node[hdinputsq, right=0.36cm of umlane.east] (hout) {$h_{\ell+1}$};
+
+  \node[hdneutral, text width=8.2cm, minimum height=0.90cm, below=0.86cm of slab] (ssd)
+    {\textbf{Internal NVMe SSD (338\,GiB Checkpoint)}\\[1pt]{\scriptsize 384 routed experts per layer and Engram tables remain on flash}};
+
+  \draw[hddata] (hin.east) -- (dense.west);
+  \draw[hddata] (dense.east) -- node[above=1.5pt, font=\scriptsize\itshape, text=hdink] {Top-6 IDs} (slab.west);
+  \draw[hddata] (slab.east) -- node[above=1.5pt, font=\scriptsize\itshape, text=hdink] {pointers} (compute.west);
+  \draw[hddata] (compute.east) -- (hout.west);
+
+  \draw[hdmiss] ([xshift=-0.52cm]slab.south) -- node[left=2pt, font=\scriptsize\itshape, text=hdink] {miss IDs} ([xshift=-0.52cm]ssd.north);
+  \draw[hddma]  ([xshift=0.52cm]ssd.north) -- node[right=2pt, font=\scriptsize\itshape, text=hdink] {zero-copy \texttt{F\_NOCACHE} \texttt{preadv}} ([xshift=0.52cm]slab.south);
+
+  \matrix[column sep=10pt, inner sep=0pt, anchor=north] at ([yshift=-0.26cm]ssd.south) {
+    \node[draw=hdnavy, line width=1.0pt, fill=white, rounded corners=1.6pt, minimum width=9pt, minimum height=7pt, inner sep=0pt] (k1) {};
+    \node[font=\scriptsize\bfseries, text=hdink, right=2.5pt of k1] {Resident backbone}; &
+    \node[draw=white, line width=0.8pt, fill=hdnavyhero, rounded corners=1.6pt, minimum width=9pt, minimum height=7pt, inner sep=0pt] (k2) {};
+    \node[font=\scriptsize\bfseries, text=hdink, right=2.5pt of k2] {Expert slab (ours)}; &
+    \node[draw=hdrose, line width=1.0pt, fill=white, rounded corners=1.6pt, minimum width=9pt, minimum height=7pt, inner sep=0pt] (k3) {};
+    \node[font=\scriptsize\bfseries, text=hdink, right=2.5pt of k3] {Metal compute}; &
+    \draw[hddma] (0,0) -- (14pt,0) node[font=\scriptsize\bfseries, text=hdink, right=2.5pt] {On-demand SSD DMA}; \\
+  };
 \end{tikzpicture}
-\caption{Demand-driven expert streaming on one 24\,GB MacBook Air. Resident weights and transient expert records share unified memory. The router selects records and the GPU computes directly from their buffers. Engram lookup follows a separate row cache.}
+\caption{Demand-driven expert streaming on a 24\,GB MacBook Air. Layer state $h_\ell$ enters resident attention and routing weights in unified memory, which select six of 384 experts for the layer. The unified-memory slab pins active expert slots, fetches missing records from the 338\,GiB NVMe checkpoint via zero-copy \texttt{F\_NOCACHE} \texttt{preadv}, and passes resident buffer pointers directly into gathered Metal matrix multiplication to emit $h_{\ell+1}$.}
 \label{fig:overview}
 \end{figure}

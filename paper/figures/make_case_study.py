@@ -1,32 +1,44 @@
-"""Generate the narrative paper's numbers and figures from completed measurements."""
+"""Generate the single-laptop working-set and schedule comparisons in house style."""
+
+from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from house_style import PALETTE, apply_style, hatched_bars, new_panel, save_panel, style_legend  # noqa: E402
 
 PAPER = Path(__file__).resolve().parents[1]
 OUT = PAPER / "figures"
 GIB = 2**30
-LABELS = {"explanation": "English", "code": "Python", "chinese": "Chinese",
-          "retrieval_1024": "Retrieval 1K", "retrieval_4096": "Retrieval 4K"}
-COLORS = ["#35699b", "#b47a27", "#3c8571", "#8b6e9e", "#8c7771"]
-plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False,
-                     "axes.linewidth": 0.6, "pdf.fonttype": 42, "axes.titlesize": 9,
-                     "legend.fontsize": 7, "savefig.bbox": "tight"})
+LABELS = {
+    "explanation": "English",
+    "code": "Python",
+    "chinese": "Chinese",
+    "retrieval_1024": "Retrieval 1K",
+    "retrieval_4096": "Retrieval 4K",
+}
+TRACE_COLORS = [
+    PALETTE["blue"],
+    PALETTE["blue_dark"],
+    PALETTE["pink"],
+    PALETTE["teal"],
+    PALETTE["sweep"][2],
+]
 
 
-def completed(name):
+def completed(name: str) -> dict:
     data = json.loads((PAPER / "logs" / name).read_text())
     if not data.get("completed"):
         raise ValueError(f"Incomplete measurement: {name}")
     return data
 
 
-def main():
+def main() -> None:
+    apply_style()
     generation = completed("laptop_generation.json")
     experiment = completed("laptop_matched.json")
     audit = json.loads((PAPER / "logs" / "parameter_audit.json").read_text())
@@ -52,22 +64,25 @@ def main():
         assert r["input_ids"] == b["input_ids"]
         assert r["output_ids"] == r["expected_ids"] == b["output_ids"]
         assert r["start_cache_sha256"] == b["start_cache_sha256"]
+
     stats = {}
     for name in names:
         rs = [r for r in blocks if r["config"] == name]
         stats[name] = {
             "tokens": sum(len(r["ms"]) for r in rs),
             "blocks": len(rs),
-            "seconds": sum(sum(r["ms"]) for r in rs)/1000,
-            "ratios": [sum(r["ms"])/sum(base[r["prompt"], r["round"]]["ms"]) for r in rs],
-            "GiB_per_token": sum(r["bytes"] for r in rs)/GIB/sum(len(r["ms"]) for r in rs),
+            "seconds": sum(sum(r["ms"]) for r in rs) / 1000,
+            "ratios": [sum(r["ms"]) / sum(base[r["prompt"], r["round"]]["ms"]) for r in rs],
+            "GiB_per_token": sum(r["bytes"] for r in rs) / GIB / sum(len(r["ms"]) for r in rs),
         }
-        stats[name]["tok_s"] = stats[name]["tokens"]/stats[name]["seconds"]
+        stats[name]["tok_s"] = stats[name]["tokens"] / stats[name]["seconds"]
     ov, spec = stats["overlap"], stats["idle-window"]
-    speed_delta = (spec["tok_s"] / ov["tok_s"] - 1)*100
-    finding = (f"Adding next-layer speculation changes aggregate throughput from {ov['tok_s']:.2f} "
-               f"to {spec['tok_s']:.2f} tokens/s, a {abs(speed_delta):.1f}\\% "
-               f"{'increase' if speed_delta >= 0 else 'decrease'} relative to overlap alone.")
+    speed_delta = (spec["tok_s"] / ov["tok_s"] - 1) * 100
+    finding = (
+        f"Adding next-layer speculation changes aggregate throughput from {ov['tok_s']:.2f} "
+        f"to {spec['tok_s']:.2f} tokens/s, a {abs(speed_delta):.1f}\\% "
+        f"{'increase' if speed_delta >= 0 else 'decrease'} relative to overlap alone."
+    )
     macros = {
         "GenerationSpeedRange": f"{min(speeds):.2f}--{max(speeds):.2f}",
         "GenerationPeakFootprint": f"{max(r['sampled_peak_footprint_bytes'] for r in rows)/GIB:.2f}",
@@ -76,87 +91,142 @@ def main():
         "LongPromptTTFT": f"{long['ttft_s']:.1f}",
         "SwapStart": f"{generation['host_before']['swap_used_bytes']/GIB:.2f}",
         "SwapEnd": f"{generation['host_after']['swap_used_bytes']/GIB:.2f}",
-        "MatchedTokens": str(stats['serial']['tokens']),
-        "MatchedBlocks": str(stats['serial']['blocks']),
+        "MatchedTokens": str(stats["serial"]["tokens"]),
+        "MatchedBlocks": str(stats["serial"]["blocks"]),
         "MatchedCache": f"{matched['cache_bytes_reserved']/GIB:.3f}",
         "MatchedFinding": finding,
         "SpeculationGain": f"{speed_delta:.1f}",
         "SpeculationExtraPayload": f"{(spec['GiB_per_token']/ov['GiB_per_token']-1)*100:.1f}",
-        "RetrievalOutcome": ("Both retrieval requests return the planted access code exactly."
-                             if correct == len(retrieval) else
-                             f"The planted code is recovered exactly in {correct} of {len(retrieval)} retrieval requests."),
+        "RetrievalOutcome": (
+            "Both retrieval requests return the planted access code exactly."
+            if correct == len(retrieval)
+            else f"The planted code is recovered exactly in {correct} of {len(retrieval)} retrieval requests."
+        ),
     }
     generation_rows = []
     for r in rows:
-        rate = f"{r['decode_tok_s']:.2f}" if r['expected_answer'] is None else "--"
-        generation_rows.append(f"{LABELS[r['case']]} & {r['prompt_tokens']} & {r['output_tokens']} & "
-                               f"{r['ttft_s']:.1f} & {rate} & {r['sampled_peak_footprint_bytes']/GIB:.2f} " + r"\\")
-    display = {"serial": "Serial", "overlap": "Overlap resident experts", "idle-window": "Add next-layer speculation"}
-    matched_rows = [f"{display[n]} & {stats[n]['tok_s']:.2f} & "
-                    f"{np.median(stats[n]['ratios']):.2f} & {stats[n]['GiB_per_token']:.2f} " + r"\\" for n in names]
+        rate = f"{r['decode_tok_s']:.2f}" if r["expected_answer"] is None else "--"
+        generation_rows.append(
+            f"{LABELS[r['case']]} & {r['prompt_tokens']} & {r['output_tokens']} & "
+            f"{r['ttft_s']:.1f} & {rate} & {r['sampled_peak_footprint_bytes']/GIB:.2f} " + r"\\"
+        )
+    display = {
+        "serial": "Serial",
+        "overlap": "Overlap resident experts",
+        "idle-window": "Add next-layer speculation",
+    }
+    matched_rows = [
+        f"{display[n]} & {stats[n]['tok_s']:.2f} & "
+        f"{np.median(stats[n]['ratios']):.2f} & {stats[n]['GiB_per_token']:.2f} " + r"\\"
+        for n in names
+    ]
     macros.update(GenerationRows="\n".join(generation_rows), MatchedRows="\n".join(matched_rows))
-    (PAPER / "results.tex").write_text("% Generated from completed measurement logs; do not edit by hand.\n" +
-        "\n".join("\\newcommand{\\"+name+"}{"+value+"}" for name,value in macros.items()) + "\n")
+    (PAPER / "results.tex").write_text(
+        "% Generated from completed measurement logs; do not edit by hand.\n"
+        + "\n".join("\\newcommand{\\" + name + "}{" + value + "}" for name, value in macros.items())
+        + "\n"
+    )
 
-    fig, axes = plt.subplots(1, 2, figsize=(6.1, 2.5), gridspec_kw={"width_ratios": [1, 1.65]})
-    ax = axes[0]
-    values = [audit['converted_weight_bytes']/GIB, int(generation['hardware']['hw.memsize'])/GIB]
-    ax.barh([1, 0], values, color=[COLORS[1], COLORS[0]], height=0.55)
-    for y, v in zip([1, 0], values):
-        ax.text(v+5, y, f"{v:.1f}" if v > 100 else f"{v:g}", va="center", fontsize=8)
-    ax.set_yticks([1, 0], ["Checkpoint", "RAM"])
-    ax.set_xlim(0, 395)
-    ax.set_xticks([0, 100, 200, 300])
-    ax.set_xlabel("Capacity (GiB)")
-    ax.set_title("(a) Stored model and memory", loc="left")
-    ax = axes[1]
-    samples = generation['memory_samples']
-    for name, color in zip(LABELS, COLORS):
-        ss = [s for s in samples if s['phase'] == name]
+    # Figure 3(a): Stored checkpoint vs. physical unified memory vs. peak footprint
+    fig, ax = new_panel("half")
+    ckpt_gib = audit["converted_weight_bytes"] / GIB
+    ram_gib = int(generation["hardware"]["hw.memsize"]) / GIB
+    peak_gib = max(r["sampled_peak_footprint_bytes"] for r in rows) / GIB
+    ys = np.array([2, 1, 0])
+    vals = [ckpt_gib, ram_gib, peak_gib]
+    ax.barh(
+        [2],
+        [ckpt_gib],
+        height=0.52,
+        color=PALETTE["blue_light"],
+        hatch="///",
+        edgecolor=PALETTE["hatch_edge"],
+        linewidth=1.0,
+    )
+    ax.barh([1], [ram_gib], height=0.52, color=PALETTE["pink_light"], edgecolor=PALETTE["pink_dark"], linewidth=1.0)
+    ax.barh([0], [peak_gib], height=0.52, color=PALETTE["blue"], edgecolor=PALETTE["blue"], linewidth=0.8)
+    for y, v in zip(ys, vals):
+        ax.text(v + 7, y, f"{v:.1f} GiB" if v != 24 else "24.0 GiB", va="center", fontsize=13.0, fontweight="bold")
+    ax.set_yticks(ys, ["Checkpoint", "Unified RAM", "Peak Footprint"])
+    ax.set_xlim(0, 430)
+    ax.set_xticks([0, 100, 200, 300, 400])
+    ax.grid(False)
+    ax.grid(axis="x", linestyle="--", linewidth=1.15, color=PALETTE["grid"])
+    ax.set_xlabel("Storage / Memory (GiB)")
+    save_panel(fig, OUT, "working_set_a")
+
+    # Figure 3(b): Process memory footprint trace across the five requests
+    fig, ax = new_panel("half")
+    samples = generation["memory_samples"]
+    ax.axhline(24.0, color=PALETTE["spine"], linestyle="--", lw=1.9, label="24 GiB RAM")
+    for name, color in zip(LABELS, TRACE_COLORS):
+        ss = [s for s in samples if s["phase"] == name]
         if not ss:
             continue
-        x = np.array([s['elapsed_s'] for s in ss])/60
-        ax.plot(x, [s['footprint_bytes']/GIB for s in ss], color=color, lw=1, label=LABELS[name])
-        ax.axvline(x[0], color=color, alpha=0.25, lw=0.5)
-    ax.axhline(24, color="#555", linestyle="--", lw=0.7)
-    ax.text(0.98, 24.3, "Physical memory", transform=ax.get_yaxis_transform(), ha="right", fontsize=7)
-    ax.set_ylim(0, max(26, generation['sampled_peak_footprint_bytes']/GIB+2))
-    ax.set_xlabel("Elapsed time (min)")
-    ax.set_ylabel("Process footprint (GiB)")
-    ax.set_title("(b) Process footprint during requests", loc="left")
-    ax.legend(frameon=False, ncol=2, loc="lower right", fontsize=6.5)
-    fig.tight_layout(w_pad=1.0)
-    fig.savefig(OUT / "working_set.pdf")
-    fig.savefig(OUT / "working_set.png", dpi=160)
-    plt.close(fig)
+        x = np.array([s["elapsed_s"] for s in ss]) / 60.0
+        ax.plot(x, [s["footprint_bytes"] / GIB for s in ss], color=color, lw=2.3, label=LABELS[name])
+        ax.axvline(x[0], color=color, alpha=0.25, lw=1.0, ls=":")
+    ax.set_ylim(0, 26.5)
+    ax.set_yticks([0, 6, 12, 18, 24])
+    ax.set_xlabel("Elapsed Time (min)")
+    ax.set_ylabel("Process Footprint (GiB)")
+    style_legend(ax, loc="lower right", ncol=2, fontsize=11.5)
+    save_panel(fig, OUT, "working_set_b")
 
-    fig, ax = plt.subplots(figsize=(5.9, 2.2))
-    overlap_base = {(r['prompt'], r['round']): sum(r['ms'])
-                    for r in blocks if r['config'] == 'overlap'}
-    for pi, color in enumerate(COLORS[:3]):
-        rs = [r for r in blocks if r['config'] == 'idle-window' and r['prompt'] == pi]
-        ratios = [sum(r['ms'])/overlap_base[pi,r['round']] for r in rs]
-        x = pi + np.linspace(-0.12, 0.12, len(ratios))
-        ax.scatter(x, ratios, s=28, marker=["o", "s", "^"][pi], facecolor=color,
-                   edgecolor="white", linewidth=0.4)
-        ax.plot([pi-0.25,pi+0.25], [np.median(ratios)]*2, color="#222", lw=1.2)
-    ax.axhline(1, color="#555", lw=0.6, linestyle="--")
-    ax.set_xticks(range(3), ["English: tea", "English: compiler", "Chinese"])
-    ax.set_ylabel("Speculation / overlap time")
-    ax.set_ylim(0.7, 1.05)
-    ax.set_xlim(-0.55, 2.55)
-    ax.text(2.5, 1.012, "Equal time", ha="right", fontsize=7, color="#555")
-    ax.grid(axis="y", alpha=0.15)
-    fig.tight_layout()
-    fig.savefig(OUT / "matched_schedules.pdf")
-    fig.savefig(OUT / "matched_schedules.png", dpi=160)
-    plt.close(fig)
-    (PAPER / "logs" / "paper_summary.json").write_text(json.dumps({
-        "generation_source_sha256": generation['source_sha256'],
-        "matched_source_sha256": experiment['source_sha256'], "schedules": stats,
-        "generation_tokens": sum(r['output_tokens'] for r in rows),
-        "retrieval_correct": correct}, indent=2) + "\n")
-    print(json.dumps(macros, indent=2))
+    # Figure 4: Matched-block next-layer speculation / resident-overlap time ratio
+    fig, ax = new_panel("single")
+    overlap_base = {(r["prompt"], r["round"]): sum(r["ms"]) for r in blocks if r["config"] == "overlap"}
+    p_colors = [PALETTE["blue"], PALETTE["pink"], PALETTE["blue_dark"]]
+    p_markers = ["o", "s", "^"]
+    ax.axhline(1.0, color=PALETTE["spine"], lw=1.8, linestyle="--", label="Equal Time (1.00)")
+    for pi in range(3):
+        rs = [r for r in blocks if r["config"] == "idle-window" and r["prompt"] == pi]
+        ratios = [sum(r["ms"]) / overlap_base[pi, r["round"]] for r in rs]
+        x = pi + np.linspace(-0.13, 0.13, len(ratios))
+        ax.scatter(
+            x,
+            ratios,
+            s=85,
+            marker=p_markers[pi],
+            facecolor=p_colors[pi],
+            edgecolor="white",
+            linewidth=1.1,
+            zorder=4,
+        )
+        med = float(np.median(ratios))
+        ax.plot([pi - 0.24, pi + 0.24], [med, med], color="#1F1F1F", lw=2.6, zorder=5)
+        ax.annotate(
+            f"{med:.2f}",
+            (pi + 0.26, med),
+            xytext=(4, 0),
+            textcoords="offset points",
+            va="center",
+            ha="left",
+            fontsize=12.5,
+            fontweight="bold",
+        )
+    ax.set_xticks(range(3), ["English: Tea", "English: Compiler", "Chinese"])
+    ax.set_ylabel("Relative Time (Spec. / Overlap)")
+    ax.set_ylim(0.70, 1.06)
+    ax.set_yticks([0.70, 0.80, 0.90, 1.00])
+    ax.set_xlim(-0.55, 2.75)
+    style_legend(ax, loc="lower right")
+    save_panel(fig, OUT, "matched_schedules")
+
+    (PAPER / "logs" / "paper_summary.json").write_text(
+        json.dumps(
+            {
+                "generation_source_sha256": generation["source_sha256"],
+                "matched_source_sha256": experiment["source_sha256"],
+                "schedules": stats,
+                "generation_tokens": sum(r["output_tokens"] for r in rows),
+                "retrieval_correct": correct,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    print("Generated results.tex, working_set_{a,b}.{pdf,png}, and matched_schedules.{pdf,png}")
 
 
 if __name__ == "__main__":
