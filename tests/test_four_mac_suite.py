@@ -1,12 +1,14 @@
 """The saved campaign has matched workloads and reusable atomic rank results."""
 
 import json
+import subprocess
+import sys
 from statistics import geometric_mean
 
 import pytest
 
 from experiments.four_mac.__main__ import needs, select
-from experiments.four_mac.plan import EXAMPLE, PROFILES, ROOT, build_plan, load_config
+from experiments.four_mac.plan import EXAMPLE, PROFILES, ROOT, build_plan, command, load_config
 from experiments.four_mac.report import records, ssd_metrics, successes
 
 
@@ -98,3 +100,23 @@ def test_ssd_report_reproduces_published_matched_pairs():
         ratios.extend(v[8]/v[0] for v in groups.values())
     assert len(ratios) == 6
     assert geometric_mean(ratios) == pytest.approx(1.275540791, rel=1e-8)
+
+
+def test_worker_exits_with_controller_channel_open(tmp_path):
+    node = dict(name="local", models={}, pythonpath=[])
+    dest = tmp_path/"attempt"
+    spec = dict(runtime=str(ROOT), dest=str(dest), node=node, case="help", revision="test",
+                commands=[command("help", "scripts/qwen_slab_engine.py", ["--help"], timeout=30)])
+    proc = subprocess.Popen([sys.executable, str(ROOT/"experiments/four_mac/worker.py"), "run", json.dumps(spec)],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        code = proc.wait(timeout=60)
+        assert code == 0, proc.stderr.read().decode()
+        assert json.loads((dest/"status.json").read_text())["status"] == "ok"
+    finally:
+        if proc.poll() is None:
+            proc.stdin.close()
+            proc.wait(timeout=20)
+        else:
+            proc.stdin.close()
+        proc.stderr.close()

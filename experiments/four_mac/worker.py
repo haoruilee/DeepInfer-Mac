@@ -13,11 +13,11 @@ import os
 from pathlib import Path
 import platform
 import re
+import select
 import shutil
 import signal
 import subprocess
 import sys
-import threading
 import time
 
 
@@ -35,7 +35,8 @@ def runtime_env(runtime, node, extra=()):
     # from its saved matrix, rather than inheriting a previous shell's ablation.
     for key in list(env):
         if key.startswith(("PIPE_", "QWEN_", "DEEPINFER_", "STORE_", "ROUTE_TRACE_")) or key in {
-                "MESH_DIRECT", "PROMPTS", "PROMPT_SUITE", "PROMPT_FILE", "PROMPT_OFFSET", "PROMPT_MAX_TOKENS",
+                "MESH_DIRECT", "PROMPTS", "PROMPT_SUITE", "PROMPT_FILE", "PROMPT_OFFSET", "PROMPT_TOKENS",
+                "PROMPT_MAX_TOKENS", "RAGGED_MIN_LEN", "RAGGED_MAX_LEN",
                 "CACHE_GB", "LOOKAHEAD", "LOOKAHEAD_K", "OVERLAP", "SPEC_K", "THERM_MODE",
                 "SKIP_MISS", "PREFILL_TOPK"}:
             del env[key]
@@ -210,11 +211,12 @@ def run(spec):
 
     # Stop only the process group started for this command. A disconnected
     # controller closes stdin, which also releases its rank on this Mac.
-    stopped = threading.Event()
+    stopped = False
     child = None
 
     def stop(*_):
-        stopped.set()
+        nonlocal stopped
+        stopped = True
         p = child
         if p is not None and p.poll() is None:
             try:
@@ -222,20 +224,23 @@ def run(spec):
             except ProcessLookupError:
                 pass
 
-    def watch_channel():
-        sys.stdin.buffer.read()
-        stop()
+    channel = sys.stdin.fileno()
+
+    def check_channel():
+        # The controller writes no data; readability means the pipe closed.
+        if not stopped and select.select([channel], [], [], 0)[0] and not os.read(channel, 1):
+            stop()
 
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, stop)
-    threading.Thread(target=watch_channel, daemon=True).start()
     status = dict(node=node["name"], revision=spec["revision"], commands=[], status="running",
                   started=time.time())
     atomic_json(dest / "status.json", status)
     successful = set()
     for cmd in spec["commands"]:
         name = cmd["name"]
-        if stopped.is_set() or not set(cmd["after"]) <= successful:
+        check_channel()
+        if stopped or not set(cmd["after"]) <= successful:
             status["commands"].append(dict(name=name, status="blocked", reason="interrupted or prerequisite failed"))
             atomic_json(dest / "status.json", status)
             continue
@@ -256,8 +261,9 @@ def run(spec):
             timed_out = False
             next_sample = started + 60
             while child.poll() is None:
+                check_channel()
                 left = deadline - time.perf_counter()
-                if left <= 0 or stopped.is_set():
+                if left <= 0 or stopped:
                     timed_out = left <= 0
                     try:
                         os.killpg(child.pid, signal.SIGTERM)
@@ -280,7 +286,7 @@ def run(spec):
             telem.write(json.dumps(after) + "\n")
         code = child.returncode
         child = None
-        ok = code == 0 and not timed_out and not stopped.is_set()
+        ok = code == 0 and not timed_out and not stopped
         if ok:
             successful.add(name)
         status["commands"].append(dict(name=name, status="ok" if ok else "failed",

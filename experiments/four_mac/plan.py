@@ -163,10 +163,10 @@ def build_plan(config, profile):
     if not smoke:
         draft_cases += ["--case", "zh", "--case", "story"]
     tokens = ["--tokens", work["draft_tokens"], *draft_cases]
-    add("ssd", "ssd-neural", "ssd", on_all([ssd("neural", [*tokens, "--draft", "@draft@",
+    add("ssd", "ssd-neural", "ssd", on_all([ssd("neural", [*tokens, "--activation", 8, "--draft", "@draft@",
         "--draft-width", 0, "--draft-width", 8], need=qneed + [{"model": "draft"}, {"package": "mlx-lm"}])]))
     add("ssd", "ssd-larger-cache", "ssd", on_all([command("direct", "experiments/qwen_ssd_decode_ab.py",
-        ["@qwen@", "--cache", work["larger_cache_gib"], *tokens], need=qneed, timeout=1200)]))
+        ["@qwen@", "--cache", work["larger_cache_gib"], *tokens, "--activation", 8], need=qneed, timeout=1200)]))
     trace_tokens = 18 if smoke else 48
     add("ssd", "ssd-read-geometry", "io", on_all([
         ssd("capture", ["--tokens", trace_tokens, "--case", "explain", "--activation", 0, "--trace", "--predict"]),
@@ -231,6 +231,8 @@ def build_plan(config, profile):
               packed=False, live=False, endurance=False):
         phase = "endurance" if endurance else "deepseek-pipe"
         stages(split, 40, 4)
+        if rows % prompts or steps < 4 or (schedule == "cohort" and (waves < 4 or waves % 2)):
+            raise ValueError(f"{name}: rows must divide by prompts, steps >= 4, and cohorts need an even wave count >= 4")
         def env(rank, p):
             return {"DEEPINFER_HF_MODEL_DIR": "@deepseek@", "CACHE_GB": str(work["deepseek_cache_gib"]),
                     "PIPE_PORT": str(p), "PROMPTS": str(prompts), "PIPE_SEED": "7",

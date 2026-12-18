@@ -287,6 +287,8 @@ class Runner:
                     self.collect(n,remote,local)
                     read_job(case,local)
                     entry["status"]="ok" if procs[n].returncode==0 else "failed"
+                    if procs[n].returncode:
+                        entry["reason"] = f"worker exited {procs[n].returncode}"
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                     entry.update(status="failed",reason=str(exc))
                 atomic_json(attempt/"attempt.json",meta)

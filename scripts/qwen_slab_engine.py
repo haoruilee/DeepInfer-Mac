@@ -3370,7 +3370,7 @@ def cmd_pipe(args) -> dict:
     a = model.a
     mesh = BT.Mesh(rank, hosts, port=args.port)
 
-    distinct_waves = waves > 1 and np_wave > 1 and (args.distinct_waves or args.affinity or args.ragged or args.padded_max)
+    distinct_waves = waves > 1 and (args.distinct_waves or (np_wave > 1 and (args.affinity or args.ragged or args.padded_max)))
     n_init_prompts = waves * np_wave if distinct_waves else np_wave
     eos_cycle = (4, 6, 8, 10, 12, 14, 18, 22)
     n_res_prompts = (
