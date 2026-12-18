@@ -5,6 +5,9 @@ launchers, figure generators, released measurements and six reconstructable
 actual-model captures. SNAPSHOT.json identifies the source repository commit.
 Individual measurements retain their own revision and conditions. The
 implementation retains Apache-2.0; existing file notices remain in effect.
+The submission includes every manuscript figure; ancillary plots retain
+their PDF output and generator, and duplicate PNG previews are available
+in the repository.
 
 Integrity and evidence audit (Python standard library, from this directory):
 

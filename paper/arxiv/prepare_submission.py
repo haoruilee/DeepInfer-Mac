@@ -88,6 +88,13 @@ def ancillary_files(tree, commit, date):
                   "CONTRIBUTING.md", "docs/architecture.md", "docs/benchmark_history.md", "paper/README.md"}
     files = {name: data for name, data in tree.items()
              if (name.startswith(roots) or name in standalone) and not name.endswith(".tex")}
+    # The manuscript archive already contains every figure used by TeX.
+    # Preserve the vector output and generator for each ancillary plot;
+    # its same-stem raster preview is available in the repository.
+    for name in list(files):
+        if (name.startswith("paper/figures/") and name.endswith(".png")
+                and name.removesuffix(".png") + ".pdf" in files):
+            del files[name]
     for name, data in tree.items():
         if name.startswith("paper/arxiv/provenance/"):
             files[name.removeprefix("paper/arxiv/")] = data
@@ -111,6 +118,7 @@ def ancillary_files(tree, commit, date):
         "identity_note": "Publication code and data come from the named commit. Measurement revisions and conditions are recorded with their own results.",
         "code_license": "Apache-2.0; existing file notices retained",
         "external_checkpoint_inputs": "Obtain the model checkpoints, tokenizers and official reference from their original repositories.",
+        "figure_previews": "The manuscript includes every required figure; ancillary plots retain PDF outputs and generators, with duplicate PNG previews in the repository.",
         "overnight_record_count": inventory["record_count"],
         "overnight_record_files": inventory["files_with_records"],
     })

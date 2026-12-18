@@ -10,6 +10,7 @@
 - **预览：[最新论文](../main.pdf)**。套件内同一份 PDF 命名为 `paper.pdf`。
 
 项目目录的 `paper/deepinfer-mac-source.zip` 与上传包相同。
+正文引用的图全部随 TeX 源文件提交；附件保留图表 PDF、生成脚本和完整实验数据。同名 PDF 对应的 PNG 预览图保留在 GitHub 仓库，上传包只收录一套图表输出。
 
 ## 本轮新增证据
 
