@@ -80,7 +80,7 @@ logit units. All select the same final greedy ID. On a real
 in logits and index IDs. The same result holds at 393,216 tokens
 and at 524,288 tokens, where we include the default dispatcher
 as a third arm. These checkpoints use one technical corpus and
-bounded replay from 4,096-token blocks; peak Metal allocation is
+bounded replay from 4,096-token blocks; as shown in Figure~\ref{fig:matched-frontier}(c), peak Metal allocation remains within
 16.52\,GiB. Reaching 524,288 tokens takes 14,058 seconds (3.90 hours),
 including the intermediate append checks. Each 256-token append agrees at all eight index layers
 and in the final logit vector. Measured query coherence falls

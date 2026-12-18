@@ -1,11 +1,12 @@
 \begin{abstract}
 Sparse Mixture-of-Experts models make 750B-class inference feasible on a 24\,GB laptop by activating only a small fraction of SSD-resident weights per token.
-Yet existing engines mismatch this working set: OS-paged reads and LRU caching thrash memory or evict experts before cyclic reuse, monolithic batching duplicates SSD reads or shared-prefix compute, and multi-Mac or million-token runs stall on multi-hop collectives, fanless thermal limits, and exhaustive sparse-index scans.
-We present DeepInfer-Mac, a working-set-aware Apple Silicon engine that decouples demanded expert unions, distinct live prefixes, and independent two-stage sampling.
-It pairs zero-copy uncached SSD slabs, demand-first double buffering, and cyclic expected-next-use caching with thermally balanced multi-wave pipelines and loop-cut expert anchors.
-For million-token contexts, FlashIndexer-MLX combines two-level Metal block gathering with DoSA-Metal, using a certified BF16 pre-rounding floor under Flush-to-Zero semantics to screen keys with zero false drops.
-On one 24\,GB MacBook Air, DeepInfer-Mac runs the 338\,GiB DeepSeek-V4.1-Flash model, streams cold experts \AblIOSpdOverMmapX{}x faster than OS mmap, and prefills 524,288 tokens via bounded replay in 16.52\,GiB Metal memory with exact append verification.
-In 2M-token indexer replays, DoSA-Metal certifiably prunes over 96\% of full-range keys, driving FlashIndexer-MLX to a \IdxSpdTwoM{}x eight-layer speedup and \IdxCandSpdTwoM{}x on candidate layers with zero Top-K mismatches.
-Across four Airs, wave pipelining reaches \ScaleFourVSevenSameAll{}\,tok/s, or \ScaleFourVSevenSameMult{}x single-stream, on shared prefixes and \ScaleFourVFiveCodeMixAll{}\,tok/s across 64 coding prompts, beating FlexGen and Exo by up to \ScaleVFiveOverExoMatchedX{}x at \ScaleEnMixRedX{}x lower J/token.
-On Qwen3, a 512\,MiB slab serves 128 streamed 30B queries 5.77x faster and speeds verified copy decode by 5.24x, resident 30B beats MLX-LM at 143.86 versus 130.07\,tok/s, and 4-Mac streaming hits \GenQFourteenWFourEq{}\,tok/s on dense Qwen3-14B.
+However, existing engines mismatch this working set: OS-paged reads and LRU caching evict experts before cyclic reuse, while batching duplicates SSD reads or shared-prefix compute.
+Moreover, multi-Mac and million-token runs stall on multi-hop collectives, passive thermal limits, and exhaustive sparse-index scans.
+To this end, we present DeepInfer-Mac, an Apple Silicon engine that decouples demanded expert unions, distinct live prefixes, and independent two-stage sampling.
+Specifically, it combines zero-copy uncached SSD slabs, demand-first double buffering, and cyclic expected-next-use caching with thermally balanced wave pipelines and loop-cut anchors.
+For million-token contexts, DoSA-Metal pairs two-level Metal block gathering with a certified BF16 pre-rounding floor under Flush-to-Zero semantics for lossless key screening.
+On one 24\,GB Air, DeepInfer-Mac runs the 338\,GiB DeepSeek-V4.1-Flash model, streams cold experts \AblIOSpdOverMmapX{}x faster than OS mmap, and prefills 524,288 tokens within 16.52\,GiB Metal memory.
+In 2M-token indexer replays, DoSA-Metal prunes over 96\% of full-range keys, accelerating FlashIndexer-MLX by \IdxSpdTwoM{}x across eight layers and \IdxCandSpdTwoM{}x on candidate layers with zero Top-K mismatches.
+Across four Airs, wave pipelining reaches \ScaleFourVSevenSameAll{}\,tok/s, or \ScaleFourVSevenSameMult{}x single-stream, on shared prefixes and \ScaleFourVFiveCodeMixAll{}\,tok/s on 64 coding prompts, outperforming FlexGen and Exo by up to \ScaleVFiveOverExoMatchedX{}x at \ScaleEnMixRedX{}x lower J/token.
+Finally, on Qwen3, a 512\,MiB slab serves 128 streamed 30B queries 5.77x faster and speeds verified copy decode by 5.24x, resident 30B outperforms MLX-LM at 143.86 versus 130.07\,tok/s, and four-Mac dense 14B reaches \GenQFourteenWFourEq{}\,tok/s.
 \end{abstract}

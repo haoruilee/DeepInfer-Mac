@@ -48,7 +48,7 @@ texts matching and 15 correct. The first full reply takes 1.39 versus
 
 At 32 rows, a four-column down-projection tile and a shared expert
 plan raise fixed-work decode from 127.12 to 143.86 tokens/s, with
-all 4,096 IDs unchanged. On the same weights, hardware and inputs,
+all 4,096 IDs unchanged. As shown in Figure~\ref{fig:matched-frontier}(a), on the same weights, hardware and inputs,
 MLX-LM reaches 130.07 tokens/s. Both answer 15 of 16 short
 questions on a separate check. Peak Metal allocation is 16.57
 versus 17.20\,GiB. On the streaming endpoint, 32-row versus 16-row
@@ -186,7 +186,7 @@ trades off against individual latency and may change greedy output
 
 At 128 compact questions on one 24\,GB M4, a single wave combines
 SSD expert reads and groups equal-length fresh prompts for attention
-projections. Each prompt still has its own causal KV. Completion
+projections. Each prompt still has its own causal KV. As shown in Figure~\ref{fig:matched-frontier}(b), completion
 takes 17.15\,s, versus 99.01 at the current 16-row default and
 176.99 with the historical eight-row limit: a measured
 5.77$\times$ and 10.32$\times$, respectively. All 128 replies match

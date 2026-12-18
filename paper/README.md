@@ -6,7 +6,7 @@ Read the [current manuscript](main.pdf). It explains three decisions that make v
 
 | Result | Released inputs and measurements |
 |---|---|
-| Same-M4 competitor comparisons (Qwen3-30B-A3B) | [Night 18: resident, HTTP and document controls](logs/night18/), [prior trials](logs/qwen_h2h/) |
+| Same-M4 competitor comparisons (Qwen3-30B-A3B) | [Night 18: resident, HTTP and document controls](logs/night18/), [prior trials](logs/qwen_h2h/), [figure generator](figures/make_regimes.py) |
 | Queued SSD waves at 512 MiB, widths 16–512 | [Short bursts, sustained continuations and exact-answer checks](logs/night18/#512-streamed-qwen-requests) |
 | Mixed admissions, rolling slots, packed Q8 KV and compiled/verified decode | [Five serving optimizations, paired real-model replays](logs/dec18-five-optimizations/) |
 | Demand-first prefill, live refill and physical link experiments | [DeepSeek overnight measurements](logs/night18/), [mixed-length cohort launch](logs/night18/ragged-cohort.md) |
