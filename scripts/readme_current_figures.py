@@ -5,9 +5,9 @@ from pathlib import Path
 import unicodedata
 
 if __package__:
-    from .readme_svg import arrow, card, circle, line, path, rect, svg, text
+    from .readme_svg import arrow, card, circle, esc, legend, line, path, rect, svg, terminal_body, text
 else:
-    from readme_svg import arrow, card, circle, line, path, rect, svg, text
+    from readme_svg import arrow, card, circle, esc, legend, line, path, rect, svg, terminal_body, text
 
 
 W = 1280
@@ -72,9 +72,7 @@ class Measurements:
         self.prefix = [r for r in frontier if r["stage"] == "chunk"]
         self.append = [r for r in frontier if r["stage"] == "append"]
         self.frontier_peak = max(r.get("peak_mlx_bytes", 0) for r in frontier) / 2**30
-        self.prefill = jsonl(night / "deepseek-prefill-demand.jsonl")
         self.cohorts = jsonl(night / "deepseek-pipeline-cohorts.jsonl")
-        self.refills = jsonl(night / "deepseek-four-live-refills.jsonl")
 
 
 def heading(title, subtitle, height):
@@ -96,121 +94,98 @@ def bar_row(x, y, label, value, maximum, width, value_label, ours=False, label_w
     ]
 
 
-def device(x, y, w, h, chip, layers):
-    """A schematic laptop with its measured layer assignment."""
-    b = [rect(x + 13, y, w - 26, h - 18, "box", 12, 'stroke-width="1.7"'),
-         rect(x + 25, y + 12, w - 50, h - 42, "gpu", 5, 'stroke-width="1"'),
-         rect(x, y + h - 17, w, 10, "attn", 3),
-         rect(x + w * 0.39, y + h - 17, w * 0.22, 4, "disk", 2),
-         text(x + w / 2, y + 39, f"{chip} Air · 24 GB", 19, "t1", 700, "middle"),
-         text(x + w / 2, y + 69, f"Layers {layers.replace('-', '–')}", 18, "accent", 500, "middle")]
-    return b
-
-
 def hero(m):
-    """Lead with the actual four-Mac endurance run and independent local results."""
-    h = 612
+    """The original one-square-per-GiB hero, with current local and cluster results."""
+    h = 520
+    total_gib, resident_gib = 338, 7.6  # Converted DeepSeek checkpoint; see README weight format.
+    gx, gy, cols, cell, gap = 680, 100, 26, 17, 4
     r = m.marathon
-    b = [card(W, h),
-         text(56, 82, "DeepInfer-Mac", 56, weight=700),
-         text(58, 126, "750B-class inference, on Apple Silicon", 30, "t1", 600),
-         text(58, 158, "338 GiB checkpoint · SSD-backed MoE", 23, "t2"),
-         text(56, 246, f"{r['tokens']:,}", 66, "accent", 700),
-         text(59, 278, "DeepSeek output tokens in one four-Mac run", 22, "t1", 500),
-         text(56, 350, f"{r['tok_s_all']:.1f}", 55, "accent", 700),
-         text(218, 347, "tok/s · 100-step decode", 25, "t1", 600),
-         text(58, 391, f"{r['prompts']} prompts · {r['rows'] * r['waves']:,} live rows · fan cooling", 21, "t2")]
-    # Layers run clockwise on four real laptops. The return edge carries token feedback.
-    positions = [(730, 96), (983, 96), (983, 253), (730, 253)]
-    dw, dh = 218, 112
-    cuts = r["stages"].split(",")
-    b.extend([text(730, 63, "4 physical MacBook Airs · Thunderbolt", 23, "t1", 600),
-              arrow(948, 143, 980, 143), arrow(1092, 208, 1092, 251),
-              arrow(982, 300, 951, 300), arrow(839, 251, 839, 211)])
-    for (x, y), chip, layers in zip(positions, m.chips, cuts):
-        b.extend(device(x, y, dw, dh, chip, layers))
-    b.append(text(730, 400, "Layer pipeline · hidden activations + token feedback", 18, "t2"))
-    b.append(line(56, 430, W - 56, 430))
-    stats = [
-        (56, f"{m.prefix[-1]['context']:,}", "Real input tokens", f"DeepSeek bounded replay · {m.frontier_peak:.2f} GiB Metal"),
-        (466, f"{decode_rate(m.resident[1]):.2f}", "Resident tok/s", "Qwen3-30B · 32 continuations"),
-        (874, f"{m.short[-1]['seconds']:.2f} s", "128 SSD short queries", "Qwen3-30B · 512 MiB expert cache"),
+    b = [
+        card(W, h),
+        '<text class="t3" x="64" y="104" font-size="19" font-weight="600" letter-spacing="1.5">DEEPSEEK · QWEN3 · MLX · APPLE SILICON</text>',
+        '<text class="t1" x="64" y="172" font-size="60" font-weight="700" letter-spacing="-1">DeepInfer-Mac</text>',
+        text(64, 232, "A 750B-class model", 33, weight=600),
+        text(64, 274, "on a 24 GB MacBook Air.", 33, weight=600),
+        text(64, 324, f"{total_gib} GiB of weights, {resident_gib} GiB resident.", 20, "t2"),
+        text(64, 354, "Share expert reads and live prefixes across", 20, "t2"),
+        text(64, 384, "requests, on one Mac or a four-Mac pipeline.", 20, "t2"),
+        text(gx, 80, "Each square = 1 GiB of converted weights", 17, "t3"),
     ]
-    for x, value, label, detail in stats:
-        b.extend([text(x, 500, value, 44, "accent", 700),
-                  text(x, 534, label, 23, "t1", 600), text(x, 565, detail, 19, "t2")])
-    return finish(b, h, "DeepInfer-Mac: a million output tokens on four physical Macs, resident Qwen and long-context DeepSeek")
+    for i in range(total_gib):
+        row, col = divmod(i, cols)
+        cls = "ram" if i < round(resident_gib) else "disk"
+        b.append(rect(gx + col * (cell + gap), gy + row * (cell + gap), cell, cell, cls, 3))
+    b.append(legend(gx, gy + ((total_gib + cols - 1) // cols) * (cell + gap) + 30,
+                    [("ram", f"{resident_gib} GiB resident"), ("disk", "SSD weights")], gap=44))
+    stats = [
+        (f"{m.prefix[-1]['context'] / 1000:.0f}K", "real input tokens"),
+        (f"{decode_rate(m.resident[1]):.1f}", "Qwen resident tok/s"),
+        (f"{r['tok_s_all']:.1f}", "tok/s on 4 Macs"),
+    ]
+    for j, (value, label) in enumerate(stats):
+        x = 64 + j * 200
+        b.extend([text(x, 440, value, 44, "accent", 700),
+                  text(x, 470, label, 17, "t2")])
+    b.extend([text(gx, 451, f"{r['tokens']:,} tokens on four Macs", 23, weight=600),
+              text(gx, 481, f"{r['prompts']} prompts · {r['rows'] * r['waves']:,} rows · {r['steps']} decode steps", 17, "t2")])
+    return finish(b, h, "DeepInfer-Mac: 338 GiB of weights, 7.6 GiB resident, and a million-token four-Mac run")
 
 
 def graph_axes(b, x, y, width, height, maximum, ticks):
     for value in ticks:
         yp = y + height - height * value / maximum
-        b.append(line(x, yp, x + width, yp))
-        b.append(text(x - 12, yp + 7, str(value), 18, "t2", anchor="end"))
+        b.append(line(x, yp, x + width, yp, "grid", 1))
+        b.append(text(x - 12, yp + 6, str(value), 17, "t3", anchor="end"))
+    b.append(line(x, y + height, x + width, y + height, "axis", 1.5))
     return lambda value: y + height - height * value / maximum
 
 
 def cluster_results(m):
-    h = 728
-    b = heading("Four physical Macs: sustained generation and live serving",
-                "DeepSeek-V4.1-Flash and Qwen 4-bit · measured layer pipelines", h)
-    b.extend([text(48, 139, "DeepSeek · million-token endurance", 26, weight=700),
-              text(48, 169, "Decode tok/s per 10-step block", 20, "t2"),
-              text(685, 139, "Qwen · SSD-backed weak scaling", 26, weight=700),
-              text(685, 169, "Late decode tok/s · 256 rows per wave", 20, "t2"),
-              line(645, 123, 645, 446)])
-    # The raw final-stage records report stage and idle time rounded to 0.1 s.
-    x, y, pw, ph = 100, 190, 507, 183
+    """The original paired-curve layout, applied to physical cluster measurements."""
+    h = 520
+    b = [card(W, h),
+         text(48, 58, "Sustained decode and multi-Mac scaling", 28, weight=700),
+         text(48, 90, "DeepSeek-V4.1-Flash and Qwen 4-bit · physical MacBook Airs, 24 GB each", 19, "t2")]
+    r = m.marathon
+    x, y, pw, ph = 100, 172, 500, 235
+    b.extend([text(x, 126, f"DeepSeek · {r['tokens']:,} generated tokens", 20, weight=700),
+              text(x, 151, f"4 Macs, {r['rows'] * r['waves']:,} rows · tok/s per 10-step block", 17, "t2")])
+    # Final-stage records report stage and idle time rounded to 0.1 s.
     Y = graph_axes(b, x, y, pw, ph, 160, [0, 40, 80, 120, 160])
     points = [(x + pw * (i + 1) / len(m.block_rates), Y(v)) for i, v in enumerate(m.block_rates)]
-    b.append(path(points, "l-ov", 4))
+    b.append(path(points, "l-ov", 3))
     for xp, yp in points:
-        b.append(circle(xp, yp, 5, "ram"))
+        b.append(circle(xp, yp, 6, "d-ov ring", 'stroke-width="2"'))
+    for xp, yp, value in [(*points[0], m.block_rates[0]), (*points[-1], m.block_rates[-1])]:
+        b.append(text(xp, yp - 14, f"{value:.1f}", 17, "t1", 700, "middle"))
     for step in (10, 30, 50, 70, 100):
-        b.append(text(x + pw * step / 100, y + ph + 25, step, 18, "t2", anchor="middle"))
-    b.extend([text(x + pw / 2, 427, "Decode step (rounded final-stage timings)", 18, "t2", anchor="middle"),
-              text(48, 460, f"{m.marathon['tok_s_all']:.1f} tok/s overall · {m.marathon['tok_s_second_half']:.1f} late", 22, "accent", 700)])
-    x, pw = 735, 435
+        b.append(text(x + pw * step / 100, y + ph + 25, step, 17, "t3", anchor="middle"))
+    b.extend([text(x + pw / 2, 454, "Decode step (rounded final-stage timings)", 17, "t2", anchor="middle"),
+              text(x, 490, f"{r['tok_s_all']:.1f} tok/s overall · {r['tok_s_second_half']:.1f} in the last half", 19, "accent", 600)])
+
+    x, pw = 730, 440
+    b.extend([text(x, 126, "Qwen · SSD-backed weak scaling", 20, weight=700),
+              text(x, 151, "256 rows per wave · late decode tok/s", 17, "t2")])
     Y = graph_axes(b, x, y, pw, ph, 350, [0, 100, 200, 300])
     series = [
-        ("q14b", "l-iw", "spec", ("q14b_1mac_fnocache_b256", "q14b_2mac_weak_b512",
-                                   "q14b_3mac_weak_b768", "q14b_4mac_w4_eq_b1024")),
-        ("q30b", "l-ov", "ram", ("q30b_1mac_fnocache_b256", "q30b_2mac_weak_b512",
-                                  "q30b_3mac_weak_b768", "q30b_4mac_w4_full_dp")),
+        ("l-iw", "d-iw", ("q14b_1mac_fnocache_b256", "q14b_2mac_weak_b512",
+                         "q14b_3mac_weak_b768", "q14b_4mac_w4_eq_b1024")),
+        ("l-ov", "d-ov", ("q30b_1mac_fnocache_b256", "q30b_2mac_weak_b512",
+                         "q30b_3mac_weak_b768", "q30b_4mac_w4_full_dp")),
     ]
-    for _, lc, fill, keys in series:
+    for lc, fill, keys in series:
         values = [m.scaling[key]["tok_s_second_half"] for key in keys]
         points = [(x + pw * i / 3, Y(v)) for i, v in enumerate(values)]
-        b.append(path(points, lc, 4))
+        b.append(path(points, lc, 3))
         for xp, yp in points:
-            b.append(circle(xp, yp, 6, fill))
+            b.append(circle(xp, yp, 7, f"{fill} ring", 'stroke-width="2.5"'))
         xp, yp = points[-1]
-        b.append(text(xp + 13, yp + 7, f"{values[-1]:.1f}", 22, "t1", 700))
+        b.append(text(xp + 14, yp + 6, f"{values[-1]:.1f}", 19, "t1", 700))
     for i in range(4):
-        b.append(text(x + pw*i/3, y+ph+25, f"{i+1}", 19, "t2", anchor="middle"))
-    b.extend([rect(735, 412, 15, 15, "spec", 2), text(759, 425, "Qwen3-14B", 19, "t2"),
-              rect(937, 412, 15, 15, "ram", 2), text(961, 425, "Qwen3-30B-A3B", 19, "t2"),
-              text(685, 460, "Mac count · total rows 256 → 1,024", 20, "t2")])
-    # Separate matched physical runs: a cohort changes read sharing at fixed total rows.
-    b.append(line(48, 482, 1232, 482))
-    b.append(text(48, 520, "Cohorts share expert reads across waves", 27, weight=700))
-    b.append(text(48, 548, "Separate four-Mac Wi-Fi trials · eight 16-row waves · same token work", 20, "t2"))
-    for x, title, rows, metric, total in [
-        (48, "Fixed lengths · aggregate tok/s", m.cohorts, "tok_s_all", m.cohorts[0]["total_ids"]),
-        (685, "Live refill · last-half tok/s", m.refills, "tok_s_second_half", m.refills[0]["ids_total"]),
-    ]:
-        a, c = (r["stages"][-1][metric] for r in rows)
-        b.extend([text(x, 588, title, 21, "t1", 600),
-                  text(x, 640, f"{a:.2f} → {c:.2f}", 40, "accent", 700),
-                  text(x + 420, 638, f"+{(c/a-1)*100:.0f}%", 26, "accent3", 700)])
-        detail = f"{total:,} matched IDs"
-        if rows is m.refills:
-            detail += f" · {rows[1]['stages'][-1]['swaps_executed']} live slot replacements"
-        else:
-            ratios = [sum(s["GB_per_stage"] for s in r["stages"]) for r in rows]
-            detail += f" · {ratios[0]:.2f} → {ratios[1]:.2f} GB/wave-step"
-        b.append(text(x, 680, detail, 19, "t2"))
-    return finish(b, h, "Four-Mac endurance, Qwen weak scaling and exact matched cohort serving")
+        b.append(text(x + pw * i / 3, y + ph + 25, i + 1, 17, "t3", anchor="middle"))
+    b.extend([text(x + pw / 2, 454, "Mac count · total rows 256 → 1,024", 17, "t2", anchor="middle"),
+              legend(x, 490, [("d-iw", "Qwen3-14B"), ("d-ov", "Qwen3-30B-A3B")])])
+    return finish(b, h, "Four-Mac million-token endurance and Qwen weak-scaling curves")
 
 
 def serving_results(m):
@@ -334,77 +309,104 @@ def wrap_excerpt(value, units, max_lines):
 
 
 def recorded_showcase(m):
-    h = 590
+    """A terminal-style replay of the real four-Mac trace, beside the original chat."""
     r = m.multilingual
-    b = heading("64 different prompts, generated together",
-                f"Four-Mac trace · {r['rows']*r['waves']:,} in-flight rows · {r['steps']} decode steps · {r['tokens']:,} emitted tokens", h)
-    b.append(text(48, 150, f"{r['tok_s_all']:.1f} tok/s", 34, "accent", 700))
-    b.append(text(350, 147, "Observed aggregate decode · four representative recorded streams", 22, "t2"))
+    lines, y = [], 91
+
+    def terminal_text(x, value, color, bold=False):
+        lines.append(f'<text class="mono" x="{x}" y="{y}" font-size="20" fill="{color}" '
+                     f'font-weight="{700 if bold else 400}" xml:space="preserve">{esc(value)}</text>')
+
+    terminal_text(40, f"trace  ·  {r['prompts']} prompts  ·  {r['rows'] * r['waves']:,} rows  ·  {r['steps']} decode steps", "#8b949e")
+    y += 32
+    terminal_text(40, f"{r['tokens']:,} generated tokens  ·  {r['tok_s_all']:.1f} tok/s aggregate decode", "#79c0ff", True)
+    y += 44
     init = m.trace[0]
-    chosen = [(0, 0, "Mathematics · irrationality"), (1, 0, "中文 · 唐代长安城"),
-              (2, 4, "日本語 · 参勤交代"), (3, 4, "Creative writing · lighthouse")]
-    for j, (wave, slot, title) in enumerate(chosen):
-        x = 48 + (j % 2)*610
-        y = 182 + (j // 2)*181
+    for wave, slot in [(0, 0), (1, 0), (2, 4), (3, 4)]:
         s = next(v for v in init["streams"] if v["wave"] == wave and v["slot"] == slot)
         output = s["first_text"] + "".join(v["pieces"][slot] for v in m.trace
-                                          if v.get("event") == "wave_done" and v["wave"] == wave)
-        b.append(rect(x, y, 574, 160, "box", 9, 'stroke-width="1.2"'))
-        b.extend([text(x+20, y+31, title, 22, "t1", 700),
-                  text(x+554, y+31, f"W{wave} · P{s['prompt_id']+1:02d}", 18, "accent", 600, "end"),
-                  line(x+20, y+43, x+554, y+43)])
+                                           if v.get("event") == "wave_done" and v["wave"] == wave)
         if output.strip() and output.rstrip()[-1] not in ".?!。？！…":
             output = output.rstrip() + "…"
-        for i, row in enumerate(wrap_excerpt(output, 49, 4)):
-            b.append(text(x+20, y+70+i*25, row, 22, "t2"))
-    b.append(text(48, h-32, "Text reconstructed from recorded token pieces · fan-cooled four-Air run with 64 distinct prompts", 19, "t2"))
-    return finish(b, h, "Actual multilingual token excerpts from the 64-prompt four-Mac DeepSeek run")
+        terminal_text(40, f"w{wave}:p{s['prompt_id'] + 1:02d}>", "#79c0ff", True)
+        for row in wrap_excerpt(s["prompt"], 88, 2):
+            terminal_text(150, row, "#e6edf3")
+            y += 30
+        terminal_text(40, "ds>", "#ffa657", True)
+        for row in wrap_excerpt(output, 88, 2):
+            terminal_text(150, row, "#c9d1d9")
+            y += 30
+        y += 12
+    h = y + 13
+    caption = f"{r['n_macs']} MacBook Airs · {m.chips.count('M4')}× M4 + {m.chips.count('M3')}× M3 · DeepSeek-V4.1-Flash"
+    return svg(W, h, terminal_body(W, h, caption, lines),
+               "Recorded prompts and token excerpts from the 64-prompt four-Mac DeepSeek run")
+
+
+def component(x, y, w, h, title, details):
+    b = [rect(x, y, w, h, "box", 10, 'stroke-width="1.5"'),
+         text(x + w / 2, y + 34, title, 21, weight=600, anchor="middle")]
+    for i, detail in enumerate(details):
+        b.append(text(x + w / 2, y + 62 + i * 25, detail, 17, "t2", anchor="middle"))
+    return b
 
 
 def architecture(m):
-    h = 546
-    b = heading("Share computation and storage work across requests",
-                "Resident Qwen, SSD streaming and distributed DeepSeek use the same execution principles", h)
-    # One worker: independent requests enter a scheduler; only distinct prefixes transform.
-    b.extend([text(48, 143, "DeepSeek prefix coalescing", 22, weight=700),
-              text(377, 143, "Distinct live prefixes", 22, weight=700),
-              text(748, 143, "Demand-first expert slab", 22, weight=700)])
-    for i, label in enumerate(("A", "A", "B", "C", "C", "D")):
-        x = 48 + i*43
-        b.append(rect(x, 160, 35, 44, "gpu", 5))
-        b.append(text(x+17.5, 188, label, 20, "t1", 600, "middle"))
-    b.append(arrow(313, 182, 366, 182))
-    for i, label in enumerate(("A", "B", "C", "D")):
-        x = 377+i*64
-        b.append(rect(x, 159, 51, 47, "gpu", 5))
-        b.append(text(x+25.5, 188, label, 22, "t1", 600, "middle"))
-    b.extend([arrow(648, 182, 735, 182), rect(748, 158, 214, 56, "gpu", 7),
-              text(855, 182, "Selected expert union", 19, "t1", 600, "middle"),
-              text(855, 202, "bounded MLX slots", 18, "t2", anchor="middle"),
-              rect(1014, 158, 218, 56, "ssdbox", 7),
-              text(1123, 182, "Resident or SSD", 21, "t1", 600, "middle"),
-              text(1123, 202, "load missing weights", 17, "t2", anchor="middle"),
-              arrow(1013, 186, 967, 186, "read"),
-              text(48, 244, "Identical prefixes share rows; each sample draws independently.", 20, "t2"),
-              text(748, 244, "Lease current demand before read-ahead.", 20, "t2"),
-              line(48, 269, 1232, 269),
-              text(48, 305, "Physical layer pipeline · one expert sweep per cohort", 25, weight=700)])
-    stages = [s["layers"] for s in m.cohorts[1]["stages"]]
-    for i, layers in enumerate(stages):
-        x = 48+i*306
-        b.extend([rect(x, 324, 260, 124, "box", 9, 'stroke-width="1.5"'),
-                  text(x+20, 354, f"Mac {i+1} · layers {layers.replace('-', '–')}", 21, "t1", 700),
-                  rect(x+20, 366, 100, 39, "gpu", 5),
-                  text(x+70, 392, "Wave A", 19, "accent", 600, "middle"),
-                  rect(x+140, 366, 100, 39, "gpu", 5),
-                  text(x+190, 392, "Wave B", 19, "accent", 600, "middle"),
-                  text(x+130, 433, "shared expert reads · stage KV", 17, "t2", anchor="middle")])
+    """Keep the original GPU/SSD schematic and extend it with the physical cohort pipeline."""
+    h = 731
+    b = [
+        card(W, h),
+        text(48, 60, "One layer of a decode step (×40 per token)", 28, weight=700),
+        text(48, 92, "Dense weights stay in memory. Demand leases reserve expert slots before optional read-ahead.", 19, "t2"),
+        rect(40, 120, 780, 340, "gpu", 14, 'stroke-width="1.5" stroke-dasharray="6 5"'),
+        '<text class="accent" x="62" y="150" font-size="17" font-weight="700" letter-spacing="1">UNIFIED MEMORY · GPU</text>',
+        rect(990, 120, 250, 340, "ssdbox", 14, 'stroke-width="1.5" stroke-dasharray="6 5"'),
+        '<text class="accent2" x="1010" y="150" font-size="17" font-weight="700" letter-spacing="1">INTERNAL SSD</text>',
+    ]
+    for x, y, width, height, title, details in [
+        (62, 172, 220, 120, "Attention", ["sparse attention,", "indexer, mHC"]),
+        (312, 172, 200, 120, "Router", ["6 experts per token", "union across rows"]),
+        (542, 172, 256, 120, "Expert cache", ["MLX slab slots", "demand leases"]),
+        (542, 318, 256, 104, "gather_qmm", ["resident + misses", "quantized matmuls"]),
+        (1008, 172, 214, 120, "Routed experts", ["40 × 384, 2–4-bit", "208 GiB"]),
+        (1008, 318, 214, 104, "Engram tables", ["4-bit rows", "114 GiB"]),
+    ]:
+        b.extend(component(x, y, width, height, title, details))
+    b.extend([
+        arrow(282, 232, 310, 232), arrow(512, 232, 540, 232), arrow(670, 292, 670, 316),
+        arrow(1006, 205, 800, 205, "read"), arrow(1006, 262, 800, 262, "spec"),
+        text(903, 195, "demand misses", 17, "accent2", 600, "middle"),
+        text(903, 292, "optional", 17, "accent3", 600, "middle"),
+        text(903, 314, "read-ahead", 17, "accent3", 600, "middle"),
+        text(903, 336, "after leases", 17, "accent3", 600, "middle"),
+        line(1115, 422, 1115, 444, "wire-read", 2, 'stroke-dasharray="5 4"'),
+        line(1115, 444, 172, 444, "wire-read", 2, 'stroke-dasharray="5 4"'),
+        line(172, 444, 172, 306, "wire-read", 2, 'stroke-dasharray="5 4"'),
+        '<path class="ah-read" d="M172 294 l-6 12 h12 z"/>',
+        text(330, 434, "Engram rows (layers 1, 14)", 16, "t2", anchor="middle"),
+        text(48, 510, "Four physical Macs · layer pipeline", 24, weight=700),
+        text(48, 536, "Two-wave cohorts share expert reads with separate sequence state. Activations flow between stages.", 19, "t2"),
+    ])
+    for i, stage in enumerate(m.cohorts[1]["stages"]):
+        x = 48 + i * 306
+        layers = stage["layers"].replace("-", "–")
+        b.extend([
+            rect(x, 552, 260, 98, "box", 10, 'stroke-width="1.5"'),
+            text(x + 130, 579, f"Mac {i + 1} · layers {layers}", 19, weight=600, anchor="middle"),
+            rect(x + 20, 592, 100, 36, "gpu", 5),
+            text(x + 70, 616, "Wave A", 18, "accent", 600, "middle"),
+            rect(x + 140, 592, 100, 36, "gpu", 5),
+            text(x + 190, 616, "Wave B", 18, "accent", 600, "middle"),
+        ])
         if i < 3:
-            b.append(arrow(x+262, 387, x+302, 387))
+            b.append(arrow(x + 262, 601, x + 302, 601))
     base, opt = (r["stages"][-1]["tok_s_all"] for r in m.cohorts)
-    b.extend([text(48, 488, "Cohorts keep separate sequence state while sharing the resident expert union.", 20, "t2"),
-              text(48, 518, f"Measured four-Mac fixed-stage cohort: {base:.2f} → {opt:.2f} tok/s · all 2,048 output IDs agree", 21, "accent", 600)])
-    return finish(b, h, "Unified-memory expert slabs, shared prefixes and four-stage cohort pipeline")
+    b.extend([
+        text(48, 680, "Each stage leases one expert union for the pair; wave-local KV stays on that stage.", 18, "t2"),
+        text(48, 707, f"Matched four-Mac cohort: {base:.2f} → {opt:.2f} tok/s · all {m.cohorts[1]['total_ids']:,} output IDs agree",
+             19, "accent", 600),
+    ])
+    return finish(b, h, "DeepSeek SSD streaming, demand leases and four-Mac layer pipeline with two-wave cohorts")
 
 
 def current_figures(logs: Path):

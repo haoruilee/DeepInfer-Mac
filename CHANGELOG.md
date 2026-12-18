@@ -23,9 +23,10 @@
   and 24 replacements unchanged. Link compression reduces bytes, with throughput depending on the bottleneck.
 - **Publication:** [overnight comparisons, raw trial history and actual captures](paper/logs/night18/),
   updated [manuscript and arXiv build](paper/), and bilingual deployment guidance.
-- **README figures:** the physical four-Mac endurance run, weak scaling, same-M4 engine comparisons,
-  recorded multilingual generations, SSD waves and long-context workloads replace the early
-  single-device showcase. [Historical figures](docs/benchmark_history.md) retain the original runs.
+- **README figures:** the original weight grid, terminal style, GPU/SSD schematic and timing trace
+  accompany new physical four-Mac endurance and weak-scaling curves, recorded multilingual
+  generations and matched serving plots. The original single-Mac chat and performance figures
+  remain available alongside the [historical protocols](docs/benchmark_history.md).
 
 ## v1.0.0
 

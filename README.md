@@ -11,7 +11,7 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-<p align="center"><img src="docs/assets/hero.svg" alt="DeepInfer-Mac: one million generated tokens on four MacBook Airs, 524,288-token input, and resident Qwen at 143.86 tokens/s" width="100%"></p>
+<p align="center"><img src="docs/assets/hero.svg" alt="DeepInfer-Mac: 338 GiB of weights, 7.6 GiB resident, and a million-token four-Mac run" width="100%"></p>
 
 DeepInfer-Mac runs large-model inference on Apple Silicon, from a single laptop to a physical four-Mac pipeline. It runs **DeepSeek-V4.1-Flash**
 (748.5B text weights, a 338 GiB converted checkpoint) on a **24 GB MacBook Air**. It re-implements the model-side features
@@ -28,14 +28,6 @@ number of requests; many rows can reuse each expert read, although computation a
 
 ## Current measured results
 
-<p align="center"><img src="docs/assets/cluster.svg" alt="Four-Mac DeepSeek million-token endurance, Qwen weak scaling, and matched cohort and live-refill throughput" width="100%"></p>
-
-The million-token run uses 64 prompts, 10,240 concurrent samples and 100 decode steps across three M4 and one M3 Air with fan cooling. Qwen's SSD-backed weak-scaling tests use 256 rows per wave, increasing total rows from 256 to 1,024; the 30B expert budget is 1.2 GiB on one Mac and 0.6 GiB per Mac in the cluster (14B uses 0.85 GiB per Mac). For fixed total concurrency of 256 rows, one Mac is faster for streamed Qwen3-30B (55.55 versus 50.59 late tok/s on four); the pipeline favors larger batches. See [cluster logs](paper/logs/cluster_scaling.json), [per-wave traces](paper/logs/cluster_step_traces.json.gz) and [cross-model measurements](paper/logs/cross_model_generality.json).
-
-<p align="center"><img src="docs/assets/serving.svg" alt="Same-M4 Qwen3-30B comparisons: 143.86 versus 130.07 tokens/s in MLX-LM, and 30.05–30.20 seconds versus 46.67–50.21 in llama.cpp" width="100%"></p>
-
-The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads. The former shares 4-bit MLX weights, while the latter compares MLX 4-bit with GGUF Q4_K_M. The exact-answer controls and [full protocol](paper/logs/night18/) accompany the timing.
-
 Real-model results on 24 GB MacBook Airs:
 
 | Workload | Result | Comparison |
@@ -51,6 +43,12 @@ Real-model results on 24 GB MacBook Airs:
 | DeepSeek, four Macs, fixed-length cohorts | **23.72 tok/s** | 12.00 tok/s individual waves; 2,048 identical IDs |
 | DeepSeek, four Macs, live replacements | **10.74 tok/s** | 8.95 tok/s individual waves, last half; 24 replacements, 1,280 identical IDs |
 | Qwen3-30B / Qwen3-14B, four Macs, SSD-backed | **188.5 / 314.0 tok/s** | Late decode at 256 rows/wave, 1,024 total rows |
+
+The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads. The former shares 4-bit MLX weights, while the latter compares MLX 4-bit with GGUF Q4_K_M. The exact-answer controls and [full protocol](paper/logs/night18/) accompany the timing.
+
+<p align="center"><img src="docs/assets/cluster.svg" alt="Four-Mac DeepSeek million-token endurance curve and Qwen SSD-backed weak scaling" width="100%"></p>
+
+The million-token run uses 64 prompts, 10,240 concurrent samples and 100 decode steps across three M4 and one M3 Air with fan cooling. Qwen's SSD-backed weak-scaling tests use 256 rows per wave, increasing total rows from 256 to 1,024; the 30B expert budget is 1.2 GiB on one Mac and 0.6 GiB per Mac in the cluster (14B uses 0.85 GiB per Mac). For fixed total concurrency of 256 rows, one Mac is faster for streamed Qwen3-30B (55.55 versus 50.59 late tok/s on four); the pipeline favors larger batches. See [cluster logs](paper/logs/cluster_scaling.json), [per-wave traces](paper/logs/cluster_step_traces.json.gz) and [cross-model measurements](paper/logs/cross_model_generality.json).
 
 The [December 17–18 benchmark dossier](paper/logs/night18/) includes matched
 controls, answer checks, all structured trial records and real indexer captures
@@ -170,7 +168,18 @@ Runtime scope: laptop-oriented execution. DeepInfer's datacenter Attention DP/CP
 
 <p align="center"><img src="docs/assets/showcase.svg" alt="Actual multilingual outputs from a four-Mac DeepSeek run: 64 prompts, 13,312 concurrent rows, 319,488 generated tokens and 139.9 tokens/s" width="100%"></p>
 
-Four representative excerpts from the 64-prompt run are reconstructed from [recorded token pieces](paper/logs/live_64prompt_v5_trace.jsonl.gz). This separate, fan-cooled physical-cluster experiment ran 13,312 rows for 24 decode steps. See the [20-second trace visualization](https://github.com/haoruilee/DeepInfer-Mac/blob/28b2a44072f4255c13a994927a01577735c3c80f/docs/showcase_64prompt_multilingual_60fps.mp4) and [earlier single-device chat transcript](docs/benchmark_history.md#single-device-chat-transcript).
+Four representative excerpts from the 64-prompt run are reconstructed from [recorded token pieces](paper/logs/live_64prompt_v5_trace.jsonl.gz). This separate, fan-cooled physical-cluster experiment ran 13,312 rows for 24 decode steps. See the [20-second trace visualization](https://github.com/haoruilee/DeepInfer-Mac/blob/28b2a44072f4255c13a994927a01577735c3c80f/docs/showcase_64prompt_multilingual_60fps.mp4).
+
+<details>
+<summary>Single-Mac interactive chat (original terminal transcript)</summary>
+
+Real output of `python -m deepinfer_mac chat` on the 24 GB M4 Air, including text and image input:
+
+<p align="center"><img src="docs/assets/chat.svg" alt="Real DeepSeek chat output on one M4 MacBook Air" width="100%"></p>
+
+[Recorded text](docs/benchmark_history.md#single-device-chat-transcript)
+
+</details>
 
 ## Getting started
 
@@ -379,9 +388,14 @@ see [distributed execution](docs/architecture.md#distributed-execution).
 
 Demand-first leases reserve required expert groups before reading ahead. The expert cache exposes SSD records directly to MLX; resident Qwen reads from the same slabs. DeepSeek prefix coalescing shares identical transformer histories across samples, while Qwen page borrowing shares immutable document KV across branches. A layer pipeline distributes contiguous layer ranges and circulates waves; two-wave cohorts reuse expert reads across their separate sequence states.
 
-<p align="center"><img src="docs/assets/architecture.svg" alt="Shared live prefixes, demand-first expert streaming and four-Mac layer pipeline with two-wave cohorts" width="100%"></p>
+<p align="center"><img src="docs/assets/architecture.svg" alt="One DeepSeek layer across unified memory and SSD, and a four-Mac layer pipeline with two-wave cohorts" width="100%"></p>
 
 See [architecture](docs/architecture.md), [distributed execution](docs/architecture.md#distributed-execution) and the [matched cohort replay](paper/logs/night18/#circulating-cohorts-share-reads-and-keep-the-stages-busy).
+
+The original GPU and SSD trace illustrates how read-ahead occupies idle windows. The current scheduler leases
+required expert slots first, then schedules read-ahead.
+
+<p align="center"><img src="docs/assets/timeline.svg" alt="Historical single-Mac GPU and SSD timing trace illustrating idle-window read-ahead" width="100%"></p>
 
 ## Weight format
 
@@ -401,19 +415,49 @@ the format and runtime.
 
 ## Performance benchmarks
 
-### Queued requests with a small expert slab
+<details>
+<summary>Same-M4 engine comparison</summary>
 
-<p align="center"><img src="docs/assets/streaming.svg" alt="Qwen3-30B using a 512 MiB expert slab: 128 short queries at 17.15 seconds, 512 by 32 tokens at 231.02 seconds, and a 32,768-token follow-up" width="100%"></p>
+<p align="center"><img src="docs/assets/serving.svg" alt="Same-M4 Qwen3-30B comparisons: 143.86 versus 130.07 tokens/s in MLX-LM, and 30.05–30.20 seconds versus 46.67–50.21 in llama.cpp" width="100%"></p>
+
+[Full MLX-LM and llama.cpp comparisons](paper/logs/night18/)
+
+</details>
+
+### Queued requests with a small expert slab
 
 Choose the compact width for the latency and throughput objective. The 128-request short burst gives identical replies at each measured width; 125 of 128 answers are correct. The 512 × 32 fixed-output burst reaches its full 16,384-token budget at either width, with 351 matching full texts. The larger wave finishes the queue sooner while the first complete reply arrives later. See the [128-request measurements](paper/logs/night18/#one-hundred-twenty-eight-compact-requests-share-a-streamed-wave) and [512-request endurance](paper/logs/night18/#512-streamed-qwen-requests).
 
+<details>
+<summary>SSD wave-width measurements</summary>
+
+<p align="center"><img src="docs/assets/streaming.svg" alt="Qwen3-30B using a 512 MiB expert slab: 128 short queries at 17.15 seconds, 512 by 32 tokens at 231.02 seconds, and a 32,768-token follow-up" width="100%"></p>
+
+</details>
+
 ### Long-context execution and warm document serving
+
+The DeepSeek prefix replay measures Metal allocation for each 4,096-token bounded-replay chunk; the final three-arm 256-token append agrees at all eight index layers and in the logits. The Qwen comparison times warm lookups after the shared document is built; borrowing full pages reduces duplicative KV work. See the [real frontier](paper/logs/night18/#real-half-million-token-deepseek-prefix) and [shared-page replay](paper/logs/night18/#read-qwen-prefix-pages-in-place).
+
+<details>
+<summary>Long-context and shared-document-page measurements</summary>
 
 <p align="center"><img src="docs/assets/context.svg" alt="Real DeepSeek 524,288-token bounded prefix at 16.52 GiB peak Metal and Qwen warm 25,776-token document queries in 3.05 to 3.22 seconds" width="100%"></p>
 
-The DeepSeek prefix curve measures Metal allocation for each 4,096-token bounded-replay chunk; the final three-arm 256-token append agrees at all eight index layers and in the logits. The Qwen comparison times warm lookups after the shared document is built; borrowing full pages reduces duplicative KV work. See the [real frontier](paper/logs/night18/#real-half-million-token-deepseek-prefix) and [shared-page replay](paper/logs/night18/#read-qwen-prefix-pages-in-place).
+</details>
 
-The [historical single-stream benchmarks](docs/benchmark_history.md) retain the original cache sweep, SSD timing diagram, matched decode ladder and chat transcript. All figures can be regenerated locally with `python scripts/make_figures.py`.
+<details>
+<summary>Early single-Mac performance (original figures)</summary>
+
+<p align="center"><img src="docs/assets/progress.svg" alt="Early single-stream optimization milestones and matched-block acceleration curves" width="100%"></p>
+
+<p align="center"><img src="docs/assets/speed.svg" alt="Historical single-Mac decode rate at different expert cache sizes" width="100%"></p>
+
+See [historical single-stream benchmarks](docs/benchmark_history.md) for the original machines, cache sizes and comparison protocols.
+
+</details>
+
+Regenerate all figures from the published experiment records with `python scripts/make_figures.py`.
 
 ## Tuning for your Mac
 

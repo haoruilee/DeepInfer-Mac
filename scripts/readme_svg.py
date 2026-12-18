@@ -89,3 +89,12 @@ def arrow(x1, y1, x2, y2, kind=""):
     head = [(x2, y2), (x2-size*cos(angle)+half*sin(angle), y2-size*sin(angle)-half*cos(angle)),
             (x2-size*cos(angle)-half*sin(angle), y2-size*sin(angle)+half*cos(angle))]
     return line(x1, y1, *end, w, 2.4) + f'<polygon class="{a}" points="{" ".join(f"{x:.3f},{y:.3f}" for x,y in head)}"/>'
+
+
+def terminal_body(w, h, caption, lines):
+    """The original macOS terminal frame, shared by both recorded examples."""
+    return f"""<rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="14" fill="#0d1117" stroke="#30363d"/>
+<path d="M0.5 14.5a14 14 0 0 1 14-14h{w - 29}a14 14 0 0 1 14 14v31h-{w - 1}z" fill="#161b22"/>
+<circle cx="30" cy="23" r="7" fill="#ff5f57"/><circle cx="54" cy="23" r="7" fill="#febc2e"/><circle cx="78" cy="23" r="7" fill="#28c840"/>
+<text x="{w / 2}" y="29" font-size="18" fill="#8b949e" text-anchor="middle">{esc(caption)}</text>
+{chr(10).join(lines)}"""

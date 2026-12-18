@@ -5,7 +5,7 @@ has 748.5B text weights in a 338 GiB converted checkpoint; only 7.6 GiB of weigh
 resident on a 24 GB MacBook Air. Qwen3-30B-A3B can instead keep every expert resident or use the
 same SSD store with a much smaller slab. Use resident execution for interactive generation,
 streamed waves for queued requests, and a physical layer pipeline for large offline workloads.
-See the [execution overview](assets/architecture.svg) for prefix coalescing, demand leases and physical cohorts.
+See the [execution overview](assets/architecture.svg) for the GPU/SSD dataflow, demand leases and physical cohorts.
 
 ```mermaid
 flowchart LR

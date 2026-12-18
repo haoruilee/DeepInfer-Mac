@@ -8,10 +8,10 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .readme_svg import card, esc, legend, svg
+    from .readme_svg import card, esc, legend, svg, terminal_body
     from .readme_current_figures import current_figures
 else:
-    from readme_svg import card, esc, legend, svg
+    from readme_svg import card, esc, legend, svg, terminal_body
     from readme_current_figures import current_figures
 
 
@@ -55,11 +55,7 @@ def terminal():
             t = f'<tspan fill="#7d8590" xml:space="preserve">     {esc(text)}</tspan>'
         lines.append(f'<text class="mono" x="40" y="{y}" font-size="20" xml:space="preserve">{t}</text>')
         y += lh
-    body = f"""<rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="14" fill="#0d1117" stroke="#30363d"/>
-<path d="M0.5 14.5a14 14 0 0 1 14-14h{W - 29}a14 14 0 0 1 14 14v31h-{W - 1}z" fill="#161b22"/>
-<circle cx="30" cy="23" r="7" fill="#ff5f57"/><circle cx="54" cy="23" r="7" fill="#febc2e"/><circle cx="78" cy="23" r="7" fill="#28c840"/>
-<text x="{W / 2}" y="29" font-size="18" fill="#8b949e" text-anchor="middle">MacBook Air M4 · 24 GB — DeepSeek-V4.1-Flash, greedy</text>
-{chr(10).join(lines)}"""
+    body = terminal_body(W, H, "MacBook Air M4 · 24 GB — DeepSeek-V4.1-Flash, greedy", lines)
     return svg(W, H, body, "Real chat output of DeepInfer-Mac on a MacBook Air M4 with 24 GB")
 
 
