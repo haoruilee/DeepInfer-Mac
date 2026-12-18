@@ -1,19 +1,31 @@
 {
-  "checked_date": "2026-12-15",
-  "version": "v9 (adds 36-run 1-to-4 Mac cross-architecture generality & kernel/PMU/router profiling across Qwen3-30B-A3B-4bit Standard GQA 128-Expert MoE [64/64 parity, 188.5 steady / 207.1 tok/s all-step, 3.72x over mmap under >24 GB KV pressure, 4.36->0.19-0.27 J/tok], Qwen3-14B-4bit 100% Dense GQA [64/64 parity at 0 ULP, 314.0 steady / 314.5 tok/s all-step, 13.63->0.22 J/tok], and 338 GiB Non-YOCO 700B-MoE / 405B-Dense modes, alongside 748.5B DeepSeek-V4.1-Flash scaling [180.6 tok/s] and 2M-token FlashIndexer-MLX/DoSA-Metal [7.89x, 206.6% MFU])",
-  "compiler": "Tectonic 0.17.0 (XeTeX engine, bundled TeX packages, offline cached mode -C)",
-  "compatibility_scope": "Local XeTeX check with Tectonic, not TeX Live 2025 as for v1 and not the arXiv service. arXiv's XeLaTeX/TeX Live 2025 build must be inspected in the submission preview.",
-  "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex (log: build-tectonic.log; supplied main.bbl produced by this build)",
-  "exit_code": 0,
-  "pages": 43,
-  "local_pdf_sha256": "f33ce32b50a3a0a75561cba939bc55deed5462cbb168c8cd0ad31782710a18a1",
+  "checked_date": "2026-12-18",
+  "source_git_commit": "9d8a39159206322a9443a10dcf527dae93417227",
+  "compiler": "Tectonic 0.17.0 (local XeTeX)",
+  "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex",
+  "pages": 49,
   "undefined_references": false,
+  "missing_characters": false,
   "overfull_boxes": false,
-  "remaining_log_notices": "Underfull hboxes in bibliography URLs and appendix path lines; visually checked with zero clipping or overlap.",
-  "visual_review": "Pages 1, 24, 25, 26, and 27 rendered at 140 DPI and visually inspected; Section 7.6, 6-panel Figure 8 (generality.pdf), and Table 11 verified with zero clipping, zero undefined references, and zero overfull boxes.",
-  "comparison_to_prior_pdf": "v9 (36 cross-architecture runs + 89 748.5B cluster runs) adds Section 7.6, Figure 8, and Table 11 evaluating untouched cross-architecture generality and multi-level kernel/PMU/router profiling across Qwen3-30B-A3B-4bit (Standard GQA 128-Expert Top-8 MoE), Qwen3-14B-4bit (100% Dense Standard GQA, (E,k)=(1,1)), and 338 GiB 700B Non-YOCO / 405B Dense structural modes.",
-  "arxiv_server_build": "Not performed; the author must inspect the arXiv-generated preview before submission.",
-  "runtime_tests": "116 passed on MacBook Air M4.",
-  "standalone_upload_build": "Pending verification of this newly generated archive.",
-  "standalone_upload_sha256": "ecf3e80f28ff72b85ea463d38e7c265ec3469f2d826a4fe7eb09bcb497bcbe2a"
+  "standalone_upload_build": {
+    "exit_code": 0,
+    "pages": 49,
+    "identical_pdf_text": true,
+    "undefined_references": false,
+    "missing_characters": false,
+    "overfull_boxes": false
+  },
+  "ancillary_verification": [
+    "Verified 707 files.",
+    "Historical cluster runtime SHA256 6819d34e9112ef9165e41cbbb3c7051367675eaf32264ed6464a889eb8d12757: 89 archived multi-Mac runs.",
+    "v2 single-machine SHA256 716ac9570e7121133de3f9753139524b21d80c5ac569b4418d283127c2361483: M3 generation and four-schedule matched runs.",
+    "v1 runtime SHA256 7c01c36ce4f694fd6f2dc2d3e31fa0611ae1abc84b788aca6ebcf4deea35cb95: M4 generation and matched runs.",
+    "Replacement comparisons: 2 runs at the earlier LRU default, 5 capacity sweeps.",
+    "M3 requests reproduce the M4 output tokens exactly.",
+    "Overnight archive: 2031 records from 590 run files; 8 hourly inspections after initialization.",
+    "Matched evidence: real 524,288-token prefix and exact append, demand-first prefill, 4-Mac live IDs, resident and SSD Qwen waves, HTTP and document comparisons.",
+    "Capture inventory: six reconstructable actual-model inputs.",
+    "File integrity and saved protocol checks passed. Model inference replays use the accompanying scripts and checkpoints."
+  ],
+  "arxiv_preview": "Author review pending after upload."
 }

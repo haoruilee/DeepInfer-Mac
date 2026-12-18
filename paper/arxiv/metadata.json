@@ -1,4 +1,6 @@
 {
+  "snapshot_date": "2026-12-18",
+  "source_git_commit": "9d8a39159206322a9443a10dcf527dae93417227",
   "title": "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop",
   "authors": "Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.)",
   "equal_contribution": [
@@ -6,9 +8,11 @@
     "Taosong Fang"
   ],
   "correspondence_email_from_manuscript": "haoruileee@gmail.com, fangtaosong@xiaohongshu.com",
-  "abstract": "DeepInfer-Mac runs the 750B-class DeepSeek-V4.1-Flash model on 24 GB unified-memory MacBook Airs across single-laptop decoding, ultra-long-context prefill, and multi-laptop scaling. A mixed low-bit conversion occupies 338 GiB on the internal SSD; 7.6 GiB of weights stay resident while routed experts and Engram rows stream on demand. On one laptop, it generates text and code at 0.21-0.72 tok/s within 16.73 GiB, next-layer prefetching lifts matched throughput by 21.0%, and cyclic expected-next-use replacement adds 6.1% at 4.495 GiB (35.8% at 2.989 GiB). For 16K-2M prefill on one 24 GB M4 laptop, FlashIndexer-MLX combines 16K SLC causal tiling, 16-bit radix Top-K, two-level Metal tensor-core block scoring, YOCO Layer-20 hoisting and certified DoSA-Metal screening to speed up all eight indexer layers by 3.24x at 64K (100.6% MFU), 5.52x at 512K (154.6% MFU), 7.15x at 1M (196.2% MFU), and 7.89x at 2M tokens (206.6% MFU in 7.49 GiB; 237x on candidate layers) with zero Top-K mismatches across 64 tests. Across four 24 GB MacBook Airs over Thunderbolt, a four-wave pipeline with cross-wave bitmask anchor slabs, zero-padding ragged serving with in-flight EOS slot hot-swapping (1.99x faster TTFT, 2.70x steady goodput), YOCO rebalancing, affinity wave packing and coupled thermal-storage balancing reaches 180.6 tok/s sustained (142.2x single-stream; 178.1 steady, 165.7 passive, 216.7 peak wave) on shared prompts and 139.9-148.3 tok/s (144.3 mean, up to 116.8x) across 64 prompts, cutting Apple PMU board energy from 11.22 to 0.52-0.61 J/token (18.3-21.8x lower energy and 40.4-260x fewer flash bytes/token than single-stream offloading), outperforming expert parallelism, Exo rings, FlexGen, and LRU+FIFO, and generalizing untouched to non-DeepSeek GQA MoE (Qwen3-30B-A3B, 188.5 tok/s steady) and Dense (Qwen3-14B, 314.0 tok/s).",
-  "abstract_characters": 1837,
-  "comments": "43 pages, 9 figures. v9: adds 36-run 1-to-4 Mac cross-architecture generality & kernel/PMU/router profiling across non-DeepSeek Standard GQA 128-Expert MoE (Qwen3-30B-A3B-4bit: 64/64 parity, 188.5 steady / 207.1 tok/s all-step, 2.02x over W=1 Ring, 8.0-8.8x over 7 M4 Mac minis, 3.72x over mmap under >24 GB KV pressure, 4.36->0.19-0.27 J/tok), 100% Dense Standard GQA (Qwen3-14B-4bit: 64/64 parity at 0 ULP, 314.0 steady / 314.5 tok/s all-step, 3.66x over W=1 Ring, 13.63->0.22 J/tok), and 338 GiB Non-YOCO 700B-MoE / 405B-Dense modes (up to 3.55x over W=1 Ring), alongside 748.5B DeepSeek-V4.1-Flash scaling (180.6 tok/s, 142.2x) and 2M-token FlashIndexer-MLX/DoSA-Metal (7.89x, 206.6% MFU). Project: https://github.com/haoruilee/DeepInfer-Mac",
+  "abstract": "Large-model inference on a laptop depends on the working set accessed by each token. DeepInfer-Mac runs a 338 GiB DeepSeek-V4.1-Flash checkpoint on a 24 GB MacBook Air with 7.6 GiB of resident weights and SSD-backed experts. The engine separates expert reads, distinct live prefixes and independent sampling, then schedules each at its own granularity. Demand-first double buffering reduces first-token latency from 125.0 to 71.5 seconds at 4,096 input tokens. An occupancy bound characterizes prefix sharing, which completes 4,096 twelve-token continuations on four Macs in 132.63 rather than 260.44 seconds. Across live requests, two-wave cohorts raise late decode throughput from 8.95 to 10.74 tokens/s with the same 24 replacements and all 1,280 IDs unchanged. For Qwen3-30B-A3B, a 512 MiB expert slab serves 128 short questions in 17.15 rather than 99.01 seconds at the 16-row default, with identical replies. With resident weights, 32 continuations reach 143.86 versus MLX-LM's 130.07 tokens/s on the same M4 and checkpoint. The real DeepSeek model builds a 524,288-token prefix with bounded replay, then verifies all eight sparse layers and final logits of a 256-token append at 16.52 GiB peak Metal allocation. In a separate two-million-token indexer replay, the combined tiled and certified sparse index achieves a 7.89-fold speedup over exhaustive scoring with identical Top-K selections.",
+  "abstract_characters": 1398,
+  "comments": "49 pages, 10 figures. Equal contribution: Haorui Li and Taosong Fang. Updated real 524K-token model replay, matched Qwen3 serving and four-Mac experiments. Code and data: https://github.com/haoruilee/DeepInfer-Mac",
+  "pages": 49,
+  "figures": 10,
   "primary_category_recommended": "cs.PF",
   "cross_lists_recommended": [],
   "cross_lists_optional": [
@@ -21,15 +25,9 @@
   "acm_class": "",
   "license_selected": null,
   "license_recommended": "arXiv.org perpetual, non-exclusive license 1.0",
-  "license_note": "Recommendation only; the author selects and grants the license during submission. Code retains its existing Apache-2.0 license.",
+  "license_note": "The author selects the submission license. Code retains Apache-2.0.",
   "top_level_file": "main.tex",
   "compiler_recommended": "xelatex",
   "texlive_recommended": 2025,
-  "submission_status": "Prepared locally as replacement v2 on 2026-12-07; not uploaded.",
-  "author_confirmation_pending": [
-    "Current author name, affiliation and author list",
-    "License selection",
-    "arXiv account eligibility and endorsement"
-  ],
-  "category_updated_date": "2026-10-27"
+  "submission_status": "Local submission kit prepared; author upload and preview review pending."
 }

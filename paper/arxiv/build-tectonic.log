@@ -1,13 +1,18 @@
 note: "version 2" Tectonic command-line interface activated
 note: using only cached resource files
 note: Running TeX ...
-warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
 warning: sections/scaling:156: Underfull \hbox (badness 1102) in paragraph at lines 155--156
-warning: sections/scaling:212: Underfull \hbox (badness 4981) in paragraph at lines 211--212
-warning: sections/scaling:308: Underfull \hbox (badness 7832) in paragraph at lines 308--308
-warning: sections/scaling:308: Underfull \hbox (badness 1496) in paragraph at lines 308--308
-warning: sections/scaling:315: Underfull \hbox (badness 2744) in paragraph at lines 315--315
+warning: sections/scaling:289: Underfull \hbox (badness 4981) in paragraph at lines 288--289
+warning: sections/scaling:385: Underfull \hbox (badness 7832) in paragraph at lines 385--385
+warning: sections/scaling:385: Underfull \hbox (badness 1496) in paragraph at lines 385--385
+warning: sections/scaling:392: Underfull \hbox (badness 2744) in paragraph at lines 392--392
+warning: sections/indexer:101: Underfull \hbox (badness 1496) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1048) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1158) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1852) in paragraph at lines 90--101
+warning: main.bbl:224: Underfull \hbox (badness 10000) in paragraph at lines 221--224
+warning: main.bbl:264: Underfull \hbox (badness 10000) in paragraph at lines 261--264
 warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
 warning: sections/measurement_details:54: Underfull \hbox (badness 3758) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in paragraph at lines 53--54
@@ -28,17 +33,19 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
 note: Running BibTeX on main.aux ...
 note: Rerunning TeX because bibtex was run ...
-warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
 warning: sections/scaling:156: Underfull \hbox (badness 1102) in paragraph at lines 155--156
-warning: sections/scaling:308: Underfull \hbox (badness 7832) in paragraph at lines 308--308
-warning: sections/scaling:308: Underfull \hbox (badness 1496) in paragraph at lines 308--308
-warning: sections/scaling:315: Underfull \hbox (badness 2744) in paragraph at lines 315--315
-warning: main.bbl:225: Underfull \hbox (badness 10000) in paragraph at lines 222--225
-warning: main.bbl:265: Underfull \hbox (badness 10000) in paragraph at lines 262--265
+warning: sections/scaling:385: Underfull \hbox (badness 7832) in paragraph at lines 385--385
+warning: sections/scaling:385: Underfull \hbox (badness 1496) in paragraph at lines 385--385
+warning: sections/scaling:392: Underfull \hbox (badness 2744) in paragraph at lines 392--392
+warning: sections/indexer:101: Underfull \hbox (badness 1496) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1048) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1158) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1852) in paragraph at lines 90--101
+warning: main.bbl:224: Underfull \hbox (badness 10000) in paragraph at lines 221--224
+warning: main.bbl:264: Underfull \hbox (badness 10000) in paragraph at lines 261--264
 warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
 warning: sections/measurement_details:54: Underfull \hbox (badness 3758) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in paragraph at lines 53--54
@@ -59,17 +66,18 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
 note: Rerunning TeX because "main.aux" changed ...
-warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
 warning: sections/scaling:156: Underfull \hbox (badness 1102) in paragraph at lines 155--156
-warning: sections/scaling:308: Underfull \hbox (badness 7832) in paragraph at lines 308--308
-warning: sections/scaling:308: Underfull \hbox (badness 1496) in paragraph at lines 308--308
-warning: sections/scaling:315: Underfull \hbox (badness 2744) in paragraph at lines 315--315
-warning: sections/related_work:1: Underfull \hbox (badness 1377) in paragraph at lines 13--1
-warning: main.bbl:225: Underfull \hbox (badness 10000) in paragraph at lines 222--225
-warning: main.bbl:265: Underfull \hbox (badness 10000) in paragraph at lines 262--265
+warning: sections/scaling:385: Underfull \hbox (badness 7832) in paragraph at lines 385--385
+warning: sections/scaling:385: Underfull \hbox (badness 1496) in paragraph at lines 385--385
+warning: sections/scaling:392: Underfull \hbox (badness 2744) in paragraph at lines 392--392
+warning: sections/indexer:101: Underfull \hbox (badness 1496) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1048) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1158) in paragraph at lines 90--101
+warning: sections/indexer:101: Underfull \hbox (badness 1852) in paragraph at lines 90--101
+warning: main.bbl:224: Underfull \hbox (badness 10000) in paragraph at lines 221--224
+warning: main.bbl:264: Underfull \hbox (badness 10000) in paragraph at lines 261--264
 warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
 warning: sections/measurement_details:54: Underfull \hbox (badness 3758) in paragraph at lines 53--54
 warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in paragraph at lines 53--54
@@ -90,43 +98,11 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
-note: Rerunning TeX because "main.aux" changed ...
-warning: sections/abstract:3: Underfull \hbox (badness 1122) in paragraph at lines 2--3
-warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
-warning: sections/scaling:156: Underfull \hbox (badness 1102) in paragraph at lines 155--156
-warning: sections/scaling:308: Underfull \hbox (badness 7832) in paragraph at lines 308--308
-warning: sections/scaling:308: Underfull \hbox (badness 1496) in paragraph at lines 308--308
-warning: sections/scaling:315: Underfull \hbox (badness 2744) in paragraph at lines 315--315
-warning: sections/related_work:1: Underfull \hbox (badness 1377) in paragraph at lines 13--1
-warning: main.bbl:225: Underfull \hbox (badness 10000) in paragraph at lines 222--225
-warning: main.bbl:265: Underfull \hbox (badness 10000) in paragraph at lines 262--265
-warning: sections/indexer_details:21: Underfull \hbox (badness 3118) in paragraph at lines 20--21
-warning: sections/measurement_details:54: Underfull \hbox (badness 3758) in paragraph at lines 53--54
-warning: sections/measurement_details:54: Underfull \hbox (badness 1533) in paragraph at lines 53--54
-warning: sections/measurement_details:54: Underfull \hbox (badness 3514) in paragraph at lines 53--54
-warning: sections/measurement_details:54: Underfull \hbox (badness 4543) in paragraph at lines 53--54
-warning: sections/measurement_details:54: Underfull \hbox (badness 3333) in paragraph at lines 53--54
-warning: sections/measurement_details:59: Underfull \hbox (badness 2521) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 1365) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 1629) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 1924) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 2452) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 3646) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 2717) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 1558) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 4378) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 2460) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 1490) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 1242) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in paragraph at lines 58--59
-warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
-warning: main.tex:91: Underfull \hbox (badness 1199) in paragraph at lines 60--91
 warning: warnings were issued by the TeX engine; use --print and/or --keep-logs for details.
 note: Running xdvipdfmx ...
-note: Writing `/tmp/tex-build/main.pdf` (558.9453125 KiB)
-note: Writing `/tmp/tex-build/main.blg` (205 B)
-note: Writing `/tmp/tex-build/main.out` (9.9619140625 KiB)
-note: Writing `/tmp/tex-build/main.bbl` (15.4345703125 KiB)
-note: Writing `/tmp/tex-build/main.log` (30.65625 KiB)
-note: Writing `/tmp/tex-build/main.aux` (42.8173828125 KiB)
+note: Writing `main.blg` (205 B)
+note: Writing `main.bbl` (16.080078125 KiB)
+note: Writing `main.out` (11.0400390625 KiB)
+note: Writing `main.aux` (49.208984375 KiB)
+note: Writing `main.log` (31.34765625 KiB)
+note: Writing `main.pdf` (599.80078125 KiB)
