@@ -10,25 +10,39 @@ import httpx
 import mlx.core as mx
 import uvicorn
 
-from deepinfer_mac.qwen_server import create_qwen_app
+from deepinfer_mac.qwen_server import Chat, Row, create_qwen_app
 from qwen_streamed_burst import QUESTIONS, TOPICS
 
 
-async def replay(model, mode, count, resident_rows):
+async def replay(model, mode, count, resident_rows, tokens=128, cache_gb=16):
     topics = TOPICS[:count]
     prompts = [f"Explain {topic} in five detailed paragraphs." for topic in topics[:count]]
     answers = []
     if mode == "short":
         prompts = [q + " Return only the answer." for q, _ in QUESTIONS[:count]]
         answers = [a for _, a in QUESTIONS[:count]]
-    limit = 8 if mode == "short" else 128
+    limit = 8 if mode == "short" else tokens
     work = [(prompt, limit, 0.) for prompt in prompts]
     if mode == "mixed":
         work = [(prompt, (8, 16, 32, 64, 128)[i % 5], 0.) for i, prompt in enumerate(prompts)]
         work += [(f"Describe a useful example involving {topic}.", (8, 16, 32)[i % 3], delay)
                  for delay in (0.25, 2.0) for i, topic in enumerate(topics[:count // 2])]
     mx.set_cache_limit(128 << 20)
-    app = create_qwen_app(model, 16, resident_compact_rows=resident_rows)
+    app = create_qwen_app(model, cache_gb, resident_compact_rows=resident_rows)
+    # The long benchmark has unique prompts. Capture tokens before text
+    # streaming so the comparison uses the actual work, including EOS.
+    captures = {prompt: [] for prompt in prompts}
+    first_tokens = {}
+    emit = Row.emit
+
+    def capture(state, row, token, backend, events):
+        prompt = state.chat.messages[-1].content
+        if prompt in captures:
+            if not captures[prompt]:
+                first_tokens[prompt] = perf_counter() - start
+            captures[prompt].append(token)
+        return emit(state, row, token, backend, events)
+
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -69,6 +83,10 @@ async def replay(model, mode, count, resident_rows):
 
                 start = perf_counter()
                 await ask("Give the next integer after 1.", 2)
+                if mode == "long":
+                    inputs = [app.state.backend.encode(Chat(messages=[dict(role="user", content=p)]))[1]
+                              for p in prompts]
+                    Row.emit = capture
                 mx.reset_peak_memory()
                 start = perf_counter()
                 results = await asyncio.gather(*(ask(*job) for job in work))
@@ -76,18 +94,35 @@ async def replay(model, mode, count, resident_rows):
                 stats = (await client.get("/stats")).json()
                 correct = sum(r["text"].strip().casefold() == a.casefold()
                               for r, a in zip(results, answers, strict=True)) if answers else None
-                return dict(mode=mode, requests=len(work), resident_rows=resident_rows, complete_s=elapsed, correct=correct,
-                            peak_mlx_bytes=mx.get_peak_memory(), results=results, stats=stats)
+                result = dict(mode=mode, requests=len(work), resident_rows=resident_rows, complete_s=elapsed, correct=correct,
+                              peak_mlx_bytes=mx.get_peak_memory(), results=results, stats=stats)
+                if mode == "long":
+                    ids = [captures[p] for p in prompts]
+                    if not all(ids):
+                        raise RuntimeError("missing emitted IDs in long HTTP workload")
+                    first_all = max(first_tokens.values())
+                    count_after_first = sum(len(row)-1 for row in ids)
+                    result.update(input_ids=inputs, ids=ids, output_per_row=tokens,
+                                  generated_counts=list(map(len, ids)), first_all_s=first_all,
+                                  completed_s=elapsed,
+                                  decode_tok_s=count_after_first/(elapsed-first_all) if elapsed > first_all else None)
+                return result
         finally:
             server.should_exit = True
-            await serve
+            try:
+                await serve
+            finally:
+                Row.emit = emit
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("mode", choices=("short", "long", "mixed"))
-    p.add_argument("--requests", type=int, choices=(8, 16, 32), default=16)
+    p.add_argument("--requests", type=int, choices=(1, 4, 8, 16, 32), default=16)
     p.add_argument("--resident-rows", type=int, choices=(4, 8, 16, 32), default=4)
+    p.add_argument("--tokens", type=int, default=128, help="output limit for long continuations")
+    p.add_argument("--cache-gb", type=float, default=16)
     args = p.parse_args()
-    print(json.dumps(asyncio.run(replay(args.model.expanduser(), args.mode, args.requests, args.resident_rows))))
+    print(json.dumps(asyncio.run(replay(args.model.expanduser(), args.mode, args.requests, args.resident_rows,
+                                       args.tokens, args.cache_gb))))

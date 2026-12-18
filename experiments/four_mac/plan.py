@@ -1,0 +1,326 @@
+"""The experiment matrix, independent of SSH, MLX and the run directory."""
+
+from __future__ import annotations
+
+import copy
+import itertools
+import re
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLE = ROOT / "experiments/four_mac.example.toml"
+PHASES = ("links", "paged", "ssd", "qwen-pipe", "deepseek-pipe", "dosa", "peers", "generality", "endurance")
+PROFILES = {
+    "smoke": PHASES[:6],
+    "core": PHASES[:6],
+    "overnight": PHASES,
+}
+DEFAULT_WORK = {
+    "ssd_tokens": 64, "draft_tokens": 80, "ssd_cache_gib": .5, "larger_cache_gib": 1.,
+    "strong_rows": 256, "strong_prompts": 64, "strong_total_cache_gib": 1.2,
+    "weak_rows_per_wave": 256, "weak_prompts_per_wave": 16, "weak_cache_gib": .6, "qwen_steps": 14,
+    "deepseek_cache_gib": 3.9, "paged_cache_gib": 16., "paged_short_rows": 480,
+    "paged_long_rows": 2000, "paged_tokens": 128, "marathon_rows": 2560, "marathon_waves": 4,
+    "marathon_prompts_per_wave": 16, "marathon_steps": 100,
+    "peer_widths": [1, 4, 8, 16, 32], "timeout_scale": 1.,
+}
+SMOKE = {
+    "ssd_tokens": 12, "draft_tokens": 16, "strong_rows": 16, "strong_prompts": 8,
+    "weak_rows_per_wave": 8, "weak_prompts_per_wave": 2, "qwen_steps": 4,
+    "paged_short_rows": 24, "paged_long_rows": 48, "paged_tokens": 16,
+    "marathon_rows": 8, "marathon_prompts_per_wave": 2, "marathon_steps": 4,
+}
+MODEL_KEYS = ("qwen", "qwen_raw", "draft", "qwen14", "deepseek", "llama_server", "llama_gguf")
+
+
+def stages(spec, layers, count):
+    ranges = [tuple(map(int, part.split("-"))) for part in spec.split(",")]
+    if (len(ranges) != count or any(a > b for a, b in ranges)
+            or ranges[0][0] != 0 or ranges[-1][1] != layers - 1
+            or any(a[1] + 1 != b[0] for a, b in zip(ranges, ranges[1:]))):
+        raise ValueError(f"stage split {spec!r} must tile {layers} layers across {count} ranks")
+    return ranges
+
+
+def load_config(path):
+    raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    defaults = raw["defaults"]
+    nodes = []
+    for entry in raw["nodes"]:
+        nodes.append({
+            "name": entry["name"], "ssh": entry["ssh"], "mesh": entry["mesh"],
+            "python": entry.get("python", defaults["python"]),
+            "run_root": entry.get("run_root", defaults["run_root"]),
+            "pythonpath": entry.get("pythonpath", defaults.get("pythonpath", [])),
+            "models": {**defaults.get("models", {}), **entry.get("models", {})},
+        })
+    names = [n["name"] for n in nodes]
+    if len(nodes) != 4 or len(set(names)) != 4 or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", n) for n in names):
+        raise ValueError("configure four distinct node names (letters, digits, underscores, hyphens)")
+    for key in ("ssh", "mesh"):
+        values = [n[key] for n in nodes]
+        if len(set(values)) != 4 or any(not v or v.startswith("-") or "," in v for v in values):
+            raise ValueError(f"{key}: configure four distinct addresses, with at most one LOCAL SSH target")
+    c = dict(raw["cluster"])
+    for key in ("reference", "paged_short", "paged_long"):
+        if c[key] not in names:
+            raise ValueError(f"unknown node: cluster.{key}={c[key]}")
+    if len(set(c["two_nodes"])) != 2 or not set(c["two_nodes"]) <= set(names):
+        raise ValueError("cluster.two_nodes must name two configured Macs")
+    for key, total, number in (("qwen_two", 48, 2), ("qwen_equal", 48, 4), ("qwen_balanced", 48, 4),
+                               ("deepseek_stages", 40, 4), ("marathon_stages", 40, 4), ("qwen14_stages", 40, 4)):
+        stages(c[key], total, number)
+    direct = raw.get("direct_links", [])
+    for link in direct:
+        if link["from"] == link["to"] or not {link["from"], link["to"]} <= set(names):
+            raise ValueError(f"unknown direct link: {link}")
+    overrides = raw.get("workload", {})
+    if set(overrides) - set(DEFAULT_WORK):
+        raise ValueError(f"unknown workload fields: {sorted(set(overrides) - set(DEFAULT_WORK))}")
+    work = DEFAULT_WORK | overrides
+    if any(work[k] <= 0 for k in work if k != "peer_widths"):
+        raise ValueError("workload sizes, cache budgets and timeout scale must be positive")
+    widths = work["peer_widths"]
+    if not widths or len(widths) != len(set(widths)) or not set(widths) <= {1, 4, 8, 16, 32}:
+        raise ValueError("peer_widths must select distinct values from 1, 4, 8, 16, 32")
+    return dict(nodes=nodes, cluster=c, direct_links=direct, workload=work)
+
+
+def command(name, script, args=(), *, env=None, need=(), after=(), timeout=900):
+    return dict(name=name, script=script, args=[str(x) for x in args], env=dict(env or {}),
+                need=list(need), after=list(after), timeout_s=timeout)
+
+
+def build_plan(config, profile):
+    work = config["workload"] | (SMOKE if profile == "smoke" else {})
+    c = config["cluster"]
+    nodes = {n["name"]: n for n in config["nodes"]}
+    hosts = list(nodes)
+    reference = c["reference"]
+    smoke = profile == "smoke"
+    cases = []
+    qneed = [{"model": "qwen", "layers": [0, 47]}]
+    dneed = [{"model": "deepseek", "layers": [0, 39]}]
+
+    def add(phase, name, kind, jobs, *, coupled=False, group=None, arm=None, matched=False, strict=False):
+        case = dict(id=name, phase=phase, kind=kind, jobs=jobs, coupled=coupled,
+                    group=group, arm=arm, matched=matched, strict=strict)
+        cases.append(case)
+
+    def port():
+        p = c["port_base"] + 8 * len(cases)
+        if not 1024 <= p <= 65531:
+            raise ValueError("cluster.port_base leaves insufficient ports for the matrix")
+        return p
+
+    def direct_env(order):
+        links = []
+        for link in config["direct_links"]:
+            a, b = link["from"], link["to"]
+            if a in order and b in order and order.index(a) > order.index(b):
+                links.append(f"{order.index(a)}-{order.index(b)}:{link['target']}")
+        return ",".join(links)
+
+    def on_all(cmd):
+        return [{"node": n, "commands": copy.deepcopy(cmd)} for n in hosts]
+
+    def local_to(node, *cmd):
+        return [{"node": node, "commands": list(cmd)}]
+
+    def mesh_jobs(order, script, args_for, *, env=None, needs=None, timeout=900):
+        ips = ",".join(nodes[n]["mesh"] for n in order)
+        p = port()
+        return [{"node": n, "commands": [command("run", script, args_for(r, ips, p),
+                                               env=env(r, p) if callable(env) else env,
+                                               need=needs(r) if callable(needs) else (needs or []),
+                                               timeout=timeout)]} for r, n in enumerate(order)]
+
+    # Use the real Mesh codec and physical link between every pair, plus the optional direct return link.
+    for a, b in itertools.combinations(hosts, 2):
+        order = [a, b]
+        add("links", f"link-{a}-{b}", "link", mesh_jobs(
+            order, "experiments/mesh_exchange.py", lambda r, ips, p: [p, "--rank", r, "--hosts", ips],
+            env={"MESH_DIRECT": ""}, timeout=180), coupled=True)
+    for link in config["direct_links"]:
+        order = [link["to"], link["from"]]
+        add("links", f"direct-{order[0]}-{order[1]}", "link", mesh_jobs(
+            order, "experiments/mesh_exchange.py", lambda r, ips, p: [p, "--rank", r, "--hosts", ips],
+            env={"MESH_DIRECT": direct_env(order)}, timeout=180), coupled=True)
+
+    def ssd(name, args, *, need=qneed, timeout=1200):
+        return command(name, "experiments/qwen_ssd_decode_ab.py", [
+            "@qwen@", "--cache", work["ssd_cache_gib"], *args], need=need, timeout=timeout)
+
+    abba = ["--tokens", work["ssd_tokens"], "--case", "explain", "--case", "story",
+            "--activation", 0, "--activation", 8, "--activation", 8, "--activation", 0]
+    add("ssd", "ssd-ordinary-abba", "ssd", on_all([ssd("forecast", abba)]))
+    if not smoke:
+        held = ["--tokens", work["ssd_tokens"], "--case", "code", "--case", "zh", "--case", "science",
+                "--case", "history", "--activation", 0, "--activation", 8]
+        add("ssd", "ssd-ordinary-heldout", "ssd", on_all([ssd("forecast", held)]))
+    draft_cases = ["--case", "explain", "--case", "code"]
+    if not smoke:
+        draft_cases += ["--case", "zh", "--case", "story"]
+    tokens = ["--tokens", work["draft_tokens"], *draft_cases]
+    add("ssd", "ssd-neural", "ssd", on_all([ssd("neural", [*tokens, "--draft", "@draft@",
+        "--draft-width", 0, "--draft-width", 8], need=qneed + [{"model": "draft"}, {"package": "mlx-lm"}])]))
+    add("ssd", "ssd-larger-cache", "ssd", on_all([command("direct", "experiments/qwen_ssd_decode_ab.py",
+        ["@qwen@", "--cache", work["larger_cache_gib"], *tokens], need=qneed, timeout=1200)]))
+    trace_tokens = 18 if smoke else 48
+    add("ssd", "ssd-read-geometry", "io", on_all([
+        ssd("capture", ["--tokens", trace_tokens, "--case", "explain", "--activation", 0, "--trace", "--predict"]),
+        command("read", "experiments/qwen_expert_io_replay.py", ["@qwen@", "@out@/capture.stdout.log",
+                "--cache", work["ssd_cache_gib"], "--steps", 8 if smoke else 32],
+                need=qneed, after=["capture"], timeout=900),
+    ]))
+
+    def qpipe(name, order, split, rows, waves, prompts, cache, *, group, arm, matched,
+              schedule="wave", affinity=0, link=True, model="qwen", layers=48, phase="qwen-pipe"):
+        cuts = stages(split, layers, len(order))
+        args = ["--prompts", prompts, "--steps", work["qwen_steps"], "--cache-gb", cache]
+        if rows % prompts or work["qwen_steps"] < 4:
+            raise ValueError("Qwen rows must divide by prompts; qwen_steps must be at least four")
+        env = {"PIPE_TEMP": "0", "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+               "MESH_DIRECT": direct_env(order) if link else ""}
+        if len(order) == 1:
+            jobs = local_to(order[0], command("run", "scripts/qwen_slab_engine.py",
+                ["single", f"@{model}@", "--rows", rows, *args], env=env,
+                need=[{"model": model, "layers": [0, layers-1]}], timeout=1800))
+        else:
+            jobs = mesh_jobs(order, "scripts/qwen_slab_engine.py",
+                lambda r, ips, p: ["pipe", f"@{model}@", r, ips, split, rows, waves, work["qwen_steps"],
+                    "--port", p, "--prompts", prompts, "--cache-gb", cache, "--schedule", schedule,
+                    "--distinct-waves", 1, "--affinity", affinity],
+                env=env, needs=lambda r: [{"model": model, "layers": list(cuts[r])}], timeout=1800)
+        add(phase, name, "qwen-pipe", jobs, coupled=len(order)>1, group=group, arm=arm, matched=matched)
+
+    # Strong scaling keeps both total rows, distinct prompts and total expert-cache GiB fixed.
+    for n, order, split in ((1, [reference], "0-47"), (2, c["two_nodes"], c["qwen_two"]),
+                            (4, hosts, c["qwen_balanced"])):
+        if work["strong_rows"] % n or work["strong_prompts"] % n:
+            raise ValueError("strong_rows and strong_prompts must divide evenly across 1/2/4 waves")
+        qpipe(f"qwen-strong-{n}", order, split, work["strong_rows"]//n, n, work["strong_prompts"]//n,
+              work["strong_total_cache_gib"]/n, group="qwen-strong", arm=f"{n}-mac", matched=True)
+    # Weak scaling grows both the total workload and the total expert budget, at fixed per-wave geometry.
+    wr, wp, wc = work["weak_rows_per_wave"], work["weak_prompts_per_wave"], work["weak_cache_gib"]
+    for n, order, split in ((1, [reference], "0-47"), (2, c["two_nodes"], c["qwen_two"]),
+                            (4, hosts, c["qwen_equal"])):
+        qpipe(f"qwen-weak-{n}", order, split, wr, n, wp, wc, group="qwen-weak", arm=f"{n}-mac", matched=False)
+
+    qpipe("qwen-schedule-wave", hosts, c["qwen_equal"], wr, 4, wp, wc,
+          group="qwen-schedule", arm="wave", matched=True, link=False)
+    qpipe("qwen-schedule-flexgen", hosts, c["qwen_equal"], wr, 4, wp, wc,
+          group="qwen-schedule", arm="flexgen", matched=True, schedule="flexgen", link=False)
+    if not smoke:
+        qpipe("qwen-affinity-off", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+              group="qwen-affinity", arm="off", matched=True, link=False)
+        qpipe("qwen-affinity-on", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+              group="qwen-affinity", arm="on", matched=True, affinity=1, link=False)
+        qpipe("qwen-stages-equal", hosts, c["qwen_equal"], wr, 4, wp, wc,
+              group="qwen-stages", arm="equal", matched=True)
+        qpipe("qwen-stages-balanced", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+              group="qwen-stages", arm="balanced", matched=True)
+        if direct_env(hosts):
+            qpipe("qwen-return-ring", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+                  group="qwen-return", arm="ring", matched=True, link=False)
+            qpipe("qwen-return-direct", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+                  group="qwen-return", arm="direct", matched=True, link=True)
+
+    def dpipe(name, split, rows, waves, prompts, steps, *, group, arm, schedule="wave",
+              packed=False, live=False, endurance=False):
+        phase = "endurance" if endurance else "deepseek-pipe"
+        stages(split, 40, 4)
+        def env(rank, p):
+            return {"DEEPINFER_HF_MODEL_DIR": "@deepseek@", "CACHE_GB": str(work["deepseek_cache_gib"]),
+                    "PIPE_PORT": str(p), "PROMPTS": str(prompts), "PIPE_SEED": "7",
+                    "PIPE_TEMP": "1" if endurance else "0", "PIPE_DISTINCT_WAVES": "1",
+                    "PIPE_AFFINITY": "1" if endurance else "0", "PIPE_SCHEDULE": schedule,
+                    "PIPE_COHORT": "2", "PIPE_DYNAMIC": "0", "PIPE_PACK_ACTIVATIONS": str(int(packed)),
+                    "PIPE_RAGGED": str(int(live)), "PIPE_SHARDED_PREFILL": str(int(live)),
+                    "PIPE_CONTINUOUS_EOS": str(int(live)), "PIPE_FIXED_REFILLS": str(int(live)),
+                    "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek", "MESH_DIRECT": direct_env(hosts)}
+        add(phase, name, "deepseek-pipe", mesh_jobs(hosts, "scripts/batch_pipe.py",
+                lambda r, ips, p: [r, ips, split, rows, waves, steps],
+                env=env, needs=dneed, timeout=16200 if endurance else 1800),
+            coupled=True, group=group, arm=arm, matched=True, strict=not endurance)
+
+    base_rows, base_waves, base_prompts, base_steps = (4, 4, 2, 6) if smoke else (16, 8, 4, 16)
+    for schedule in ("wave", "cohort"):
+        dpipe(f"deepseek-fixed-{schedule}", c["deepseek_stages"], base_rows, base_waves,
+              base_prompts, base_steps, group="deepseek-cohort", arm=schedule, schedule=schedule)
+    for packed in (False, True):
+        dpipe(f"deepseek-activations-{int(packed)}", c["deepseek_stages"], base_rows, base_waves,
+              base_prompts, base_steps, group="deepseek-wire", arm="packed" if packed else "bf16",
+              schedule="cohort", packed=packed)
+    for schedule in ("wave", "cohort"):
+        dpipe(f"deepseek-refill-{schedule}", c["deepseek_stages"], base_rows, base_waves,
+              base_prompts, 10, group="deepseek-live", arm=schedule, schedule=schedule, live=True)
+    for label, flags in (("replicated", []), ("striped", ["--shard-kv"]),
+                         ("packed", ["--shard-kv", "--packed-kv"])):
+        add("deepseek-pipe", f"deepseek-mesh-{label}", "mesh", mesh_jobs(
+            hosts, "experiments/deepseek_mesh_replay.py",
+            lambda r, ips, p: ["--model", "@deepseek@", "--rank", r, "--hosts", ips, "--port", p,
+                               "--context", 512 if smoke else 8192, "--tokens", 4 if smoke else 12,
+                               "--cache-gb", 3, *flags],
+            env={"MESH_DIRECT": direct_env(hosts)}, needs=dneed, timeout=1800),
+            coupled=True, group="deepseek-kv", arm=label, matched=True, strict=True)
+
+    add("dosa", "dosa-real-index", "dosa", on_all([
+        command("run", "experiments/dosa_captured_ab.py",
+                ["--capture", "m4-layer2-393216-coherent16.npz", "--reps", 2] if smoke else [],
+                timeout=900)]))
+
+    # Fresh processes remove retained prompt pages from the competing arms.
+    paged_jobs = []
+    by_node = {}
+    for label, node, doc_rows, chunk in (
+        ("short", c["paged_short"], work["paged_short_rows"], 256),
+        ("long", c["paged_long"], work["paged_long_rows"], 1024),
+    ):
+        cmds = [command(f"{label}-{i}-{mode}", "experiments/qwen_shared_document_ab.py",
+                    [mode, "@qwen@", "--task", "continuation", "--document-rows", doc_rows,
+                     "--decode-tokens", work["paged_tokens"], "--requests", 4,
+                     "--prefill-chunk", chunk, "--cache-gb", work["paged_cache_gib"]],
+                    need=qneed, timeout=1800)
+                for i, mode in enumerate(("contiguous", "paged") if smoke else
+                                         ("contiguous", "paged", "paged", "contiguous"), 1)]
+        by_node.setdefault(node, []).extend(cmds)
+    for node, cmds in by_node.items():
+        paged_jobs.append({"node": node, "commands": cmds})
+    add("paged", "paged-continuous", "paged", paged_jobs)
+
+    # Same MLX weights for native comparisons. GGUF controls use the same prompt
+    # corpus and fixed output limits, but are a separate quantization/HTTP comparison.
+    for width in ([1] if smoke else work["peer_widths"]):
+        for engine, model, need in (("mlx-lm", "qwen_raw", [{"model": "qwen_raw"}, {"package": "mlx-lm"}]),
+                                    ("resident", "qwen", qneed)):
+            add("peers", f"native-{width}-{engine}", "native", local_to(reference,
+                command("run", "experiments/qwen_resident_batch_ab.py",
+                    [engine, f"@{model}@", "--rows", width, "--tokens", 32 if smoke else 128],
+                    need=need, timeout=1200)), group=f"native-{width}", arm=engine, matched=True)
+        count = 32 if smoke else 128
+        add("peers", f"http-{width}-llamacpp", "http", local_to(reference,
+            command("run", "experiments/qwen_llamacpp_ab.py",
+                ["@llama_server@", "@llama_gguf@", "@qwen@/tokenizer.json", "@out@/llama-server.log",
+                 "--slots", width, "--tokens", count, "--context-per-slot", 256, "--fit-mib", 0,
+                 "--kv", "q4_0" if width == 32 else "q8_0", "--ubatch", 256 if width == 32 else 128],
+                need=qneed + [{"model": "llama_server"}, {"model": "llama_gguf"}], timeout=1200)),
+            group=f"http-{width}", arm="llama.cpp", matched=True)
+        add("peers", f"http-{width}-deepinfer", "http", local_to(reference,
+            command("run", "experiments/qwen_resident_http_burst.py",
+                ["@qwen@", "long", "--requests", width, "--resident-rows", max(4,width),
+                 "--tokens", count], need=qneed, timeout=1200)),
+            group=f"http-{width}", arm="deepinfer", matched=True)
+    qpipe("qwen14-four-mac", hosts, c["qwen14_stages"], wr, 4, wp, .85,
+          group="qwen14", arm="four-mac", matched=False, model="qwen14", layers=40, phase="generality")
+    for schedule in ("wave", "cohort"):
+        dpipe(f"million-{schedule}", c["marathon_stages"], work["marathon_rows"], work["marathon_waves"],
+              work["marathon_prompts_per_wave"], work["marathon_steps"], group="million", arm=schedule,
+              schedule=schedule, endurance=True)
+    for case in cases:
+        for job in case["jobs"]:
+            for cmd in job["commands"]:
+                cmd["timeout_s"] *= work["timeout_scale"]
+    assert len({case["id"] for case in cases}) == len(cases)
+    return sorted(cases, key=lambda case: PHASES.index(case["phase"]))

@@ -3099,6 +3099,26 @@ def cmd_parity(args) -> dict:
     return summary
 
 
+def sample_bench_logits(logits, temperature):
+    """PIPE_TEMP also controls greedy, matched-workload Qwen benchmark runs."""
+    if temperature <= 0:
+        return mx.argmax(logits, axis=-1)
+    return mx.random.categorical(logits if temperature == 1 else logits / temperature)
+
+
+def dump_bench_tokens(prefix, meta, *, first=None, tokens=None):
+    """Use the same rank-local NPZ contract as the DeepSeek batch benchmarks."""
+    path = Path(f"{prefix}.r{meta['rank']}.npz").expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    arrays = {"meta": np.array(json.dumps(meta))}
+    if first is not None:
+        arrays["first"] = np.asarray(first, dtype=np.int32)
+    if tokens is not None:
+        arrays["tokens"] = np.asarray(tokens, dtype=np.int32)
+    np.savez_compressed(path, **arrays)
+    return str(path)
+
+
 def cmd_single(args) -> dict:
     slab_dir = Path(args.slab_dir)
     os.environ["DEEPINFER_CACHE_POLICY"] = args.policy
@@ -3108,6 +3128,8 @@ def cmd_single(args) -> dict:
     ExpertStore.PAGE_CACHE = bool(args.page_cache)
     ExpertStore.LOOP_CUT = bool(args.anchors)
 
+    temperature = float(os.environ.get("PIPE_TEMP", "1"))
+    token_dump = os.environ.get("PIPE_TOKEN_DUMP", "")
     mx.random.seed(args.seed)
     tok = load_tokenizer(slab_dir)
     prompts = build_qwen_prompts(
@@ -3140,8 +3162,10 @@ def cmd_single(args) -> dict:
     rep = args.rows // args.prompts
     cur_toks = []
     for m in range(args.prompts):
-        sampled = mx.random.categorical(mx.broadcast_to(lg0[m : m + 1], (rep, lg0.shape[-1])))
+        sampled = sample_bench_logits(mx.broadcast_to(lg0[m : m + 1], (rep, lg0.shape[-1])), temperature)
         cur_toks.extend(np.array(sampled, dtype=np.int32).tolist())
+    first = list(cur_toks) if token_dump else None
+    generated = []
     del h0, h_out, lg0
 
     ws = WaveKVState(
@@ -3177,12 +3201,14 @@ def cmd_single(args) -> dict:
         parts = []
         hn = mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)
         for r0 in range(0, args.rows, 128):
-            parts.append(mx.random.categorical(model.head(hn[r0 : r0 + 128]).astype(mx.float32)))
+            parts.append(sample_bench_logits(model.head(hn[r0 : r0 + 128]).astype(mx.float32), temperature))
             mx.eval(parts[-1])
         nxt = mx.concatenate(parts)
         mx.eval(nxt)
         cur_toks = np.array(nxt, dtype=np.int32).tolist()
         dt = time.perf_counter() - ts
+        if token_dump:
+            generated.append(cur_toks)
         gb = (model.store.stats["bytes"] - b0) / 1e9
         wt = model.store.stats["wait_s"] - w0
         step_times.append(dt)
@@ -3228,6 +3254,9 @@ def cmd_single(args) -> dict:
         "prompts": args.prompts,
         "prompt_len": args.prompt_len,
         "steps": args.steps,
+        "tokens": args.rows * args.steps,
+        "temp": temperature,
+        "seed": args.seed,
         "ttft_s": round(ttft_s, 3),
         "tok_s_all": round(float(args.rows * len(step_times) / sum(step_times)), 2),
         "tok_s_second_half": round(tok_s_h2, 2),
@@ -3251,6 +3280,12 @@ def cmd_single(args) -> dict:
         "hw_profile": hw_summary,
         "moe_routing_profile": moe_prof,
     }
+    if token_dump:
+        meta = {"rank": 0, "hosts": [os.uname().nodename], "rows": args.rows, "waves": 1,
+                "steps": args.steps, "group_rows": rep, "prompts_per_wave": args.prompts,
+                "record_ids": list(range(args.prompts)), "wave_prompt_ids": [list(range(args.prompts))],
+                "input_ids": prompts, "temp": temperature, "seed": args.seed, "schedule": "single"}
+        res["token_dump"] = dump_bench_tokens(token_dump, meta, first=[first], tokens=[generated])
     print(json.dumps(res), flush=True)
     if args.out:
         Path(args.out).write_text(json.dumps(res, indent=2))
@@ -3301,6 +3336,8 @@ def cmd_pipe(args) -> dict:
     ExpertStore.PAGE_CACHE = bool(args.page_cache)
     ExpertStore.LOOP_CUT = bool(args.anchors)
 
+    temperature = float(os.environ.get("PIPE_TEMP", "1"))
+    token_dump = os.environ.get("PIPE_TOKEN_DUMP", "")
     stages = plan_qwen_stages(
         slab_dir,
         hosts,
@@ -3389,13 +3426,13 @@ def cmd_pipe(args) -> dict:
         prefilled_first_raw = []
         if distinct_waves:
             for m in range(n_init_prompts):
-                s_ids = mx.random.categorical(mx.broadcast_to(lg_all[m : m + 1], (rep, lg_all.shape[-1])))
+                s_ids = sample_bench_logits(mx.broadcast_to(lg_all[m : m + 1], (rep, lg_all.shape[-1])), temperature)
                 prefilled_first_raw.append(np.array(s_ids, dtype=np.int32).tolist())
         else:
             prefilled_first_raw = [[] for _ in range(waves)]
             for m in range(np_wave):
                 for w in range(waves):
-                    s_ids = mx.random.categorical(mx.broadcast_to(lg_all[m : m + 1], (rep, lg_all.shape[-1])))
+                    s_ids = sample_bench_logits(mx.broadcast_to(lg_all[m : m + 1], (rep, lg_all.shape[-1])), temperature)
                     prefilled_first_raw[w].extend(np.array(s_ids, dtype=np.int32).tolist())
         del lg_all
         full_sigs = prev_sigs
@@ -3427,7 +3464,7 @@ def cmd_pipe(args) -> dict:
             r_lg = model.head(mx.fast.rms_norm(r_out[r_last], model.norm, a.rms_norm_eps)).astype(mx.float32)
             mx.eval(r_lg)
             del r_out
-            res_first_toks = [int(mx.random.categorical(r_lg[m : m + 1])[0].item()) for m in range(n_res_prompts)]
+            res_first_toks = [int(sample_bench_logits(r_lg[m : m + 1], temperature)[0].item()) for m in range(n_res_prompts)]
             del r_lg
             if not is_first:
                 mesh.send(0, [res_first_toks])
@@ -3518,6 +3555,7 @@ def cmd_pipe(args) -> dict:
 
     done_at: list[tuple[float, int, int]] = []
     step_logs: list[dict] = []
+    generated = np.empty((waves, steps, rows), dtype=np.int32) if token_dump and is_last else None
     swaps_executed = 0
     res_cursor = 0
 
@@ -3595,9 +3633,11 @@ def cmd_pipe(args) -> dict:
                     hn = mx.fast.rms_norm(hs[w], model.norm, a.rms_norm_eps)
                     parts = []
                     for r0 in range(0, rows, 128):
-                        parts.append(mx.random.categorical(model.head(hn[r0 : r0 + 128]).astype(mx.float32)))
+                        parts.append(sample_bench_logits(model.head(hn[r0 : r0 + 128]).astype(mx.float32), temperature))
                         mx.eval(parts[-1])
                     sampled_all.append(np.array(mx.concatenate(parts), dtype=np.int32).tolist())
+                if generated is not None:
+                    generated[:, k, :] = sampled_all
                 done_at.append((time.perf_counter(), waves - 1, k))
                 if k + 1 < steps:
                     outq.put((0, ["toks", sampled_all]))
@@ -3664,11 +3704,13 @@ def cmd_pipe(args) -> dict:
                 hn = mx.fast.rms_norm(h, model.norm, a.rms_norm_eps)
                 parts = []
                 for r0 in range(0, rows, 128):
-                    parts.append(mx.random.categorical(model.head(hn[r0 : r0 + 128]).astype(mx.float32)))
+                    parts.append(sample_bench_logits(model.head(hn[r0 : r0 + 128]).astype(mx.float32), temperature))
                     mx.eval(parts[-1])
                 sampled = np.array(mx.concatenate(parts), dtype=np.int32).tolist()
                 now_done = time.perf_counter()
                 done_at.append((now_done, w, k))
+                if generated is not None:
+                    generated[w, k] = sampled
                 if k + 1 < steps:
                     outq.put((0, ["seed", w, k + 1, sampled]))
             else:
@@ -3734,6 +3776,9 @@ def cmd_pipe(args) -> dict:
         "waves": waves,
         "prompts_per_wave": np_wave,
         "steps": steps,
+        "temp": temperature,
+        "seed": args.seed,
+        "completed_wave_steps": len(step_logs) * (waves if args.schedule == "flexgen" else 1),
         "ttft_s": round(ttft_s, 3),
         "stage_s": round(float(np.mean([r["s"] for r in half])), 4),
         "idle_s": round(float(np.mean([r["idle_s"] for r in half])), 4),
@@ -3790,6 +3835,7 @@ def cmd_pipe(args) -> dict:
 
         out["tok_s_all"] = round(float(tok_s_all), 2)
         out["tok_s_second_half"] = round(float(tok_s_h2), 2)
+        out["tokens"] = len(done_at) * rows * (waves if args.schedule == "flexgen" else 1)
         out["itl_p50_s"] = round(float(np.percentile(itls, 50)), 3)
         out["itl_p95_s"] = round(float(np.percentile(itls, 95)), 3)
         out["itl_p99_s"] = round(float(np.percentile(itls, 99)), 3)
@@ -3809,6 +3855,16 @@ def cmd_pipe(args) -> dict:
             out["useful_tok_s_all"] = round(float(tok_s_all * occ_all), 2)
             out["useful_tok_s_second_half"] = round(float(tok_s_h2 * occ_h2), 2)
 
+    if token_dump and (is_first or is_last):
+        if is_last and len(done_at) != steps * (1 if args.schedule == "flexgen" else waves):
+            raise RuntimeError(f"incomplete Qwen pipeline token dump: {len(done_at)} completions")
+        meta = {"rank": rank, "hosts": hosts, "rows": rows, "waves": waves, "steps": steps,
+                "group_rows": rep, "prompts_per_wave": np_wave, "wave_prompt_ids": wave_idxs,
+                "record_ids": list(range(n_init_prompts)), "input_ids": init_prompts,
+                "reserve_input_ids": res_prompts, "temp": temperature, "seed": args.seed,
+                "schedule": args.schedule}
+        out["token_dump"] = dump_bench_tokens(token_dump, meta, first=first_tokens if is_first else None,
+                                              tokens=generated)
     model.close()
     print(json.dumps(out), flush=True)
     if args.out:

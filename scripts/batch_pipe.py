@@ -103,7 +103,7 @@ PIPE_SEED = int(os.environ.get("PIPE_SEED", "7"))
 PROMPT_SUITE = os.environ.get("PROMPT_SUITE", "default").strip().lower()
 PROMPT_OFFSET = int(os.environ.get("PROMPT_OFFSET", "0"))
 mx.random.seed(PIPE_SEED)
-mesh = BT.Mesh(RANK, HOSTS)
+mesh = BT.Mesh(RANK, HOSTS, port=int(os.environ.get("PIPE_PORT", "5600")))
 print(f"rank {RANK}: mesh connected ({sorted(mesh.socks)}) at {time.perf_counter() - t_boot:.1f}s", flush=True)
 
 n_total_prompts = WAVES * NP if DISTINCT_WAVES else NP
@@ -677,6 +677,7 @@ if stage.last:
 dump_meta = {"rank": RANK, "hosts": HOSTS, "rows": ROWS, "waves": WAVES, "prompts_per_wave": NP, "steps": STEPS,
              "group_rows": group_rows, "wave_prompt_ids": wave_prompt_ids_copy, "prompt_offset": PROMPT_OFFSET,
              "prompt_file": PROMPT_FILE, "record_ids": [r.get("id") for r in prompt_records], "temp": TEMP, "seed": PIPE_SEED,
+             "input_ids": prompt_list if TOKEN_DUMP else None, "reserve_input_ids": reserve_prompt_list if TOKEN_DUMP else None,
              "layers": [stages[RANK][0], stages[RANK][1]], "schedule": SCHEDULE}
 if TOKEN_DUMP and (RANK == 0 or stage.last):
     dump_path = Path(f"{TOKEN_DUMP}.r{RANK}.npz").expanduser()

@@ -123,7 +123,7 @@ python -m deepinfer_mac batch prompts.jsonl -o answers.jsonl --samples 64 --rows
 - 长上下文 Prefill 索引器（`deepinfer_mac/model/flash_indexer_mlx.py`）：按系统级缓存大小切分的因果 key 分块、两趟 16-bit 基数 Top-K、用 `simdgroup_bfloat8x8` 评分的两级候选块、YOCO Layer-20 Replay 边界提升，以及移植到 Metal 的 DoSA 式可证明筛选。所有基准选出的 Top-K 与穷举索引完全一致。24 GB M4 Air 上端到端冷启动 Prefill：32K 从 568.9 秒降到 528.1 秒，128K 从 2613 秒降到 2471 秒，贪婪输出不变；16K–128K 大海捞针 20/20
 - 多机批量解码（`deepinfer_mac/pipeline.py`、`deepinfer_mac/batch.py`、`deepinfer_mac/scaling.py`、`scripts/batch_pipe.py`）：成千上万行组成的同步 wave 在雷电互联的多台 Mac 之间沿层流水线循环，支持变长 Prefill/Decode、在途 EOS 替换、专家并行、loop-cut 锚点 slab、按散热和 SSD 划分流水级，以及按专家亲和分 wave。四台 24 GB MacBook Air 上：64 个 prompt × 160 个样本跑满 100 步、共 1,024,000 个 token，平均 103.6 tok/s；10,240 行对同一个 prompt 采样 16 步时 180.6 tok/s；整机能耗从单机 batch 1 的 11.22 J/token 降到 0.52–0.61 J/token。详见[技术报告](paper/)
 - 其他架构（`scripts/qwen_slab_engine.py`、`paper/logs/cross_model_generality.json`）：四台 Air 上，把 slab 限制在模型大小以下、让权重从 SSD 流式读取，Qwen3-30B-A3B 解码 188.5 tok/s，Qwen3-14B 314.0 tok/s（B=1024）
-- 测量套件（`experiments/`）：多台 Mac 的实验启动脚本、按路由 trace 标定的出核 MoE 吞吐 working-set 模型（[`experiments/THEORY.md`](experiments/THEORY.md)），以及和 [ds4](https://github.com/antirez/ds4) 等其他引擎正面对比的工具，覆盖不同 prompt（`e5_baselines.sh h2h`）和采样（`e5_baselines.sh h2hs`）两种负载
+- 测量套件（`experiments/`）：[可复用的四机实验入口](experiments/four_mac/README.md)（SSD、分页注意力、流水线、DoSA 和竞品配对对照，支持断点续跑）、按路由 trace 标定的出核 MoE 吞吐 working-set 模型（[`experiments/THEORY.md`](experiments/THEORY.md)），以及和 [ds4](https://github.com/antirez/ds4) 等其他引擎正面对比的工具，覆盖不同 prompt（`e5_baselines.sh h2h`）和采样（`e5_baselines.sh h2hs`）两种负载
 
 <details>
 <summary>特性细节与配置</summary>

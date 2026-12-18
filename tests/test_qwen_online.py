@@ -279,6 +279,85 @@ def tokenized_slab(tmp_path):
     return root
 
 
+def test_benchmark_pipeline_dumps_align_across_schedules(tokenized_slab, tmp_path):
+    import os
+    from pathlib import Path
+    import socket
+    import subprocess
+    import sys
+
+    from experiments.four_mac.report import compare_pipeline, pipeline_tokens
+
+    repo = Path(__file__).resolve().parents[1]
+    common = ["--cache-gb", ".01", "--prompt-len", "8", "--seed", "7"]
+    base_env = dict(os.environ, PIPE_TEMP="0", MESH_DIRECT="")
+
+    def start(args, directory):
+        directory.mkdir()
+        env = base_env | {"PIPE_TOKEN_DUMP": str(directory/"tokens_qwen")}
+        with (directory/"raw.log").open("w") as log:
+            return subprocess.Popen([sys.executable, str(repo/"scripts/qwen_slab_engine.py"),
+                                     *map(str, args)], cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+    def finish(process, directory):
+        try:
+            assert process.wait(timeout=90) == 0, (directory/"raw.log").read_text()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+    single = tmp_path/"single"
+    finish(start(["single", tokenized_slab, "--rows", 8, "--prompts", 4, "--steps", 4, *common], single), single)
+    control = pipeline_tokens([single])
+    for schedule in ("wave", "flexgen"):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        dirs = [tmp_path/f"{schedule}-{r}" for r in range(2)]
+        procs = [start(["pipe", tokenized_slab, r, "127.0.0.1,127.0.0.1", "0-2,3-6", 4, 2, 4,
+                        "--prompts", 2, "--distinct-waves", 1, "--schedule", schedule, "--port", port,
+                        *common], d) for r, d in enumerate(dirs)]
+        try:
+            for process, d in zip(procs, dirs):
+                finish(process, d)
+        finally:
+            for process in procs:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        comparison = compare_pipeline(control, pipeline_tokens(dirs))
+        assert comparison["matched"] and comparison["exact_ids"]
+        assert comparison["total_rows"] == 8
+        assert comparison["total_ids"] == 40
+
+
+def test_continuation_benchmark_records_actual_paged_growth(tokenized_slab):
+    from experiments.qwen_shared_document_ab import run
+
+    args = dict(rows=20, mlx_width=4, prefill_chunk=16, task="continuation", requests=4,
+                decode_tokens=70, cache_gb=.01)
+    control = run(tokenized_slab, "contiguous", **args)
+    paged = run(tokenized_slab, "paged", **args)
+    assert control["input_ids"] == paged["input_ids"]
+    assert control["ids"] == paged["ids"]
+    assert paged["generated_tokens"] == 4*70
+    assert any(g["before"] > 0 for g in paged["page_growth"])
+    assert all(len(ts) == len(ids) for ts, ids in zip(paged["token_times_s"], paged["ids"]))
+
+
+def test_http_benchmark_records_actual_generated_ids(tokenized_slab, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"experiments"))
+    from experiments.qwen_resident_http_burst import replay
+
+    result = asyncio.run(replay(tokenized_slab, "long", 4, 4, tokens=8, cache_gb=.01))
+    assert result["generated_counts"] == [8]*4
+    assert len(result["input_ids"]) == len(result["ids"]) == 4
+    assert all(len(ids) == 8 for ids in result["ids"])
+
+
 def test_live_completed_prompt_replay_beyond_page_budget(tokenized_slab, monkeypatch):
     monkeypatch.setattr(qwen_server, "PromptPages", lambda: PromptPages(budget=1))
     backend = Backend(tokenized_slab, 0.01, 0, None)

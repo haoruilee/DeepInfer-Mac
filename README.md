@@ -133,7 +133,7 @@ Supported features:
   whole pipeline. [Four-Mac replay](paper/logs/night18/#circulating-cohorts-share-reads-and-keep-the-stages-busy):
   12.00 → 23.72 tok/s at 16 rows × 8 waves, with identical IDs.
 - Other architectures (`scripts/qwen_slab_engine.py`, `paper/logs/cross_model_generality.json`): on four Airs, with the slab capped below the model size so that weights stream from the SSD, Qwen3-30B-A3B decodes at 188.5 tok/s and Qwen3-14B at 314.0 tok/s (B=1024)
-- Measurement suite (`experiments/`): launchers for a cluster of Macs, a trace-calibrated working-set model of out-of-core MoE throughput ([`experiments/THEORY.md`](experiments/THEORY.md), in Chinese), and a head-to-head harness against other engines such as [ds4](https://github.com/antirez/ds4), on distinct prompts (`e5_baselines.sh h2h`) and on sampling (`e5_baselines.sh h2hs`)
+- Measurement suite (`experiments/`): a [reusable four-Mac campaign](experiments/four_mac/README.md) for matched SSD, paged-attention, pipeline, DoSA and peer comparisons, a trace-calibrated working-set model of out-of-core MoE throughput ([`experiments/THEORY.md`](experiments/THEORY.md), in Chinese), and a head-to-head harness against other engines such as [ds4](https://github.com/antirez/ds4), on distinct prompts (`e5_baselines.sh h2h`) and on sampling (`e5_baselines.sh h2hs`)
 
 <details>
 <summary>Feature details and configuration</summary>

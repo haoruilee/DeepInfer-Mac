@@ -5,6 +5,11 @@ Run these from the repository root with the project environment. The
 commands, saved inputs, matched outputs and timing boundaries. The table below
 also includes the historical single-model tools.
 
+For a complete multi-Mac experiment use
+[`python -m experiments.four_mac`](../experiments/four_mac/README.md).
+It selects matched cases, stages the committed runtime, resumes completed
+jobs and collects the raw rank records into one result directory.
+
 | Script | What it does |
 | :--- | :--- |
 | `real_check.py [N] [--noquant]` | First N converted layers of the real checkpoint vs. the official PyTorch reference, layer by layer, prefill + decode. `--noquant` disables activation rounding on both sides (logic-only check). |
@@ -17,8 +22,8 @@ also includes the historical single-model tools.
 | `bench_store.py` | Raw SSD expert-streaming throughput. |
 | `cache_budget_study.py --layout LAYOUT --out JSON` | Audit the global slab budget without model allocation. |
 | `convert_qwen_slabs.py RAW SLAB` | Convert a local MLX 4-bit Qwen checkpoint into aligned expert slabs. |
-| `qwen_slab_engine.py --help` | Qwen greedy replay, resident/streamed execution and layer pipeline. For HTTP serving use `python -m deepinfer_mac serve --backend qwen`. |
-| `batch_pipe.py RANK HOSTS STAGES ROWS WAVES STEPS` | One DeepSeek layer stage per Mac. Supports fixed or automatic layer cuts, cohort schedules and sharded ragged prefill. See [distributed execution](../docs/architecture.md#distributed-execution). |
+| `qwen_slab_engine.py --help` | Qwen greedy replay, resident/streamed execution and layer pipeline. Benchmark `single` and `pipe` accept `PIPE_TEMP=0` and `PIPE_TOKEN_DUMP=PREFIX` for matched greedy IDs; sampling remains the default. For HTTP serving use `python -m deepinfer_mac serve --backend qwen`. |
+| `batch_pipe.py RANK HOSTS STAGES ROWS WAVES STEPS` | One DeepSeek layer stage per Mac. Supports fixed or automatic layer cuts, cohort schedules and sharded ragged prefill. `PIPE_PORT` selects the mesh base port and `PIPE_TOKEN_DUMP` saves rank-local IDs. See [distributed execution](../docs/architecture.md#distributed-execution). |
 | `batch_ep.py RANK HOSTS [nll\|speed] [B] [STEPS]` | Experimental expert-parallel comparison, one process per rank. |
 | `real_speed.py` | Per-layer decode timing on the converted layers. |
 | `make_figures.py` | Redraws the current and historical README SVGs directly from published experiment records; Python standard library only. |

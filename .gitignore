@@ -12,4 +12,5 @@ paper/deepinfer-mac-arxiv-kit/
 experiments/data/
 experiments/results/
 experiments/config.local.sh
+experiments/four_mac.local.toml
 experiments/e5_engines.json

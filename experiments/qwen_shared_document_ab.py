@@ -24,6 +24,13 @@ def workload(rows, task, requests=4):
                 [str(values[i]) for i in queries])
 
     doc = "".join(f"Order {i}: {17230+i}.\n" for i in range(rows))
+    if task == "continuation":
+        topics = ("audit controls for a large order ledger", "a database index for these records",
+                  "detecting anomalies in the ledger", "parallel processing of the order history",
+                  "reconciling independent copies of the ledger", "designing a backup and recovery plan",
+                  "building a reproducible performance benchmark", "protecting consistency during concurrent updates")
+        return [doc + f"\nWrite a detailed technical essay of at least 1,000 words about {topic}."
+                for topic in topics[:requests]], None
     answers = [" ".join(str(i + j) for j in range(16)) for i in range(requests)]
     texts = [doc + "Copy only the following numbers: " + answer for answer in answers]
     return texts, answers
@@ -34,25 +41,30 @@ def common_prefix(prompts):
     return prompts[0][:min(end, min(map(len, prompts)) - 1)]
 
 
-def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy", requests=4):
+def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy", requests=4,
+        decode_tokens=64, cache_gb=16):
     texts, expected = workload(rows, task, requests)
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
-    chats = [Chat(messages=[dict(role="user", content=text)], max_tokens=64) for text in texts]
+    chats = [Chat(messages=[dict(role="user", content=text)], max_tokens=decode_tokens) for text in texts]
     prompts = [tokenizer.encode(
         f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
     ).ids for text in texts]
     prefix = common_prefix(prompts)
     results = [[] for _ in prompts]
+    token_times = [[] for _ in prompts]
     first = [None] * len(prompts)
     mx.set_cache_limit(128 << 20)
     swap_before = subprocess.check_output(["sysctl", "-n", "vm.swapusage"], text=True).strip()
     borrowed = 0
+    page_growth = []
 
     def record(row, token):
+        now = perf_counter() - start
         if first[row] is None:
-            first[row] = perf_counter() - start
+            first[row] = now
         results[row].append(token)
+        token_times[row].append(now)
 
     if mode.startswith("mlx-"):
         from mlx_lm.generate import BatchGenerator, generate_step, maybe_quantize_kv_cache
@@ -86,7 +98,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             gen = BatchGenerator(model, prefill_batch_size=mlx_width,
                                  completion_batch_size=mlx_width, stop_tokens=[[eos]])
             uid_to_row = {uid: i for i, uid in enumerate(gen.insert(
-                [p[len(prefix):] for p in prompts], max_tokens=[64] * len(prompts),
+                [p[len(prefix):] for p in prompts], max_tokens=[decode_tokens] * len(prompts),
                 caches=[[copy(kv) for kv in cache] for _ in prompts],
                 all_tokens=[prefix.copy() for _ in prompts]))}
             try:
@@ -97,7 +109,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
                 gen.close()
         else:
             for row, prompt in enumerate(prompts):
-                gen = generate_step(mx.array(prompt[len(prefix):]), model, max_tokens=64,
+                gen = generate_step(mx.array(prompt[len(prefix):]), model, max_tokens=decode_tokens,
                                     prompt_cache=[copy(kv) for kv in cache],
                                     kv_bits=kv_bits, quantized_kv_start=0)
                 try:
@@ -111,12 +123,22 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
         seconds = perf_counter() - start
         shared = 0
     else:
-        backend = Backend(root, 16, 0, None, paged=(mode == "paged"))
+        from deepinfer_mac.paged_attention import PagedWave
+
+        backend = Backend(root, cache_gb, 0, None, paged=(mode == "paged"))
         emit = Row.emit
+        grow = PagedWave._grow
 
         def capture(self, row, token, b, events):
             record(row, token)
             return emit(self, row, token, b, events)
+
+        def capture_growth(arena, required):
+            before = arena.capacity
+            grow(arena, required)
+            if arena.capacity != before:
+                page_growth.append(dict(required=required, before=before, capacity=arena.capacity,
+                                        seconds=perf_counter() - start))
 
         try:
             backend.prepare(chats[0])
@@ -136,6 +158,8 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             mx.clear_cache()
             mx.reset_peak_memory()
             start = perf_counter()
+            if mode == "paged" and task == "continuation":
+                PagedWave._grow = capture_growth
             if mode == "serial":
                 for row, chat in enumerate(chats):
                     suffix = backend.prepare(chat)
@@ -157,20 +181,32 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             borrowed = backend.peak_borrowed_pages
         finally:
             Row.emit = emit
+            PagedWave._grow = grow
             backend.model.close()
 
     def decode(ids):
         return tokenizer.decode(ids[:ids.index(eos)] if eos in ids else ids)
 
     answers = [decode(ids) for ids in results]
-    matches = [a.split() == b.split() for a, b in zip(answers, expected, strict=True)]
+    correct = (sum(a.split() == b.split() for a, b in zip(answers, expected, strict=True))
+               if expected is not None else None)
+    emitted = sum(len(ids) for ids in results)
+    subsequent = sum(max(0, len(ids)-1) for ids in results)
+    start_decode = min((t[0] for t in token_times if t), default=seconds)
+    end_decode = max((t[-1] for t in token_times if t), default=start_decode)
+    window = end_decode - start_decode
     batch = mlx_width if mode == "mlx-batch" else 1 if mode in ("mlx-single", "serial") else requests
     return dict(mode=mode, rows=rows, task=task, requests=requests, max_batch=batch, kv_bits=kv_bits,
                 shared_prefix_tokens=len(prefix), shared_pages=shared, borrowed_pages=borrowed,
                 prefill_chunk=prefill_chunk, prefix_build_s=prep_s, prefix_peak_mlx_bytes=prep_peak,
                 complete_s=seconds, first_s=first, swap_before=swap_before,
                 swap_after=subprocess.check_output(["sysctl", "-n", "vm.swapusage"], text=True).strip(),
-                correct=sum(matches), output=answers, ids=results, peak_mlx_bytes=mx.get_peak_memory())
+                correct=correct, output=answers, ids=results, peak_mlx_bytes=mx.get_peak_memory(),
+                input_ids=prompts, requested_tokens=decode_tokens, generated_tokens=emitted,
+                decode_tokens=subsequent, decode_window_s=window,
+                decode_tok_s=subsequent / window if subsequent and window > 0 else None,
+                token_times_s=token_times, page_growth=page_growth,
+                cache_gib=None if mode.startswith("mlx-") else cache_gb)
 
 
 if __name__ == "__main__":
@@ -181,10 +217,12 @@ if __name__ == "__main__":
     p.add_argument("--mlx-width", type=int, choices=(1, 2, 4), default=4)
     p.add_argument("--kv-bits", type=int, choices=(4, 8), help="MLX-LM single-stream KV precision")
     p.add_argument("--prefill-chunk", type=int, default=256)
-    p.add_argument("--task", choices=("copy", "lookup"), default="copy")
+    p.add_argument("--task", choices=("copy", "lookup", "continuation"), default="copy")
     p.add_argument("--requests", type=int, choices=(4, 8), default=4)
+    p.add_argument("--decode-tokens", type=int, default=64)
+    p.add_argument("--cache-gb", type=float, default=16)
     a = p.parse_args()
     if a.kv_bits is not None and a.mode != "mlx-single":
         p.error("--kv-bits requires mlx-single")
     print(json.dumps(run(a.model.expanduser(), a.mode, a.document_rows, a.mlx_width,
-                         a.kv_bits, a.prefill_chunk, a.task, a.requests)), flush=True)
+                         a.kv_bits, a.prefill_chunk, a.task, a.requests, a.decode_tokens, a.cache_gb)), flush=True)
