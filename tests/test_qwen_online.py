@@ -132,6 +132,44 @@ def test_grouped_prefill_restores_prompt_order_and_private_kv(tmp_path):
         model.close()
 
 
+def test_mixed_sweep_keeps_independent_prompt_and_decode_histories(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = qwen.QwenSlabModel(root, cache_gb=262144 / 2**30, cold_start=False)
+    try:
+        _, caches, _ = qwen.prefill_stage_batch(model, model.embed([3, 7, 9, 24, 25, 26, 27, 28]), [3, 5])
+        _, prior, _ = qwen.prefill_stage_batch(model, model.embed([12, 20]), [2])
+
+        def wave():
+            return qwen.WaveKVState(model.a, caches, [1, 1], model.lo, model.hi, 4, ragged=True)
+
+        ref, joint = wave(), wave()
+        prompt = model.embed([6, 11, 32, 56, 62])
+        decode = model.embed([13, 43])
+        lengths, histories = [3, 2], [None, prior[0]]
+        hp, kv, _ = qwen.prefill_stage_batch(model, prompt, lengths, histories=histories)
+        hd = qwen.step_stage_wave(model, ref, decode)
+        actual, appended, _, continued = qwen.mixed_prefill_decode_stage(
+            model, prompt, lengths, histories, joint, decode)
+        for x, y in ((hp, actual), (hd, continued)):
+            assert mx.allclose(x, y, rtol=0.025, atol=0.005).item()
+            logits = lambda h: model.head(mx.fast.rms_norm(h, model.norm, model.a.rms_norm_eps))
+            assert mx.array_equal(mx.argmax(logits(x), axis=-1), mx.argmax(logits(y), axis=-1)).item()
+        assert joint.pos.tolist() == ref.pos.tolist() == [4, 6]
+        for a, b in zip(appended, kv, strict=True):
+            assert a.length == b.length
+            for i in model.layers:
+                assert mx.allclose(a.k[i], b.k[i], rtol=0.025, atol=0.005).item()
+                assert mx.allclose(a.v[i], b.v[i], rtol=0.025, atol=0.005).item()
+        for a, b in ((joint.k_cache, ref.k_cache), (joint.v_cache, ref.v_cache)):
+            for i in model.layers:
+                for row, length in enumerate(joint.pos):
+                    assert mx.allclose(a[i][row, :, :length], b[i][row, :, :length],
+                                       rtol=0.025, atol=0.005).item()
+    finally:
+        model.close()
+
+
 @pytest.fixture
 def tokenized_slab(tmp_path):
     root = tmp_path / "slab"
@@ -191,6 +229,7 @@ def test_online_refill_preserves_independent_streams(tokenized_slab, paged, stre
             if streamed:
                 assert stats["prefix_bytes"] == 0
                 assert stats["scheduler"]["store_bytes"] > 0
+                assert stats["scheduler"]["mixed_steps"] > 0
                 # The ninth, long request arrives behind a full eight-row
                 # wave and must not replace a still-live high-numbered slot.
                 short = [(n, 2 + n % 4) for n in range(8)] + [(11, 3, 268)]

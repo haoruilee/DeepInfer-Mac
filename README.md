@@ -281,7 +281,8 @@ zero, streaming or ordinary JSON). Greedy MoE replicas start with a
 2 ms collection window and normally decode up to four requests together.
 Prefill chunks are interleaved with active decode rows. The scheduler reuses a
 vacant KV slot when the new request fits and rebuilds the wave otherwise.
-`/stats` reports admissions into a running batch as `scheduler.refills`.
+`/stats` reports admissions into a running batch as `scheduler.refills` and
+joint streamed sweeps as `scheduler.mixed_steps`.
 
 Resident replicas reuse the previous prompt's exact matching prefix and
 keep up to 256 MiB of immutable 64-token pages for earlier prompts with
@@ -333,8 +334,10 @@ the first full reply takes 36.10 s versus 23.29 s. In the
 [512-request sustained replay](paper/logs/night18/#512-streamed-qwen-requests),
 width 512 finishes 16,384 output tokens in 231.02 s versus 406.03 s
 at width 256. Each row keeps its own
-causal KV. Prompt and decode rows share expert reads within their respective
-passes. Refill favors requests with previously observed expert overlap;
+causal KV. When new prompts arrive during decode, both kinds of tokens
+share one expert sweep per layer. A [48-layer mixed-batch replay](paper/logs/dec18-five-optimizations/)
+at 512 MiB measures 1.11–1.17× faster mixed phases with identical output
+IDs. Refill favors requests with previously observed expert overlap;
 the oldest request may be bypassed twice. Wider waves improve aggregate throughput
 but can increase first-request latency and change greedy continuations. See the
 [512 MiB burst and sustained replays](paper/logs/night18/#streaming-30b-with-a-512-mib-expert-cache).

@@ -1516,24 +1516,13 @@ class WaveKVState:
         return sum(x.nbytes for x in self.k_cache.values()) + sum(x.nbytes for x in self.v_cache.values())
 
 
-def prefill_stage_batch(
-    model: QwenSlabModel,
-    h_cat: mx.array,
-    lens: list[int],
-    *,
-    resident_slots: dict[int, mx.array] | None = None,
-    histories: list[SeqKV | None] | None = None,
-    group_fresh: bool = False,
-) -> tuple[mx.array, list[SeqKV], list[dict[int, list[int]]]]:
-    """Prefill independent sequences. Resident greedy mode skips host routing signatures."""
-    a = model.a
+def _prefill_layout(lens, histories, group_fresh):
     m_cnt = len(lens)
     offs = np.cumsum([0] + lens).tolist()
     if histories is None:
         histories = [None] * m_cnt
     seq_kvs = [SeqKV(length=n + (past.length if past else 0), k={}, v={})
                for n, past in zip(lens, histories, strict=True)]
-    sigs: list[dict[int, list[int]]] = [{} for _ in range(m_cnt)]
     attention_batches = []
     fresh_by_length = {}
     for row, (length, past) in enumerate(zip(lens, histories, strict=True)):
@@ -1549,26 +1538,49 @@ def prefill_stage_batch(
             source = source.reshape(-1)
         attention_batches.append((source, rows))
 
+    return histories, offs, seq_kvs, attention_batches
+
+
+def _prefill_attention(lay, h_cat, lens, histories, seq_kvs, attention_batches, eps):
+    i = lay.layer_id
+    m_cnt = len(lens)
+    h_norm = mx.fast.rms_norm(h_cat, lay.in_norm, eps)
+    attn_parts = [None] * m_cnt
+    for source, rows in attention_batches:
+        row = rows[0]
+        past = histories[row]
+        history = (past.k[i], past.v[i]) if past else None
+        ao, kp, vp = lay.attn.prefill_seq(h_norm[source], len(rows), past=history)
+        kp, vp = kp.astype(mx.bfloat16), vp.astype(mx.bfloat16)
+        if len(rows) == 1:
+            attn_parts[row], seq_kvs[row].k[i], seq_kvs[row].v[i] = ao, kp, vp
+        else:
+            length = lens[row]
+            for slot, row in enumerate(rows):
+                attn_parts[row] = ao[slot * length:(slot + 1) * length]
+                seq_kvs[row].k[i] = kp[slot:slot + 1]
+                seq_kvs[row].v[i] = vp[slot:slot + 1]
+    return h_cat + (attn_parts[0] if m_cnt == 1 else mx.concatenate(attn_parts, axis=0))
+
+
+def prefill_stage_batch(
+    model: QwenSlabModel,
+    h_cat: mx.array,
+    lens: list[int],
+    *,
+    resident_slots: dict[int, mx.array] | None = None,
+    histories: list[SeqKV | None] | None = None,
+    group_fresh: bool = False,
+) -> tuple[mx.array, list[SeqKV], list[dict[int, list[int]]]]:
+    """Prefill independent sequences. Resident greedy mode skips host routing signatures."""
+    a = model.a
+    m_cnt = len(lens)
+    histories, offs, seq_kvs, attention_batches = _prefill_layout(lens, histories, group_fresh)
+    sigs: list[dict[int, list[int]]] = [{} for _ in range(m_cnt)]
     for i in range(model.lo, model.hi):
         lay = model.layers[i]
         nxt_lay = model.layers.get(i + 1)
-        h_norm = mx.fast.rms_norm(h_cat, lay.in_norm, a.rms_norm_eps)
-        attn_parts = [None] * m_cnt
-        for source, rows in attention_batches:
-            row = rows[0]
-            past = histories[row]
-            history = (past.k[i], past.v[i]) if past else None
-            ao, kp, vp = lay.attn.prefill_seq(h_norm[source], len(rows), past=history)
-            kp, vp = kp.astype(mx.bfloat16), vp.astype(mx.bfloat16)
-            if len(rows) == 1:
-                attn_parts[row], seq_kvs[row].k[i], seq_kvs[row].v[i] = ao, kp, vp
-            else:
-                length = lens[row]
-                for slot, row in enumerate(rows):
-                    attn_parts[row] = ao[slot * length:(slot + 1) * length]
-                    seq_kvs[row].k[i] = kp[slot:slot + 1]
-                    seq_kvs[row].v[i] = vp[slot:slot + 1]
-        h_cat = h_cat + (attn_parts[0] if m_cnt == 1 else mx.concatenate(attn_parts, axis=0))
+        h_cat = _prefill_attention(lay, h_cat, lens, histories, seq_kvs, attention_batches, a.rms_norm_eps)
         h_ffn = mx.fast.rms_norm(h_cat, lay.post_norm, a.rms_norm_eps)
         if resident_slots is not None:
             h_cat = h_cat + lay.resident_ffn(h_ffn, resident_slots[i])
@@ -1580,6 +1592,36 @@ def prefill_stage_batch(
         h_cat = h_cat + ffn_out
         mx.eval(h_cat, *(seq_kvs[m].k[i] for m in range(m_cnt)), *(seq_kvs[m].v[i] for m in range(m_cnt)))
     return h_cat, seq_kvs, sigs
+
+
+def mixed_prefill_decode_stage(model, h_cat, lens, histories, ws, h_decode, *, group_fresh=False):
+    """One streamed expert sweep for prompt chunks and live single-token rows.
+
+    Attention keeps each sequence's causal history. The layer router sees
+    all tokens together, so overlapping experts require just one read/lease.
+    """
+    a = model.a
+    histories, offs, seq_kvs, batches = _prefill_layout(lens, histories, group_fresh)
+    sigs = [{} for _ in lens]
+    pos = RaggedCursor(ws.pos, a.n_kv_heads) if isinstance(ws.pos, np.ndarray) else ws.pos
+    # A changing membership makes the mixed route union a demand set,
+    # rather than evidence of recurrence for speculative reads.
+    ws.recurrent.clear()
+    for i, lay in model.layers.items():
+        h_cat = _prefill_attention(lay, h_cat, lens, histories, seq_kvs, batches, a.rms_norm_eps)
+        h_decode = h_decode + lay.attn.decode_step(
+            mx.fast.rms_norm(h_decode, lay.in_norm, a.rms_norm_eps),
+            ws.k_cache[i], ws.v_cache[i], pos)
+        hidden = mx.concatenate((h_cat, h_decode), axis=0)
+        normed = mx.fast.rms_norm(hidden, lay.post_norm, a.rms_norm_eps)
+        fo, routes = lay.ffn_forward(normed, last_ids=ws.last_ids)
+        for row, sig in enumerate(sigs):
+            sig[i] = routes[offs[row + 1] - 1].tolist()
+        hidden = hidden + fo
+        h_cat, h_decode = hidden[:offs[-1]], hidden[offs[-1]:]
+        mx.eval(hidden, *(kv.k[i] for kv in seq_kvs), *(kv.v[i] for kv in seq_kvs))
+    ws.advance()
+    return h_cat, seq_kvs, sigs, h_decode
 
 
 def _predict_routes(previous, current):

@@ -63,6 +63,7 @@ class Backend:
         self.prefill_chunk = prefill_chunk
         self.peak_shared_pages = 0
         self.peak_borrowed_pages = 0
+        self.mixed_steps = 0
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
         self.eos = self.tokenizer.token_to_id("<|im_end|>")
         self.draft_tokens = draft_tokens
@@ -427,7 +428,7 @@ class RollingBatch:
                 backend.remember(state.chat, state.signature)
             self.finish_prefill(row, state, session, first.item(), events)
 
-    def prefill_streamed(self, events):
+    def prefill_streamed(self, events, *, mixed=False):
         """Share expert reads across pending prompts, retaining per-row causal KV."""
         from mlx import core as mx
 
@@ -455,8 +456,20 @@ class RollingBatch:
             ids.extend(chunk)
             lengths.append(len(chunk))
             histories.append(state.kv)
-        h, caches, signatures = qwen.prefill_stage_batch(
-            model, model.embed(ids), lengths, histories=histories, group_fresh=width >= 64)
+        decode_rows = []
+        if mixed:
+            self.close()
+            self.bind_contiguous(model)
+            decode_rows = list(self.order)
+            hd = model.embed([self.rows[r].token for r in decode_rows])
+            for row in decode_rows:
+                self.rows[row].kv = None
+            h, caches, signatures, hd = qwen.mixed_prefill_decode_stage(
+                model, model.embed(ids), lengths, histories, self.wave, hd, group_fresh=width >= 64)
+            backend.mixed_steps += 1
+        else:
+            h, caches, signatures = qwen.prefill_stage_batch(
+                model, model.embed(ids), lengths, histories=histories, group_fresh=width >= 64)
         end = 0
         ready = []
         for (row, state), length, kv, routes in zip(pending, lengths, caches, signatures):
@@ -471,10 +484,18 @@ class RollingBatch:
                 state.signature = frozenset((i, e) for i, experts in routes.items() for e in experts)
                 backend.remember(state.chat, state.signature)
             ready.append((row, state, end - 1))
-        if ready:
-            last = h[mx.array([i for _, _, i in ready])]
+        if ready or mixed:
+            last = h[mx.array([i for _, _, i in ready])] if ready else None
+            if mixed:
+                last = mx.concatenate((hd, last), axis=0) if ready else hd
             logits = model.head(mx.fast.rms_norm(last, model.norm, model.a.rms_norm_eps))
-            for (row, state, _), token in zip(ready, mx.argmax(logits, axis=-1).tolist()):
+            tokens = mx.argmax(logits, axis=-1).tolist()
+            for row, token in zip(decode_rows, tokens):
+                state = self.rows[row]
+                state.position += 1
+                if not state.emit(row, token, backend, events):
+                    del self.rows[row]
+            for (row, state, _), token in zip(ready, tokens[len(decode_rows):], strict=True):
                 if state.emit(row, token, backend, events):
                     self.close()
                     self.rows[row] = state
@@ -493,14 +514,15 @@ class RollingBatch:
         if self.wave is not None and any(r in cancelled for r in self.order):
             self.close()
 
+        mixed = not backend.resident and continuing and bool(self.prefills)
         if fresh is not None:
             self.prefill_fresh(fresh, events)
         elif backend.resident:
             self.prefill_resident(events, fork)
         elif self.prefills:
-            self.prefill_streamed(events)
+            self.prefill_streamed(events, mixed=mixed)
 
-        if self.rows and (continuing or not events):
+        if self.rows and not mixed and (continuing or not events):
             if self.stream is None:
                 self.start_decode()
             tokens, _ = next(self.stream)
@@ -578,6 +600,7 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
     async def metrics():
         backend = app.state.backend
         stats["store_bytes"] = backend.model.store.stats["bytes"]
+        stats["mixed_steps"] = backend.mixed_steps
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
                     paged=backend.paged, peak_shared_pages=backend.peak_shared_pages,
                     peak_borrowed_pages=backend.peak_borrowed_pages)
