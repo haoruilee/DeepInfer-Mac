@@ -166,9 +166,9 @@ def submission_metadata(files, pages, date, commit):
     if not abstract.isascii() or "\\" in abstract or len(abstract) > 1920:
         raise ValueError("Expand the abstract into ASCII arXiv metadata (at most 1920 characters).")
     authors = re.findall(r"\\textbf\{([^{}]+)\}\\textsuperscript\{\*\}", main)
-    if authors != ["Haorui Li", "Taosong Fang"]:
+    if authors != ["Haorui Li", "Taosong Fang", "Ruiyan Ma"]:
         raise ValueError("Synchronize author metadata with the manuscript title page.")
-    comments = (f"{pages} pages, {figure_count} figures. Equal contribution: Haorui Li and Taosong Fang. "
+    comments = (f"{pages} pages, {figure_count} figures. Equal contribution: Haorui Li, Taosong Fang, and Ruiyan Ma. "
                 "Updated real 524K-token model replay, ordinary SSD decode, matched Qwen3 serving and four-Mac experiments. "
                 f"Code and data: {REPOSITORY}")
     previous = json.loads((OUT / "metadata.json").read_text())
@@ -176,9 +176,9 @@ def submission_metadata(files, pages, date, commit):
         "snapshot_date": date.isoformat(),
         "source_git_commit": commit,
         "title": title,
-        "authors": "Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.)",
+        "authors": "Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.), Ruiyan Ma (NVIDIA)",
         "equal_contribution": authors,
-        "correspondence_email_from_manuscript": "haoruileee@gmail.com, fangtaosong@xiaohongshu.com",
+        "correspondence_email_from_manuscript": "haoruileee@gmail.com, fangtaosong@xiaohongshu.com, ruiyanm@nvidia.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
         "comments": comments,
@@ -230,6 +230,7 @@ TeX Live: 2025
 AUTHOR DETAILS
 Haorui Li (co-first, 1st); Southeast University; haoruileee@gmail.com
 Taosong Fang (co-first, 2nd); Dots Studio, Xiaohongshu Inc.; fangtaosong@xiaohongshu.com
+Ruiyan Ma (co-first, 3rd); NVIDIA; ruiyanm@nvidia.com
 Equal contribution is indicated by * on the manuscript title page.
 
 Leave journal reference, DOI, report number, MSC and ACM classification blank unless applicable.

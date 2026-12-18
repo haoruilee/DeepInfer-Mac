@@ -58,23 +58,28 @@
 
 \hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=black,
   pdftitle={DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop},
-  pdfauthor={Haorui Li, Taosong Fang}}
+  pdfauthor={Haorui Li, Taosong Fang, Ruiyan Ma}}
 \title{DeepInfer-Mac:\\Running a 750B-Class MoE on a 24\,GB Laptop}
 \author{%
 \textbf{Haorui Li}\textsuperscript{*}\\
 Southeast University\\
-\href{mailto:haoruileee@gmail.com}{\texttt{haoruileee@gmail.com}}
+\href{mailto:haoruileee@gmail.com}{{\small\texttt{haoruileee@gmail.com}}}
 \And
 \textbf{Taosong Fang}\textsuperscript{*}\\
 Dots Studio, Xiaohongshu Inc.\\
-\href{mailto:fangtaosong@xiaohongshu.com}{\texttt{fangtaosong@xiaohongshu.com}}
+\href{mailto:fangtaosong@xiaohongshu.com}{{\small\texttt{fangtaosong@xiaohongshu.com}}}
+\And
+\textbf{Ruiyan Ma}\textsuperscript{*}\\
+NVIDIA\\
+\href{mailto:ruiyanm@nvidia.com}{{\small\texttt{ruiyanm@nvidia.com}}}
 }
 \iclrfinalcopy % Non-anonymous preprint.
 \makeatletter
 \renewcommand{\@maketitle}{\vbox{\hsize\textwidth\centering
   \def\@makefnmark{\hbox{\@textsuperscript{\normalfont\@thefnmark}}}%
   {\LARGE\scshape\@title\par}
-  \def\And{\end{tabular}\hspace{2.8em}%
+  \setlength{\tabcolsep}{0pt}%
+  \def\And{\end{tabular}\hspace{2.2em}%
     \begin{tabular}[t]{c}\rule{\z@}{24pt}\ignorespaces}%
   \begin{tabular}[t]{c}\rule{\z@}{24pt}\@author\end{tabular}\par
   \vskip 0.45em
