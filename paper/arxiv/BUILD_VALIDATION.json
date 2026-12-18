@@ -1,6 +1,6 @@
 {
   "checked_date": "2026-12-18",
-  "source_git_commit": "4437d32dae508a202ed0cfb91fb0e8005f1f819b",
+  "source_git_commit": "7e839c3511f0ea770266cc6fb805860d1fde3e12",
   "compiler": "Tectonic 0.17.0 (local XeTeX)",
   "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex",
   "pages": 49,
