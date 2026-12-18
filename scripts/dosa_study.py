@@ -1,4 +1,4 @@
-"""Would DoSA-style exact screening pay off on this model? Offline study on captured indexer inputs
+"""Historical DoSA heuristic screening-cost study on captured indexer inputs
 (scripts/capture_indexer.py). Usage: dosa_study.py CAPTURE.npz [seed_keys] [prefill_rows]
 
 For each index layer (except layer 20, the candidate source, which needs every block maximum) and
@@ -9,7 +9,8 @@ inside the candidate blocks) gets a heuristic upper estimate U of its rounded sc
 products: all positive heads and the strongest negative heads exactly, the remaining negative
 heads as one ReLU of their aggregated direction (sum_h ReLU(x_h) >= ReLU(sum_h x_h)), inflated by heuristic BF16 slack. This slack is not generally sound: tests/test_flash_indexer.py
 has a counterexample. Assertions check only the supplied capture;
-these costs do not certify exact screening. Screening is disabled in the runtime.
+these costs characterize this early heuristic. The current certified runtime and real frontier
+captures are documented in paper/logs/night18/ and paper/logs/dosa_gate/.
 
 Cost relative to full scoring of the eligible keys:
   seed keys fully scored + other keys x m/H (bound) + survivors x |aggregated heads|/H (a survivor

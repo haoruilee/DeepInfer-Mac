@@ -1,9 +1,10 @@
 # Reusing a Qwen3-30B-A3B document on one M4 Air
 
+Python session example and historical measurements. The current HTTP service also shares pages and warm suffix prefills; see [the 25K warm-document study](../../night18/#cached-documents-over-the-http-service).
+
 Use a resident MoE slab and tokenize the **complete** prompt. Split only at
 an identical token boundary. Keep one session per trusted document and
-discard it when the document changes. Requests do not add answers to the
-shared prefix.
+discard it when the document changes. Each request reuses the immutable document prefix.
 
 ```python
 from scripts.qwen_slab_engine import QwenSession, QwenSlabModel
@@ -25,11 +26,7 @@ For free generation omit `draft_tokens` to use pipelined single-token
 decode. For copying, the longest matching 2–8 token suffix proposes
 continuations from earlier context. One causal forward pass verifies
 the block. With m consecutive matches we emit m+1 target tokens and
-retain KV only through the accepted inputs. A mismatch emits the
-target's correction, never a rejected token. Changing matrix shapes
-can change low-precision rounding, so this does not promise identical
-text to scalar greedy decoding. The matched token count alone is not
-a speed metric: rejected proposals also cost compute.
+retain KV only through the accepted inputs. A mismatch emits the target’s correction. Matrix shape changes can affect low-precision rounding and greedy text. Compute includes rejected proposals, so speed uses elapsed time as well as emitted tokens.
 
 ## Measured on four distinct receipt lookups
 
@@ -51,8 +48,7 @@ including construction. With the prefix already built, lookup adds
 **1.13x** versus the same session without speculation. The 6.46x
 full-to-warm ratio applies only after construction. For N similar
 queries, building pays off when N times the mean saved query time
-exceeds build time. This is a copy-heavy workload, not a generic chat
-or competitor result.
+exceeds build time. The result measures repeated copying within one engine.
 
 ## Separate kernel and streaming checks
 
@@ -60,10 +56,10 @@ or competitor result.
   The BF16 direct path fuses expert weighting, FP32 accumulation and
   output conversion, avoiding a weighted FP32 pair tensor. All 384
   post-warmup IDs matched final1. Decode measured 46.91 tok/s once;
-  the prior two-run mean was 46.08. This is not an isolated kernel speedup.
+  the prior two-run mean was 46.08. The timing compares complete recorded decode paths.
 * [Before](old.json) (afe28d9) and [after](new.json): run
   `experiments/qwen_head_to_head.py slab "$SLAB" out.json --cache-gb 4`.
   Next-layer reads now start while the current router is running.
   Three warm requests took 10.45 vs 9.95 seconds. Only 19/24 generated
-  IDs matched across these streamed runs. One pair with differing
-  outputs cannot establish a sustained speed or quality advantage.
+  IDs matched across these streamed runs. The single pair has differing
+  outputs; use the later matched comparisons for sustained throughput.

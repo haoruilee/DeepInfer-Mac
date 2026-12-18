@@ -11,7 +11,7 @@ Because the indexer inputs are already quantized to FP4 values with power-of-two
 \end{enumerate}
 
 \paragraph{Indexer replay.}
-On a 24\,GB M4 Air, Figure~\ref{fig:indexer} replays 1,024 queries at each of the eight index layers, using captured query patterns and synthesized key histories. The combined indexer is \IdxSpdThirtyTwoK$\times$ faster at $32\mathrm{K}$, \IdxSpdFiveOneTwoK$\times$ at $512\mathrm{K}$ and \IdxSpdTwoM$\times$ at $2\mathrm{M}$ tokens (\IdxBaseSTwoM{} to \IdxFastSTwoM{}\,s, \IdxPeakGiBTwoM{}\,GiB peak Metal allocation). All 4,194,304 selections match the exhaustive oracle at $2\mathrm{M}$. Dense-equivalent throughput counts work skipped by pruning and is therefore not physical utilization. An independent timing control on the 128-query, $1\mathrm{M}$-token trace replay attributes only 1.2\% additional speed to adaptive screening over the same tiled and two-level kernels; the larger headline ratios compare the combined indexer to exhaustive scoring (\path{paper/logs/dosa_gate/}).
+On a 24\,GB M4 Air, Figure~\ref{fig:indexer} replays 1,024 queries at each of the eight index layers, using captured query patterns and synthesized key histories. The combined indexer is \IdxSpdThirtyTwoK$\times$ faster at $32\mathrm{K}$, \IdxSpdFiveOneTwoK$\times$ at $512\mathrm{K}$ and \IdxSpdTwoM$\times$ at $2\mathrm{M}$ tokens (\IdxBaseSTwoM{} to \IdxFastSTwoM{}\,s, \IdxPeakGiBTwoM{}\,GiB peak Metal allocation). All 4,194,304 selections match the exhaustive oracle at $2\mathrm{M}$. Dense-equivalent throughput expresses the avoided work in units of exhaustive scoring. Hardware utilization is a separate quantity. An independent timing control on the 128-query, $1\mathrm{M}$-token trace replay attributes only 1.2\% additional speed to adaptive screening over the same tiled and two-level kernels; the larger headline ratios compare the combined indexer to exhaustive scoring (\path{paper/logs/dosa_gate/}).
 
 \paragraph{Full model.}
 At $64\mathrm{K}$ input tokens, replacing only the indexer saved \IdxETESixtyFourKKernOnlySavedS{}\,s and reproduced the recorded logits and all eight greedy IDs. The separate combined index-and-replay tests reduced time to first token from \IdxETEThirtyTwoKBaseS{} to \IdxETEThirtyTwoKFastS{}\,s at $32\mathrm{K}$ and from \IdxETEOneTwoEightKBaseS{} to \IdxETEOneTwoEightKFastS{}\,s at $128\mathrm{K}$. They requested \IdxETEThirtyTwoKSSDSavedGB{} and \IdxETEOneTwoEightKSSDSavedGB{}\,GB fewer expert bytes, respectively, and matched all eight greedy IDs at both lengths. These combined tests used the original hoisting implementation; Appendix~\ref{app:indexer} explains why the current fast path preserves projection shapes. The 20 needle trials at 16--128K contexts all recover their exact passkeys. The same checkpoint passed \IdxCodePassCount/\IdxCodeTotalCount{} executable code tests and \IdxMathPassCount/\IdxMathTotalCount{} direct-answer arithmetic tests (\path{paper/logs/quality_and_niah_m4.json}).
@@ -40,10 +40,9 @@ similarly reduces index payload from 50.52 to 12.78\,MB
 Sorted, one-based Top-$K$ IDs admit a second reduction: transmit
 gaps at half width and store full-width values for outliers. Use the
 raw rows if the exception payload erases the saving. On two M4s
-with 16,384 input tokens, index bytes fall from 50.48 to 25.31,MB
-with the same twelve IDs. Mean time to first token is 222.36,s
-raw and 224.08,s packed; the shorter message does not reduce the
-critical path in this run
+with 16,384 input tokens, index bytes fall from 50.48 to 25.31\,MB
+with the same twelve IDs. Mean time to first token is 222.36\,s
+raw and 224.08\,s packed; the whole-prefill times are nearly equal in this run
 (\path{paper/logs/night18/deepseek-query-id-packets.jsonl}).
 
 If the tiled scorer's temporaries would crowd out the model, a
@@ -82,7 +81,8 @@ in logits and index IDs. The same result holds at 393,216 tokens
 and at 524,288 tokens, where we include the default dispatcher
 as a third arm. These checkpoints use one technical corpus and
 bounded replay from 4,096-token blocks; peak Metal allocation is
-16.52\,GiB. Each 256-token append agrees at all eight index layers
+16.52\,GiB. Reaching 524,288 tokens takes 14,058 seconds (3.90 hours),
+including the intermediate append checks. Each 256-token append agrees at all eight index layers
 and in the final logit vector. Measured query coherence falls
 below the screen's admission threshold, so the default uses
 dense tiles (\path{paper/logs/night18/deepseek-real-long-frontier.jsonl}).
@@ -96,8 +96,7 @@ The 20-head plus two-term geometry retains every Top-$K$ position
 In an interleaved repeat on that capture, choosing anchors by local
 centroid, greedy total similarity, or farthest-query coverage still
 returns the same Top-$K$, but takes 197.34--201.99\,ms versus
-195.68\,ms for equally spaced anchors. The extra anchor selection
-does not pay at this length
+195.68\,ms for equally spaced anchors. Equally spaced anchors are fastest on this capture
 (\path{paper/logs/night18/deepseek-real-anchor-selection.jsonl}).
 
 In the certificate planner, accumulating both center norms in one

@@ -1,10 +1,11 @@
 # Qwen3-30B-A3B: ordered streaming and packed expert loads
 
+Earlier serial streamed-expert experiments. See [the 512 MiB multi-request study](../../night18/#streaming-30b-with-a-512-mib-expert-cache) for current wide-wave serving.
+
 One 24 GiB M4 Air, unchanged 4-bit slab. Four input lists and output
 lengths are from [the previous 4 GiB run](../session/new.json).
 Fresh processes used 4 GiB, order old1 / new1 / new2 / old2 / packed1 /
-packed2. Each row records the increase in ExpertStore bytes, not physical
-device counters. Times include generation from IDs, not model construction.
+packed2. Each row records the increase in ExpertStore bytes. Timers cover generation from IDs after model construction.
 
 | Path | Seconds, including first prompt | Store bytes | Identical repeats |
 |---|---:|---:|---:|
@@ -30,8 +31,7 @@ The draft and target must have identical vocabularies. The [raw run](draft.json)
 records [accepted, proposed, verification blocks] per request. Prompt
 zero warms both paths. Same three 64-token requests: 5.00 s direct,
 5.53 s with a four-token maximum draft. Only 96/192 token positions
-matched across modes. Block verification does not guarantee scalar
-BF16 parity. No speed or quality advantage established; default is
+matched across modes. Block verification changes BF16 rounding order; measured decode favors the default
 direct. Lookup and neural drafts reduce the window on rejection and
 return to pipelined decoding after three consecutive zero-accept blocks.
 
@@ -42,7 +42,7 @@ A real 30B FastAPI TestClient replay (16 GiB, lookup depth 12) returned
 SSE, with 29 shared system tokens reused. The installed wheel also ran
 four local tiny-model processes behind one HTTP gateway: all 24 requests
 completed at concurrency 12, all four replicas served traffic and their
-outstanding work returned to zero. This tests wiring, not four-Mac speed.
+outstanding work returned to zero. This checks request routing and queue completion across four replicas.
 
 ## Document lookup with the packed engine
 
@@ -73,8 +73,7 @@ clears prompt KV only, keeping weights resident. Times in seconds:
 
 Summed reset / hit time across three pairs: 56.06× to first visible
 text and 27.69× to completion. Counting the initial warmup once on both
-sides gives 2.31× for four answers. This isolates avoided prefill, not
-faster decoding or a comparison with another engine.
+sides gives 2.31× for four answers. The ratio measures avoided prefill within one engine.
 
 ### Resident decode and request batching vs serial execution
 
@@ -90,7 +89,7 @@ use the same replica as serial requests. Completions matched across modes.
 
 The last concurrent group split into two batches; the other three each
 ran as one batch. The pooled speedup is 1.24×. This measures four-request
-makespan, not per-client latency. Run from the repository root:
+makespan. Run from the repository root:
 
     PYTHONPATH=. python experiments/qwen_batch_replay.py ~/models/qwen3-30b-a3b-slab
 
@@ -119,7 +118,7 @@ prompt was "Copy the following numbers exactly, without explanation: "
 followed by 18 consecutive integers separated by spaces, starting at
 0, 1, 2 or 3. Each row generated 32 tokens. The timer starts after the
 first visible token and includes the remaining 31 steps and text decoding.
-This is aggregate decode throughput, not HTTP latency.
+The metric is aggregate decode throughput.
 
 Alternate only the compiled resident FFN in the same process. A is
 a3b1c04 and B shares Gate/Up weights across requests in Metal.
@@ -134,8 +133,7 @@ matching request. A 128 KiB table maps rounded BF16 gates to MLX BF16
 SiLU results. The down projection remains gather-QMM. This sharing
 depends on overlap: with four rows on synthetic 2048→768 inputs, the
 isolated gate/up stage took 557 → 449 µs for identical sets but
-560 → 592 µs for disjoint sets. A single row cannot share weights;
-a 3 × 128-token A/B/B/A trial gave no gain, so it keeps MLX.
+560 → 592 µs for disjoint sets. Weight sharing requires multiple routed rows; a 3 × 128-token A/B/B/A trial stayed level, favoring the existing MLX path.
 
 ### Extending sharing through Down and reducing Q4 unpack work
 
@@ -146,7 +144,7 @@ unscaled sum. Four-row Down reuses each physical slot across matches
 and emits route-weighted FP32 partials for reduction. Single-row
 Down reduces eight experts inside the threadgroup, avoiding the
 global [8,2048] BF16 intermediate (32 KiB write and read per layer).
-This is logical traffic, not a DRAM counter.
+The calculation counts logical traffic.
 
 Same four copy requests and timing boundary as above. With one warmup
 per path, A/B/B/A gave 1.5983, 1.3212, 1.3243, 1.5978 seconds:

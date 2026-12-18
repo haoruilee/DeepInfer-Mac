@@ -13,7 +13,8 @@
 
 Reported: milliseconds and exactness per layer, real vs Gaussian speedups at the same T. No FLOP-based
 utilisation: pruning skips work, so dense-FLOPs-per-second figures above 100% would only restate the speedup.
-Contexts beyond what a real document reached (512K-2M) stay a synthetic stress test and are labelled so.
+This historical harness compares full captured layers with Gaussian-key controls. The later real
+524,288-token bounded-prefix experiment uses deepseek_long_frontier.py and releases its Layer-2 inputs.
 """
 
 from __future__ import annotations

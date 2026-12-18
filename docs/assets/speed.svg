@@ -31,22 +31,21 @@
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'PingFang SC', 'Noto Sans Mono CJK SC', monospace; }
 </style>
 <rect class="card" x="0.5" y="0.5" width="1279" height="579" rx="16"/>
-<text class="t1" x="48" y="58" font-size="28" font-weight="700">Decode speed vs. expert cache size</text>
-<text class="t2" x="48" y="90" font-size="19">MacBook Air M4, 24 GB · both settings interleaved in one process, 3 prompts × 3 rounds per point</text>
+<text class="t1" x="48" y="58" font-size="28" font-weight="700">Historical decode sweep</text>
+<text class="t2" x="48" y="90" font-size="19">M4 Air, 24 GB · advancing token stream, 3 prompts × 3 rounds per point</text>
 <line class="grid" x1="120" y1="450.0" x2="980" y2="450.0" stroke-width="1"/><text class="t3" x="106" y="456.0" font-size="17" text-anchor="end">0.6</text>
 <line class="grid" x1="120" y1="376.66666666666663" x2="980" y2="376.66666666666663" stroke-width="1"/><text class="t3" x="106" y="382.66666666666663" font-size="17" text-anchor="end">0.8</text>
 <line class="grid" x1="120" y1="303.3333333333333" x2="980" y2="303.3333333333333" stroke-width="1"/><text class="t3" x="106" y="309.3333333333333" font-size="17" text-anchor="end">1.0</text>
 <line class="grid" x1="120" y1="230.0" x2="980" y2="230.0" stroke-width="1"/><text class="t3" x="106" y="236.0" font-size="17" text-anchor="end">1.2</text>
 <line class="grid" x1="120" y1="156.66666666666669" x2="980" y2="156.66666666666669" stroke-width="1"/><text class="t3" x="106" y="162.66666666666669" font-size="17" text-anchor="end">1.4</text>
-<text class="t3" x="167.77777777777777" y="480" font-size="17" text-anchor="middle">2.5 GB</text>
-<text class="t3" x="358.8888888888889" y="480" font-size="17" text-anchor="middle">3.5 GB</text>
-<text class="t3" x="550.0" y="480" font-size="17" text-anchor="middle">4.5 GB</text>
-<text class="t3" x="741.1111111111111" y="480" font-size="17" text-anchor="middle">5.5 GB</text>
-<text class="t3" x="932.2222222222222" y="480" font-size="17" text-anchor="middle">6.5 GB</text>
+<text class="t3" x="167.77777777777777" y="480" font-size="17" text-anchor="middle">2.5 GiB</text>
+<text class="t3" x="358.8888888888889" y="480" font-size="17" text-anchor="middle">3.5 GiB</text>
+<text class="t3" x="550.0" y="480" font-size="17" text-anchor="middle">4.5 GiB</text>
+<text class="t3" x="741.1111111111111" y="480" font-size="17" text-anchor="middle">5.5 GiB</text>
+<text class="t3" x="932.2222222222222" y="480" font-size="17" text-anchor="middle">6.5 GiB</text>
 <line class="axis" x1="120" y1="450" x2="980" y2="450" stroke-width="1.5"/>
 <text class="t2" x="42" y="285.0" font-size="17" transform="rotate(-90 42 285.0)" text-anchor="middle">tokens/s</text>
-<text class="t2" x="550.0" y="512" font-size="17" text-anchor="middle">expert cache size</text>
-<line class="axis" x1="836.6666666666667" y1="120" x2="836.6666666666667" y2="450" stroke-width="1" stroke-dasharray="4 4"/><text class="t3" x="828.6666666666667" y="438" font-size="16" text-anchor="end">keeps 9 GB for macOS ←</text>
+<text class="t2" x="550.0" y="512" font-size="17" text-anchor="middle">requested expert cache</text>
 <polyline class="l-ov" points="167.8,405.8 358.9,298.6 550.0,295.4 741.1,273.0 932.2,246.5" fill="none" stroke-width="3"/>
 <line class="l-ov" x1="167.77777777777777" y1="410.89498563572533" x2="167.77777777777777" y2="400.7098533526424" stroke-width="1.5"/>
 <circle class="d-ov ring" cx="167.77777777777777" cy="405.8024194941839" r="7" stroke-width="2.5"/>
@@ -78,5 +77,5 @@
 <text class="accent3" x="550.0" y="203.44893643597428" font-size="17" font-weight="700" text-anchor="middle">+14%</text>
 <text class="accent3" x="741.1111111111111" y="170.4641670187777" font-size="17" font-weight="700" text-anchor="middle">+13%</text>
 <text class="accent3" x="932.2222222222222" y="118.93101080668299" font-size="17" font-weight="700" text-anchor="middle">+17%</text>
-<rect class="d-ov" x="120" y="539" width="16" height="16" rx="4"/><text class="t2" x="144" y="552" font-size="18">without speculation</text><rect class="d-iw" x="360.4" y="539" width="16" height="16" rx="4"/><text class="t2" x="384.4" y="552" font-size="18">idle-window speculation (default)</text>
+<rect class="d-ov" x="120" y="539" width="16" height="16" rx="4"/><text class="t2" x="144" y="552" font-size="18">without speculation</text><rect class="d-iw" x="360.4" y="539" width="16" height="16" rx="4"/><text class="t2" x="384.4" y="552" font-size="18">idle-window speculation</text>
 </svg>

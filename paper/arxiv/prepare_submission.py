@@ -1,19 +1,20 @@
-"""Package the manuscript and the exact local implementation for arXiv.
+"""Build a commit-pinned arXiv source upload and complete local submission kit.
 
-Run from the repository with:
-  .venv/bin/python paper/arxiv/prepare_submission.py --build-dir /path/to/tex-build
-The build directory must contain a successfully compiled main.pdf and main.bbl.
-This script prepares local files only; it does not submit or publish anything.
+Compile the manuscript with Tectonic --keep-intermediates --keep-logs first.
+Use --build-dir to identify the directory containing those exact sources,
+main.pdf and main.bbl. The archive is independently compiled before delivery.
 """
 
 import argparse
 import hashlib
-import importlib.metadata
+import io
 import json
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PAPER = ROOT / "paper"
 OUT = Path(__file__).resolve().parent
+REPOSITORY = "https://github.com/haoruilee/DeepInfer-Mac"
+HISTORICAL = "51536c9"
 
 
 def sha(data):
@@ -31,267 +34,284 @@ def json_bytes(value):
     return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
 
 
-def make_zip(path, files):
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def snapshot(commit, paths):
+    """Read only the committed research inputs, including nested logs."""
+    archive = git("archive", "--format=tar", commit, "--", *paths)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+        return {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+
+
+def make_zip(path, files, date):
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name, content in sorted(files.items()):
-            assert all(re.fullmatch(r"[A-Za-z0-9_+.,=-]+", part) for part in Path(name).parts)
-            assert not name.startswith("/") and ".." not in Path(name).parts
-            info = zipfile.ZipInfo(name, date_time=(2026, 12, 7, 0, 0, 0))
+            if not all(re.fullmatch(r"[A-Za-z0-9_+.,=-]+", part) for part in Path(name).parts):
+                raise ValueError(f"arXiv archive filename: {name}")
+            info = zipfile.ZipInfo(name, date_time=(date.year, date.month, date.day, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
-            z.writestr(info, content)
+            z.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
 
-def manuscript_files(build):
-    result = {}
+def manuscript_files(tree, build):
+    files = {}
 
     def add(name):
-        if name in result:
+        if name in files:
             return
-        path = PAPER / name
-        result[name] = path.read_bytes()
-        if path.suffix == ".tex":
-            text = path.read_text()
-            for included in re.findall(r"\\(?:input|include)\{([^}]+)\}", text):
+        data = tree["paper/" + name]
+        files[name] = data
+        if (build / name).read_bytes() != data:
+            raise ValueError(f"Build source differs from committed manuscript: {name}")
+        if name.endswith(".tex"):
+            content = data.decode()
+            for included in re.findall(r"\\(?:input|include)\{([^}]+)\}", content):
                 add(included if Path(included).suffix else included + ".tex")
-            for figure in re.findall(r"\\includegraphics(?:\[[^]]*\])?\{([^}]+)\}", text):
+            for figure in re.findall(r"\\includegraphics(?:\[[^]]*\])?\{([^}]+)\}", content):
                 add(figure)
 
     add("main.tex")
-    for name in ["references.bib", "iclr2027_conference.sty", "iclr2027_conference.bst",
-                 "natbib.sty", "fancyhdr.sty"]:
+    for name in ("references.bib", "iclr2027_conference.sty", "iclr2027_conference.bst",
+                 "natbib.sty", "fancyhdr.sty"):
         add(name)
-    result["main.bbl"] = (build / "main.bbl").read_bytes()
-    return result
+    files["main.bbl"] = (build / "main.bbl").read_bytes()
+    return files
 
 
-CLUSTER_MODULES = {
-    "deepinfer_mac/batch.py",
-    "deepinfer_mac/pipeline.py",
-    "deepinfer_mac/scaling.py",
-    "deepinfer_mac/model/flash_indexer_mlx.py",
-}
-
-
-def fingerprint(files, extra, swap=None, exclude=()):
-    """Path-and-content SHA-256 used by the measurement scripts, without importing MLX."""
-    h = hashlib.sha256()
-    names = [k for k in sorted(files) if k.startswith("deepinfer_mac/") and k.endswith(".py") and k not in exclude]
-    for name in names + extra:
-        data = files[name]
-        if swap and name == swap[0]:
-            data = data.replace(*swap[1])
-        h.update(name.encode())
-        h.update(data)
-    return h.hexdigest()
-
-
-def check_fingerprints(files):
-    logs = {k[len("paper/logs/"):]: json.loads(files[k]) for k in files
-            if k.startswith("paper/logs/") and k.endswith(".json") and not k.endswith(".matched.json")}
-    v2_files = dict(files)
-    for k in files:
-        if k.startswith("provenance/v2/"):
-            v2_files[k[len("provenance/v2/"):]] = files[k]
-    bench = fingerprint(v2_files, ["scripts/spec_ablation.py", "scripts/paper_benchmark.py"], exclude=CLUSTER_MODULES)
-    ablation = fingerprint(v2_files, ["scripts/spec_ablation.py"], exclude=CLUSTER_MODULES)
-    lru_default = fingerprint(v2_files, ["scripts/spec_ablation.py"], ("deepinfer_mac/store.py", (
-        b'"DEEPINFER_CACHE_POLICY", "cycle")', b'"DEEPINFER_CACHE_POLICY", "lru")')), exclude=CLUSTER_MODULES)
-    v1 = dict(v2_files)
-    for k in files:
-        if k.startswith("provenance/v1/"):
-            v1[k[len("provenance/v1/"):]] = files[k]
-    v1 = fingerprint(v1, ["scripts/spec_ablation.py", "scripts/paper_benchmark.py"], exclude=CLUSTER_MODULES)
-    expected = {"laptop_generation.json": v1, "laptop_matched.json": v1,
-                "m3_matched.json": bench, "m3_generation.json": bench,
-                "policy_ab_m3_4p5.json": lru_default, "policy_ab_m3_3p0.json": lru_default}
-    expected.update({k: ablation for k in logs if k.startswith("policy_sweep_m3_")})
-    for name, value in expected.items():
-        assert logs[name]["source_sha256"] == value, name
-    for name in ["laptop_generation.json", "laptop_matched.json", "m3_matched.json", "m3_generation.json"]:
-        assert logs[name]["completed"], name
-    assert len(logs["cluster_scaling.json"]["runs"]) >= 89
-    return fingerprint(files, ["scripts/batch_pipe.py", "scripts/batch_ep.py"])
-
-
-def artifact_files():
-    result = {}
-    for directory in ["deepinfer_mac", "tests", "scripts", "examples"]:
-        for path in sorted((ROOT / directory).rglob("*")):
-            if path.is_file() and path.suffix in {".py", ".json", ".sh"} and "__pycache__" not in path.parts:
-                result[str(path.relative_to(ROOT))] = path.read_bytes()
-    for name in ["LICENSE", "pyproject.toml", "paper/figures/make_case_study.py", "paper/figures/make_plots.py",
-                 "paper/figures/make_replacement.py", "paper/figures/make_progress.py", "paper/figures/make_scaling.py",
-                 "paper/figures/make_indexer.py", "paper/figures/make_ablation.py", "paper/figures/make_generality.py",
-                 "paper/figures/data/progress.json", "paper/figures/data/sweep2.json"]:
-        result[name] = (ROOT / name).read_bytes()
-    for path in sorted((PAPER / "logs").glob("*")):
-        if path.suffix in {".json", ".log", ".gz", ".npz"} and path.name != "paper_validation.json":
-            result[str(path.relative_to(ROOT))] = path.read_bytes()
-    # The M4 runs predate the replacement rule; keep the three v1 files that differ, so that
-    # verify_artifact.py can recompute the v1 fingerprint recorded in those logs.
-    for path in sorted((OUT / "provenance").rglob("*.py")):
-        result[str(path.relative_to(OUT))] = path.read_bytes()
-    measured_hash = check_fingerprints(result)
-
-    versions = {}
-    for name in ["mlx", "numpy", "safetensors", "tokenizers", "requests", "xgrammar",
-                 "deepseek-recipe", "fastapi", "uvicorn", "torch", "pytest", "sympy", "pillow", "httpx"]:
-        try:
-            versions[name] = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            versions[name] = None
-    result["ARTIFACT_README.txt"] = (OUT / "ARTIFACT_README.txt").read_bytes()
-    result["verify_artifact.py"] = (OUT / "verify_artifact.py").read_bytes()
-    result["SNAPSHOT.json"] = json_bytes({
-        "created_date": "2026-12-14",
-        "repository": "https://github.com/haoruilee/DeepInfer-Mac",
-        "base_git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-        "contains_uncommitted_changes": bool(subprocess.check_output(
-            ["git", "status", "--porcelain", "--", *sorted({n.split("/")[0] for n in result if "/" in n} - {"provenance", "paper"}),
-             "paper/logs", "paper/figures", "paper/arxiv/provenance", "LICENSE", "pyproject.toml"], cwd=ROOT, text=True).strip()),
-        "identity_note": "If contains_uncommitted_changes is false, base_git_commit holds these files; the per-file manifest and measured source hash identify the snapshot either way.",
-        "measured_runtime_source_sha256": measured_hash,
-        "python": sys.version,
-        "installed_package_versions_at_packaging": versions,
+def ancillary_files(tree, commit, date):
+    roots = ("deepinfer_mac/", "tests/", "scripts/", "examples/", "experiments/",
+             "docs/assets/", "paper/logs/", "paper/figures/")
+    standalone = {"LICENSE", "pyproject.toml", "README.md", "README_zh.md", "CHANGELOG.md",
+                  "CONTRIBUTING.md", "docs/architecture.md", "paper/README.md"}
+    files = {name: data for name, data in tree.items()
+             if (name.startswith(roots) or name in standalone) and not name.endswith(".tex")}
+    for name, data in tree.items():
+        if name.startswith("paper/arxiv/provenance/"):
+            files[name.removeprefix("paper/arxiv/")] = data
+    for name in ("ARTIFACT_README.txt", "verify_artifact.py"):
+        files[name] = tree["paper/arxiv/" + name]
+    # Keep the exact historical runtime used by the v1/v2 fingerprint reconstruction.
+    old = git("rev-parse", HISTORICAL).decode().strip()
+    runtime = snapshot(old, ["deepinfer_mac", "scripts/spec_ablation.py", "scripts/paper_benchmark.py",
+                             "scripts/batch_pipe.py", "scripts/batch_ep.py"])
+    files.update({f"provenance/{HISTORICAL}/{name}": data for name, data in runtime.items()
+                  if name.endswith(".py")})
+    inventory = json.loads(files["paper/logs/night18/overnight-run-inventory.json"])
+    files["SNAPSHOT.json"] = json_bytes({
+        "created_date": date.isoformat(),
+        "repository": REPOSITORY,
+        "base_git_commit": commit,
+        "contains_uncommitted_changes": False,
+        "source_url": f"{REPOSITORY}/tree/{commit}",
+        "historical_runtime_git_commit": old,
+        "historical_runtime_directory": f"provenance/{HISTORICAL}",
+        "identity_note": "Publication code and data come from the named commit. Measurement revisions and conditions are recorded with their own results.",
         "code_license": "Apache-2.0; existing file notices retained",
-        "checkpoint_and_external_reference_inputs_included": False,
+        "external_checkpoint_inputs": "Obtain the model checkpoints, tokenizers and official reference from their original repositories.",
+        "overnight_record_count": inventory["record_count"],
+        "overnight_record_files": inventory["files_with_records"],
     })
-    manifest = "".join(f"{sha(content)}  {name}\n" for name, content in sorted(result.items()))
-    result["MANIFEST.sha256"] = manifest.encode()
-    assert not any(Path(name).suffix == ".tex" for name in result)
-    return result, measured_hash
+    files["MANIFEST.sha256"] = "".join(
+        f"{sha(data)}  {name}\n" for name, data in sorted(files.items())
+    ).encode()
+    return files
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--build-dir", type=Path, required=True)
-    a = ap.parse_args()
-    build = a.build_dir.resolve()
-    pdf_info = subprocess.check_output(["pdfinfo", str(build / "main.pdf")], text=True)
-    pages = int(re.search(r"^Pages:\s+(\d+)", pdf_info, re.M)[1])
-    assert pages == 43, f"Expected 43 pages, got {pages}; review pagination and update submission comments before packaging."
-    sources = manuscript_files(build)
-    for name, data in sources.items():
-        assert (build / name).read_bytes() == data, f"Compiled source is stale: {name}"
-    build_validation = json.loads((OUT / "BUILD_VALIDATION.json").read_text())
-    assert build_validation["local_pdf_sha256"] == sha((build / "main.pdf").read_bytes()), "Review this PDF before packaging."
-    artifact, measured_hash = artifact_files()
-    sources.update({"anc/" + name: data for name, data in artifact.items()})
+def page_count(pdf):
+    info = subprocess.check_output(["pdfinfo", str(pdf)], text=True)
+    return int(re.search(r"^Pages:\s+(\d+)", info, re.M)[1])
 
-    abstract = (PAPER / "sections/abstract.tex").read_text()
+
+def pdf_text(pdf):
+    return subprocess.check_output(["pdftotext", "-layout", str(pdf), "-"])
+
+
+def pdf_log_status(path):
+    log = path.read_text(errors="replace")
+    warnings = [line.strip() for line in log.splitlines()
+                if re.search(r"undefined references|undefined citations|(?:Citation|Reference).*undefined|"
+                             r"Missing character:|Overfull \\[hv]box", line, re.I)]
+    if warnings:
+        raise ValueError(f"Review TeX log {path}:\n" + "\n".join(warnings[:15]))
+    return {"undefined_references": False, "missing_characters": False, "overfull_boxes": False}
+
+
+def submission_metadata(files, pages, date, commit):
+    main = files["main.tex"].decode()
+    title = re.search(r"pdftitle=\{([^}]+)\}", main)[1]
+    figure_count = sum(len(re.findall(rb"\\begin\{figure\*?\}", data))
+                       for name, data in files.items() if name.endswith(".tex"))
+    abstract = files["sections/abstract.tex"].decode()
     abstract = abstract.replace(r"\begin{abstract}", "").replace(r"\end{abstract}", "")
     macros = {}
-    for name in ["results.tex", "results_replacement.tex", "results_scaling.tex", "results_indexer.tex", "results_ablation.tex", "results_generality.tex"]:
-        macros.update(re.findall(r"\\newcommand\{\\(\w+)\}\{([^{}\n]+)\}", (PAPER / name).read_text()))
-    for name in re.findall(r"\\([A-Z]\w+)\{\}", abstract) + re.findall(r"\\([A-Z]\w+)\\%", abstract):
-        abstract = abstract.replace("\\" + name + "{}", macros[name]).replace("\\" + name + "\\%", macros[name] + "\\%")
-    abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%").replace("---", " -- ").replace("--", "-").split())
-    assert abstract.isascii() and "\\" not in abstract and len(abstract) <= 1920
-    title = "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop"
-    assert sum(data.count(b"\\begin{figure}") for name, data in sources.items() if name.endswith(".tex")) == 9
-    metadata = {
+    for name, data in files.items():
+        if name.startswith("results") and name.endswith(".tex"):
+            macros.update(re.findall(r"\\newcommand\{\\(\w+)\}\{([^{}\n]+)\}", data.decode()))
+    for name in set(re.findall(r"\\([A-Z]\w+)(?:\{\}|\\%)", abstract)):
+        abstract = abstract.replace("\\" + name + "{}", macros[name]).replace(
+            "\\" + name + r"\%", macros[name] + r"\%")
+    abstract = " ".join(abstract.replace(r"\,", " ").replace(r"\%", "%")
+                        .replace("---", " -- ").replace("--", "-").split())
+    if not abstract.isascii() or "\\" in abstract or len(abstract) > 1920:
+        raise ValueError("Expand the abstract into ASCII arXiv metadata (at most 1920 characters).")
+    authors = re.findall(r"\\textbf\{([^{}]+)\}\\textsuperscript\{\*\}", main)
+    if authors != ["Haorui Li", "Taosong Fang"]:
+        raise ValueError("Synchronize author metadata with the manuscript title page.")
+    comments = (f"{pages} pages, {figure_count} figures. Equal contribution: Haorui Li and Taosong Fang. "
+                "Updated real 524K-token model replay, matched Qwen3 serving and four-Mac experiments. "
+                f"Code and data: {REPOSITORY}")
+    previous = json.loads((OUT / "metadata.json").read_text())
+    return {
+        "snapshot_date": date.isoformat(),
+        "source_git_commit": commit,
         "title": title,
         "authors": "Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.)",
-        "equal_contribution": ["Haorui Li", "Taosong Fang"],
+        "equal_contribution": authors,
         "correspondence_email_from_manuscript": "haoruileee@gmail.com, fangtaosong@xiaohongshu.com",
         "abstract": abstract,
         "abstract_characters": len(abstract),
-        "comments": f"{pages} pages, 9 figures. v9: adds 36-run 1-to-4 Mac cross-architecture generality & kernel/PMU/router profiling across non-DeepSeek Standard GQA 128-Expert MoE (Qwen3-30B-A3B-4bit: 64/64 parity, 188.5 steady / 207.1 tok/s all-step, 2.02x over W=1 Ring, 8.0-8.8x over 7 M4 Mac minis, 3.72x over mmap under >24 GB KV pressure, 4.36->0.19-0.27 J/tok), 100% Dense Standard GQA (Qwen3-14B-4bit: 64/64 parity at 0 ULP, 314.0 steady / 314.5 tok/s all-step, 3.66x over W=1 Ring, 13.63->0.22 J/tok), and 338 GiB Non-YOCO 700B-MoE / 405B-Dense modes (up to 3.55x over W=1 Ring), alongside 748.5B DeepSeek-V4.1-Flash scaling (180.6 tok/s, 142.2x) and 2M-token FlashIndexer-MLX/DoSA-Metal (7.89x, 206.6% MFU). Project: https://github.com/haoruilee/DeepInfer-Mac",
+        "comments": comments,
+        "pages": pages,
+        "figures": figure_count,
         "primary_category_recommended": "cs.PF",
         "cross_lists_recommended": [],
         "cross_lists_optional": ["cs.LG"],
         "journal_ref": "", "doi": "", "report_no": "", "msc_class": "", "acm_class": "",
-        "license_selected": None,
+        "license_selected": previous.get("license_selected"),
         "license_recommended": "arXiv.org perpetual, non-exclusive license 1.0",
-        "license_note": "Recommendation only; the author selects and grants the license during submission. Code retains its existing Apache-2.0 license.",
-        "top_level_file": "main.tex", "compiler_recommended": "xelatex", "texlive_recommended": 2025,
-        "submission_status": "Prepared locally; not uploaded or submitted.",
-        "author_confirmation_pending": ["Current author name, affiliation and author list", "License selection", "arXiv account eligibility and endorsement"],
+        "license_note": "The author selects the submission license. Code retains Apache-2.0.",
+        "top_level_file": "main.tex",
+        "compiler_recommended": "xelatex",
+        "texlive_recommended": 2025,
+        "submission_status": "Local submission kit prepared; author upload and preview review pending.",
     }
-    # Preserve an explicit human selection if the preparation script is rerun.
-    old_metadata = OUT / "metadata.json"
-    if old_metadata.exists():
-        old = json.loads(old_metadata.read_text())
-        metadata["license_selected"] = old.get("license_selected")
-        for key in ["submission_status", "draft_id", "category_updated_date"]:
-            if key in old:
-                metadata[key] = old[key]
-    (OUT / "metadata.json").write_bytes(json_bytes(metadata))
-    fields = f"""arXiv submission fields -- copy each value into the matching field
-Prepared locally on 2026-12-07 as a replacement (v2) of the 2026-10-26 version.
-Upload and final submission status have not been verified.
+
+
+def submission_fields(metadata):
+    selected = metadata["license_selected"] or "Author selection pending. Recommended: " + metadata["license_recommended"]
+    return f"""arXiv submission fields — {metadata['snapshot_date']}
+Copy the following values into the corresponding fields.
 
 TITLE
-{title}
+{metadata['title']}
 
 AUTHORS
 {metadata['authors']}
 
-ABSTRACT ({len(abstract)} characters; arXiv limit: 1920)
-{abstract}
+ABSTRACT ({metadata['abstract_characters']} characters; arXiv limit 1920)
+{metadata['abstract']}
 
 COMMENTS
 {metadata['comments']}
 
 CATEGORIES
-Replacement: keep the categories of the existing article (recommended at v1: cs.PF, optional cs.LG).
+Primary recommendation: cs.PF. Optional cross-list: cs.LG.
+For replacement of an existing article, retain its categories.
 
 LICENSE
-{metadata['license_selected'] or 'Not selected. Recommended: arXiv.org perpetual, non-exclusive license 1.0.'}
+{selected}
 
 PROCESSING
 Top-level file: main.tex
 Compiler: XeLaTeX (xelatex)
 TeX Live: 2025
 
-LEAVE EMPTY
-Journal reference, DOI, report number, MSC classification, ACM classification.
-There is no journal acceptance claim or assigned arXiv identifier.
+AUTHOR DETAILS
+Haorui Li (co-first, 1st); Southeast University; haoruileee@gmail.com
+Taosong Fang (co-first, 2nd); Dots Studio, Xiaohongshu Inc.; fangtaosong@xiaohongshu.com
+Equal contribution is indicated by * on the manuscript title page.
 
-AUTHOR DETAILS FROM MANUSCRIPT (review before submitting)
-Haorui Li* (co-first, 1st); Southeast University; haoruileee@gmail.com
-Taosong Fang* (co-first, 2nd); Dots Studio, Xiaohongshu Inc.; fangtaosong@xiaohongshu.com
-Equal contribution: marked with * on manuscript title page (do not place * in arXiv's Authors box).
-ORCID: not supplied; do not invent one.
-"""
-    assert fields.isascii()
-    (OUT / "submission_fields.txt").write_text(fields)
+Leave journal reference, DOI, report number, MSC and ACM classification blank unless applicable.
+The local kit is ready for author upload and arXiv preview review.
+""".replace("—", "-")
 
-    make_zip(OUT / "deepinfer-mac-arxiv-upload.zip", sources)
-    upload_hash = sha((OUT / "deepinfer-mac-arxiv-upload.zip").read_bytes())
-    if build_validation.get("standalone_upload_sha256") != upload_hash:
-        build_validation["standalone_upload_build"] = "Pending verification of this newly generated archive."
-        for key in ["standalone_upload_sha256", "ancillary_integrity", "figure_and_table_regeneration"]:
-            build_validation.pop(key, None)
-        (OUT / "BUILD_VALIDATION.json").write_bytes(json_bytes(build_validation))
-    shutil.copyfile(OUT / "deepinfer-mac-arxiv-upload.zip", PAPER / "deepinfer-mac-source.zip")
-    shutil.copyfile(build / "main.pdf", PAPER / "main.pdf")
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, required=True)
+    args = parser.parse_args()
+    build = args.build_dir.resolve()
+    commit = git("rev-parse", "HEAD").decode().strip()
+    date = datetime.now().astimezone().date()
+    paths = ["paper", "deepinfer_mac", "scripts", "tests", "examples", "experiments",
+             "docs/architecture.md", "docs/assets", "LICENSE", "pyproject.toml", "README.md",
+             "README_zh.md", "CHANGELOG.md", "CONTRIBUTING.md"]
+    tree = snapshot(commit, paths)
+    sources = manuscript_files(tree, build)
+    pdf = build / "main.pdf"
+    if tree["paper/main.pdf"] != pdf.read_bytes():
+        raise ValueError("Commit the compiled paper/main.pdf before packaging.")
+    local_log = pdf_log_status(build / "main.log")
+    pages = page_count(pdf)
+    metadata = submission_metadata(sources, pages, date, commit)
+    ancillary = ancillary_files(tree, commit, date)
+    files = {**sources, **{"anc/" + name: data for name, data in ancillary.items()}}
+    upload_name = "deepinfer-mac-arxiv-upload.zip"
+    compiler = subprocess.check_output(["tectonic", "--version"], text=True).strip()
+    command = ["tectonic", "-X", "compile", "-C", "--keep-intermediates", "--keep-logs", "main.tex"]
+    with tempfile.TemporaryDirectory(prefix="deepinfer-arxiv-") as temp:
+        temp = Path(temp)
+        upload = temp / upload_name
+        make_zip(upload, files, date)
+        extract = temp / "standalone"
+        with zipfile.ZipFile(upload) as archive:
+            archive.extractall(extract)
+        verification = subprocess.check_output(
+            [sys.executable, "verify_artifact.py"], cwd=extract / "anc", text=True)
+        print(verification, end="", flush=True)
+        result = subprocess.run(command, cwd=extract, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, check=True)
+        independent_log = pdf_log_status(extract / "main.log")
+        if page_count(extract / "main.pdf") != pages or pdf_text(extract / "main.pdf") != pdf_text(pdf):
+            raise ValueError("Review the standalone PDF: extracted source produces different text or pagination.")
+        upload_data = upload.read_bytes()
+        (OUT / upload_name).write_bytes(upload_data)
+        shutil.copyfile(OUT / upload_name, PAPER / "deepinfer-mac-source.zip")
+
+    build_validation = {
+        "checked_date": date.isoformat(),
+        "source_git_commit": commit,
+        "compiler": compiler + " (local XeTeX)",
+        "command": " ".join(command),
+        "pages": pages,
+        **local_log,
+        "standalone_upload_build": {"exit_code": 0, "pages": pages, "identical_pdf_text": True,
+                                    **independent_log},
+        "ancillary_verification": verification.strip().splitlines(),
+        "arxiv_preview": "Author review pending after upload.",
+    }
     validation = {
         "prepared_utc": datetime.now(timezone.utc).isoformat(),
+        "source_git_commit": commit,
         "pdf_pages": pages,
-        "pdf_sha256": sha((PAPER / "main.pdf").read_bytes()),
-        "upload_sha256": upload_hash,
-        "upload_bytes": (OUT / "deepinfer-mac-arxiv-upload.zip").stat().st_size,
-        "source_files": len(sources) - len(artifact),
-        "ancillary_files": len(artifact),
-        "abstract_characters": len(abstract),
-        "metadata_ascii_only": True,
-        "measured_runtime_source_sha256": measured_hash,
-        "runtime_matches_both_completed_measurement_logs": True,
-        "code_snapshot_included": True,
-        "arxiv_server_compilation": "Not performed; requires upload in the author's account.",
-        "local_build_and_visual_review": "See BUILD_VALIDATION.json.",
+        "figures": metadata["figures"],
+        "pdf_sha256": sha(pdf.read_bytes()),
+        "upload_sha256": sha(upload_data),
+        "upload_bytes": len(upload_data),
+        "upload_uncompressed_bytes": sum(len(data) for data in files.values()),
+        "source_files": len(sources),
+        "ancillary_files": len(ancillary),
+        "abstract_characters": metadata["abstract_characters"],
+        "standalone_compile": "passed",
+        "ancillary_integrity_and_evidence": "passed",
     }
+    (OUT / "metadata.json").write_bytes(json_bytes(metadata))
+    (OUT / "submission_fields.txt").write_text(submission_fields(metadata))
+    (OUT / "BUILD_VALIDATION.json").write_bytes(json_bytes(build_validation))
     (OUT / "VALIDATION.json").write_bytes(json_bytes(validation))
-    package_names = ["deepinfer-mac-arxiv-upload.zip", "submission_fields.txt", "metadata.json",
-                     "README.md", "VALIDATION.json", "BUILD_VALIDATION.json", "build-tectonic.log"]
+    # Standalone build transcript comes from the archive above.
+    (OUT / "build-tectonic.log").write_text(result.stdout)
+    package_names = [upload_name, "submission_fields.txt", "metadata.json", "README.md",
+                     "VALIDATION.json", "BUILD_VALIDATION.json", "build-tectonic.log"]
     kit = {name: (OUT / name).read_bytes() for name in package_names}
-    kit["paper.pdf"] = (PAPER / "main.pdf").read_bytes()
+    kit["paper.pdf"] = pdf.read_bytes()
     checksums = "".join(f"{sha(content)}  {name}\n" for name, content in sorted(kit.items()))
     (OUT / "CHECKSUMS.sha256").write_text(checksums)
     kit["CHECKSUMS.sha256"] = checksums.encode()
-    make_zip(PAPER / "deepinfer-mac-arxiv-kit.zip", kit)
+    make_zip(PAPER / "deepinfer-mac-arxiv-kit.zip", kit, date)
     print(json.dumps(validation, indent=2))
 
 

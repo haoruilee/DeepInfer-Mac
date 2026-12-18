@@ -1,22 +1,12 @@
 \begin{abstract}
-DeepInfer-Mac runs a 338\,GiB DeepSeek-V4.1-Flash checkpoint on one
-24\,GB MacBook Air by holding 7.6\,GiB of weights resident and streaming
-experts from SSD. Leasing demand before read-ahead reduces time to first
-token from 125.0 to 71.5 seconds at 4,096 input tokens. The engine shares
-expert reads across distinct requests, executes one transformer row per
-identical live prefix, and draws independent continuations from that
-row. An occupancy bound predicts when the latter saving disappears.
-On four MacBook Airs, prefix sharing completes 4,096 twelve-token
-continuations in 132.63 instead of 260.44 seconds. On a separate live
-workload, two-wave cohorts raise late decode throughput from 8.95 to
-10.74 tokens/s with the same 24 replacements and all 1,280 IDs unchanged.
-With a 512\,MiB expert cache, increasing the Qwen3-30B wave width
-from 16 to 128 cuts a short burst from 99.01 to 17.15 seconds, with
-identical replies. With resident weights, 32 concurrent continuations
-reach 143.86 versus MLX-LM's 130.07 tokens/s on the same M4 and
-checkpoint. The real DeepSeek model prefills 524,288 tokens and verifies
-all eight sparse layers and the final logits of a 256-token append at
-16.52\,GiB peak Metal allocation. In a separate two-million-token
-indexer replay, the combined sparse index is \IdxSpdTwoM{} times faster
-than exhaustive scoring with identical Top-$K$ selections.
+Large-model inference on a laptop depends on the working set accessed by each token.
+DeepInfer-Mac runs a 338\,GiB DeepSeek-V4.1-Flash checkpoint on a 24\,GB MacBook Air with 7.6\,GiB of resident weights and SSD-backed experts.
+The engine separates expert reads, distinct live prefixes and independent sampling, then schedules each at its own granularity.
+Demand-first double buffering reduces first-token latency from 125.0 to 71.5 seconds at 4,096 input tokens.
+An occupancy bound characterizes prefix sharing, which completes 4,096 twelve-token continuations on four Macs in 132.63 rather than 260.44 seconds.
+Across live requests, two-wave cohorts raise late decode throughput from 8.95 to 10.74 tokens/s with the same 24 replacements and all 1,280 IDs unchanged.
+For Qwen3-30B-A3B, a 512\,MiB expert slab serves 128 short questions in 17.15 rather than 99.01 seconds at the 16-row default, with identical replies.
+With resident weights, 32 continuations reach 143.86 versus MLX-LM's 130.07 tokens/s on the same M4 and checkpoint.
+The real DeepSeek model builds a 524,288-token prefix with bounded replay, then verifies all eight sparse layers and final logits of a 256-token append at 16.52\,GiB peak Metal allocation.
+In a separate two-million-token indexer replay, the combined tiled and certified sparse index achieves a \IdxSpdTwoM{}-fold speedup over exhaustive scoring with identical Top-K selections.
 \end{abstract}

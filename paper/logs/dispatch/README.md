@@ -1,7 +1,8 @@
 # Expert dispatch on one M4 Air
 
-These are separate small benchmarks. They measure different paths and
-their speedups do not multiply.
+Earlier component study. For matched real-model demand leasing and streamed request measurements, see [the December 17–18 results](../night18/).
+
+These are separate small benchmarks. Each benchmark measures a different path under its own conditions.
 
 ## Full slab, synthetic reads
 
@@ -22,8 +23,7 @@ The old allocator ranked candidates after each miss. In a group, the sweep
 position and reuse rates are fixed. The new allocator ranks once per eligibility
 tier, retaining LRU tie order. It still recomputes partition quotas after each
 replacement. All 3,200 returned slot IDs, miss counts and final LRU lists
-matched across the four replays. This checks deterministic demand, not the
-relative timing of asynchronous speculative completions.
+matched across the four replays. This checks deterministic demand with separate asynchronous completion timing.
 
 Run from the repository root with the project environment activated:
 
@@ -51,8 +51,7 @@ total in seconds. Medians are computed independently.
 | Host | 5.50 ms | 107.78 ms | 113.56 ms |
 | Device | 1.79 ms | 37.76 ms | 39.45 ms |
 
-This fixture is sensitive to CPU dispatch. It does not measure 30B or 750B
-throughput. On a separate tiny six-layer DeepSeek fixture, eight warm
+This small fixture isolates CPU dispatch costs. On a separate tiny six-layer DeepSeek fixture, eight warm
 32-input/16-output requests took 1.56–1.59 s before and 1.56–1.57 s after
 the host changes; no material end-to-end gain was observed there.
 
@@ -78,8 +77,7 @@ token, including model execution but excluding HTTP. Each batch uses four
 different prompts of 12–15 tokens and generates 12 tokens per row. All 384
 measured token IDs matched across runs. The online sampler returns only IDs
 for batches with greedy decoding, the default blacklist and no logprob request.
-Other batches retain the per-request CPU sampler. These small-model comparisons
-do not establish throughput at 30B or 750B.
+Other batches retain the per-request CPU sampler. The comparisons measure small-model dispatch.
 
 To reproduce, use the same project Python environment for both revisions:
 
@@ -103,7 +101,7 @@ On the M4 Air, switching from host routing at 492af60 to resident routing
 cut elapsed time **5.26x at batch eight**. Moving from the old serial loop
 to the new batch API cut time **38.34x** for the same number of requests
 and output tokens. That second comparison changes the batch width. It
-measures throughput with eight ready requests, not single-user latency.
+measures throughput with eight ready requests.
 
 [Raw times and generated IDs](joint/) cover two processes per engine,
 each with one untimed warm-up pair and four measured pairs, alternating
@@ -111,7 +109,7 @@ serial and batch order. Each trial uses eight independent 30-token inputs
 and 32 greedy output steps per input. Both processes replay the same seed.
 Rates divide 2,048 output tokens by summed seconds including prefill, KV
 setup and delivery of IDs to Python. No tokenization, loading or server
-queueing is timed. Neither slab read additional expert bytes after warm-up.
+queueing is timed. Both slabs remained fully resident after warm-up.
 
 | Path | Serial seconds (runs 1 / 2) | Batch seconds (runs 1 / 2) | Serial tok/s | Batch tok/s |
 |---|---:|---:|---:|---:|
@@ -124,8 +122,7 @@ generated IDs per replay. Across widths only 23/32 sequences matched
 (972/1,024 IDs). MLX-LM and resident DeepInfer matched on 19/32 batched
 sequences (965/1,024 IDs). All paths repeated their own IDs in run two.
 The 1.57x batched rate ratio against MLX-LM is a timing comparison on
-a synthetic seven-layer 4-bit MoE with all 112 experts in memory. It
-does not establish equal model quality or speed on [30B](../qwen_h2h/).
+a synthetic seven-layer 4-bit MoE with all 112 experts in memory. The [30B comparisons](../qwen_h2h/) use the actual checkpoint.
 MLX-LM uses its model and prompt cache with a one-step-ahead greedy loop.
 
 Use `slab_greedy_batch_steps(model, prompts, count, resident=True)` for

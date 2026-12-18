@@ -1,24 +1,42 @@
 # Technical paper
 
-The main result is SSD-backed execution of DeepSeek-V4.1-Flash on a 24 GB MacBook Air. The narrative moves from model size and working set to the storage path, memory lifetime, and the latency the user observes. Detailed formats, proofs and measurement protocols live in the appendix.
+Read the [current manuscript](main.pdf). It explains three decisions that make very large models usable on Apple Silicon: share expert reads and identical live prefixes, reserve the next required expert group before reading ahead, and choose between exact dense and certified sparse index scoring. Qwen experiments use the same expert store in resident and SSD-backed serving modes; physical Mac experiments separate network, cache and stage-scheduling effects.
+
+## Evidence and reproduction
+
+| Result | Released inputs and measurements |
+|---|---|
+| Same-M4 competitor comparisons (Qwen3-30B-A3B) | [Night 18: resident, HTTP and document controls](logs/night18/), [prior trials](logs/qwen_h2h/) |
+| Queued SSD waves at 512 MiB, widths 16–512 | [Short bursts, sustained continuations and exact-answer checks](logs/night18/#512-streamed-qwen-requests) |
+| Demand-first prefill, live refill and physical link experiments | [DeepSeek overnight measurements](logs/night18/), [mixed-length cohort launch](logs/night18/ragged-cohort.md) |
+| Real 524,288-token DeepSeek prefix and exact append | [Full-model replay protocol](logs/night18/#real-half-million-token-deepseek-prefix), [actual captured arrays](logs/night18/captures/) |
+| Exact sparse index component benchmarks, up to two million tokens | [Adaptive screening study](logs/dosa_gate/), [real-capture screening replays](logs/night18/captures/) |
+| Four-Mac batch and prefix sharing | `logs/cluster_scaling.json`, [prefix logs](logs/prefix/), [figure generator](figures/make_prefix.py) |
+
+The [complete overnight run archive](logs/night18/overnight-run-records.jsonl.gz) contains structured
+records with original run filenames, including superseded candidates and incomplete experiments.
+The [run inventory](logs/night18/overnight-run-inventory.json) and [hourly inspections](logs/night18/overnight-health.jsonl)
+document the eight-hour run. Reconstruct six actual captures with
+`python experiments/unpack_frontier_captures.py /tmp/deepinfer-captured` from the repository root.
+The two-million-token result is an index replay, while the half-million-token run executes the real model with bounded old-token replay.
 
 The title uses **750B-class**. The source-shape audit counts 748.495 billion text weights; the former 754.6B figure includes 6.144 billion Engram quantization-scale entries. `scripts/parameter_audit.py` records this distinction in `logs/parameter_audit.json`.
 
 To refresh both the parameter count and stored weight sizes, run `python scripts/parameter_audit.py --checkpoint /path/to/converted/checkpoint` from the repository root. The storage audit reads file sizes, without scanning hundreds of GiB of weight data.
 
-Build the existing project with `tectonic -X compile main.tex` from this directory. The conference style is used only for typography; the PDF carries no acceptance or review claim.
+Build the PDF with `tectonic -X compile --keep-intermediates --keep-logs main.tex` from this directory. The conference style is used only for typography; the PDF carries no acceptance or review claim.
 
 ## Prefix-sharing experiments
 
-Read [main.pdf](main.pdf) for the current manuscript. The arXiv kit below is an earlier snapshot.
-
 From the repository root run `experiments/prefix_cluster.py` with the project Python, a fresh output directory, then four SSH destinations in rank order (use `LOCAL` for this machine). Peers use their own `~/DeepInfer-Mac/.venv` and checkpoint; the runner stages the Python package under `~/runs/<directory name>`. Use the default arguments for flat_awake, add `--coalesce` for factored1024, then add `--samples 65536 --tokens 8` for wide_awake. With these directories under `paper/logs/prefix/`, run `python paper/figures/make_prefix.py` before compiling. Released replica outputs are gzip-compressed and host names are replaced by chip families. The tree1 pilot expanded hidden states before the head and used standard categorical draws.
 
-## Earlier arXiv submission snapshot
+## Current arXiv package
 
-The prepared upload and field-by-field instructions are in [arxiv/README.md](arxiv/README.md). The upload archive includes the exact local code, tests and saved measurements as ancillary material, independently of the public repository's current revision. `deepinfer-mac-arxiv-kit.zip` is the complete handoff package; upload only the `deepinfer-mac-arxiv-upload.zip` inside it. The paper is prepared for XeLaTeX with TeX Live 2025. The author still needs to review the arXiv-generated PDF, choose a license and complete any required account endorsement.
+The [submission instructions](arxiv/README.md) and [metadata](arxiv/submission_fields.txt) accompany the current paper.
+The upload archive includes a commit-pinned code snapshot, tests, experiment scripts, released raw records and actual captures as ancillary material. Each comparison's measurement revision remains in its own record; the archive represents the current publication snapshot alongside earlier measured revisions.
+`deepinfer-mac-arxiv-kit.zip` is the complete handoff package; upload only the `deepinfer-mac-arxiv-upload.zip` inside it. The author should inspect the XeLaTeX/TeX Live 2025 preview and select the applicable license. The build and artifact verification receipts are in [arxiv/](arxiv/).
 
-## Fresh measurements
+## Earlier matched measurements and figure regeneration
 
 Run the generation and matched suites sequentially with one model process. Their full commands are in the paper's measurement appendix. They use local weights and full prefill. They record source fingerprints, actual cache capacity, output tokens, process footprint, MLX allocation peaks and host-wide swap counters.
 
@@ -34,7 +52,7 @@ Replacement study and second machine (M3 MacBook Air, 24 GB, dedicated):
 - `figures/make_replacement.py`: generates `results_replacement.tex`, `figures/replacement.pdf` and `logs/replacement_summary.json`.
 - `figures/make_progress.py`: generates `results_progress.tex`, `figures/progress.pdf` and `logs/progress_summary.json` (milestone numbers with their sources in `figures/data/progress.json`; the matched ladder from `laptop_matched.json` and `m3_matched.json`). `scripts/make_figures.py` draws the README version from the summary.
 
-From the repository root, generate the paper results with `uv run --no-project --with matplotlib python paper/figures/make_case_study.py` and `paper/figures/make_replacement.py`. Historical plots remain in the repository for provenance and are not silently regenerated as current evidence. The old cache labels and advancing-token comparisons are discussed in the appendix.
+From the repository root, generate the paper results with `uv run --no-project --with matplotlib python paper/figures/make_case_study.py` and `paper/figures/make_replacement.py`. Historical plots retain the conditions of their original measurements. The old cache labels and advancing-token comparisons are discussed in the appendix.
 
 ## Editorial approach
 
@@ -44,7 +62,7 @@ The rewrite draws on three complementary writing references:
 - [Marc Raibert, Good Writing](https://www.cs.cmu.edu/~pausch/Randy/Randy/raibert.htm): reveal the result early, give each paragraph one purpose, and revise the transitions between paragraphs.
 - [George Orwell, Politics and the English Language](https://www.orwellfoundation.com/the-orwell-foundation/orwell/essays-and-other-works/politics-and-the-english-language/): replace stock phrasing and unnecessary abstraction with specific words and actions.
 
-The systems argument was also compared with the structure of [LLM in a Flash](https://arxiv.org/abs/2312.11514): connect a hardware constraint to a design decision and then to a measured consequence. These are editorial references, not technical novelty claims or a basis for inventing a research chronology. The manuscript retains its AI-use disclosure.
+The systems argument was also compared with the structure of [LLM in a Flash](https://arxiv.org/abs/2312.11514): connect a hardware constraint to a design decision and then to a measured consequence. The December 18 revision also follows the [humanize-ml-paper](https://github.com/LehengTHU/humanize-ml-paper) writing guide: a coherent argument, claim-matched evidence and concise affirmative prose. The technical contributions follow the measured mechanisms. The manuscript retains its AI-use disclosure.
 
 ## Independent HTTP lookups
 
@@ -71,9 +89,8 @@ To compare more clients at fixed work, pass the same `--requests 96 --start-id 1
 ### Single-Mac competitor protocol
 
 Use one 24 GB laptop, one server at a time. Test the same V4.1 Flash revision
-when available. Report the engine commit, model revision, weight format, cache
-budget and server flags: changing precision or checkpoint makes this a system
-comparison, not an isolated scheduler comparison. Record startup separately.
+when available. The December 17–18 head-to-head experiments use Qwen; the DeepSeek protocol below requires compatible ds4 weights and awaits that comparison. Report the engine commit, model revision, weight format, cache
+budget and server flags: changing precision or checkpoint makes this a comparison of complete systems including weight format. Record startup separately.
 Use a disjoint warm-up, restart between configurations and reverse engine order
 on the second pass. For each server run the same task, request IDs and client count:
 
@@ -88,8 +105,7 @@ Repeat at one client and on plain `lookup`. The reconciliation task requires app
 two signed adjustments and ignoring changes to other orders. Both backends stream
 greedy direct answers capped at eight tokens. Rank by exact answers per wall hour
 at matched accuracy and report median first visible text and P95 completion alongside.
-Missing ds4 storage telemetry is null. Published gateway results use four machines
-and must not be ranked against a single laptop.
+Missing ds4 storage telemetry is null. Published gateway capacity uses four machines; same-machine comparisons use the one-laptop protocol.
 
 ### Fixed-work concurrency sweep
 
@@ -108,14 +124,14 @@ of both wall times; P95s are per run.
 
 For this lookup workload, choose 16 for response time and 32 for throughput.
 Reconciliation is harder: the gateway scored 47/96 at 16 clients and 54/96 at
-24 on IDs 400–495. Of 91 misses, 87 ended with an equals sign. The original
-runs lack finish reasons; do not infer arithmetic accuracy from these partial
-responses. To isolate formatting from truncation, cross `--task reconcile` and
+24 on IDs 400–495. Of 91 misses, 87 ended with an equals sign. The original runs record partial responses; arithmetic accuracy with adequate output budget is measured separately. To isolate formatting from truncation, cross `--task reconcile` and
 `--task reconcile_digits` with `--max-tokens 8` and `--max-tokens 24`, keeping
 `--clients 16 --start-id 400 --requests 96`. All conditions retain exact scoring.
 
 ### Same-machine Qwen3 comparison
 
-[DeepInfer versus MLX-LM on an M4 Air](logs/qwen_h2h/README.md) reports
-startup, repeated-request latency, MLX allocation and scored reconciliation
-separately. The evidence includes per-request input and generated token IDs.
+[Current native MLX-LM comparisons](logs/night18/#a-32-row-resident-wave-with-smaller-down-projection-tiles)
+use the same M4 and 4-bit checkpoint. [The tuned llama.cpp SSE comparison](logs/night18/#same-m4-qwen3-30b-check-against-llamacpp)
+uses the same model but GGUF Q4_K_M rather than MLX affine 4-bit weights; report token counts and separate short-answer scores.
+The [warm-document comparisons](logs/night18/#cached-documents-over-the-http-service) report cached queries separately from cold seed builds.
+The [earlier single-Mac trials](logs/qwen_h2h/README.md) retain startup, repeated-request latency, MLX allocation, scored reconciliation and per-request tokens.

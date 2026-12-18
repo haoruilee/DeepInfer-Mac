@@ -1,0 +1,7107 @@
+{
+  "description": "Structured observations from the Dec 17-18 eight-hour lab, including exploratory and unsuccessful attempts; not a set of matched controls.",
+  "record_count": 2031,
+  "files_examined": 1183,
+  "files_with_records": 590,
+  "host_fields": "Pseudonymous endpoint labels; ranked host order is preserved. Health records are separate.",
+  "files": [
+    {
+      "file": "activation-codec.jsonl",
+      "records": 60,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "activation-wire-fast.jsonl",
+      "records": 6,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "capture-activation-fixed.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 6
+    },
+    {
+      "file": "capture-activation.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 8
+    },
+    {
+      "file": "coherence-262k.jsonl",
+      "records": 12,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "cohort-b16-w8-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "cohort-b16-w8-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "cohort-b16-w8-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "cohort-b16-w8-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "cohort-b16-w8-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "cohort-b16-w8-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "cohort-b16-w8-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "cohort-b16-w8-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "cohort-b16-w8.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "competitor-stage.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 671
+    },
+    {
+      "file": "db-full-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-full-a1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-full-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-full-a2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-full-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-full-b1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-full-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-full-b2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-option-demand.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-option-demand.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-option-none.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-option-none.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-option-reserve.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "db-option-reserve.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deep-index-parity-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deep-index-parity-r0.jsonl",
+      "records": 8,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deep-long-r0.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deep-long-r0.log",
+      "records": 1,
+      "incomplete_json_lines": 6,
+      "unstructured_lines": 20
+    },
+    {
+      "file": "deep-long-r1.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deep-long-r1.log",
+      "records": 1,
+      "incomplete_json_lines": 6,
+      "unstructured_lines": 20
+    },
+    {
+      "file": "deepseek-frontier-runner-product.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deepseek-frontier-runner-product.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deepseek-hc-peak.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deepseek-hc-peak.jsonl",
+      "records": 6,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "demand3-raw-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "demand3-raw-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 41
+    },
+    {
+      "file": "demand3-raw-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "demand3-raw-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "demand3-raw-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "demand3-raw-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "demand3-raw.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dense-confirm-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dense-confirm-r0.jsonl",
+      "records": 6,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deploy-r0.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deploy-r1.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "deploy-r3.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct-confirm-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "direct-confirm-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct-confirm-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "direct-confirm-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct-confirm-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "direct-confirm-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct-confirm-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 5
+    },
+    {
+      "file": "direct-confirm-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct-confirm.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-mlx.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "direct8-mlx.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-con1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-con1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-con2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-con2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mla1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 15
+    },
+    {
+      "file": "doc-mla1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mla2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 15
+    },
+    {
+      "file": "doc-mla2.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mlx-batch-348-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 15
+    },
+    {
+      "file": "doc-mlx-batch-348-0.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mlx-single-480-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mlx-single-480-0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mlx-single-480-8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mlx-single-480-8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mlx1width.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 15
+    },
+    {
+      "file": "doc-mlx1width.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-mlx2width-1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 15
+    },
+    {
+      "file": "doc-mlx2width-1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-pag1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-pag1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-pag2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-pag2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-paged-348-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "doc-paged-348-0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-anchor-selection-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-anchor-selection-r0.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-coherent-main-393k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-coherent-main-393k.jsonl",
+      "records": 31,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-m3-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-m3-long.jsonl",
+      "records": 39,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-m3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-m3.jsonl",
+      "records": 7,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-ordered-append-131k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-ordered-append-131k.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-original-append-131k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-factor-original-append-131k.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-fused-screen-m4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-fused-screen-m4.jsonl",
+      "records": 13,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-main-524k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-main-524k.jsonl",
+      "records": 14,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-sweep-corrected-m4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-sweep-corrected-m4.jsonl",
+      "records": 14,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-sweep-m4-393k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-sweep-m4-393k.jsonl",
+      "records": 14,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-sweep-m4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-hot-sweep-m4.jsonl",
+      "records": 14,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-negative-sign-votes.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-negative-sign-votes.jsonl",
+      "records": 20,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-main-393k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-main-393k.jsonl",
+      "records": 29,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-sign-votes.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-sign-votes.jsonl",
+      "records": 20,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-vote-abba-m4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-vote-abba-m4.jsonl",
+      "records": 29,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-vote-m4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-parallel-vote-m4.jsonl",
+      "records": 7,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-radix-trial.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-radix-trial.jsonl",
+      "records": 9,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-screen-tile-ab.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-screen-tile-ab.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-screen-tile-product-ab.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-screen-tile-product-ab.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-sign-vote-product-test.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "dosa-simd-gram.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-simd-gram.jsonl",
+      "records": 20,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dosa-skip-unused-votes.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 7
+    },
+    {
+      "file": "dosa-skip-unused-votes.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dprobe-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "dprobe-r0.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dprobe-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "dprobe-r1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dprobe-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "dprobe-r2.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dprobe-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dprobe-r3.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "dprobe.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-sharded.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-4-unsharded.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-good.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-pipe4-r32-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-pipe4-r32-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 64
+    },
+    {
+      "file": "ds-pipe4-r32-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 14
+    },
+    {
+      "file": "ds-pipe4-r32-r1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "ds-pipe4-r32-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 14
+    },
+    {
+      "file": "ds-pipe4-r32-r2.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "ds-pipe4-r32-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-pipe4-r32-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "ds-pipe4-r32.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-solo-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-solo-r0.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-solo-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds-solo-r1.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-bf16.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-fp4.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ds8-replicated.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-a1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-a2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-b1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-full-b2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-paths.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ffn-paths.jsonl",
+      "records": 8,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "four-index-block.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 6
+    },
+    {
+      "file": "four-live-block.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "frontier-r0-524288.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "frontier-r0-524288.jsonl",
+      "records": 141,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "frontier-r1-131072.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "frontier-r1-131072.jsonl",
+      "records": 38,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-base-8192.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-base-8192.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-24576.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-24576.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-8192.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-8192.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-main16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-main16.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-main16r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-mix-tile-main16r.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-reuse.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hc-reuse.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hetero-preflight.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 12
+    },
+    {
+      "file": "http16-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "http16-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "http16-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "http16-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "http16-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "http16-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "http16-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "http16-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-key.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 47
+    },
+    {
+      "file": "hybrid4-query-r0.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-r1.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 47
+    },
+    {
+      "file": "hybrid4-query-r2.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 47
+    },
+    {
+      "file": "hybrid4-query-r3.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted-r0.err",
+      "records": 11,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted-r0.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted-r1.err",
+      "records": 9,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted-r1.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted-r2.err",
+      "records": 11,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 48
+    },
+    {
+      "file": "hybrid4-query-weighted-r2.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted-r3.err",
+      "records": 11,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted-r3.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query-weighted.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "hybrid4-query.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-key-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-key-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-key-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-key-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-key.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-query-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-query-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-query-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-query-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-2mac-4k-query.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-key-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-key-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-key-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-key-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-key-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-key-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-key.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-query-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-query-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-query-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-query-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-query-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-query-r2.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-3mac-8k-query.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-bounded-scores-32k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-bounded-scores-32k.jsonl",
+      "records": 9,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-native-131k-m3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-native-131k-m3.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-pack-tile-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-pack-tile-r0.jsonl",
+      "records": 6,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-query-delta-micro.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-tile-topk-32k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index-tile-topk-32k.jsonl",
+      "records": 13,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-delta-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-delta-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-delta-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-delta-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-delta.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-queue.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "index2-16k-raw-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-raw-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-raw-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-raw-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "index2-16k-raw.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-product-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-product-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-product-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-product-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-bridge-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-wifi-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-wifi-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-wifi-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-pair-wifi-r1.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r0.jsonl",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r1.jsonl",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r2.jsonl",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "link-r3.jsonl",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live-demand-link-test-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "live-demand-link-test-r0.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live-demand-link-test-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "live-demand-link-test-r1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live-demand-link-test-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "live-demand-link-test-r2.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live-demand-link-test-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "live-demand-link-test-r3.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live-demand-link-test.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live-demand-ping-1-then-3.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "live-demand-ping-1-to-3.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "live-demand-ping-3-after-1.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 5
+    },
+    {
+      "file": "live-demand-ping-3-to-1.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "live2-fixed-groups-0-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live2-fixed-groups-0-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 42
+    },
+    {
+      "file": "live2-fixed-groups-0-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live2-fixed-groups-0-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "live2-fixed-groups-0.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live2-fixed-groups-1-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live2-fixed-groups-1-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 42
+    },
+    {
+      "file": "live2-fixed-groups-1-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live2-fixed-groups-1-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "live2-fixed-groups-1.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live2-fixed-groups-queue.log",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "live4-cohort-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-cohort-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-cohort-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-cohort-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-cohort-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-cohort-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-cohort-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-cohort-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-cohort.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-balanced-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-balanced-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-balanced-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-balanced-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-balanced-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-balanced-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-balanced-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-balanced-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-balanced.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-queue.log",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "live4-demand-retuned-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-retuned-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-retuned-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-retuned-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-retuned-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-retuned-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-retuned-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-demand-retuned-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-demand-retuned.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-0-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-0-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 42
+    },
+    {
+      "file": "live4-fixed-groups-0-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-0-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 42
+    },
+    {
+      "file": "live4-fixed-groups-0-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-0-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 42
+    },
+    {
+      "file": "live4-fixed-groups-0-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-0-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "live4-fixed-groups-0.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-1-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 25
+    },
+    {
+      "file": "live4-fixed-groups-1-r0.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "live4-fixed-groups-1-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-1-r1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "live4-fixed-groups-1-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 25
+    },
+    {
+      "file": "live4-fixed-groups-1-r2.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "live4-fixed-groups-1-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 25
+    },
+    {
+      "file": "live4-fixed-groups-1-r3.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "live4-fixed-groups-1.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-fixed-groups-queue.log",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "live4-ordered-0-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-0-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-0-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-0-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-0-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-0-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-0-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-0-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-0.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-1-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-1-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-1-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-1-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-1-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-1-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-1-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-ordered-1-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 46
+    },
+    {
+      "file": "live4-ordered-1.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-wave-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-wave-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 78
+    },
+    {
+      "file": "live4-wave-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-wave-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 86
+    },
+    {
+      "file": "live4-wave-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-wave-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 86
+    },
+    {
+      "file": "live4-wave-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "live4-wave-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 86
+    },
+    {
+      "file": "live4-wave.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-balanced-native.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-balanced-native.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-doc6k-1fast.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-doc6k-1fast.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-doc6k-4fit.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-doc6k-4fit.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-doc6k-deep.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-doc6k-deep.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-fastest-native.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-fastest-native.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-fit-deep.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-fit-deep.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-fit-native.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 18
+    },
+    {
+      "file": "llama-fit-native.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-fixed-llama.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 12
+    },
+    {
+      "file": "llama-fixed-llama.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-lean-native.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-lean-native.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-repro-native.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-repro-native.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-zero-native.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "llama-zero-native.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q4_0-128-0-1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q4_0-128-0-1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q4_0-128-0-1.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 443
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-128-0-1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-128-0-1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-128-0-1.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 443
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-128-0-2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-128-0-2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-128-0-2.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 443
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-256-0-1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 21
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-256-0-1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-256-0-1.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 242
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-256-384-1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-256-384-1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-256-384-1.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 443
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-64-0-1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-64-0-1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b16-q8_0-64-0-1.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 443
+    },
+    {
+      "file": "local-h2h-native-b32-f16-256-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-f16-256-0.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-f16-256-0.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 362
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-128-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-128-0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-128-0.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 779
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-256-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-256-0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-256-0.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 779
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-256-repeat.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-256-repeat.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-256-repeat.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 779
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-512-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-512-0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q4_0-512-0.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 779
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-128-512.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-128-512.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-128-512.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 779
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-256-512.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-256-512.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-256-512.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 811
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-64-0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-64-0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-native-b32-q8_0-64-0.server.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 779
+    },
+    {
+      "file": "local-h2h-qwen-b16-512.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b16-512.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32-http-1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32-http-1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32-http-2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32-http-2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32-http-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32-http-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "local-h2h-qwen-b32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "long-workers.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-dense131.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-dense131.jsonl",
+      "records": 12,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-dense65.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-dense65.jsonl",
+      "records": 12,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-frontier.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-frontier.jsonl",
+      "records": 17,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-oracle.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-oracle.jsonl",
+      "records": 7,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-followup-wait.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-retry-4k-frontier.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-retry-4k-frontier.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-retry-frontier.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "m3-retry-frontier.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "mesh-round1.log",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "mesh-round2.log",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "mesh-round3.log",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "mixed_prompts.jsonl",
+      "records": 32,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "mlx-r2-first.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "natural-query-cohorts.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "norm-check.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "norm-check.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "packed-idx-retest.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "packed-idx-retest.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "packed-idx.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 10
+    },
+    {
+      "file": "packed-idx.jsonl",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "page-kernels-local.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "page-kernels-local.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagecold-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 2,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "pagecold-a1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagecold-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagecold-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagecold-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagecold-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagecold-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagecold-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-gemm-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-gemm-r2.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-long-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-long-r3.jsonl",
+      "records": 7,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-mma.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-mma.jsonl",
+      "records": 7,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-pair-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-pair-r3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-r3.jsonl",
+      "records": 6,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-two-rows.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paged-two-rows.jsonl",
+      "records": 6,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagewarm-mlx.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pagewarm-mlx.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "paper-0252-build.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 119
+    },
+    {
+      "file": "paper-0345-build.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 119
+    },
+    {
+      "file": "paper-build.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 119
+    },
+    {
+      "file": "paper-fork-build.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 119
+    },
+    {
+      "file": "pipe-balanced-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-balanced-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 64
+    },
+    {
+      "file": "pipe-balanced-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-balanced-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "pipe-balanced-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-balanced-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "pipe-balanced-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-balanced-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "pipe-balanced.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-fixed-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-fixed-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 64
+    },
+    {
+      "file": "pipe-fixed-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-fixed-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "pipe-fixed-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-fixed-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "pipe-fixed-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-fixed-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 68
+    },
+    {
+      "file": "pipe-fixed.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-flex-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-flex-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 20
+    },
+    {
+      "file": "pipe-flex-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-flex-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 20
+    },
+    {
+      "file": "pipe-flex-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-flex-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 20
+    },
+    {
+      "file": "pipe-flex-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "pipe-flex-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 20
+    },
+    {
+      "file": "pipe-flex.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pa1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pa1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pa2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pa2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pb1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pb1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pb2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-fused-pb2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-hc-mix-tile16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-hc-mix-tile16.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-a8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-a8.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-a8r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-a8r.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-b4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-b4.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-bounded16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-bounded16.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-c16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-c16.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-hc-16384.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-hc-16384.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-hc-8192.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-hc-8192.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-hc-prod16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-hc-prod16.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-qtiling-16384.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "prefill-width-qtiling-16384.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "premix-doc-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "premix-doc-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "premix-profile-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "premix-profile-r3.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe2-r0.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "probe2-r1.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "probe2-r2.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "probe2-r3.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-late-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 6
+    },
+    {
+      "file": "probe4-late-r0.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-late-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "probe4-late-r1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-late-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 20
+    },
+    {
+      "file": "probe4-late-r2.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-late-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 5
+    },
+    {
+      "file": "probe4-late-r3.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-late.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-warm-arp-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 1
+    },
+    {
+      "file": "probe4-warm-arp-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-warm-arp-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "probe4-warm-arp-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-warm-arp-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "probe4-warm-arp-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-warm-arp-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "probe4-warm-arp-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "probe4-warm-arp.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qkv-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qkv-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qkv-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qkv-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qkv-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qkv-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qkv-result.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-41k-stock-mlx8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-41k-stock-mlx8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-41k-stock-yarn2-mlx8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-41k-stock-yarn2-mlx8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-512-candidate-test.log",
+      "records": 0,
+      "incomplete_json_lines": 1,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "qwen-b32-compact4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b32-compact4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b32-downtile2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b32-downtile2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-baseline.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-baseline.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-bitonic.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-bitonic.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-bitonic2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-bitonic2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-both.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-both.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-down4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-down4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-gate.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-limit-gate.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-mlx.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-b8-release-mlx.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-grid4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-grid4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-loan4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-loan4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-mlx8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-mlx8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-width8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-width8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-width8r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-board-width8r.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-b12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-b12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-b25.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-b25.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-b6.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-b6.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-da12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-da12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-da25.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-da25.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-da6.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-da6.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-ml25.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-ml25.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-ml25q8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-borrowed-final-ml25q8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-fork-row.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-fork-row.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-fork-row2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-fork-row2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-fork.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-fork.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-serial.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-branch-serial.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-da1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-da1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-da2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-da2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-da6.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-da6.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-ml1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-ml1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-ml2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-fork-replay-ml2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-a128.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-a128.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-a128r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-a128r.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b128.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b128.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b128long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b128long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b128r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b128r.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b64.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-b64.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-main128.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-main128.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-main128long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-group-main128long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-25k-private-release.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "qwen-http-25k-private-release.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-private-early-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "qwen-http-41k-private-early-r3.jsonl",
+      "records": 10,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-private-product.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "qwen-http-41k-private-product.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-private.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-private.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-yarn2-bf16-fence.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "qwen-http-41k-yarn2-bf16-fence.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-yarn2-kv8-g32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "qwen-http-41k-yarn2-kv8-g32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-yarn2-kv8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "qwen-http-41k-yarn2-kv8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-yarn2-lossless-2048.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "qwen-http-41k-yarn2-lossless-2048.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-yarn2-lossless.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 3
+    },
+    {
+      "file": "qwen-http-41k-yarn2-lossless.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k-yarn2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "qwen-http-41k-yarn2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-http-41k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 64
+    },
+    {
+      "file": "qwen-http-41k.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-kv-lossless-micro.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-kv-lossless-micro.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-kv8-expand-micro.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-kv8-expand-micro.jsonl",
+      "records": 4,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-kv8-micro-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-kv8-micro-r0.jsonl",
+      "records": 6,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-layer-layout.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-layer-layout.jsonl",
+      "records": 7,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-a12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-a12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-b12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-b12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-b25.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-b25.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-b6.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-packed-fork-b6.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-plan32-resident-24.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-plan32-resident-24.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-plan32-resident-32-repeat.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-plan32-resident-32-repeat.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-plan32-resident-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-plan32-resident-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-longml.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prefill-local-longml.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-fixed.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-fixed.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-long-16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-long-16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-long-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-long-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-mixed-16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-mixed-16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-mixed-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-mixed-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-short-16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-short-16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-short-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32-short-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-fixed-16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-fixed-16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-fixed-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-fixed-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-long-16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-long-16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-long-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-long-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-mixed-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-mixed-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-short-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-product32r-short-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prof-slab.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prof-slab.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prof-stock.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-prof-stock.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-published-lossless-micro.jsonl",
+      "records": 3,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-base-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-base-long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-base-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-base-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-mid-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-mid-long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-wide-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-wide-long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-wide-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-http-wide-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-long16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-long16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-long4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-long4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed16r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed16r.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-mixed8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-short16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-short16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-short4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-resident-product-short4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-chunk1k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-chunk1k.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-long0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-long0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-long1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-long1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-long2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-long2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-mlx1k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-mlx1k.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-mlx2k.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-split-mlx2k.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-long-128.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-long-128.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-long-256.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-long-256.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-and-demand-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-and-demand-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-product-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-product-long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-product-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-product-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-pairs-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-short-128.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-short-128.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-short-256.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-256-short-256.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-long-256.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-long-256.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-long-512.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-long-512.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-long-64-final.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-long-64-final.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-short-256.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-short-256.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-short-512.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-streamed-512-short-512.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-4-16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-4-16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-4-4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-4-4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-4-8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-4-8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-8-4.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-8-4.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-8-8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-tiling32-8-8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-a-first.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 19
+    },
+    {
+      "file": "qwen-wide-http-a-first.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-a.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-a.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-b.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-b.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-b25.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-b25.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-lo12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-lo12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-lo12r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-lo12r.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-lo25.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-http-lo25.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-mlx-lm-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-mlx-lm-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-resident-24.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-resident-24.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-resident-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-wide-resident-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-width-A1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-width-A1.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 8
+    },
+    {
+      "file": "qwen-width-A2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-width-A2.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 8
+    },
+    {
+      "file": "qwen-width-B1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-width-B1.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "qwen-width-B2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-width-B2.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "qwen-widths-base12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-base12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-base15.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-base15.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-base16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-base16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-base6.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-base6.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx15.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx15.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx6-repeat.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx6-repeat.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx6.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-mlx6.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt12.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt12.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt15.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt15.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt6-repeat.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt6-repeat.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt6.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen-widths-opt6.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-mlx.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-mlx.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-plan-result.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-plan-result.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-preonly-result.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-preonly-result.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-product-base-prefill.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-product-base-prefill.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-product-legacy8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-product-legacy8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-product-wide-prefill.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "qwen16-product-wide-prefill.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-deep-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-deep-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-deep-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-deep-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-deep1.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-deep1.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 6
+    },
+    {
+      "file": "r3-deep2.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-deep2.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 6
+    },
+    {
+      "file": "r3-fused1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-fused1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-fused2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-fused2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-mlx-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-mlx-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-mlx-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-mlx-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-mlx1.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-mlx1.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 6
+    },
+    {
+      "file": "r3-mlx2.json",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-mlx2.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 6
+    },
+    {
+      "file": "r3-sort1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-sort1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-sort2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "r3-sort2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-affinity-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-affinity-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-affinity-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-affinity-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-affinity-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-affinity-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-affinity.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-balanced-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-balanced-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-balanced-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-balanced-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-balanced-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-balanced-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-balanced.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-cohort-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-cohort-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-cohort-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-cohort-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-cohort-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-cohort-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "ragged-3mac-cohort.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-wave-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-wave-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 77
+    },
+    {
+      "file": "ragged-3mac-wave-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-wave-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 85
+    },
+    {
+      "file": "ragged-3mac-wave-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ragged-3mac-wave-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 85
+    },
+    {
+      "file": "ragged-3mac-wave.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 17
+    },
+    {
+      "file": "rms8-b1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-mlx.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "rms8-mlx.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-mlx.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "route8-mlx.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "solo-dense-m3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "solo-dense-m3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "solo-packed-m3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "solo-packed-m3.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "source-real-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "source-real-r0.jsonl",
+      "records": 5,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd-iovec-replay.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd-iovec-replay.jsonl",
+      "records": 9,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-group-main-local.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-group-main-local.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-long128.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-long128.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-long64.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-long64.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-main-local.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-main-local.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short128.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short128.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short128r.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short128r.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short16.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short16.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short64.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short64.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short8.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd128-short8.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-a-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-a-long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-a-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-a-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-b-long.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-b-long.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-b-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-b-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-c-short.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd32-c-short.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-long-32.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-long-32.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-long-64.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-long-64.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-production.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-production.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-a1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-a1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-a2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-a2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-b1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-b1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-b2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-b2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-wide1024.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "ssd64-short-wide1024.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "test-activation-wire-product.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-axis-fork-pipe.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-b8-release.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "test-borrowed-final.log",
+      "records": 0,
+      "incomplete_json_lines": 2,
+      "unstructured_lines": 5
+    },
+    {
+      "file": "test-borrowed.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-cohort-live.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-cohort.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-db-split.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-dense-aligned-r3.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 16
+    },
+    {
+      "file": "test-dense-axis-v2.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-dosa-parallel-vote.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-dosa-shaped-planner.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-fork-ragged.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-grid-borrow.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-hc-final.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-hc-mix-tiled.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-hc-mix-tiled8k.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-now.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-packed-fork.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-packed-source-qwen.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-group.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-private-prefill.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-private-product.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-product32.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-product32r.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-resident-product.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-single-page-loan.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-variable-width.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-qwen-wide-final.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-ragged-cohort.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-stream128.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-stream32-hc-4out.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 112
+    },
+    {
+      "file": "test-stream64-hc-4out.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-streamed-pair-product.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-wave-priority-and-yarn.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "test-wide16-dense-wave.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 2
+    },
+    {
+      "file": "three-wire-block.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "tprobe-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe-r0.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe-r1.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe-r2.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe-r3.jsonl",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "tprobe.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "watch.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wave-b16-w8-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wave-b16-w8-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 124
+    },
+    {
+      "file": "wave-b16-w8-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wave-b16-w8-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 132
+    },
+    {
+      "file": "wave-b16-w8-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wave-b16-w8-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 132
+    },
+    {
+      "file": "wave-b16-w8-r3.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wave-b16-w8-r3.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 132
+    },
+    {
+      "file": "wave-b16-w8.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire-local-to-1.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "wire-local-to-2.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 4
+    },
+    {
+      "file": "wire3-3bit-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire3-3bit-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 41
+    },
+    {
+      "file": "wire3-3bit-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire3-3bit-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "wire3-3bit-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire3-3bit-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "wire3-3bit.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire3-raw-r0.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire3-raw-r0.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 41
+    },
+    {
+      "file": "wire3-raw-r1.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire3-raw-r1.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "wire3-raw-r2.err",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wire3-raw-r2.jsonl",
+      "records": 2,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 45
+    },
+    {
+      "file": "wire3-raw.log",
+      "records": 1,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 0
+    },
+    {
+      "file": "wired-adjacent-0.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 5
+    },
+    {
+      "file": "wired-adjacent-1.log",
+      "records": 0,
+      "incomplete_json_lines": 0,
+      "unstructured_lines": 5
+    }
+  ]
+}

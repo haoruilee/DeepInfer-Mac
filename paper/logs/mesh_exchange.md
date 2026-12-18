@@ -13,5 +13,8 @@ with vectored send and receive. All times in ms.
 | 8,320 | 0.5224 | 0.1931 | 0.1950 | 0.4917 | 2.61× |
 | 131,200 | 0.5580 | 0.2456 | 0.2490 | 0.5496 | 2.24× |
 
-These results isolate host-side exchange overhead. The test does not
-include a physical link, model compute, or pipeline activation export.
+These results isolate host-side exchange over loopback. Physical link and model-step costs use the following separate measurements.
+
+The later [physical Wi-Fi and Thunderbolt link probes](night18/mesh-wifi-bridge-link.jsonl)
+and [matched pipeline transport measurements](night18/#lossless-stage-activations-on-wi-fi)
+report actual link conditions and model-step effects separately.

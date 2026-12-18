@@ -1,15 +1,32 @@
 \section{Introduction}
-A 750B-class model appears far beyond a laptop with 24\,GB of memory. Even after compression, the checkpoint used in this work occupies 338\,GiB. Yet a mixture-of-experts model does not use all of those parameters for each token. DeepSeek-V4.1-Flash selects six of the 384 routed experts in each of its 40 layers \citep{deepseek41flash}. Therefore, most of the model can stay on disk while a much smaller working set moves through memory.
+Large-model inference on personal computers is useful for document analysis, code generation and repeated sampling, particularly when inputs and intermediate states remain local.
+The difficulty is that inference must deliver enough work per second within a small physical memory budget.
+For example, the converted DeepSeek-V4.1-Flash checkpoint occupies 338\,GiB, while a MacBook Air provides 24\,GB of unified memory.
+DeepSeek's mixture-of-experts (MoE) backbone selects six of the 384 routed experts in each of its 40 layers \citep{deepseek41flash}.
+Therefore, attention, routing and a changing subset of experts reside in memory while most weights remain on the SSD (Figure~\ref{fig:overview}).
 
-The harder question is how much work one SSD read can support. In a single stream the router reveals the next demand only after the previous layer finishes. We overlap those reads with computation and exploit the fixed order in which layers recur. A matched replay separates the effect of starting a read earlier from that of avoiding it altogether.
+Offloading systems use sparse activation, caching and batched transfers to exploit the disparity between stored and active weights \citep{flexgen,llmflash,moeoffload}.
+Two properties determine their performance on a memory-constrained unified-memory device: the number of bytes delivered to the GPU and the amount of computation performed on those bytes.
+Per-layer routing reveals required weights progressively, and read-ahead can displace records that the next computation needs.
+At high concurrency, expert reads become shareable across requests, yet a batch can still repeat identical forward passes for samples with the same live prefix.
+As the prefix grows, attention state and index scoring introduce a further working set whose cost depends on the query geometry.
+These costs motivate scheduling at the granularity of the data and state each computation actually uses.
 
-With many samples in flight, one expert read can serve hundreds of rows. But a second opportunity remains even after each expert is read only once. If two samples have generated the same prefix, the entire next forward pass is redundant. Section~\ref{sec:prefix} gives an occupancy bound, an online state-forking algorithm and a sampler that separates shared model work from independent random choices. We measure both generated tokens and distinct outputs because a fast sampler can produce many copies of a likely continuation.
+We present DeepInfer-Mac, a working-set-aware inference engine for Apple Silicon.
+The key idea is to separate the units of storage, transformer computation and sampling: the union of requested experts, the set of distinct live prefixes and the set of independent continuations.
+The runtime reserves the current demand group before reading ahead and reuses each record directly from a unified-memory slab.
+It also factors identical live prefixes into shared transformer rows, while maintaining independent draws from the categorical distribution.
+For long contexts, shared KV pages reduce the state transferred to each branch, and a finite-precision certificate determines when sparse index screening can replace an exhaustive tiled scan.
+Together, these mechanisms adapt storage traffic and computation to the live workload.
 
-Our main systems result is that a change in execution cost cannot be inferred from token counts or expert traffic alone. In the equal-budget comparison, prefix sharing reduces transformer rows from 45,056 to 1,313 while requested expert payload rises from 1.39 to 1.49 TB. Throughput rises by $1.96\times$. This motivates reporting the three quantities together.
-
-The two kinds of reuse lead to different deployment choices. Independent replicas exploit local prefix sharing without moving activations. A four-stage pipeline distributes layers and expert caches when diverse requests exceed a single laptop's useful batch width. We replay the same live arrivals, replacements and output budget across schedules to measure this gain (Section~\ref{sec:scaling}). On a model that fits in memory, expert-tile reuse still improves decode, while warmed document requests benefit from sharing KV pages (Section~\ref{sec:matched-qwen}). This separates the benefit of execution order from the benefit of moving weights off the SSD.
-
-Long contexts add another decision: whether to score all visible keys or certify that some cannot enter the Top-$K$. We combine a finite-precision pruning certificate with exact tiled fallback and measure when pruning pays on captured queries. Separately, we check the whole model after a bounded-memory half-million-token prefill (Section~\ref{sec:indexer}).
+The resulting design suggests three empirical questions.
+First, how much expert traffic and time can scheduling and prefix sharing save at a fixed output budget?
+A matched four-Mac comparison reduces transformer rows from 45,056 to 1,313 and completes 4,096 twelve-token continuations in 132.63 rather than 260.44 seconds (Sections~\ref{sec:parallel-eval} and~\ref{sec:prefix}).
+Second, can the same working-set approach improve practical serving on both streamed and resident models?
+With a 512\,MiB expert slab, a 128-row Qwen3-30B-A3B wave completes the same short answers in 17.15 rather than 99.01 seconds; with resident weights, 32 concurrent continuations reach 143.86 rather than MLX-LM's 130.07 tokens/s on the same M4 and checkpoint (Section~\ref{sec:matched-qwen}).
+Third, how does the engine extend to physical clusters and long input histories?
+Two-wave cohorts increase late live-replacement throughput from 8.95 to 10.74 tokens/s on four Macs with identical output IDs, and a real 524,288-token DeepSeek prefix supports an exact 256-token append at 16.52\,GiB peak Metal allocation (Sections~\ref{sec:scaling} and~\ref{sec:indexer}).
+We use these results to select deployment settings by expert-union size, prefix reuse and index coherence.
 
 \begin{figure}[htbp]
 \centering
@@ -27,6 +44,6 @@ Long contexts add another decision: whether to score all visible keys or certify
  \draw[arr, dsorange] (disk.north) -- node[right, font=\footnotesize] {read missing weights} (cache.south);
  \node[above=0.18cm of cache, font=\small\bfseries] {24\,GB unified memory, one GPU};
 \end{tikzpicture}
-\caption{The full checkpoint lives on the SSD. Memory holds the frequently used weights and a changing set of experts. The router determines which expert records enter the buffers; the GPU consumes them in place. Engram lookup follows a separate row cache.}
+\caption{Demand-driven expert streaming on one 24\,GB MacBook Air. Resident weights and transient expert records share unified memory. The router selects records and the GPU computes directly from their buffers. Engram lookup follows a separate row cache.}
 \label{fig:overview}
 \end{figure}

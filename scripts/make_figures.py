@@ -19,7 +19,12 @@ OP = SWEEP[5.5]
 DECODE_TOKS = OP["tok_iw"]                      # 1.23 tok/s
 TOKEN_S, SSD_WAIT_S = OP["t_iw"], OP["wait_iw"] / 1e3
 DEMAND_GB, SPEC_GB = OP["demand_iw"], OP["spec_iw"]
-OPEN_ENDED_AGREEMENT = 86.0                     # top-1 vs. the API over 129 open-ended tokens
+LOGS = ROOT / "paper" / "logs"
+NIGHT = LOGS / "night18"
+
+
+def observations(name):
+    return [json.loads(line) for line in (NIGHT / name).read_text().splitlines()]
 
 SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif"
 MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'PingFang SC', 'Noto Sans Mono CJK SC', monospace"
@@ -76,23 +81,27 @@ def legend(x, y, items, gap=34):
 # ------------------------------------------------------------------------------ hero
 
 def hero():
-    """One square per GB of converted weights: resident, read per token (needed / read ahead), on SSD."""
+    """One square per GiB of converted weights, highlighting resident weights."""
     W, H = 1280, 520
     cols, cell, gap = 26, 17, 4
-    n_ram, n_dem, n_spec = round(RESIDENT_GB), max(1, round(DEMAND_GB)), max(1, round(SPEC_GB))
+    n_ram = round(RESIDENT_GB)
     gx, gy = 680, 100
     sq = []
     for i in range(TOTAL_GB):
         r, c = divmod(i, cols)
-        cls = "ram" if i < n_ram else "read" if i < n_ram + n_dem else "spec" if i < n_ram + n_dem + n_spec else "disk"
+        cls = "ram" if i < n_ram else "disk"
         sq.append(f'<rect class="{cls}" x="{gx + c * (cell + gap)}" y="{gy + r * (cell + gap)}" width="{cell}" height="{cell}" rx="3"/>')
     rows = -(-TOTAL_GB // cols)
     ly = gy + rows * (cell + gap) + 30
-    leg = (f'<rect class="ram" x="{gx}" y="{ly - 13}" width="16" height="16" rx="4"/><text class="t2" x="{gx + 24}" y="{ly}" font-size="18">{RESIDENT_GB:.1f} GB in memory</text>'
-           f'<rect class="read" x="{gx + 240}" y="{ly - 13}" width="16" height="16" rx="4"/><text class="t2" x="{gx + 264}" y="{ly}" font-size="18">read per token</text>'
-           f'<rect class="spec" x="{gx}" y="{ly + 17}" width="16" height="16" rx="4"/><text class="t2" x="{gx + 24}" y="{ly + 30}" font-size="18">read ahead in idle SSD time</text>'
-           f'<rect class="disk" x="{gx + 300}" y="{ly + 17}" width="16" height="16" rx="4"/><text class="t2" x="{gx + 324}" y="{ly + 30}" font-size="18">on the SSD</text>')
-    stats = [(f"{DECODE_TOKS:.2f}", "tok/s decode"), (f"{OPEN_ENDED_AGREEMENT:.0f}%", "top-1 match with the API"), ("16K", "token retrieval")]
+    leg = legend(gx, ly, [("ram", f"{RESIDENT_GB:.1f} GiB resident"), ("disk", "SSD weights")], gap=44)
+    frontier = max(r["context"] for r in observations("deepseek-real-long-frontier.jsonl") if r["stage"] == "done")
+    leased = [r["times_s"][0] for r in observations("deepseek-prefill-demand.jsonl")
+              if r["policy"] == "leased-double-buffer"]
+    cluster = json.loads((LOGS / "cluster_scaling.json").read_text())["runs"]
+    marathon = cluster["fan_p4_v5_marathon100_mixed64_b2560"]["tok_s_all"]
+    stats = [(f"{frontier / 1000:.0f}K", "real input tokens"),
+             (f"{sum(leased) / len(leased):.1f}", "4K first token (s)"),
+             (f"{marathon:.1f}", "tok/s on 4 Macs")]
     st = "".join(f'<text class="accent" x="{64 + j * 200}" y="440" font-size="44" font-weight="700">{v}</text>'
                  f'<text class="t2" x="{64 + j * 200}" y="470" font-size="17">{lab}</text>' for j, (v, lab) in enumerate(stats))
     body = f"""{card(W, H)}
@@ -100,14 +109,14 @@ def hero():
 <text class="t1" x="64" y="172" font-size="60" font-weight="700" letter-spacing="-1">DeepInfer-Mac</text>
 <text class="t1" x="64" y="232" font-size="33" font-weight="600">A 750B-class model</text>
 <text class="t1" x="64" y="274" font-size="33" font-weight="600">on a 24 GB MacBook Air.</text>
-<text class="t2" x="64" y="324" font-size="20">{TOTAL_GB} GB of weights, {RESIDENT_GB:.1f} GB in memory.</text>
-<text class="t2" x="64" y="354" font-size="20">Experts stream from the SSD; the next layer's</text>
-<text class="t2" x="64" y="384" font-size="20">likely experts are read while the GPU computes.</text>
+<text class="t2" x="64" y="324" font-size="20">{TOTAL_GB} GiB of weights, {RESIDENT_GB:.1f} GiB resident.</text>
+<text class="t2" x="64" y="354" font-size="20">Share expert reads and live prefixes across</text>
+<text class="t2" x="64" y="384" font-size="20">requests, on one Mac or a physical cluster.</text>
 {st}
-<text class="t3" x="{gx}" y="80" font-size="17">each square = 1 GB of converted weights</text>
+<text class="t3" x="{gx}" y="80" font-size="17">Each square = 1 GiB of converted weights</text>
 {''.join(sq)}
 {leg}"""
-    return svg(W, H, body, f"DeepInfer-Mac: {TOTAL_GB} GB of DeepSeek-V4.1-Flash weights, {RESIDENT_GB:.1f} GB in memory")
+    return svg(W, H, body, f"DeepInfer-Mac: {TOTAL_GB} GiB of DeepSeek-V4.1-Flash weights, {RESIDENT_GB:.1f} GiB resident")
 
 
 # ------------------------------------------------------------------------------ chat transcript
@@ -193,10 +202,10 @@ def architecture():
          '<text class="accent2" x="1010" y="150" font-size="17" font-weight="700" letter-spacing="1">INTERNAL SSD</text>',
          box(62, 172, 220, 120, "Attention", ["sparse attention,", "indexer, mHC"]),
          box(312, 172, 200, 120, "Router", ["6 of 384 experts", "+ next layer's guess"]),
-         box(542, 172, 256, 120, "Expert cache", ["LRU slots in MLX slabs", "guesses enter cold"]),
-         box(542, 318, 256, 104, "gather_qmm", ["all experts of the layer,", "one quantized matmul"]),
-         box(1008, 172, 214, 120, "Routed experts", ["40 × 384, 2–4-bit", f"{EXPERTS_GB} GB"]),
-         box(1008, 318, 214, 104, "Engram tables", ["4-bit rows", f"{ENGRAM_GB} GB"]),
+         box(542, 172, 256, 120, "Expert cache", ["MLX slab slots", "cycle replacement"]),
+         box(542, 318, 256, 104, "gather_qmm", ["demand groups,", "quantized matmuls"]),
+         box(1008, 172, 214, 120, "Routed experts", ["40 × 384, 2–4-bit", f"{EXPERTS_GB} GiB"]),
+         box(1008, 318, 214, 104, "Engram tables", ["4-bit rows", f"{ENGRAM_GB} GiB"]),
          arrow(282, 232, 310, 232), arrow(512, 232, 540, 232), arrow(670, 292, 670, 316),
          arrow(1006, 205, 800, 205, "read"), arrow(1006, 262, 800, 262, "spec"),
          '<text class="accent2" x="903" y="195" font-size="17" font-weight="600" text-anchor="middle">misses</text>',
@@ -211,23 +220,23 @@ def architecture():
     # time and memory bars at the 5.5 GB operating point
     y0, bx, bw = 520, 48, 540
     comp = TOKEN_S - SSD_WAIT_S
-    b.append(f'<text class="t1" x="{bx}" y="{y0}" font-size="21" font-weight="700">One token: {TOKEN_S:.2f} s ({DECODE_TOKS:.2f} tok/s)</text>')
+    b.append(f'<text class="t1" x="{bx}" y="{y0}" font-size="21" font-weight="700">Historical token: {TOKEN_S:.2f} s ({DECODE_TOKS:.2f} tok/s)</text>')
     ww = bw * SSD_WAIT_S / TOKEN_S
     b.append(f'<rect class="read" x="{bx}" y="{y0 + 18}" width="{ww - 1.5}" height="38" rx="4"/>')
     b.append(f'<rect class="ram" x="{bx + ww + 1.5}" y="{y0 + 18}" width="{bw - ww - 1.5}" height="38" rx="4"/>')
     b.append(f'<text class="t2" x="{bx}" y="{y0 + 86}" font-size="17">SSD wait {SSD_WAIT_S:.2f} s</text>')
     b.append(f'<text class="t2" x="{bx + bw}" y="{y0 + 86}" font-size="17" text-anchor="end">compute {comp:.2f} s</text>')
-    b.append(f'<text class="t3" x="{bx}" y="{y0 + 116}" font-size="17">5.5 GB cache · per token {DEMAND_GB:.1f} GB needed, {SPEC_GB:.1f} GB read ahead</text>')
+    b.append(f'<text class="t3" x="{bx}" y="{y0 + 116}" font-size="17">5.5 GiB requested · per token {DEMAND_GB:.1f} GB needed, {SPEC_GB:.1f} GB read ahead</text>')
     mx_, mw = 680, 552
-    b.append(f'<text class="t1" x="{mx_}" y="{y0}" font-size="21" font-weight="700">Where the 24 GB go</text>')
-    parts = [("ram", RESIDENT_GB, "weights", f"{RESIDENT_GB:.1f}"), ("read", 5.5, "cache", "5.5"), ("disk", 24 - RESIDENT_GB - 5.5, "macOS, apps, KV", "≥9")]
+    b.append(f'<text class="t1" x="{mx_}" y="{y0}" font-size="21" font-weight="700">Historical memory allocation</text>')
+    parts = [("ram", RESIDENT_GB, "weights", f"{RESIDENT_GB:.1f}"), ("read", 7.091, "cache", "7.1"), ("disk", 24 - RESIDENT_GB - 7.091, "other + KV", "9.3")]
     x = mx_
     for i, (cls, gb, lab, val) in enumerate(parts):
         w = mw * gb / 24
         b.append(f'<rect class="{cls}" x="{x + (1.5 if i else 0)}" y="{y0 + 18}" width="{w - 3}" height="38" rx="4"/>')
-        b.append(f'<text class="t2" x="{x + 2}" y="{y0 + 86}" font-size="17">{lab} {val} GB</text>')
+        b.append(f'<text class="t2" x="{x + 2}" y="{y0 + 86}" font-size="17">{lab} {val} GiB</text>')
         x += w
-    b.append(f'<text class="t3" x="{mx_}" y="{y0 + 116}" font-size="17">The cache sizes itself so that macOS keeps ≥ 9 GB.</text>')
+    b.append(f'<text class="t3" x="{mx_}" y="{y0 + 116}" font-size="17">5.5 GiB requested; 7.091 GiB reserved by the old allocator.</text>')
     return svg(W, H, "\n".join(b), "How DeepInfer-Mac streams experts from the SSD, and where time and memory go")
 
 
@@ -242,19 +251,16 @@ def speed():
     X = lambda c: px + (c - xmin) / (xmax - xmin) * pw  # noqa: E731
     Y = lambda v: py + ph - (v - ymin) / (ymax - ymin) * ph  # noqa: E731
     b = [card(W, H),
-         '<text class="t1" x="48" y="58" font-size="28" font-weight="700">Decode speed vs. expert cache size</text>',
-         '<text class="t2" x="48" y="90" font-size="19">MacBook Air M4, 24 GB · both settings interleaved in one process, 3 prompts × 3 rounds per point</text>']
+         '<text class="t1" x="48" y="58" font-size="28" font-weight="700">Historical decode sweep</text>',
+         '<text class="t2" x="48" y="90" font-size="19">M4 Air, 24 GB · advancing token stream, 3 prompts × 3 rounds per point</text>']
     for v in (0.6, 0.8, 1.0, 1.2, 1.4):
         b.append(f'<line class="grid" x1="{px}" y1="{Y(v)}" x2="{px + pw}" y2="{Y(v)}" stroke-width="1"/>'
                  f'<text class="t3" x="{px - 14}" y="{Y(v) + 6}" font-size="17" text-anchor="end">{v:.1f}</text>')
     for c in (2.5, 3.5, 4.5, 5.5, 6.5):
-        b.append(f'<text class="t3" x="{X(c)}" y="{py + ph + 30}" font-size="17" text-anchor="middle">{c:g} GB</text>')
+        b.append(f'<text class="t3" x="{X(c)}" y="{py + ph + 30}" font-size="17" text-anchor="middle">{c:g} GiB</text>')
     b.append(f'<line class="axis" x1="{px}" y1="{py + ph}" x2="{px + pw}" y2="{py + ph}" stroke-width="1.5"/>')
     b.append(f'<text class="t2" x="{px - 78}" y="{py + ph / 2}" font-size="17" transform="rotate(-90 {px - 78} {py + ph / 2})" text-anchor="middle">tokens/s</text>')
-    b.append(f'<text class="t2" x="{px + pw / 2}" y="{py + ph + 62}" font-size="17" text-anchor="middle">expert cache size</text>')
-    safe = X(6.0)
-    b.append(f'<line class="axis" x1="{safe}" y1="{py}" x2="{safe}" y2="{py + ph}" stroke-width="1" stroke-dasharray="4 4"/>'
-             f'<text class="t3" x="{safe - 8}" y="{py + ph - 12}" font-size="16" text-anchor="end">keeps 9 GB for macOS ←</text>')
+    b.append(f'<text class="t2" x="{px + pw / 2}" y="{py + ph + 62}" font-size="17" text-anchor="middle">requested expert cache</text>')
     for key, cls, dcls, lab in (("tok_ov", "l-ov", "d-ov", "without speculation"), ("tok_iw", "l-iw", "d-iw", "with speculation")):
         pts = " ".join(f"{X(r['cache']):.1f},{Y(r[key]):.1f}" for r in rows)
         b.append(f'<polyline class="{cls}" points="{pts}" fill="none" stroke-width="3"/>')
@@ -267,7 +273,7 @@ def speed():
         b.append(f'<text class="t2" x="{X(last["cache"]) + 18}" y="{Y(last[key]) + 24}" font-size="16">{lab}</text>')
     for r in rows:  # paired speed-up above each pair of points
         b.append(f'<text class="accent3" x="{X(r["cache"])}" y="{Y(r["tok_iw"] + r["tok_ci_iw"]) - 14}" font-size="17" font-weight="700" text-anchor="middle">+{(r["ratio"] - 1) * 100:.0f}%</text>')
-    b.append(legend(px, py + ph + 102, [("d-ov", "without speculation"), ("d-iw", "idle-window speculation (default)")]))
+    b.append(legend(px, py + ph + 102, [("d-ov", "without speculation"), ("d-iw", "idle-window speculation")]))
     return svg(W, H, "\n".join(b), "Decode speed against expert cache size, with and without idle-window speculation")
 
 
@@ -291,7 +297,7 @@ def timeline():
     span = 100.0  # ms shown
     b = [card(W, H),
          '<text class="t1" x="48" y="58" font-size="28" font-weight="700">Filling the SSD\'s idle time</text>',
-         '<text class="t2" x="48" y="90" font-size="19">Four decode layers from real traces (5 GB cache). Without speculation, the SSD waits while the GPU works.</text>']
+         '<text class="t2" x="48" y="90" font-size="19">Four decode layers from historical traces (5 GiB requested). Without speculation, the SSD waits while the GPU works.</text>']
     busy_pct = {"off": 62, "spec": 73}  # SSD busy share of the whole (median) traced step, paper/logs/trace_clean_*.json
     for pi, (key, title) in enumerate((("off", "Without speculation"), ("spec", "Idle-window speculation"))):
         ev = d[key]["events"]

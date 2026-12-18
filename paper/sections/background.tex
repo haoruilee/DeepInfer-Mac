@@ -16,11 +16,11 @@ Converted checkpoint & 337.6\,GiB; mixed 2/3/4-bit routed experts and 4-bit Engr
 Resident weights & 7.6\,GiB; mainly attention, shared experts and routing \\
 Machine & MacBook Air M4, 10-core GPU, 24\,GB unified memory \\
 Storage & 1\,TB internal SSD \\
-Workload & One sequence at a time; inference runs locally \\
+Workload & Local inference, from one stream to concurrent waves \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 Prior work has established that sparse activation can make flash storage useful for inference \citep{llmflash,powerinfer,moeoffload}. We ask how far that separation extends to a much larger MoE on a small unified-memory machine. A server sends token activations to devices that already hold the experts. In contrast, this machine has only one GPU. As a result, it brings the experts to the token. This reversal of data movement makes the storage path central to the design.
 
-The resource tradeoff is direct. On the one hand, a larger expert cache avoids more storage reads. On the other hand, it takes memory from activations, sequence state and the operating system. Moreover, more simultaneous reads may keep the SSD busy, while they also hold more buffers out of reuse. Therefore, the runtime must manage these demands together. Otherwise, a nominally small cache can still leave too little room to execute the next layer.
+The resource tradeoff is direct. On the one hand, a larger expert cache avoids more storage reads. On the other hand, it takes memory from activations, sequence state and the operating system. Moreover, more simultaneous reads may keep the SSD busy, while they also hold more buffers out of reuse. Therefore, the runtime must manage these demands together. The runtime sizes the expert slab jointly with the activations and sequence state needed to execute the next layer.

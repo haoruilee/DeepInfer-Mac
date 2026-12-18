@@ -39,10 +39,10 @@
 <text class="accent2" x="1010" y="150" font-size="17" font-weight="700" letter-spacing="1">INTERNAL SSD</text>
 <rect class="box" x="62" y="172" width="220" height="120" rx="10" stroke-width="1.5"/><text class="t1" x="172.0" y="206" font-size="21" font-weight="600" text-anchor="middle">Attention</text><text class="t2" x="172.0" y="234" font-size="17" text-anchor="middle">sparse attention,</text><text class="t2" x="172.0" y="259" font-size="17" text-anchor="middle">indexer, mHC</text>
 <rect class="box" x="312" y="172" width="200" height="120" rx="10" stroke-width="1.5"/><text class="t1" x="412.0" y="206" font-size="21" font-weight="600" text-anchor="middle">Router</text><text class="t2" x="412.0" y="234" font-size="17" text-anchor="middle">6 of 384 experts</text><text class="t2" x="412.0" y="259" font-size="17" text-anchor="middle">+ next layer's guess</text>
-<rect class="box" x="542" y="172" width="256" height="120" rx="10" stroke-width="1.5"/><text class="t1" x="670.0" y="206" font-size="21" font-weight="600" text-anchor="middle">Expert cache</text><text class="t2" x="670.0" y="234" font-size="17" text-anchor="middle">LRU slots in MLX slabs</text><text class="t2" x="670.0" y="259" font-size="17" text-anchor="middle">guesses enter cold</text>
-<rect class="box" x="542" y="318" width="256" height="104" rx="10" stroke-width="1.5"/><text class="t1" x="670.0" y="352" font-size="21" font-weight="600" text-anchor="middle">gather_qmm</text><text class="t2" x="670.0" y="380" font-size="17" text-anchor="middle">all experts of the layer,</text><text class="t2" x="670.0" y="405" font-size="17" text-anchor="middle">one quantized matmul</text>
-<rect class="box" x="1008" y="172" width="214" height="120" rx="10" stroke-width="1.5"/><text class="t1" x="1115.0" y="206" font-size="21" font-weight="600" text-anchor="middle">Routed experts</text><text class="t2" x="1115.0" y="234" font-size="17" text-anchor="middle">40 × 384, 2–4-bit</text><text class="t2" x="1115.0" y="259" font-size="17" text-anchor="middle">208 GB</text>
-<rect class="box" x="1008" y="318" width="214" height="104" rx="10" stroke-width="1.5"/><text class="t1" x="1115.0" y="352" font-size="21" font-weight="600" text-anchor="middle">Engram tables</text><text class="t2" x="1115.0" y="380" font-size="17" text-anchor="middle">4-bit rows</text><text class="t2" x="1115.0" y="405" font-size="17" text-anchor="middle">114 GB</text>
+<rect class="box" x="542" y="172" width="256" height="120" rx="10" stroke-width="1.5"/><text class="t1" x="670.0" y="206" font-size="21" font-weight="600" text-anchor="middle">Expert cache</text><text class="t2" x="670.0" y="234" font-size="17" text-anchor="middle">MLX slab slots</text><text class="t2" x="670.0" y="259" font-size="17" text-anchor="middle">cycle replacement</text>
+<rect class="box" x="542" y="318" width="256" height="104" rx="10" stroke-width="1.5"/><text class="t1" x="670.0" y="352" font-size="21" font-weight="600" text-anchor="middle">gather_qmm</text><text class="t2" x="670.0" y="380" font-size="17" text-anchor="middle">demand groups,</text><text class="t2" x="670.0" y="405" font-size="17" text-anchor="middle">quantized matmuls</text>
+<rect class="box" x="1008" y="172" width="214" height="120" rx="10" stroke-width="1.5"/><text class="t1" x="1115.0" y="206" font-size="21" font-weight="600" text-anchor="middle">Routed experts</text><text class="t2" x="1115.0" y="234" font-size="17" text-anchor="middle">40 × 384, 2–4-bit</text><text class="t2" x="1115.0" y="259" font-size="17" text-anchor="middle">208 GiB</text>
+<rect class="box" x="1008" y="318" width="214" height="104" rx="10" stroke-width="1.5"/><text class="t1" x="1115.0" y="352" font-size="21" font-weight="600" text-anchor="middle">Engram tables</text><text class="t2" x="1115.0" y="380" font-size="17" text-anchor="middle">4-bit rows</text><text class="t2" x="1115.0" y="405" font-size="17" text-anchor="middle">114 GiB</text>
 <line class="wire" x1="282" y1="232" x2="310" y2="232" stroke-width="2.5"/><path class="ah" d="M310 232 l-11 -6 v12 z"/>
 <line class="wire" x1="512" y1="232" x2="540" y2="232" stroke-width="2.5"/><path class="ah" d="M540 232 l-11 -6 v12 z"/>
 <line class="wire" x1="670" y1="292" x2="670" y2="316" stroke-width="2.5"/><path class="ah" d="M670 316 l-6 -11 h12 z"/>
@@ -54,18 +54,18 @@
 <text class="accent3" x="903" y="336" font-size="17" font-weight="600" text-anchor="middle">misses land</text>
 <line class="wire-read" x1="1115" y1="422" x2="1115" y2="444" stroke-width="2" stroke-dasharray="5 4"/><line class="wire-read" x1="1115" y1="444" x2="172" y2="444" stroke-width="2" stroke-dasharray="5 4"/><line class="wire-read" x1="172" y1="444" x2="172" y2="306" stroke-width="2" stroke-dasharray="5 4"/><path class="ah-read" d="M172 294 l-6 12 h12 z"/>
 <text class="t2" x="330" y="434" font-size="16" text-anchor="middle">Engram rows (layers 1, 14)</text>
-<text class="t1" x="48" y="520" font-size="21" font-weight="700">One token: 0.82 s (1.23 tok/s)</text>
+<text class="t1" x="48" y="520" font-size="21" font-weight="700">Historical token: 0.82 s (1.23 tok/s)</text>
 <rect class="read" x="48" y="538" width="278.2818075299629" height="38" rx="4"/>
 <rect class="ram" x="329.2818075299629" y="538" width="258.7181924700371" height="38" rx="4"/>
 <text class="t2" x="48" y="606" font-size="17">SSD wait 0.42 s</text>
 <text class="t2" x="588" y="606" font-size="17" text-anchor="end">compute 0.39 s</text>
-<text class="t3" x="48" y="636" font-size="17">5.5 GB cache · per token 1.2 GB needed, 0.8 GB read ahead</text>
-<text class="t1" x="680" y="520" font-size="21" font-weight="700">Where the 24 GB go</text>
+<text class="t3" x="48" y="636" font-size="17">5.5 GiB requested · per token 1.2 GB needed, 0.8 GB read ahead</text>
+<text class="t1" x="680" y="520" font-size="21" font-weight="700">Historical memory allocation</text>
 <rect class="ram" x="680" y="538" width="171.79999999999998" height="38" rx="4"/>
-<text class="t2" x="682" y="606" font-size="17">weights 7.6 GB</text>
-<rect class="read" x="856.3" y="538" width="123.5" height="38" rx="4"/>
-<text class="t2" x="856.8" y="606" font-size="17">cache 5.5 GB</text>
-<rect class="disk" x="982.8" y="538" width="247.69999999999996" height="38" rx="4"/>
-<text class="t2" x="983.3" y="606" font-size="17">macOS, apps, KV ≥9 GB</text>
-<text class="t3" x="680" y="636" font-size="17">The cache sizes itself so that macOS keeps ≥ 9 GB.</text>
+<text class="t2" x="682" y="606" font-size="17">weights 7.6 GiB</text>
+<rect class="read" x="856.3" y="538" width="160.093" height="38" rx="4"/>
+<text class="t2" x="856.8" y="606" font-size="17">cache 7.1 GiB</text>
+<rect class="disk" x="1019.3929999999999" y="538" width="211.10699999999994" height="38" rx="4"/>
+<text class="t2" x="1019.8929999999999" y="606" font-size="17">other + KV 9.3 GiB</text>
+<text class="t3" x="680" y="636" font-size="17">5.5 GiB requested; 7.091 GiB reserved by the old allocator.</text>
 </svg>

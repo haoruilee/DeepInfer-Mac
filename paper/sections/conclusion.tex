@@ -1,7 +1,8 @@
 \section{Discussion and conclusion}
 \label{sec:conclusion}
-The most useful measure of batch size depends on the resource. Storage sees the union of selected experts. The transformer sees the number of distinct live prefixes. The sampler sees every requested continuation. Charging all three for the same number of rows overstates the work needed for repeated sampling and obscures why that advantage fades with depth.
-
-These measurements expose different bottlenecks. Demand-first scheduling cuts exposed SSD wait at almost the same expert payload; lossless activation packing reduces Wi-Fi traffic with little change in decode rate. Filling wide waves gives SSD-backed extraction high burst capacity, at the cost of a later first reply. Once the weights fit, the gain comes from reusing expert tiles within a decode wave or KV pages across document branches. These tradeoffs favor separate settings for interactive replies and queued jobs.
-
-For long contexts, exact index selection and an exact forward replay answer different questions. We check both on a real half-million-token prefill. One captured slab benefits from certified pruning, whereas the full replay's low-coherence queries lead the default policy to score dense tiles. The engine can use these signals directly: the live-prefix fraction for branching, the expert union for storage demand, and the surviving key fraction for index selection.
+DeepInfer-Mac uses working-set-aware execution to make large-model inference viable within laptop memory.
+The storage path shares the union of required experts, transformer execution shares identical live prefixes, and independent sampling preserves the requested number of continuations.
+Demand-first scheduling and wider waves reduce the cost of SSD-backed inference; resident Qwen workloads benefit from expert-tile and KV-page reuse.
+Our matched comparisons measure these gains on a single M4 and across four physical Macs, while a real half-million-token DeepSeek prefix establishes bounded-memory execution with exact append selection.
+The useful deployment signals are the expert union, the live-prefix fraction and query coherence.
+They favor resident concurrency for interactive requests, shared-prefix execution for recurring documents, and wide SSD-backed waves for queued generation.

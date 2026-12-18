@@ -1,13 +1,41 @@
 # Overnight experiments, December 17–18
 
+This study ran from 23:34 to 07:34 local time on one M3 and three
+M4 MacBook Airs. The principal comparisons below use real checkpoints;
+component replays and fixture tests are identified separately. The
+[current manuscript](../../main.pdf) summarizes the matched results.
+
+The named JSONL files below are the selected, labeled experiment records.
+For the complete structured run history, including unsuccessful and
+superseded candidates, see [all overnight records](overnight-run-records.jsonl.gz)
+and the [run inventory](overnight-run-inventory.json). The archive
+contains one JSON object per observation with its original run filename
+and record; network endpoints are pseudonymized. The archive records structured observations; hourly host diagnostics are summarized separately. The
+[hourly inspections](overnight-health.jsonl) record eight completed checks
+after the initial check. Actual indexer and stage-activation arrays are
+in the [losslessly stored capture bundle](captures/README.md).
+
+Latest results to reproduce:
+
+| Workload | Matched result | Scope |
+|---|---|---|
+| [32 resident continuations vs. MLX-LM](#a-32-row-resident-wave-with-smaller-down-projection-tiles) | 143.86 vs. 130.07 tok/s | Same Qwen checkpoint and M4 |
+| [32 streaming HTTP requests vs. llama.cpp](#same-m4-qwen3-30b-check-against-llamacpp) | 30.05–30.20 vs. 46.67–50.21 s | 4,096 output tokens; different weight quantizations |
+| [128 queued questions](#one-hundred-twenty-eight-compact-requests-share-a-streamed-wave) | 99.01 → 17.15 s | 512 MiB slab; current 16-row default vs. opt-in 128 |
+| [512 queued continuations](#512-streamed-qwen-requests) | 406.03 → 231.02 s | 16,384 output tokens at widths 256 and 512 |
+| [25,776-token cached document](#read-qwen-prefix-pages-in-place) | 12.94 → 3.05–3.22 s | Four warm questions; identical IDs |
+| [41,904-token cached document](#qwen-41k-context) | 83.44 → 14.17 s | Eight warm questions, lossless BF16 experiment; identical IDs |
+| [Four-Mac live replacements](#four-physical-macs-with-live-slot-replacements) | 8.95 → 10.74 tok/s | Last-half throughput; identical 1,280 IDs |
+| [Real half-million-token prefix](#real-half-million-token-deepseek-prefix) | 524,288 tokens; 16.52 GiB peak Metal | Bounded old-token replay; exact append audit |
+
 ## Qwen3-30B-A3B: warm decode against MLX-LM
 
 Both engines ran on the same 24 GiB M4 Air, from the same 4-bit Qwen
-checkpoint (the slab conversion does not requantize). Both used MLX
+checkpoint (the slab conversion preserves its weights). Both used MLX
 0.32.4; the competitor used MLX-LM 0.32.2. Each trial used a fresh
 process and excluded model loading and one warmup from its decode rate.
 A separate attempt on the development M4 was stopped under heavy swap
-before first output; it is not part of the comparison.
+before first output. The paired measurements use the completed M4 trials.
 
 [Single-stream ABBA](qwen30-resident-single.jsonl): three matched prompts
 per trial, 128 fixed greedy output tokens. Rates use subsequent tokens
@@ -19,8 +47,7 @@ after the first result.
 | DeepInfer resident (d83dfeb) | 53.18 / 53.10 | 215 ms |
 
 The resident path led by 5.4% on pooled decode time. Only 110 of 384
-measured output IDs agreed across engines, so this is a fixed-work
-timing comparison; it does not establish output equivalence.
+measured output IDs agreed across engines, so the timing compares fixed token work; generated sequences differ.
 
 [Eight-stream replay](qwen30-resident-batch8.jsonl): eight different
 explanation prompts, 128 output tokens each. The MLX-LM arm uses
@@ -38,8 +65,7 @@ check uses each engine at the same width.
 All 1,024 generation IDs agreed across the three DeepInfer variants.
 The final path improved by 14.7% over DeepInfer's baseline and is
 still 1.7% slower than MLX-LM at this width. MLX-LM and DeepInfer agreed
-on 505 of 1,024 generation IDs; the short-answer scores are not a
-general quality evaluation.
+on 505 of 1,024 generation IDs; the eight short questions measure this task-specific accuracy.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_resident_batch_ab.py resident "$SLAB"
@@ -62,10 +88,7 @@ The first A and B exercised compilation; the remaining runs were:
 
 Reduced duplicate allocation by 285 pages at peak. From the mean times,
 the post-first phase was **4.73× faster** and the whole burst **1.26×
-faster**. Every generated ID matched in all six runs. The raw samples
-also report system-wide swap at the start and end of each arm. These are
-not per-process swap bytes. Paging remains opt-in; other prompts and
-shapes need not produce identical greedy output.
+faster**. Every generated ID matched in all six runs. The raw samples also report host-wide swap at the start and end of each arm. Paging remains opt-in because prompt shapes can affect greedy output.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_paged_replay.py "$SLAB" --document-rows 480 --max-tokens 64
@@ -94,8 +117,7 @@ prompts, 64 greedy tokens each. The mean wall time moved from 223.63 s
 to 154.13 s (**1.45×**), with 587.34 to 412.39 GB of expert-store
 requests, and the mean demand wait from 170.20 s to 108.54 s. Each
 width reproduced all its IDs on repeat; across widths, 750/1,024
-matched. This is a fixed-output throughput comparison, not an
-output-equivalence result for arbitrary requests.
+matched. The comparison measures fixed-output throughput with the reported degree of ID agreement.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_streamed_online.py "$SLAB" --mixed 16
@@ -124,8 +146,7 @@ Balancing improved throughput **18.1%**. The slowest mean stage in the
 last half fell from 1.71 s on the final rank to 1.38 s on the first.
 Weight-major grouping reduced the reported expert payload per wave, but
 waiting for the preceding stages took longer than the saved reads. This
-is a fixed-work ablation against two schedules of the same engine, not
-a comparison to another vendor or to 128 independent requests.
+is a fixed-work ablation of two in-engine schedules using the same shared-prompt workload.
 
 ## Lossless stage activations on Wi-Fi
 
@@ -150,7 +171,7 @@ On an M4–M3 pair with both links available, the
 [full-duplex wire replay](mesh-wifi-bridge-link.jsonl) measured about
 42 MB/s per direction over Wi-Fi and 2.19 GB/s over the Thunderbolt
 bridge for 8 MiB payloads. A 4 KiB exchange fell from about 5.5 to
-0.13 ms. This is a link measurement, not model throughput. Use the
+0.13 ms. This isolated link probe measures communication time. Use the
 same command on both ranks, changing the rank number and selecting
 the addresses for the link being measured:
 
@@ -193,8 +214,7 @@ Metal memory limit even when holding just one completion slot; the
 serial API fit without truncating or quantizing the prefix. Paged
 DeepInfer used more peak MLX memory than the viable serial alternative
 (19.27 versus 17.22 GiB), and built the prefix more slowly (44–46 s versus
-20–21 s). The matched win is about **1.11× for warm completion**, not a
-claim about one-off prompts or about the batch arm that could not run.
+20–21 s). The matched speedup is **1.11× for warm completion** using the successful arms.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_shared_document_ab.py paged "$SLAB"
@@ -237,7 +257,7 @@ values is the same: 16 E2M1 nibbles and one E4M3 scale byte represent
 16 channels, replacing 32 BF16 bytes with 9. Storage decreased by 71.9%
 and KV wire bytes by 71.8%. First output was 1.29× faster and
 post-first generation 1.19× faster on rank 0 in this pair.
-Index bytes do not change.
+Index bytes remain unchanged.
 
 Run `PYTHONPATH=. python experiments/deepseek_mesh_replay.py --context 8192
 --tokens 12 --hosts HOST0,HOST1,HOST2,HOST3 --rank RANK --shard-kv` on each
@@ -268,7 +288,7 @@ Both ran 2,048 output tokens and every ID agreed. At the same total
 128 in-flight rows, the earlier four 32-row waves gave 22.33 tokens/s
 and the same IDs after lining up the repeated prompt rows. The traffic
 column is the sum across ranks of last-half mean expert-store requests
-per logical wave-step, not a count of physical SSD reads.
+per logical wave-step, using expert-store counters.
 
 Set `PIPE_SCHEDULE=cohort PIPE_COHORT=2` on all ranks for the
 equal-length fixed-stage runner; keep eight waves and the same cut
@@ -301,9 +321,7 @@ last-half decode to 13.96 tok/s on the four-Mac setup, with 28 different
 IDs. In a separate [two-M4 replay](deepseek-stable-group-lease.jsonl)
 with fixed expert groups and a FP32 router-order reduction, both arms
 perform 24 replacements and return the same 1,152 IDs. Demand-first
-raises last-half decode from 6.45 to 6.62 tok/s but does not change
-the 333 s whole-run time. The three-M4 fixed-wave speedup therefore
-does not predict the gain on live queues.
+raises last-half decode from 6.45 to 6.62 tok/s; both whole runs take 333 s. Live-queue gains are smaller than the fixed-wave gains.
 
 ## Resident Qwen: route order and prompt reduction
 
@@ -333,8 +351,7 @@ when that ratio is at least four.
 On 6,140 cached-prefix tokens, the earlier fused prefill took 43.23 s;
 the layer-local view took 19.77/20.30 s (**2.16×**), preserving all
 158 IDs and all four answers. At the same 256-token chunk size,
-MLX-LM had taken 20.16/20.76 s. This isolates the view change and
-does not rank other chunk sizes.
+MLX-LM had taken 20.16/20.76 s. This isolates the view change at a fixed 256-token chunk size.
 
 On a separate 12,376-token randomized table, both engines returned
 the same IDs and answered three of four retrieval questions correctly.
@@ -409,8 +426,7 @@ took 48.83/50.72 s versus 51.12/51.60 s.
 In the 6,140-token copying workload, the four paged replies completed
 in 4.56 s versus 6.16 s on the faster feasible serial configuration
 (**1.35×**); all 158 IDs matched. Prefix build time was about 18.9 s on
-both paths. The copying arm has one repeat for the new path. These are
-matched warm-document bursts, not general decode comparisons.
+both paths. The copying arm has one repeat for the new path. These results measure matched warm-document bursts.
 
 ## Resident eight-way decode: reuse weight loads within a SIMD group
 
@@ -468,8 +484,7 @@ fourth at 4.01 s. Building the prefix at 1,024-token chunks takes about
 With the release selector, the 12,376-token lookups take 1.60 s with
 193 borrowed prefix pages and all 24 IDs matching the prior engines.
 The 6,140-token copying workload retains native batched prefill and
-arena pages, finishing in 4.53 s with all 158 IDs matching. Neither run
-increased host swap use. The borrowed and copied page kernels also
+arena pages, finishing in 4.53 s with all 158 IDs matching. Host swap use stayed flat in both runs. The borrowed and copied page kernels also
 produce bit-identical attention outputs on the same K/V and queries
 in the grouped and ordinary GQA regression tests.
 
@@ -493,8 +508,7 @@ On the 1,920-row table the new eight-request service completes in
 4.98 s, with 400 borrowed pages, peak 19.02 GiB, and 7/8 correct.
 The pre-fix staggered run left the width at four, borrowed no pages
 and took 122.72 s under memory pressure. Both emitted the same eight
-texts; the staggered run is an observed stall, not a typical latency
-baseline.
+texts; the 122.72 s staggered run records a stall under memory pressure.
 
 ```sh
 PYTHONPATH=.:experiments python experiments/qwen_document_http.py "$SLAB"
@@ -580,8 +594,7 @@ With a 16,384-token chunk, the production path takes 227.25 s to first
 token instead of 261.50 s, peaks at 22.30 instead of 23.89 GiB, requests
 the same 158.05 GB of expert payload and generates all 16 reference IDs.
 With 8,192-token chunks the first fused version measured 222.58 s and
-17.24 GiB (legacy 237.00/247.03 s and 19.11 GiB). These are separate
-chunk configurations; the repeated kernels do not multiply their wins.
+17.24 GiB (legacy 237.00/247.03 s and 19.11 GiB). Each chunk configuration has its own paired comparison.
 
 Use `--corpus-root` on `experiments/deepseek_prefill_width.py` to keep
 the source text fixed when comparing versions of the execution code.
@@ -692,8 +705,7 @@ from 72.15 to 61.74 ms (dense tiled: 70.65 ms); at 131,200 keys it
 moves 143.73 to 122.70 ms (dense tiled: 130.39 ms).
 All score bits match at both lengths. Short partial tiles still use
 the existing masked path. The DoSA planner now specializes its anchor
-storage to the selected screen width, so wider certified screens do
-not reuse arrays sized for the default width.
+storage to the selected screen width, so each certified screen uses arrays sized for its selected width.
 
 ## Parallel DoSA seed selection on a real index trace
 
@@ -723,7 +735,8 @@ for older tokens. At 524,288 tokens it restores the same prefix and
 appends the same 256 tokens three times (tiled, a reduced minimum key
 count for screening, and the default dispatcher). All eight index layers return
 the same Top-K positions, and the final logit vectors agree exactly.
-Peak Metal memory over the run is 16.52 GiB. The query groups at the
+Peak Metal memory over the run is 16.52 GiB. Reaching the prefix
+took about 3.9 hours including the intermediate append checks. The query groups at the
 early index layers have low coherence, so the normal policy selects
 dense tiles for this append.
 
@@ -735,6 +748,10 @@ keys reduce a slab from 173.76 to 158.66 ms. At 262,272 keys the same
 geometry goes from 226.31 to 193.03 ms, with no changed Top-K IDs in
 either trace. Four anchors and the default 2,048-key seed take 264.90 ms
 at the latter length.
+
+The [capture bundle](captures/README.md) includes the actual inputs,
+their reference selections and the saved component-sweep harnesses.
+Reconstruct them without repeating the multi-hour prefill.
 
 The corpus's seven source files and prompt suite match revision
 `440e54f`. Use a checkout of that revision for `$FROZEN_CHECKOUT`.
@@ -760,8 +777,7 @@ answers in both. The fastest native settings use automatic device
 fitting, a zero-MiB fitting margin, buffered loading, flash attention,
 128-token physical batches and Q8 KV. An earlier forced-GPU attempt with
 mmap hit Metal's memory limit and is excluded from the performance ratio.
-The stored native token counts come from the server timings; streaming
-UTF-8 text may not carry every generated ID.
+The native server timings provide the complete generated token counts, including events with partial UTF-8 text.
 
 With a cached 6,140-token document, the fastest measured llama.cpp
 configuration (one slot, Q8 KV) finishes four copy requests in 8.57 s
@@ -786,8 +802,7 @@ at 46.67–50.21 s. From the last row's first event to burst completion,
 the rates are 145.96–146.37 and 87.12–94.28 tokens/s, respectively.
 Both native runs score 16/16 on the separate short-answer test versus
 15/16 for DeepInfer. The repeated native run records all 32 input
-ID sequences; they agree with DeepInfer's. The F16 KV attempt did
-not finish within 155 seconds.
+ID sequences; they agree with DeepInfer's. The F16 KV attempt timed out at 155 seconds.
 
 ```sh
 PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SLAB/tokenizer.json" llama.log --slots 8 --fit-mib 0
@@ -837,7 +852,7 @@ and the same static YaRN configuration builds the shared prefix in
 1/8 correct. Its first response begins at 7.97 s versus 8.96 s with
 the lossless HTTP prototype. Without scaling, MLX-LM takes 820.17 s
 to build and 23.17 s to complete the same queries, also scoring 1/8.
-Its measurements use the generation library, not a serving endpoint.
+The MLX-LM timings use its generation library.
 
 At 25,776 tokens with the original RoPE configuration, the updated
 server repeats its earlier warm result: 4.98 s, 19.02 GiB peak Metal

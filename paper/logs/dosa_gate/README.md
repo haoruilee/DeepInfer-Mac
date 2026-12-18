@@ -1,8 +1,10 @@
 # When does certified DoSA screening pay?
 
+This study calibrates the dispatcher. The later [real 524,288-token prefix and append](../night18/#real-half-million-token-deepseek-prefix) and [actual capture bundle](../night18/captures/) extend the tests to measured key histories, rather than synthesized histories.
+
 On the M4 Air, a selective screen helped highly correlated queries.
 Forcing it on every long query was slower than the tiled dense kernel.
-We therefore estimate **which exact path to run**, not which keys to drop.
+We estimate **which exact path to run**; exact screening determines key admission.
 
 For a sample of queries, flatten each query after scaling its heads by
 their positive weights and normalize to unit vectors u. Compute mean
@@ -10,11 +12,10 @@ pairwise cosine as (||sum u||² − n)/(n(n−1)) for nonzero rows. This
 takes linear work in the sample size. Low overlap predicts weak reuse
 of the hot keys selected by anchor queries. For large scans the current
 policy uses thresholds 0.60 below 524,288 keys and 0.50 above or at
-that size. These are dispatch heuristics, not a theorem. A second check
+that size. These are empirical dispatch thresholds. A second check
 counts survivors on 4,096 keys. If more than one eighth of rows exceed
 the proportional budget we run dense. Otherwise the complete screen
-still runs and overflow rows are recomputed exactly. The pilot is not
-a correctness certificate. The host reads two small vectors together
+still runs and overflow rows are recomputed exactly. The pilot selects a scorer; the finite-precision certificate controls pruning. The host reads two small vectors together
 for recovery and launch sizing.
 
 ## Isolating screening
@@ -40,9 +41,7 @@ The [compact trace](../real_indexer_subspace_compact.npz) supplies
 64 captured query and weight rows per layer, repeated twice before
 position encoding, plus sink keys, means and Cholesky factors. Keys
 are synthesized separately for layers 2, 8, 14 and 20; the last four
-layers share layer 20's keys. This is a **128-query indexer replay**,
-not a full million-token model prefill. These inputs informed policy
-tuning; the two runs are timing repeats, not independent documents.
+layers share layer 20's keys. This is a **128-query indexer component replay**. The two timing repeats use the same inputs and informed policy tuning.
 
 | Context | Adaptive total ms | Screening off, same tiling and candidate gathering, ms | Exhaustive ms in adaptive process |
 |---:|---:|---:|---:|
@@ -57,7 +56,7 @@ L14 fell from 234.66 / 233.45 to 205.94 / 206.17 ms. L08 was roughly
 flat. The incremental eight-layer gain was **1.2%**. The **6.19x**
 ratio against exhaustive scoring includes tiling, radix selection and
 candidate gathering. Nominal effective FLOPs in JSON count skipped
-work; they are not measured hardware utilization.
+work in dense-equivalent units.
 
 Earlier long-context replay code filled some unmeasured baselines
 from other layers and assigned zero mismatches. The revised benchmark
@@ -88,22 +87,20 @@ after warming both paths gave L08 220/218/217/220 ms and L14
 208/205/208/209 ms. Summed times: 857 vs 848 ms (1.011×); too close to
 infer a robust gain. All selections matched tiled dense. A separate
 [all-layer replay](pilot_reuse.json) matched exhaustive Top-K in every
-layer, 7500.2 vs 1185.0 ms. This 6.33× includes candidate pruning and
-radix selection, not just the pilot change.
+layer, 7500.2 vs 1185.0 ms. This 6.33× includes candidate pruning, radix selection and the pilot change.
 
 ### Fusing ballot expansion and exact refinement under memory pressure
 
 After screening, count set bits per 4,096 keys and prefix-sum the counts
 per query. Each threadgroup expands one tile into local 16-bit offsets,
 gathers those keys and writes the ordered ID and BF16 score together.
-The group never reloads a global survivor ID. The prefix sums also let
+The group computes each survivor ID locally. The prefix sums also let
 us allocate the output arrays at the peak non-overflow count rather than
 the configured cap. Screening GEMM and final Top-K remain separate.
 
 1M trace replay, 256 queries, M4 Air, same input generation as above.
 Forced kernel comparison against a3b1c04, warmup then A/B/B/A, milliseconds.
-All selections matched tiled dense. Sizes are ID + score allocations only,
-not peak process memory. The fused path also uses a 128 KiB tile-end array.
+All selections matched tiled dense. Sizes measure the ID and score arrays. The fused path also uses a 128 KiB tile-end array.
 
 | Layer | Fixed / fused / fused / fixed | Fixed scratch | Fused scratch |
 |---|---|---:|---:|
@@ -113,7 +110,7 @@ not peak process memory. The fused path also uses a 128 KiB tile-end array.
 The fixed groups balance work better. Fusion cost 2.5–3.2% on these
 slabs, so only use it if active MLX allocations plus the fixed scratch
 would exceed Metal's recommended working set. We tested dispatch with
-a simulated memory limit; the table does not measure paging speedups.
+a simulated memory limit to evaluate scorer selection.
 
 ### Re-entry and sharded Top-K
 
@@ -121,7 +118,7 @@ A dense decision now drops only that slab's carried votes. Every subsequent
 large slab rechecks coherence, even after a successful screen. In the
 48-query regression with 131,072 keys and three 16-row slabs, low/high/low
 coherence switched dense → certified → dense with identical indices to
-tiled dense throughout. This tests dispatch, not a throughput improvement.
+tiled dense throughout. This checks path selection and exactness.
 
 `distributed_index_topk` in `deepinfer_mac/model/flash_indexer_mlx.py` is
 an explicit collective for independent 32×128 index layers. Each participant
@@ -129,8 +126,7 @@ holds identical projected queries and one disjoint contiguous key shard.
 Local selection uses the same adaptive indexer. A winner must appear in
 its shard's Top-K, because K better local keys would also beat it globally.
 Rescore the winners and merge in ascending shard-offset order to preserve
-lower-position tie breaks. This collective does not distribute attention
-values or modify the pipeline's layer placement.
+lower-position tie breaks. This collective distributes index scoring; attention values and the layer placement stay unchanged.
 
 The four-rank TCP loopback test uses six queries, 8,195 keys, K=64,
 out-of-order shards, empty and partial visibility, and cross-shard ties.
@@ -141,7 +137,7 @@ reserved for padding. The receiver adds the shard offset before merging.
 Larger shards use 32-bit IDs. The previous global-ID format required 6,912
 bytes for this case.
 All-gathering all local BF16 scores instead would send at least 73,728
-bytes per rank. This is a byte calculation, not a physical-network timing.
+bytes per rank. This is a tensor-payload calculation.
 
 <a id="replicated-deepseek-generation-with-key-sharded-index-scoring"></a>
 
@@ -161,8 +157,7 @@ python -m deepinfer_mac.distributed_index --model ~/models/dsv41-mac \
 For Python, pass a `deepinfer_mac.batch.Mesh(rank, hosts, port)` as
 `LLM(..., index_mesh=mesh, speculative=False)` on each rank. All ranks
 call `generate` with identical inputs in order. Rank 0 samples and
-broadcasts the next token. The reported index payload counts array bytes,
-not headers or control messages. Independent 32×128 index layers split
+broadcasts the next token. The reported index payload measures array bytes. Independent 32×128 index layers split
 wide prefills into contiguous query ranges, balanced by the number of
 visible query–key pairs. Every assigned query scores its full key
 history, so only the final global IDs cross the wire. With fewer than

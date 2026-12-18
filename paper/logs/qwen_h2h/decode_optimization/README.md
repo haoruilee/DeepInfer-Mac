@@ -1,5 +1,7 @@
 # Decode and expert traffic on a 24 GiB M4 Air
 
+Earlier implementation comparison. [Night 18](../../night18/) contains completed same-checkpoint MLX-LM controls and the latest resident and streamed decode results.
+
 Baseline A is 063950c. B uses the new engine. All comparisons here
 are against DeepInfer itself. A fresh MLX-LM trial was stopped after
 more than 75 seconds without a first output under swap pressure.
@@ -19,19 +21,17 @@ three 128-token completions. All 384 measured IDs matched. Dividing
 381 by summed time after the first tokens gives 48.42 vs 48.58 tok/s.
 The difference is too small to establish a speedup. In profile.json,
 the same eight decode IDs were checked with and without stage fences.
-The synchronized phase times include a host wait at every boundary;
-they cannot be added to estimate pipelined latency or hardware utilization.
+The synchronized phase times include a host wait at each boundary and characterize isolated phases. Pipelined latency and utilization use separate measurements.
 For a native Metal capture use MTL_CAPTURE_ENABLED=1 and --trace FILE.gputrace.
 
 Streaming: stream.json uses the same inputs as before.json, with output
 lengths 2/8/8/8. Each entry gives request seconds, token IDs, cumulative
 ExpertStore bytes and cumulative demand wait seconds. Subtract the first
 entry for counters; exclude it from timings. Order A, early_only, B, B, A.
-Issuing recurrent experts earlier alone did not reduce traffic. Filtering
+Issuing recurrent experts earlier alone left traffic unchanged. Filtering
 single-use predictions as well reduced mean requested bytes from 47.27 to
 42.94 GB and mean wait from 12.49 to 11.67 s. Three-request elapsed time
-fell from 16.52 to 15.90 s. All IDs matched. These are logical reads,
-not physical SSD counters. At 4 GiB the early-only trial saw the same
+fell from 16.52 to 15.90 s. All IDs matched. The counters measure requested expert bytes. At 4 GiB the early-only trial saw the same
 29.70 GB total as A and took 13.49 vs 13.30 s including warmup. The
 two-step predictor now runs only when one sweep can exceed the slab.
 
@@ -49,9 +49,7 @@ median milliseconds:
 | 131072 | 10.54 | 2.70 | 2.60 | 6.93 |
 | 524288 | 11.86 | 5.76 | 5.65 | 11.83 |
 
-The single-query path uses full scoring and partitioned exact selection,
-not the multi-query DoSA certificate. The latter batches coherence
-decisions across long slabs. Neither timing measures complete generation.
+The single-query path uses full scoring and partitioned exact selection. The multi-query DoSA certificate batches coherence decisions across long slabs. Both are component timings.
 
 ## Expert parallelism
 
@@ -67,8 +65,7 @@ Singleton versus batched numerical differences remain unresolved.
 The exact selector now scans descending 32-bin histogram stripes and
 compacts strict winners and ties with a packed SIMD prefix sum.
 The same ordered compaction handles the two certified DoSA streams.
-A tile has at most 128 elements, so a 16-bit count cannot carry into
-the adjacent field. Strict winners consume no tie budget. Each stream
+A tile has at most 128 elements, leaving each count within its 16-bit field. Strict winners consume no tie budget. Each stream
 can discard ties past the global budget before merging by global ID.
 
 [index_followup.jsonl](index_followup.jsonl) uses the same local
@@ -87,5 +84,5 @@ router-order Q4 mixing and no speculative reads after only one observation.
 Mean ExpertStore requests fell from 42.94 to 41.97 GB; three-request time
 was 15.97 vs 15.85 s. The time ranges overlap. All output IDs matched.
 C additionally issued demand reads before anchor updates; D disabled
-lookahead altogether. Neither improved measured time over B. D requested
+lookahead altogether. B remained the fastest measured configuration. D requested
 only 40.67 GB but spent more time waiting. We kept B.

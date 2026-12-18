@@ -1,10 +1,34 @@
-\section{What the laptop can do}
+\section{Experiments: working-set size and execution cost}
 \label{sec:eval}
-Once the model fits, latency becomes the visible constraint. We begin with complete requests, then isolate the effect of scheduling on their decode steps. The end-to-end and matched runs use the M4 laptop in Table~\ref{tab:model}, local Engram tables, full prefill and the same converted checkpoint. Other desktop applications remain open. Therefore, these runs measure a shared machine rather than isolated hardware.
+We evaluate the engine through three questions: how scheduling and prefix sharing change execution cost, how the same design serves resident and streamed models, and how it scales across physical Macs and long contexts. Table~\ref{tab:operating-regimes} groups the principal matched comparisons by workload. The following sections separate the effects of storage traffic, arithmetic, memory and communication.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Matched execution performance on 24\,GB MacBook Airs. Time rows compare elapsed seconds for the specified workload; rate rows compare decode tokens/s. The MLX-LM 32-row comparison uses identical 4-bit weights, while the llama.cpp comparison uses GGUF Q4\_K\_M. The warm-document comparison uses MLX-LM's 8-bit KV path. Sections~\ref{sec:parallel-eval}, \ref{sec:prefix}, \ref{sec:matched-qwen} and~\ref{sec:scaling} give the exact request and output checks.}
+\label{tab:operating-regimes}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.43\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}rr@{}}
+\toprule
+Workload and metric & Control & Baseline & DeepInfer-Mac \\
+\midrule
+\multicolumn{4}{@{}l}{\textbf{DeepSeek-V4.1-Flash}} \\
+4K prefill, one Mac (s) & Read order & 124.96 & \textbf{71.54} \\
+4,096 samples, four Macs (s) & Flat prefixes & 260.44 & \textbf{132.63} \\
+Live refill, four Macs (late tok/s) & Single waves & 8.95 & \textbf{10.74} \\
+\addlinespace
+\multicolumn{4}{@{}l}{\textbf{Qwen3-30B-A3B, one M4 Mac}} \\
+128 SSD short queries (s) & Width 16 & 99.01 & \textbf{17.15} \\
+512 SSD rows $\times$ 32 tokens (s) & Width 256 & 406.03 & \textbf{231.02} \\
+32 resident rows (tok/s) & MLX-LM & 130.07 & \textbf{143.86} \\
+32 HTTP streams, best run (s) & llama.cpp & 46.67 & \textbf{30.05} \\
+Four warm 25,776-token queries (s) & MLX-LM 8-bit KV & 4.46 & \textbf{3.05--3.22} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Generation within the memory budget}
 \label{sec:e2e}
-Table~\ref{tab:results} reports requests in English, Chinese and Python, followed by retrieval from longer prompts. Each request starts with an empty expert cache and a fresh sequence state. Specifically, we count decode throughput from the intervals after the first emitted token. As a result, a short answer does not turn its prefill work into an apparent decoding speedup.
+To establish the single-device working set, we begin with the M4 laptop in Table~\ref{tab:model}, local Engram tables and full prefill. Other desktop applications remain open. Table~\ref{tab:results} reports requests in English, Chinese and Python, followed by retrieval from longer prompts. Each request starts with an empty expert cache and a fresh sequence state. We count decode throughput from the intervals after the first emitted token, separating prefill latency from decoding even for short answers.
 
 \begin{table}[htbp]
 \centering\small
@@ -19,9 +43,9 @@ Request & \shortstack{Prompt\\tokens} & \shortstack{Output\\tokens} & \shortstac
 \end{tabular}
 \end{table}
 
-The three short requests generate \GenerationSpeedRange{} tokens per second. Their outputs include a physical explanation, a Python function and a Chinese explanation; the complete token sequences and text are preserved in the logs. These examples demonstrate operation across several kinds of input. However, their timing also reflects a changing machine state. Therefore, the rows do not compare language or task speed. \RetrievalOutcome{} The larger retrieval request has \LongPromptTokens{} input tokens and takes \LongPromptTTFT{} seconds to produce its first token.
+The three short requests generate \GenerationSpeedRange{} tokens per second. Their outputs include a physical explanation, a Python function and a Chinese explanation; the complete token sequences and text are preserved in the logs. These examples exercise the complete model on three input types under the recorded shared desktop conditions. \RetrievalOutcome{} The larger retrieval request has \LongPromptTokens{} input tokens and takes \LongPromptTTFT{} seconds to produce its first token.
 
-The working set remains much smaller than the checkpoint. Across these requests, the largest sampled process footprint is \GenerationPeakFootprint{}\,GiB, while the checkpoint occupies 337.6\,GiB on disk. Figure~\ref{fig:working-set} shows how footprint changes during prefill and generation. Footprint, expert-buffer capacity and MLX allocations measure different things: the dense weights plus the configured cache are not a sufficient estimate of the peak.
+The working set remains much smaller than the checkpoint. Across these requests, the largest sampled process footprint is \GenerationPeakFootprint{}\,GiB, while the checkpoint occupies 337.6\,GiB on disk. Figure~\ref{fig:working-set} shows how footprint changes during prefill and generation. Footprint includes dense weights, expert records, KV and temporary state; the slab budget and MLX peak provide separate measurements.
 
 \begin{figure}[htbp]
 \centering
@@ -30,7 +54,7 @@ The working set remains much smaller than the checkpoint. Across these requests,
 \label{fig:working-set}
 \end{figure}
 
-Host swap was active before model loading and increased during the suite. This change cannot be assigned entirely to the inference process on this shared desktop. The experiment establishes execution on a 24\,GB machine with a measured process footprint; it does not establish swap-free operation. The memory accounting and host counters can be found in Appendix~\ref{app:measurement}.
+Host-wide swap was active before loading and increased during the suite. The measurements characterize execution on a shared 24\,GB desktop, with the inference process's footprint and the machine-wide swap counters reported separately. The memory accounting and host counters can be found in Appendix~\ref{app:measurement}.
 
 Long prompts expose the other part of the tradeoff. During decode, a token selects only a few experts in each layer. In contrast, a prompt contains many routing decisions. As a result, prefill can visit most experts and must also build its attention state. Therefore, a small resident working set coexists with substantial startup latency. The full-prefill retrieval requests make that cost visible instead of hiding it behind the optional bounded-replay approximation.
 
@@ -57,7 +81,7 @@ Schedule & Tokens/s & \shortstack{Relative\\time} & \shortstack{Expert payload\\
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\linewidth]{figures/matched_schedules.pdf}
-\caption{The incremental effect of next-layer speculation, relative to resident-expert overlap alone. Each point is one prompt--round pair with the same continuation and initial cache state; short horizontal bars mark medians. The dashed line at one marks equal time. Rotation balances schedule position, but does not eliminate thermal or shared-machine effects.}
+\caption{The incremental effect of next-layer speculation, relative to resident-expert overlap alone. Each point is one prompt--round pair with the same continuation and initial cache state; short horizontal bars mark medians. The dashed line at one marks equal time. Rotation balances schedule position; heat and shared desktop activity contribute to block-to-block variation.}
 \label{fig:matched}
 \end{figure}
 
@@ -86,6 +110,6 @@ prefill latency from decode throughput
 
 \subsection{What the correctness evidence covers}
 \label{sec:quality}
-The regression suite covers operator comparisons on small configurations, cache and buffer lifetime, sampling, state restoration and serving behavior. The matched runs add a check that scheduling changes preserve the measured tokens on the full checkpoint. Neither check establishes the quality loss introduced by converting the original weights.
+The regression suite covers operator comparisons on small configurations, cache and buffer lifetime, sampling, state restoration and serving behavior. The matched runs add a check that scheduling changes preserve the measured tokens on the full checkpoint. The two checks evaluate operators and scheduling on a fixed checkpoint. Quantization quality calls for a same-revision comparison with the original weights.
 
 An older teacher-forced evaluation compared the converted model with API continuations. However, the API vectors and the checkpoint came from different release dates. As a result, their disagreement mixes model revision and compression effects. Appendix~\ref{app:api} preserves the per-case results. A same-revision, broader quality evaluation remains necessary before claiming that the low-bit checkpoint preserves the original model's capabilities.

@@ -15,7 +15,7 @@ For temperature-scaled, masked logits $z$, partition the vocabulary into contigu
 This factorization preserves the categorical law in exact arithmetic. It changes the random-number stream. For the 129,280-token vocabulary, each extra sibling draws over $505+256$ scores instead of 129,280. The output projection runs in blocks of at most 512 distinct nodes.
 
 \paragraph{A workload-dependent bound.}
-Let $p_t(u)$ denote the probability of a length-$t$ prefix $u$ that has not terminated. Among $S$ independent trajectories the number of live nodes $D_t$ satisfies
+Let $p_t(u)$ denote the probability of a live length-$t$ prefix $u$. Among $S$ independent trajectories the number of live nodes $D_t$ satisfies
 \[
  (1-e^{-1})\sum_u\min(1,S p_t(u))
  \leq \mathbb{E}D_t=\sum_u[1-(1-p_t(u))^S]
@@ -23,7 +23,7 @@ Let $p_t(u)$ denote the probability of a length-$t$ prefix $u$ that has not term
 \]
 The equality sums occupancy indicators. The upper bound is the union bound; the lower follows from $1-p\leq e^{-p}$ and concavity of $1-e^{-x}$ on $[0,1]$. Thus frequent prefixes cost about one row each, while a diffuse tail costs nearly one row per sample. The expected cost of adding one more sample in transformer rows is $\sum_u p_t(u)(1-p_t(u))^S$. It falls with batch size at fixed depth.
 
-For $S_t$ live samples and vocabulary size $V$, sampling work becomes $O(D_t V+S_t(V/w+w))$. Transformer rows fall from $S_t$ to $D_t$, but the union of routed experts is unchanged for a fixed trace. Consequently the row ratio predicts neither SSD savings nor wall speedup. When $D_t$ approaches $S_t$, state gathers and the extra categorical draw can outweigh the remaining reuse.
+For $S_t$ live samples and vocabulary size $V$, sampling work becomes $O(D_t V+S_t(V/w+w))$. Transformer rows fall from $S_t$ to $D_t$, but the union of routed experts is unchanged for a fixed trace. The actual speedup therefore depends on both expert traffic and the reduced arithmetic. When $D_t$ approaches $S_t$, state gathers and the extra categorical draw can outweigh the remaining reuse.
 
 \input{results_prefix}
 

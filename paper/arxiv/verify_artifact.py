@@ -1,10 +1,14 @@
 """Verify the extracted ancillary snapshot without loading a model or using MLX."""
 
 import hashlib
+import gzip
 import json
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+HISTORICAL = ROOT / "provenance/51536c9"
+NIGHT = ROOT / "paper/logs/night18"
 LRU_DEFAULT = (b'"DEEPINFER_CACHE_POLICY", "cycle")', b'"DEEPINFER_CACHE_POLICY", "lru")')
 CLUSTER_MODULES = {
     "deepinfer_mac/batch.py",
@@ -17,9 +21,10 @@ CLUSTER_MODULES = {
 def fingerprint(extra, bases=(), swap=None, exclude=()):
     """Path-and-content SHA-256 recorded by the measurement scripts."""
     h = hashlib.sha256()
-    names = [s for s in sorted(str(p.relative_to(ROOT)) for p in (ROOT / "deepinfer_mac").rglob("*.py")) if s not in exclude]
+    names = [s for s in sorted(str(p.relative_to(HISTORICAL))
+                               for p in (HISTORICAL / "deepinfer_mac").rglob("*.py")) if s not in exclude]
     for name in names + extra:
-        path = next((b / name for b in bases if (b / name).exists()), ROOT / name)
+        path = next((b / name for b in bases if (b / name).exists()), HISTORICAL / name)
         data = path.read_bytes()
         if swap and name == swap[0]:
             data = data.replace(*swap[1])
@@ -41,6 +46,104 @@ def check_matched(runs, configs, blocks, tokens):
         assert run["output_ids"] == run["expected_ids"]
         assert groups.setdefault(key, signature) == signature, key
     assert len(groups) == blocks
+
+
+def night(name):
+    return [json.loads(line) for line in (NIGHT / (name + ".jsonl")).read_text().splitlines()]
+
+
+def check_overnight():
+    inventory = json.loads((NIGHT / "overnight-run-inventory.json").read_text())
+    expected = {entry["file"]: entry["records"] for entry in inventory["files"] if entry["records"]}
+    counts = Counter()
+    with gzip.open(NIGHT / "overnight-run-records.jsonl.gz", "rt") as archive:
+        for line in archive:
+            observation = json.loads(line)
+            counts[observation["file"]] += 1
+            line_number = observation["line"]
+            assert "record" in observation and (line_number is None or line_number >= 1)
+    assert counts == expected and sum(counts.values()) == inventory["record_count"]
+    assert len(counts) == inventory["files_with_records"]
+    health = night("overnight-health")
+    assert [row["hour"] for row in health] == list(range(9))
+    assert all(len(row["hosts"]) == 4 and all(h["status"] == 0 for h in row["hosts"]) for row in health)
+
+    frontier = night("deepseek-real-long-frontier")
+    append = [row for row in frontier if row["stage"] == "append" and row["context"] == 524288]
+    assert {row["mode"] for row in append} == {"tiled", "forced", "default"}
+    assert all(row["input_tokens"] == 256 and row["max_logit_delta"] == 0 and
+               len(row["layers"]) == 8 and all(layer["mismatch"] == 0 for layer in row["layers"])
+               for row in append)
+    assert len({row["greedy"] for row in append}) == 1
+    assert frontier[-1]["stage"] == "exit" and frontier[-1]["code"] == 0
+    assert round(max(row.get("peak_mlx_bytes", 0) for row in frontier) / 2**30, 2) == 16.52
+
+    prefill = [row for row in night("deepseek-prefill-demand") if row["study"] == "db"]
+    assert len(prefill) == 4 and all(r["ids"] == prefill[0]["ids"] for r in prefill)
+    assert [round(sum(r["times_s"][0] for r in prefill if r["policy"] == policy) / 2, 2)
+            for policy in ("sorted-grouped", "leased-double-buffer")] == [124.96, 71.54]
+
+    wave, cohort = night("deepseek-four-live-refills")
+    assert (wave["arm"], cohort["arm"]) == ("wave", "cohort")
+    assert wave["ids"] == cohort["ids"] and sum(len(step) for w in wave["ids"] for step in w) == 1280
+    assert all(r["exit_codes"] == [0] * 4 and all(s["swaps_executed"] == 24 for s in r["stages"])
+               for r in (wave, cohort))
+    assert [round(r["stages"][-1]["tok_s_second_half"], 2) for r in (wave, cohort)] == [8.95, 10.74]
+
+    resident = {r["run"]: r for r in night("qwen30-resident-32")}
+    a, b, native = (resident[k] for k in ("qwen-wide-resident-32", "qwen-product32r-fixed-32",
+                                          "qwen-wide-mlx-lm-32"))
+    assert a["input_ids"] == b["input_ids"] == native["input_ids"] and a["ids"] == b["ids"]
+    assert all(len(r["ids"]) == 32 and all(len(ids) == 128 for ids in r["ids"]) and r["accuracy"] == 15
+               for r in (a, b, native))
+    assert [round(32 * 127 / (r["seconds"] - r["first_all_s"]), 2) for r in (b, native)] == [143.86, 130.07]
+
+    burst = {r["sample"]: r for r in night("qwen30-streamed-128")}
+    a, b = burst["short16"], burst["qwen-group-main128"]
+    assert [round(r["seconds"], 2) for r in (a, b)] == [99.01, 17.15]
+    assert all(len(r["results"]) == 128 and sum(v["correct"] for v in r["results"]) == 125 for r in (a, b))
+    assert [v["text"] for v in a["results"]] == [v["text"] for v in b["results"]]
+    wide = {r["sample"]: r for r in night("qwen30-streamed-512")}
+    a, b = wide["qwen-streamed-512-long-256"], wide["qwen-streamed-512-long-512"]
+    assert [round(r["seconds"], 2) for r in (a, b)] == [406.03, 231.02]
+    assert all(len(r["results"]) == 512 and r["output_per_row"] == 32 and
+               all(v["finish"] == "length" for v in r["results"]) for r in (a, b))
+    assert sum(x["text"] == y["text"] for x, y in zip(a["results"], b["results"])) == 351
+
+    http = {r["sample"]: r for r in night("qwen30-llamacpp-b32")}
+    native = [http[k] for k in ("local-h2h-native-b32-q4_0-256-0", "local-h2h-native-b32-q4_0-256-repeat")]
+    ours = [http[k] for k in ("local-h2h-qwen-b32-http-1", "local-h2h-qwen-b32-http-2")]
+    assert all(r["generated_counts"] == [128] * 32 and r["correct"] == 16 for r in native)
+    assert all(len(r["results"]) == 32 and all(v["limit"] == 128 and v["finish"] == "length"
+               for v in r["results"]) for r in ours)
+    assert [round(r["completed_s"], 2) for r in native] == [46.67, 50.21]
+    assert [round(r["complete_s"], 2) for r in ours] == [30.05, 30.20]
+
+    documents = {r.get("arm"): r for r in night("qwen30-borrowed-prefix")}
+    a, b, c = (documents[k] for k in ("qwen-packed-fork-b25", "qwen-borrowed-b25", "qwen-borrowed-final-da25"))
+    assert all(r["shared_prefix_tokens"] == 25776 and r["correct"] == 3 for r in (a, b, c))
+    assert a["ids"] == b["ids"] == c["ids"]
+    assert [round(r["complete_s"], 2) for r in (a, b, c)] == [12.94, 3.22, 3.05]
+    long = {r["sample"]: r for r in night("qwen30-long-prefill")}
+    a, b = long["yarn2-private-41k"], long["yarn2-experimental-lossless-bf16-41k"]
+    assert a["correct"] == b["correct"] == 4 and [v["ids"] for v in a["results"]] == [v["ids"] for v in b["results"]]
+    assert [round(r["complete_s"], 2) for r in (a, b)] == [83.44, 14.17]
+
+    captures = NIGHT / "captures"
+    manifest = json.loads((captures / "manifest.json").read_text())
+    originals = set(manifest["standalone"])
+    for name in originals:
+        assert (captures / name).is_file()
+    for entry in manifest["prefix_deltas"]:
+        assert entry["base"] in originals and (captures / entry["delta"]).is_file()
+        originals.add(entry["name"])
+    for entry in manifest["query_subsets"]:
+        assert entry["base"] in originals
+        originals.add(entry["name"])
+    assert len(originals) == 6
+    print(f"Overnight archive: {sum(counts.values())} records from {len(counts)} run files; 8 hourly inspections after initialization.")
+    print("Matched evidence: real 524,288-token prefix and exact append, demand-first prefill, 4-Mac live IDs, resident and SSD Qwen waves, HTTP and document comparisons.")
+    print("Capture inventory: six reconstructable actual-model inputs.")
 
 
 def main():
@@ -154,12 +257,13 @@ def main():
     )
 
     print(f"Verified {count} files.")
-    print(f"Current cluster runtime SHA256 {cluster_sha}: {len(cluster['runs'])} archived multi-Mac runs.")
+    print(f"Historical cluster runtime SHA256 {cluster_sha}: {len(cluster['runs'])} archived multi-Mac runs.")
     print(f"v2 single-machine SHA256 {bench}: M3 generation and four-schedule matched runs.")
     print(f"v1 runtime SHA256 {v1}: M4 generation and matched runs.")
     print(f"Replacement comparisons: 2 runs at the earlier LRU default, {len(sweeps)} capacity sweeps.")
     print("M3 requests reproduce the M4 output tokens exactly.")
-    print("This verifies file integrity and recorded protocol checks; it does not rerun inference.")
+    check_overnight()
+    print("File integrity and saved protocol checks passed. Model inference replays use the accompanying scripts and checkpoints.")
 
 
 if __name__ == "__main__":

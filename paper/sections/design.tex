@@ -1,6 +1,6 @@
 \section{Keeping the token moving}
 \label{sec:design}
-The design follows one token from routing to expert computation. The aim is to make each required byte available with little additional storage or copying, then retain that byte when reuse is likely.
+DeepInfer-Mac uses working-set-aware execution to deliver each required expert directly from storage to computation, then retain it when reuse is likely. The design follows one token from routing through expert computation.
 
 \subsection{A direct path from SSD to GPU}
 \label{sec:fetch}
@@ -10,7 +10,7 @@ The router selects the experts before the host issues missing reads. Experts tha
 
 \subsection{Memory that can actually be reused}
 \label{sec:replication}
-A cache entry is useful only if keeping it does not prevent the next request from running. This matters under lazy GPU execution: a host call may have returned while the GPU still refers to its weights. Replacing those weights too early can change a computation already in flight.
+A cache entry is useful while the next demand group has enough immediately usable slots. This matters under lazy GPU execution: a host call may have returned while the GPU still refers to its weights. Replacing those weights too early can change a computation already in flight.
 
 We keep one global expert-buffer budget and account for the different record sizes used by different layers. The available slots determine how many experts a prefill batch may contain. Demand acquisition protects both hits and newly loaded experts together, and that protection remains until the relevant GPU work is safe. Optional reads are admitted only while enough slots remain for the next demand group. Appendix~\ref{sec:cache-budget} states the capacity invariant and its assumptions.
 
@@ -18,7 +18,7 @@ Within those constraints, the replacement rule chooses which evictable slot to r
 
 \subsection{The limits of reading ahead}
 \label{sec:chain}
-Routing creates a dependency that storage bandwidth alone cannot remove. A layer runs attention and its router, reads any missing experts, and computes their outputs before the next layer can proceed. A useful first approximation is
+Routing places dependent reads on the token's critical path. A layer runs attention and its router, reads any missing experts, and computes their outputs before the next layer can proceed. A useful first approximation is
 \begin{equation}
  T_{\mathrm{token}} \simeq T_{\mathrm{compute}}
        + \frac{D_{\mathrm{miss}}}{B_{\mathrm{SSD}}}
@@ -29,4 +29,4 @@ where $D_{\mathrm{miss}}$ is the number of expert bytes actually fetched and $T_
 
 Computing cached experts supplies some independent work. However, a miss-heavy layer offers little of it. To give the SSD a longer head start, we predict a later layer's experts. Specifically, we follow the next-layer router predictor and the demand-first ordering of prior MoE offloading \citep{moeoffload}: guesses are issued after the current layer's demand reads have completed. Speculative entries receive low insertion priority, an established way to limit cache pollution \citep{qureshi2007}. The budget and lifetime rules apply to these reads as well.
 
-A prediction can still be costly after those safeguards. An unnecessary read uses bandwidth, and a read that is already in flight can outlast the idle interval that motivated it. Demand-first admission guarantees neither lower latency nor freedom from contention with a later layer. Therefore, we compare speculation with a schedule that simply overlaps resident expert computation with missing reads. Section~\ref{sec:parallel-eval} reports this comparison on identical work.
+A speculative read pays off when its useful overlap exceeds the extra bandwidth and residency it consumes. A read that is already in flight can outlast its idle window and contend with the next layer. We therefore measure the critical-path benefit against resident-expert overlap alone. Section~\ref{sec:parallel-eval} reports this comparison on identical work.

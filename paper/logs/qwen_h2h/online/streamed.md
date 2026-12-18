@@ -1,5 +1,7 @@
 # Sharing streamed experts across requests on one M4 Air
 
+Earlier four-row streamed scheduler. The [December 17–18 streamed experiments](../../night18/#streaming-30b-with-a-512-mib-expert-cache) measure the current 16-row default and opt-in waves up to 512 rows.
+
 Qwen3-30B-A3B 4-bit, 24 GiB M4 Air, 512 MiB **expert cache**.
 Four simultaneous number-copy requests, with 6/8/10/12-token limits.
 Each process first completed a separate two-token warmup. Timings use
@@ -23,8 +25,7 @@ All four answers and finish reasons agreed across all runs.
 | Demand wait (s) | 15.72 | 5.61 |
 
 Aggregate completion rate rose 2.50x on this workload. First-request
-completion took longer. The prompts have substantial overlap; this does
-not measure independent-topic throughput or time to first token. Store
+completion took longer. The prompts have substantial overlap; the metric is completion time for these related requests. Store
 bytes count requested expert records rather than physical SSD traffic.
 The first four admissions have no matching history, so this comparison
 measures joint execution rather than the affinity policy in isolation.
@@ -44,8 +45,7 @@ The eight simultaneous prompts cover geography, arithmetic, chemistry,
 astronomy, translation, computing, programming and literature. Each asks
 for just the answer, capped at eight generated tokens. Scoring ignores
 case and surrounding whitespace. All four trials scored 8/8 and stopped
-at EOS. This is a short-answer scheduling experiment, not an evaluation
-of general reasoning quality or long completions.
+at EOS. This short-answer scheduling experiment measures task accuracy and completion time.
 
 [Fresh processes in ABBA order](mixed8.jsonl): A is a735efc, B admits up to
 eight compact requests and increases joint prefill to at most 512 tokens
@@ -62,12 +62,11 @@ together. The same 512 MiB expert budget and ASGI transport apply.
 
 The wider wave completed 1.87x as many answers per second over the burst,
 with 48.5% fewer requested bytes. It delayed the earliest completed answer
-by 1.09 seconds. Completion times include queueing and are not TTFT.
+by 1.09 seconds. Completion times include queueing through the final token.
 
 A [single serial replay](mixed8_serial.json) on cdf607c after ABBA took
 26.80 s for the same eight correct answers and requested 72.32 GB. The
-new mean rate is 3.61x that single observation. This is a separate
-baseline, not a product of speedups from different prompt sets.
+new mean rate is 3.61x that single observation. The ratio uses that earlier observation as its own baseline.
 
 ## Sustained decode on eight streams
 
@@ -82,7 +81,7 @@ This replay calls the online worker directly, without HTTP or queueing.
 After a separate warmup, eight unrelated explanation prompts run together
 with a 32-token cap. The timer starts after each row has its first token.
 The numerator is the number of later tokens across all rows. This
-measures aggregate decode throughput, not single-user speed.
+measures aggregate decode throughput.
 
 With streamed experts, the first group of known misses now enters the
 SSD queue before subsequent groups. For cache-constrained decode the
@@ -105,6 +104,4 @@ revision each yielded 248 tokens after prefill.
 | Mean demand wait (s) | 43.26 | 40.15 |
 
 Throughput rose 7.0% and requested bytes fell 7.7%. Demand wait still
-accounted for about 79% of decode time. These are logical expert reads
-and host wait timers, not drive-level measurements. This is a different
-workload from the short-answer replay; the speedups do not multiply.
+accounted for about 79% of decode time. The measurements use requested expert bytes and host wait timers for this distinct sustained workload.

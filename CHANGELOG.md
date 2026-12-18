@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased — December 17–18, 2026
+
+- **Qwen serving:** fused resident expert reductions, sorted route slots, 8/16/32-row resident
+  compact waves and 32–512-row SSD waves with interleaved prefill and live refill. On the same M4
+  and checkpoint, 32 resident continuations reached 143.86 versus MLX-LM's 130.07 tok/s.
+  With a 512 MiB slab, 128 short requests fell from 99.01 to 17.15 s at width 128; 512 × 32
+  output tokens fell from 406.03 to 231.02 s at width 512 versus 256.
+- **Document serving:** on-demand private KV page allocation, direct borrowing of full immutable
+  pages, layer-local private prefill reclamation, and batched short suffixes of warm documents.
+  Four 25,776-token warm queries fell from 12.94 to 3.05–3.22 s. Paged attention stays opt-in;
+  the static-YaRN 41K lossless BF16 experiment remains a separate patch.
+- **DeepSeek prefill:** demand-first double buffering, wider prefill blocks and fused mHC mixing.
+  The 4,096-token matched TTFT fell from 124.96 to 71.54 s with identical output IDs.
+- **Exact indexer:** aligned tiled scoring, cheaper certificate norms and negative-head sign votes,
+  parallel HOT key selection, query coherence and survivor-count dispatch. The real 524,288-token
+  bounded prefix and three 256-token append paths agree in all eight index layers and final logits
+  at 16.52 GiB peak Metal allocation. Real captures supplement the earlier synthetic indexer replays.
+- **Physical cluster:** two-wave cohorts, demand-first leases, sharded initial and reserve prefill,
+  fixed-stage live replacements, query-axis scoring, and lossless ID and BF16 activation transport.
+  Four physical Macs improved late live-refill throughput from 8.95 to 10.74 tok/s with all 1,280 IDs
+  and 24 replacements unchanged. Link compression reduces bytes, with throughput depending on the bottleneck.
+- **Publication:** [overnight comparisons, raw trial history and actual captures](paper/logs/night18/),
+  updated [manuscript and arXiv build](paper/), and bilingual deployment guidance.
+
 ## v1.0.0
 
 - **Offline batch generation** (`deepinfer-mac batch`, `deepinfer_mac/batch_job.py`): continuous batching on one
@@ -7,8 +31,7 @@
   - Each prompt is prefilled once, in sweeps of up to `--prefill-tokens`. Its samples share that state and are
     swapped into rows as rows free up (`RaggedBatchState.replace_slot`).
   - When nothing is left to start, finished rows are dropped (`RaggedBatchState.select_rows`).
-  - Answers are appended as they finish, and rerunning resumes. Row counts whose KV state would not fit in
-    memory are refused before allocation.
+  - Answers are appended as they finish, and rerunning resumes. The available KV memory determines the maximum row count before allocation.
   - Greedy outputs equal each prompt decoded alone (`tests/test_batch_job.py`).
   - Each step logs the expert bytes it read. On a 24 GB M4 Air, 1,024 samples × 32 tokens of one prompt took
     1,110 s (29.5 tok/s end to end); per-step reads grew from 3 GB to 96 GB as the samples diverged
@@ -20,7 +43,7 @@
 - **Multi-Mac batched decoding** (`deepinfer_mac/batch.py`, `deepinfer_mac/pipeline.py`, `deepinfer_mac/store.py`,
   `deepinfer_mac/scaling.py`, `scripts/batch_pipe.py`):
   - `N` lockstep waves of `B` rows circulate through a layer pipeline across `N` Thunderbolt-bridged Macs. Window
-    KV lives in FP8 rings (2.79 MB per sequence), so per-node KV memory does not grow with `N`.
+    KV lives in FP8 rings (2.79 MB per sequence), keeping per-node window KV memory constant as `N` grows.
   - Ragged variable-length prefill and decode with in-flight EOS replacement.
   - Active-layer cache reservation (`ExpertStore.reserve` / `reserve_add`): 2.65 -> 0.99 reads per use.
   - Loop-cut anchor slabs (`ExpertStore.anchor_cap` / `update_anchors`) keep cross-wave hits when the slab holds
@@ -74,12 +97,12 @@
   the [rows, heads, keys] tensor (5-6x). Checked on 1,078M real scores at 16-32K: zero differences
   (paper/logs/bench_kernels.log).
 - **Deterministic Top-K** (#10): higher score first, earlier position on ties, in both indexer levels;
-  NaN scores are never selected.
+  Selection excludes NaN scores.
 - **DoSA study** (#8): exact screening in the style of DoSA (arXiv 2610.13990) measured on real
   V4.1 indexer activations (`scripts/capture_indexer.py`, `scripts/dosa_study.py`). At 16-32K keys a
   sound certificate still costs 74-89% of plain scoring at best (Top-K 512 needs ~20 of 32 heads exact before
   anything can be rejected; the layers after 20 are already restricted to 2048 candidate blocks),
-  so it is not enabled. Worth revisiting at >=128K keys.
+  so it was disabled in this version. Later revisions use the adaptive exact dispatcher described above.
 
 ## v0.1.1
 
@@ -91,9 +114,9 @@ Alignment with DeepInfer and deepseek-recipe, and fixes found by reviewing them 
   end (as DeepInfer stores its cache) survives the API template dropping earlier reasoning. Restoring it
   is bit-exact.
 - **Images on the server** go through deepseek-recipe's resolver (the API's preprocessing); image URLs
-  may only reach public addresses, and the engine receives bytes, never paths.
+  may only reach public addresses, and the engine receives image bytes.
 - **Sampling** as DeepInfer: top-p before top-k, logprobs of the processed distribution,
-  `logprobs`/`top_logprobs` in the server; BOS, pad and image specials are never generated.
+  `logprobs`/`top_logprobs` in the server; generation excludes BOS, pad and image specials.
 - **DSpark**: drafts ranked by the running product of confidences; a measured throughput chooser falls
   back to plain decoding when speculation loses (here: 1.14 vs. 0.35 tok/s before).
 - Bounded replay: replayed decoder queries see the window only from the replay start, as in DeepInfer.

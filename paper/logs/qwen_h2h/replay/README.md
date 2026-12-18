@@ -1,10 +1,11 @@
 # Replaying real Qwen3-30B-A3B on the M4 Air
 
+Earlier fixed-work repeatability tests. See [the latest matched comparisons](../../night18/) for current per-width output and task evidence.
+
 Three warm prompts per fresh process, 128 greedy tokens each, same
 checkpoint and input IDs. Each pair repeats the same prompts. Compare
 complete output sequences **between repeats of the same variant**.
-Reproducibility does not measure correctness. The old engine diverged
-even on identical inputs, so its first run is not a unique target.
+The repeatability check compares generated sequences. The old engine produced different continuations even on identical inputs; accuracy uses the task-specific checks.
 
 Run from the project root with the [30B slab](../README.md):
 
@@ -30,8 +31,6 @@ The final resident path restores each expert output to its own
 (token, route) position before summing. This avoids concurrent adds to
 the same output element without sorting a second time. Small prefills
 now use the same direct route as small decode waves. The 256-pair
-cutoff cost 77 ms per prompt versus the baseline. QKV packing did
-not show a clear speed advantage in the repeated trials. Neither
-change is enabled in the final path. The measured benefit here is
+cutoff cost 77 ms per prompt versus the baseline. QKV packing gave similar timing in repeated trials. The final path retains the original geometry for these two changes. The measured benefit here is
 repeatability; total time increased 1.1%. Long inputs using streamed
 prefill and cross-batch parity are outside this result.

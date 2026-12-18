@@ -32,7 +32,7 @@
 </style>
 <rect class="card" x="0.5" y="0.5" width="1279" height="609" rx="16"/>
 <text class="t1" x="48" y="58" font-size="28" font-weight="700">Filling the SSD's idle time</text>
-<text class="t2" x="48" y="90" font-size="19">Four decode layers from real traces (5 GB cache). Without speculation, the SSD waits while the GPU works.</text>
+<text class="t2" x="48" y="90" font-size="19">Four decode layers from historical traces (5 GiB requested). Without speculation, the SSD waits while the GPU works.</text>
 <text class="t1" x="48" y="144" font-size="21" font-weight="600">Without speculation</text>
 <text class="t2" x="1230" y="144" font-size="18" text-anchor="end">SSD busy 62% of the step</text>
 <text class="t2" x="48" y="191" font-size="18">GPU</text><text class="t2" x="48" y="253" font-size="18">SSD</text>

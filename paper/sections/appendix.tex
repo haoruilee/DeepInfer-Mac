@@ -2,7 +2,7 @@
 \label{app:format}
 \subsection{Parameter accounting}
 \label{app:parameter-count}
-Unpacking the source tensor shapes yields 543.582 billion routed-expert weights, 196.614 billion Engram entries and 8.299 billion other text weights, for a total of 748.495 billion. The backbone excluding Engram is 551.881 billion weights, consistent with the model card's rounded 552B backbone count \citep{deepseek41flash}. Quantization scales describe the stored representation and are excluded from these counts. The optional draft network adds 14.225 billion weights; the vision encoder and aligner add 0.485 billion. Neither is needed in the text-generation runs.
+Unpacking the source tensor shapes yields 543.582 billion routed-expert weights, 196.614 billion Engram entries and 8.299 billion other text weights, for a total of 748.495 billion. The backbone excluding Engram is 551.881 billion weights, consistent with the model card's rounded 552B backbone count \citep{deepseek41flash}. Quantization scales describe the stored representation and are excluded from these counts. The optional draft network adds 14.225 billion weights; the vision encoder and aligner add 0.485 billion. The text-generation runs use the text backbone and Engram weights.
 
 An earlier 754.6B count adds 6.144 billion Engram scale entries to the text weights. We use ``750B-class'' to avoid treating that metadata as additional model parameters. The audit is reproducible with \path{scripts/parameter_audit.py} and saved in \path{logs/parameter_audit.json}. The 337.6\,GiB storage total below includes the optional components and quantization metadata actually stored on disk.
 
@@ -53,7 +53,7 @@ Total on disk & & 337.6 & \\
 \begin{table}[htbp]
 \centering
 \small
-\caption{Historical teacher-forced checks with an older API snapshot (September 10 versus the October 17 checkpoint). NLL is the mean negative log-likelihood per continuation token. The macro-average yields the twelve one-token retrieval cases most of the weight; all-token agreement is 123/141 (87.2\%), and non-retrieval agreement is 111/129 (86.0\%). These are not same-revision quantization measurements.}
+\caption{Historical teacher-forced checks with an older API snapshot (September 10 versus the October 17 checkpoint). NLL is the mean negative log-likelihood per continuation token. The macro-average yields the twelve one-token retrieval cases most of the weight; all-token agreement is 123/141 (87.2\%), and non-retrieval agreement is 111/129 (86.0\%). These scores reflect both checkpoint revision and quantization.}
 \label{tab:api}
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule

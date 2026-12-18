@@ -33,5 +33,8 @@ Each wave keeps its own positions. For the fixed-stage continuous-slot
 benchmark, a returning cohort also propagates each wave's replacement
 slots before applying its new KV rows. A three-process regression makes
 two replacements in different cohorts and compares all outputs against
-independent sequences. The table above uses fixed output lengths; it
-does not benchmark continuous arrivals.
+independent sequences. The table above uses fixed output lengths.
+
+The subsequent [four-physical-Mac live replacement comparison](README.md#four-physical-macs-with-live-slot-replacements)
+uses 24 actual replacements; late throughput improves from 8.95 to 10.74 tok/s
+with identical 1,280 output IDs.

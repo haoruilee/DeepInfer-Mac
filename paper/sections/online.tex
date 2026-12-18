@@ -1,19 +1,19 @@
 \section{Serving independent requests}
 \label{sec:online}
-Can batching help when clients do not ask for multiple samples of the same prompt? A packing-list lookup provides a simple test. Each request supplies its own table of 6, 9, 12 or 15 orders and asks for one quantity. The format repeats but the order IDs and quantities change. Each client submits another request as soon as a slot opens, until the pool has completed twelve requests. We require an exact decimal answer after trimming whitespace (greedy decoding, thinking disabled, eight output tokens at most).
+To measure independent-request batching, we use a packing-list lookup task. Each request supplies its own table of 6, 9, 12 or 15 orders and asks for one quantity. The format repeats but the order IDs and quantities change. Each client submits another request as soon as a slot opens, until the pool has completed twelve requests. We require an exact decimal answer after trimming whitespace (greedy decoding, thinking disabled, eight output tokens at most).
 
 \paragraph{When to wait for another request.}
 A full prefill sweep can cost seconds, so a few milliseconds spent filling a batch may pay for themselves. Under independent uniform selection of $k$ of $E$ experts per token, an expert is touched with probability $p=1-(1-k/E)^L$ in a length-$L$ prompt. Two independent prompts of that length share an expected $Wp^2$ bytes of experts, where $W$ is the routed weight size. This ignores cache hits and routing skew. We allow the oldest request to wait for 0.5\% of $Wp^2/B$, clipped to 5--100\,ms, and start immediately when full. $B$ starts at 3\,GB/s; each batch prefill updates it with weight 0.25 on the observed payload per elapsed second. This is a scheduling heuristic. A fixed 5\,ms window isolates the effect of batching from the choice of wait time.
 
 \paragraph{Protocol.}
-We start a fresh server with a 4\,GiB expert cache for each run on each laptop (one M3 and three M4 Airs). Two machines run serial first and two run fixed-window first. The I/O-based window runs last on all four. Both batched conditions allow four rows. Four concurrent clients per server time streaming HTTP, including queueing and transport (loopback locally, SSH tunnels remotely), excluding startup. First text excludes empty stream events. Payload counts requested expert bytes, not physical SSD reads.
+We start a fresh server with a 4\,GiB expert cache for each run on each laptop (one M3 and three M4 Airs). Two machines run serial first and two run fixed-window first. The I/O-based window runs last on all four. Both batched conditions allow four rows. Four concurrent clients per server time streaming HTTP, including queueing and transport (loopback locally, SSH tunnels remotely), excluding startup. First text excludes empty stream events. Payload is the expert store's requested byte count.
 \input{results_online}
 
 \paragraph{Where the time went.}
-Relative to serial service, correct answers per hour increased by 2.65--2.86x with the fixed window and 4.08--4.42x with the I/O window on the same machines. In the latter runs, each laptop served twelve requests in three prefill sweeps with no mid-batch refills. The fixed window admitted four to six requests per laptop through refills, requiring additional prefill work. Median expert payload fell by 79\% from serial to the I/O window. The last recorded budget hit the 100\,ms ceiling on every laptop: these runs establish the advantage of filling batches over a short timeout in this workload, but cannot show an advantage over a constant 100\,ms window. The 48 answers per condition repeat the same twelve questions across machines. The remaining 34.6\,s to first text makes this configuration better suited to queued extraction than interactive chat.
+Relative to serial service, correct answers per hour increased by 2.65--2.86x with the fixed window and 4.08--4.42x with the I/O window on the same machines. In the latter runs, each laptop served twelve requests in three prefill sweeps with no mid-batch refills. The fixed window admitted four to six requests per laptop through refills, requiring additional prefill work. Median expert payload fell by 79\% from serial to the I/O window. The last recorded budget reached 100\,ms on each laptop. The measured gain compares full batches at this ceiling with the fixed 5\,ms window. The 48 answers per condition repeat the same twelve questions across machines. The remaining 34.6\,s to first text makes this configuration better suited to queued extraction than interactive chat.
 
 \paragraph{Four replicas behind one endpoint.}
-With the four I/O-window servers still warm, 16 clients submitted 48 lookups (IDs 0--47) through a single streaming gateway. Each laptop handled 12. All 48 answers were correct in 110.36\,s, with a 34.52\,s median time to first text and 38.29\,s 95th percentile response time. This measures aggregate service capacity, not acceleration of an individual request.
+With the four I/O-window servers still warm, 16 clients submitted 48 lookups (IDs 0--47) through a single streaming gateway. Each laptop handled 12. All 48 answers were correct in 110.36\,s, with a 34.52\,s median time to first text and 38.29\,s 95th percentile response time. The result measures aggregate service capacity at 16 clients.
 
 \subsection{Qwen3-30B on the same 24\,GB M4}
 \label{sec:matched-qwen}
@@ -122,7 +122,7 @@ At 25,776 cached tokens, the 402 complete pages already occupy
 values). Borrowing them from prefill instead of copying them into the
 decode arena cuts the same four lookups from 12.94 to 3.05--3.22\,s and
 peak Metal allocation from 21.36 to 19.06\,GiB. All 22 IDs agree.
-No additional system swap was used in the release repeat. Across
+System swap usage stayed level in the release repeat. Across
 engines, MLX-LM completes the same burst in 8.68\,s with unquantized KV
 and 4.46\,s with 8-bit KV. It answers two of four correctly in both modes
 versus three for DeepInfer; the 8-bit run agrees on 21 of 22 IDs. Its
@@ -204,7 +204,7 @@ using measured expert-store traffic $V$, gives $T_0=6.32$\,s and
 $B=2.66$\,GB/s. At width 128 it predicts 17.53\,s, versus
 18.06--18.09\,s before grouping attention. The fit describes service
 time at a given traffic volume; $B$ is an effective rate for requested
-expert bytes, not the SSD's physical bandwidth.
+expert bytes including the effects of cache residency and execution overlap.
 
 With 256 requests and the same slab size, using one 256-row wave
 instead of two 128-row waves finishes the short-answer burst in

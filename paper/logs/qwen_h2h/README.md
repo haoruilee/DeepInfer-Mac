@@ -1,11 +1,13 @@
 # Single-Mac Qwen3-30B-A3B, 4-bit
 
+Historical single-Mac startup, decode and reconciliation study. The [December 17–18 results](../night18/) add matched resident 1/8/16/32-row, same-M4 llama.cpp, paged-document and SSD wide-wave comparisons.
+
 One M4 Air, 24 GB, macOS 26.6.2. MLX 0.32.4 for both engines,
 MLX-LM 0.32.2. One engine per fresh process, no other model server on that Mac.
 The slab copy came from the same MLX checkpoint via
 `scripts/convert_qwen_slabs.py` (no requantization). This compares the Qwen
-backend in `scripts/qwen_slab_engine.py` with MLX-LM, not the DeepSeek server.
-The model fits in memory. MLX peak allocation is not system RAM or RSS.
+backend in `scripts/qwen_slab_engine.py` with MLX-LM.
+The model fits in memory. MLX peak allocation measures framework-managed buffers.
 
 ## First use versus repeated requests
 
@@ -13,7 +15,7 @@ A two-token first request followed by three different prompts of eight greedy
 tokens each, batch one. Each cell gives both trials in seconds except memory.
 Timing excludes Python imports, prompt encoding and checkpoint conversion.
 First use adds model loader time and the first request's time to first token.
-It is a process-start comparison, not a cold-disk test. MLX-LM's public load
+It measures process startup with the recorded storage state. MLX-LM's public load
 also constructs its tokenizer. For the scored task below, both engines use
 model-only loading. Run order: slab1, mlx1, mlx2, slab2, lazy1, wide1, wide2,
 lazy2. Each configuration uses the same four input token lists.
@@ -27,8 +29,7 @@ lazy2. Each configuration uses the same four input token lists.
 
 DeepInfer returned the first token earlier; resident MLX-LM was faster after
 warmup. The Chinese continuation diverged at token four in both 4 GiB trials
-and the first 10 GiB trial. The fixed-length timings do not establish equal
-quality or bitwise equivalence.
+and the first 10 GiB trial. The fixed-length timings compare equal token work with differing generated sequences.
 
 ## Reproduction
 
@@ -57,9 +58,7 @@ trimming whitespace. Two trials repeat the same questions.
 | MLX-LM | 18.54 / 19.84 | 24.76 / 26.04 | 4/8, 4/8 | 16.36 |
 
 The start advantage shrank to less than two seconds by request eight.
-DeepInfer scored one fewer correct answer across the two trials. This is not
-a win on sustained correct answers per hour. No result here measures ds4 or
-DeepSeek-V4.1-Flash.
+DeepInfer scored one fewer correct answer across the two trials. Sustained correct-answer throughput favored MLX-LM. The later Qwen studies add a matched same-M4 llama.cpp comparison.
 
 ## Testing device-side routing
 

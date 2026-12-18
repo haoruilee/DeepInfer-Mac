@@ -1,0 +1,46 @@
+{
+  "schema": "deepinfer-frontier-captures-v1",
+  "standalone": [
+    "activation-wire-ma4.npz",
+    "m3-layer2-32768.npz",
+    "m4-layer2-524288.npz"
+  ],
+  "prefix_deltas": [
+    {
+      "name": "m4-layer2-262144.npz",
+      "delta": "m4-layer2-262144-delta.npz",
+      "base": "m4-layer2-524288.npz",
+      "prefix_rows": 131072
+    },
+    {
+      "name": "m4-layer2-393216.npz",
+      "delta": "m4-layer2-393216-delta.npz",
+      "base": "m4-layer2-524288.npz",
+      "prefix_rows": 196608
+    }
+  ],
+  "query_subsets": [
+    {
+      "name": "m4-layer2-393216-coherent16.npz",
+      "base": "m4-layer2-393216.npz",
+      "query_rows": [
+        19,
+        22,
+        25,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        49,
+        50,
+        51,
+        52,
+        55,
+        169
+      ]
+    }
+  ]
+}
