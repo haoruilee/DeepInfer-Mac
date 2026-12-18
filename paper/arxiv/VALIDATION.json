@@ -1,15 +1,15 @@
 {
-  "prepared_utc": "2026-12-18T06:18:21.562092+00:00",
-  "source_git_commit": "7ea3d4ec0732b93212f6f6746d81e1bb107df816",
-  "pdf_pages": 51,
+  "prepared_utc": "2026-12-18T07:46:15.760002+00:00",
+  "source_git_commit": "30bc211f7542ea72afd36cc5719d611d07f31ace",
+  "pdf_pages": 50,
   "figures": 10,
-  "pdf_sha256": "ad683d40c8300cf9f2ae1d772e047e505827760c690c7b348e4b44633e1a68e1",
-  "upload_sha256": "77b63fa611e22e010e94e8debf0de3e8395d80dea4689a6be2063df3e62bb2d3",
-  "upload_bytes": 43759214,
-  "upload_uncompressed_bytes": 68608638,
+  "pdf_sha256": "4f46e48a2fed9e81bab2b6468aa2ff1cc31de8d0168164fbcd220f3803700e59",
+  "upload_sha256": "f60be1dbdb129fd355d31a9276ad350d1c43804adf170fd961f66dcb0b9082b8",
+  "upload_bytes": 43759479,
+  "upload_uncompressed_bytes": 68609164,
   "source_files": 44,
   "ancillary_files": 755,
-  "abstract_characters": 1535,
+  "abstract_characters": 1909,
   "standalone_compile": "passed",
   "ancillary_integrity_and_evidence": "passed"
 }
