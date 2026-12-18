@@ -1,0 +1,448 @@
+{
+  "baseline_revision": "2daf7b96a075649d996aa6981e87d054e950ddfb",
+  "optimized_revision": "ce9396d40c255e183955b3c62677697e2796b228",
+  "nodes": {
+    "m3": {
+      "chip": "Apple M3",
+      "architecture": "arm64",
+      "memory_bytes": 25769803776,
+      "macos": "26.6.2",
+      "python": "3.12.16",
+      "mlx_device": {
+        "device_name": "Apple M3",
+        "max_recommended_working_set_size": 19069665280,
+        "memory_size": 25769803776,
+        "architecture": "applegpu_g15g",
+        "max_buffer_length": 14302248960,
+        "resource_limit": 499000
+      },
+      "packages": {
+        "mlx": "0.32.4",
+        "mlx-lm": "0.32.2",
+        "numpy": "2.5.4",
+        "safetensors": "0.8.0",
+        "tokenizers": "0.23.3",
+        "httpx": "0.28.1",
+        "fastapi": "0.161.1",
+        "uvicorn": "0.54.0",
+        "xgrammar": "0.2.8",
+        "deepseek-recipe": "0.2.0"
+      },
+      "distinct_boot_slot": "host-1",
+      "models": {
+        "qwen": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3_moe",
+            "n_layers": 48,
+            "n_experts": 128,
+            "dim": 2048,
+            "inter": 768
+          },
+          "layers": [
+            0,
+            47
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "draft": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": {
+            "group_size": 64,
+            "bits": 4
+          },
+          "shards": 1
+        },
+        "qwen_raw": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        },
+        "qwen14": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3",
+            "n_layers": 40,
+            "n_experts": 1,
+            "dim": 5120,
+            "inter": 17408
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "deepseek": {
+          "ready": true,
+          "architecture": {
+            "model_type": "deepseek",
+            "n_layers": 40,
+            "n_experts": 384,
+            "dim": 5120,
+            "inter": 2304
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "llama_server": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        },
+        "llama_gguf": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        }
+      }
+    },
+    "m4-local": {
+      "chip": "Apple M4",
+      "architecture": "arm64",
+      "memory_bytes": 25769803776,
+      "macos": "26.6.2",
+      "python": "3.12.14",
+      "mlx_device": {
+        "device_name": "Apple M4",
+        "max_recommended_working_set_size": 19069665280,
+        "memory_size": 25769803776,
+        "architecture": "applegpu_g16g",
+        "max_buffer_length": 14302248960,
+        "resource_limit": 499000
+      },
+      "packages": {
+        "mlx": "0.32.4",
+        "mlx-lm": "0.32.2",
+        "numpy": "2.5.4",
+        "safetensors": "0.8.0",
+        "tokenizers": "0.23.3",
+        "httpx": "0.28.1",
+        "fastapi": "0.161.1",
+        "uvicorn": "0.54.0",
+        "xgrammar": "0.2.8",
+        "deepseek-recipe": "0.2.0"
+      },
+      "distinct_boot_slot": "host-2",
+      "models": {
+        "qwen": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3_moe",
+            "n_layers": 48,
+            "n_experts": 128,
+            "dim": 2048,
+            "inter": 768
+          },
+          "layers": [
+            0,
+            47
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "draft": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": {
+            "group_size": 64,
+            "bits": 4
+          },
+          "shards": 1
+        },
+        "qwen_raw": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": {
+            "group_size": 64,
+            "bits": 4
+          },
+          "shards": 4
+        },
+        "qwen14": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3",
+            "n_layers": 40,
+            "n_experts": 1,
+            "dim": 5120,
+            "inter": 17408
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "deepseek": {
+          "ready": true,
+          "architecture": {
+            "model_type": "deepseek",
+            "n_layers": 40,
+            "n_experts": 384,
+            "dim": 5120,
+            "inter": 2304
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "llama_server": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        },
+        "llama_gguf": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        }
+      }
+    },
+    "m4a": {
+      "chip": "Apple M4",
+      "architecture": "arm64",
+      "memory_bytes": 25769803776,
+      "macos": "26.6.2",
+      "python": "3.12.16",
+      "mlx_device": {
+        "device_name": "Apple M4",
+        "max_recommended_working_set_size": 19069665280,
+        "memory_size": 25769803776,
+        "architecture": "applegpu_g16g",
+        "max_buffer_length": 14302248960,
+        "resource_limit": 499000
+      },
+      "packages": {
+        "mlx": "0.32.4",
+        "mlx-lm": "0.32.2",
+        "numpy": "2.5.4",
+        "safetensors": "0.8.0",
+        "tokenizers": "0.23.3",
+        "httpx": "0.28.1",
+        "fastapi": "0.161.1",
+        "uvicorn": "0.54.0",
+        "xgrammar": "0.2.8",
+        "deepseek-recipe": "0.2.0"
+      },
+      "distinct_boot_slot": "host-3",
+      "models": {
+        "qwen": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3_moe",
+            "n_layers": 48,
+            "n_experts": 128,
+            "dim": 2048,
+            "inter": 768
+          },
+          "layers": [
+            0,
+            47
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "draft": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": {
+            "group_size": 64,
+            "bits": 4
+          },
+          "shards": 1
+        },
+        "qwen_raw": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        },
+        "qwen14": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3",
+            "n_layers": 40,
+            "n_experts": 1,
+            "dim": 5120,
+            "inter": 17408
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "deepseek": {
+          "ready": true,
+          "architecture": {
+            "model_type": "deepseek",
+            "n_layers": 40,
+            "n_experts": 384,
+            "dim": 5120,
+            "inter": 2304
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "llama_server": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        },
+        "llama_gguf": {
+          "ready": false,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        }
+      }
+    },
+    "m4b": {
+      "chip": "Apple M4",
+      "architecture": "arm64",
+      "memory_bytes": 25769803776,
+      "macos": "26.6.1",
+      "python": "3.12.14",
+      "mlx_device": {
+        "device_name": "Apple M4",
+        "max_recommended_working_set_size": 19069665280,
+        "memory_size": 25769803776,
+        "architecture": "applegpu_g16g",
+        "max_buffer_length": 14302248960,
+        "resource_limit": 499000
+      },
+      "packages": {
+        "mlx": "0.32.4",
+        "mlx-lm": "0.32.2",
+        "numpy": "2.5.4",
+        "safetensors": "0.8.0",
+        "tokenizers": "0.23.3",
+        "httpx": "0.28.1",
+        "fastapi": "0.161.1",
+        "uvicorn": "0.54.0",
+        "xgrammar": "0.2.8",
+        "deepseek-recipe": "0.2.0"
+      },
+      "distinct_boot_slot": "host-4",
+      "models": {
+        "qwen": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3_moe",
+            "n_layers": 48,
+            "n_experts": 128,
+            "dim": 2048,
+            "inter": 768
+          },
+          "layers": [
+            0,
+            47
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "draft": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": {
+            "group_size": 64,
+            "bits": 4
+          },
+          "shards": 1
+        },
+        "qwen_raw": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": {
+            "group_size": 64,
+            "bits": 4
+          },
+          "shards": 4
+        },
+        "qwen14": {
+          "ready": true,
+          "architecture": {
+            "model_type": "qwen3",
+            "n_layers": 40,
+            "n_experts": 1,
+            "dim": 5120,
+            "inter": 17408
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "deepseek": {
+          "ready": true,
+          "architecture": {
+            "model_type": "deepseek",
+            "n_layers": 40,
+            "n_experts": 384,
+            "dim": 5120,
+            "inter": 2304
+          },
+          "layers": [
+            0,
+            39
+          ],
+          "quantization": null,
+          "shards": null
+        },
+        "llama_server": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        },
+        "llama_gguf": {
+          "ready": true,
+          "architecture": null,
+          "layers": null,
+          "quantization": null,
+          "shards": null
+        }
+      }
+    }
+  }
+}
