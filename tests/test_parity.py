@@ -98,8 +98,10 @@ def init_reference(m: "ref.Transformer", seed=0):
             s = torch.exp2(torch.ceil(torch.log2(amax / 448)))
             mod.weight.data.copy_((w.reshape(w.size(0), -1, 32) / s).to(torch.float8_e4m3fn).reshape_as(w))
             mod.scale.data.copy_(s.squeeze(-1).to(torch.float8_e8m0fnu))
+    modules = dict(m.named_modules())
     for name, p in m.named_parameters(recurse=True):
-        leaf = name.split(".")[-1]
+        parent, leaf = name.rsplit(".", 1) if "." in name else ("", name)
+        mod = modules[parent]
         if leaf == "attn_sink":
             p.data.copy_(rn(*p.shape))
         elif leaf.startswith("hc_") and leaf.endswith("_fn"):
@@ -114,9 +116,10 @@ def init_reference(m: "ref.Transformer", seed=0):
             p.data.copy_(0.1 * rn(*p.shape))
         elif leaf in ("q_weight", "k_weight"):
             p.data.copy_((1 + 0.1 * rn(*p.shape)).to(p.dtype))
-        elif name == "embed.weight":
+        elif leaf == "weight" and isinstance(mod, ref.ParallelEmbedding):
+            # Includes DSpark's independent Markov embedding.
             p.data.copy_(rn(*p.shape).to(p.dtype))
-        elif name == "head.weight":
+        elif leaf == "weight" and isinstance(mod, ref.ParallelHead):
             p.data.copy_(rn(*p.shape) / p.shape[1] ** 0.5)
 
 
