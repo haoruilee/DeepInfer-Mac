@@ -95,9 +95,6 @@ class Backend:
         if kv_bits == 8 and (paged or draft_tokens or not self.model.a.is_moe or self.model.a.head_dim not in (32, 64, 128)):
             self.model.close()
             raise ValueError("8-bit KV requires contiguous greedy Qwen MoE with head dimension 32, 64 or 128")
-        if draft_tokens and draft_root and not self.resident:
-            self.model.close()
-            raise ValueError("Qwen neural drafting requires enough cache for all experts")
 
     def encode(self, chat):
         turns = [f"<|im_start|>{m.role}\n{m.content}<|im_end|>\n" for m in chat.messages]
@@ -220,7 +217,8 @@ class Backend:
             suffix = self.prepare(chat, encoded=encoded)
             if self.draft_tokens:
                 steps = qwen.slab_lookup_steps(self.model, suffix, chat.max_tokens, self.draft_tokens,
-                                                prefill_chunk=self.prefill_chunk, stats=self.lookup_stats)
+                                                prefill_chunk=self.prefill_chunk, stats=self.lookup_stats,
+                                                draft_model=self.draft)
             else:
                 steps = qwen.slab_greedy_steps(self.model, suffix, chat.max_tokens)
             stream = (token for token, _ in steps)

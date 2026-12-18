@@ -695,7 +695,7 @@ def _issue_readahead(st, key: str, ids: list[int] | None) -> None:
         st.prefetch(key, sub, optional=True)
 
 
-def _update_anchors(st, key, max_eid, uniq_e, counts_arr, crosswave):
+def _update_anchors(st, key, max_eid, uniq_e, counts_arr, crosswave, *, visits=None):
     # Loop-cut per-layer hot anchor admission: rank by cross-wave rolling presence multiplicity + EMA
     # (preventing cross-topic anchor churn across affinity-packed waves), or single-wave count fallback.
     if hasattr(st, "anchor_cap") and st.anchor_cap(key) > 0:
@@ -711,11 +711,12 @@ def _update_anchors(st, key, max_eid, uniq_e, counts_arr, crosswave):
                 em = st._cw_ema[key] = np.zeros(max_eid, dtype=np.float32)
             else:
                 em = st._cw_ema[key]
-            wm <<= 1
-            wm &= 0x0F
-            wm[uniq_e] |= 1
-            em *= 0.85
-            em[uniq_e] += 0.15
+            for visit in (visits if visits is not None else (uniq_e,)):
+                wm <<= 1
+                wm &= 0x0F
+                wm[visit] |= 1
+                em *= 0.85
+                em[visit] += 0.15
             elig = np.zeros(max_eid, dtype=bool)
             elig[uniq_e] = True
             if hasattr(st, "slabs") and key in st.slabs:

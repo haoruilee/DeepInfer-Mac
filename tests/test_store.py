@@ -67,6 +67,42 @@ def test_optional_prefetch_never_breaks_requests(store):
         _check(s, data, lay, "L00", [(i * 5 + j) % 64 for j in range(6)])
 
 
+def test_verified_union_learns_committed_routes_and_prioritizes_demand(store, monkeypatch):
+    s, data, lay = store
+    order = []
+    submit = s.pool.submit
+
+    def record(fn, key, expert, slot, *args):
+        order.append((key, expert))
+        return submit(fn, key, expert, slot, *args)
+
+    monkeypatch.setattr(s.pool, "submit", record)
+    s.get_slots("L00", [0, 1, 2, 3, 4, 5], lookahead=("L00", [10, 11]), observe=False)
+    assert order[:6] == [("L00", i) for i in range(6)]
+    assert order[6:] == [("L00", 10), ("L00", 11)]
+    assert not s._rate
+    base = s._sweep
+    s.commit_routes({"L00": [[0, 1], [2, 3], [4, 5]]}, 2)
+    assert s._sweep == base + 1
+    assert s._rate[("L00", 0)][1] == base
+    assert s._rate[("L00", 2)][1] == base + 1
+    assert ("L00", 4) not in s._rate
+    _check(s, data, lay, "L00", [10, 11])
+    assert s.stats["spec_used_bytes"] == 2 * lay.nbytes
+    s.release_completed()
+    assert not any(s.slabs["L00"].pins)
+
+
+def test_adjacent_records_share_one_uncached_read(store):
+    s, data, lay = store
+    s.COALESCE_IO = True
+    _check(s, data, lay, "L00", [5, 3, 4, 10, 11, 20])
+    assert s.stats["io_requests"] == 3
+    assert s.stats["bytes"] == 6 * lay.nbytes
+    _check(s, data, lay, "L00", [11, 5, 3, 4, 10, 20])
+    assert s.stats["io_requests"] == 3
+
+
 def test_prefill_batches_fit_minimum_slab(big_store):
     """Expert-major prefill: batches of EXPERT_BATCH with the next batch prefetched (optional),
     as MoE._slab_moe does, over every expert -- must never exhaust a minimum-size slab."""
@@ -146,8 +182,7 @@ def test_speculation_waits_for_demand_reads(big_store):
 
 
 def test_demand_hit_cannot_be_evicted_between_prefetch_and_pin(big_store):
-    """Pause after the second lock release: formerly prefetch had returned but get_slots
-    hadn't pinned its hits yet. A speculative miss could evict expert 0 in this gap."""
+    """Completed prefetched records are pinned before releasing the first store lock."""
     s, data, lay = big_store
     s.prefetch("L00", range(96))
     for f in list(s.inflight.values()):
@@ -165,7 +200,7 @@ def test_demand_hit_cannot_be_evicted_between_prefetch_and_pin(big_store):
             lock.release()
             if threading.current_thread().name.startswith("demand-test"):
                 self.count += 1
-                if self.count == 2:
+                if self.count == 1:
                     paused.set()
                     assert resume.wait(5)
 

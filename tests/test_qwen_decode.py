@@ -4,6 +4,7 @@ import math
 from types import SimpleNamespace
 
 import mlx.core as mx
+import numpy as np
 import pytest
 
 from deepinfer_mac.paged_attention import PagedWave
@@ -59,6 +60,24 @@ def test_down_residual_rounding():
     expected = residual + q._single_down_mix(x, slots, weights, projection)
     got = q._single_down_mix(x, slots, weights, projection, residual=residual)
     assert mx.array_equal(got, expected).item()
+
+
+@pytest.mark.parametrize("rows", [2, 5, 9])
+def test_shared_verify_ffn_preserves_single_row_rounding(rows):
+    def projection(shape, seed):
+        w = mx.random.normal(shape, key=mx.random.key(seed)).astype(mx.bfloat16) * 0.02
+        return (*mx.quantize(w, group_size=64, bits=4), 4)
+
+    gate = projection((12, 1536, 512), 44)
+    down = projection((12, 2048, 768), 65)
+    slab = SimpleNamespace(moe_projections=lambda: (gate, None, down))
+    h = mx.random.normal((rows, 512), key=mx.random.key(13)).astype(mx.bfloat16)
+    w = mx.softmax(mx.random.normal((rows, 8), key=mx.random.key(53)))
+    slots = [np.random.default_rng(i).choice(12, 8, replace=False).tolist() for i in range(rows)]
+    expected = mx.concatenate([q.QwenSlabLayer.single_stream_ffn(h[j:j+1], w[j:j+1], slots[j], slab)
+                               for j in range(rows)])
+    actual = q.QwenSlabLayer.exact_stream_ffn_rows(h, w, slots, slab)
+    assert mx.array_equal(actual, expected).item()
 
 
 def test_streamed_pair_reduction_keeps_fp32_router_weights():
@@ -152,6 +171,52 @@ def test_streamed_lookup_keeps_only_verified_inputs(tmp_path, monkeypatch, moe, 
         assert stats.blocks >= 3
         assert stats.verified > stats.accepted > 0
         assert stats.verify_bytes > 0 and stats.direct_steps > 0
+    finally:
+        model.close()
+
+
+def test_route_transport_uses_previous_visit_only():
+    state = q._RouteTransport()
+    base = np.array([1., 2., 3.], dtype=np.float32)
+    assert np.array_equal(state.predict("L01", 1, base), base)
+    state.observe("L01", np.array([2., 1., 4.], dtype=np.float32))
+    later = np.array([3., 4., 5.], dtype=np.float32)
+    assert np.array_equal(state.predict("L01", 1, later), later + np.array([.5, -.5, .5]))
+    assert np.array_equal(state.predict("L01", 2, later), later)
+    state.clear()
+    assert not state.pending and not state.drift
+
+
+def test_streamed_neural_verification_reanchors_after_rejection(tmp_path, monkeypatch):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = q.QwenSlabModel(root, cache_gb=262144 / 2**30, cold_start=False)
+    try:
+        prompt, length = [17, 21, 8, 51, 36, 42], 18
+        expected = list(q.slab_greedy_steps(model, prompt, length))
+        tokens = [t for t, _ in expected]
+        trims = []
+
+        class Draft:
+            attempts = 0
+
+            def propose_adaptive(self, history, limit, permits, eos):
+                self.attempts += 1
+                n = len(history) - len(prompt)
+                draft = tokens[n:n+min(2, limit)]
+                if self.attempts == 1:
+                    draft[0] = (draft[0] + 1) % model.a.vocab_size
+                return draft, [0.99] * len(draft)
+
+            def trim_to(self, length):
+                trims.append(length)
+
+        monkeypatch.setattr(q, "_ModelDraft", lambda _: Draft())
+        monkeypatch.setattr(q._LookupDraft, "propose", lambda *args: [])
+        stats = q.StreamLookupStats()
+        actual = list(q.slab_lookup_steps(model, prompt, length, 4, draft_model=object(), stats=stats))
+        assert [t for t, _ in actual] == tokens
+        assert trims and stats.neural_blocks >= 2 and stats.neural_accepted > 0
     finally:
         model.close()
 

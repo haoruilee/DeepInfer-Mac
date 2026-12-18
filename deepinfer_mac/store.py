@@ -90,6 +90,7 @@ class ExpertStore:
     # copy). Peer projects measured +22% on a 24 GB M4 with it on and a smaller slab.
     PAGE_CACHE = os.environ.get("DEEPINFER_PAGE_CACHE", "0") == "1"
     IO_SPLIT = int(os.environ.get("DEEPINFER_IO_SPLIT", "1"))  # parallel reads per expert record
+    COALESCE_IO = False  # merge contiguous records when the serving path benefits
     # Replacement among evictable slots. "lru": least recently used. "cycle": expected next use
     # (see _victim) -- decode sweeps the layers in order, so LRU's victim is the layer about to
     # run, and LRU collapses once capacity drops below one sweep (scripts/expert_policies.py).
@@ -104,7 +105,8 @@ class ExpertStore:
         if threads < 1 or self.IO_SPLIT < 1:
             raise ValueError("I/O thread and split counts must be positive")
         root = Path(root)
-        meta = json.loads((root / "layout.json").read_text())["experts"]
+        document = json.loads((root / "layout.json").read_text())
+        meta = document["experts"]
         self.layouts = {
             k: F.ExpertLayout(v["bits_w1"], v["bits_w3"], v["bits_w2"], v.get("dim", F.DIM), v.get("inter", F.INTER))
             for k, v in meta.items()
@@ -129,11 +131,13 @@ class ExpertStore:
         self.array_bytes = sum(p.array_bytes for p in self.plan.values())
         self.inflight: dict[tuple[str, int], Future] = {}
         self.lock = threading.Lock()
+        self.io_threads = threads
         self.pool = ThreadPoolExecutor(threads, thread_name_prefix="expert-io")
         self.spec_pool = ThreadPoolExecutor(1, thread_name_prefix="expert-spec")
         self._pad = threading.local()
         self.stats = {"hits": 0, "misses": 0, "prefetch_hits": 0, "bytes": 0, "spec_bytes": 0,
-                      "spec_skipped": 0, "spec_wasted_bytes": 0, "wait_s": 0.0}
+                      "spec_skipped": 0, "spec_used_bytes": 0, "spec_wasted_bytes": 0,
+                      "far_bytes": 0, "io_requests": 0, "wait_s": 0.0}
         self._prefetched: set[tuple[str, int]] = set()
         self._closed = False
         if self.POLICY not in ("lru", "cycle", "lfu", "partition"):
@@ -144,7 +148,7 @@ class ExpertStore:
         self._sweep, self._at = 0, -1  # sweep counter, position of the last demand
         self._rate: dict[tuple[str, int], tuple[float, int]] = {}  # decayed use rate, its sweep
         self._lam = 0.5 ** (1 / self.CYCLE_HALF_LIFE)
-        self._p0 = max_request / 384  # prior use rate: top-k of V4.1-Flash's 384 routed experts
+        self._p0 = max_request / document.get("n_experts", 384)
 
     # -- IO
 
@@ -164,16 +168,25 @@ class ExpertStore:
 
     def _read(self, key: str, e: int, slot: int) -> None:
         """IO thread: one preadv of the whole page-aligned record, scattered into the slab."""
+        self._read_records(key, [(e, slot)])
+
+    def _read_records(self, key: str, records) -> None:
+        """Scatter one contiguous on-disk run into its separate physical slots."""
         slab, lay = self.slabs[key], self.layouts[key]
         pad = lay.stride - lay.nbytes
-        if getattr(self._pad, "buf", None) is None or len(self._pad.buf) < pad:
-            self._pad.buf = bytearray(max(pad, 1))
-        bufs = slab.iovecs(slot) + ([memoryview(self._pad.buf)[:pad]] if pad else [])
-        off, want = e * lay.stride, lay.stride
+        pad_total = pad * len(records)
+        if getattr(self._pad, "buf", None) is None or len(self._pad.buf) < pad_total:
+            self._pad.buf = bytearray(max(pad_total, 1))
+        bufs = []
+        for j, (_, slot) in enumerate(records):
+            bufs.extend(slab.iovecs(slot))
+            if pad:
+                bufs.append(memoryview(self._pad.buf)[j*pad:(j+1)*pad])
+        off, want = records[0][0] * lay.stride, len(records) * lay.stride
         while want:
             n = os.preadv(self._fd(key), bufs, off)
             if n <= 0:
-                raise IOError(f"read failed on {key} expert {e} at {off}")
+                raise IOError(f"read failed on {key} expert {records[0][0]} at {off}")
             off, want = off + n, want - n
             while bufs and n >= len(bufs[0]):  # short read: drop what was filled, continue
                 n -= len(bufs[0])
@@ -280,10 +293,13 @@ class ExpertStore:
                 count -= 1
                 yield slot
 
-    def _p(self, k) -> float:
-        r, t = self._rate.get(k, (self._p0, self._sweep))
-        p = r * self._lam ** (self._sweep - t)
+    def _p_at(self, k, sweep) -> float:
+        r, t = self._rate.get(k, (self._p0, sweep))
+        p = r * self._lam ** (sweep - t)
         return max(p, 1e-4)  # an unused guess keeps the prior: it is evicted before any used expert
+
+    def _p(self, k) -> float:
+        return self._p_at(k, self._sweep)
 
     def _cycle_victims(self, candidates, limit):
         """The candidate with the largest expected next use, in layers: its layer comes round in
@@ -310,15 +326,41 @@ class ExpertStore:
         over = [c for c in candidates if held[c[0][0]] > quota]
         return (over or candidates)[0]
 
-    def _touch(self, key: str, ids) -> None:
-        """Advance the sweep clock and the use rates (lock held)."""
+    def _advance(self, key: str) -> None:
         pos = self._pos[key]
         if pos < self._at:
             self._sweep += 1
         self._at = pos
+
+    def _touch(self, key: str, ids) -> None:
+        """Advance the sweep clock and the use rates (lock held)."""
+        self._advance(key)
         for e in ids:
             k = (key, e)
             self._rate[k] = (self._p(k) * self._lam + (1 - self._lam), self._sweep)
+
+    def commit_routes(self, routes, count):
+        """Record logical accepted inputs after a jointly verified block.
+
+        Physical leases already advanced through the layers once. A block's
+        rejected inputs consumed I/O, but its reuse estimates follow the
+        accepted sequence rather than the tentative union.
+        """
+        with self.lock:
+            base = self._sweep
+            for j in range(count):
+                t = base + j
+                for key, rows in routes.items():
+                    for e in rows[j]:
+                        k = (key, int(e))
+                        self._rate[k] = (self._p_at(k, t) * self._lam + (1 - self._lam), t)
+            self._sweep = base + count - 1
+
+    def release_completed(self):
+        """Release lazy compute pins after the caller has evaluated the target output."""
+        with self.lock:
+            for slab in set(self.slabs.values()):
+                slab.pins = [set(), set()]
 
     def reserve(self, key: str, ids) -> None:
         """Declare the experts the running layer is about to use (a many-row step knows them all
@@ -415,6 +457,36 @@ class ExpertStore:
                 self._prefetched.discard(k)
                 slab.free.append(slot)
 
+    def _read_runs(self, missing):
+        if not self.COALESCE_IO or self.IO_SPLIT > 1:
+            return [[e] for e in missing]
+        position = {e: i for i, e in enumerate(missing)}
+        runs = []
+        for e in sorted(missing):
+            if runs and e == runs[-1][-1] + 1 and len(runs[-1]) < 4:
+                runs[-1].append(e)
+            else:
+                runs.append([e])
+        return sorted(runs, key=lambda run: min(position[e] for e in run))
+
+    def _submit_records(self, key, records):
+        if not records:
+            return
+        if self.IO_SPLIT > 1:
+            e, slot = records[0]
+            parts = [self.pool.submit(self._read_part, key, e, slot, i, self.IO_SPLIT)
+                     for i in range(self.IO_SPLIT)]
+            future = self.pool.submit(self._join_reads, parts)
+            self.stats["io_requests"] += self.IO_SPLIT
+        elif len(records) == 1:
+            future = self.pool.submit(self._read, key, *records[0])
+            self.stats["io_requests"] += 1
+        else:
+            future = self.pool.submit(self._read_records, key, records)
+            self.stats["io_requests"] += 1
+        for e, _ in records:
+            self.inflight[key, e] = future
+
     def _prefetch_locked(self, key: str, ids, optional: bool = False, cold: bool = False):
         if self._closed:
             raise RuntimeError("expert store is closed")
@@ -427,25 +499,35 @@ class ExpertStore:
             return
         protect = {slab.lru[(key, e)] for e in ids if (key, e) in slab.lru}
         slots = self._take_slots(slab, len(missing), optional, protect, key)
-        for i, e in enumerate(missing):
-            k = (key, e)
-            slot = next(slots, None)
-            if slot is None:
-                self.stats["spec_skipped"] += len(missing) - i
+        scheduled = 0
+        for run in self._read_runs(missing):
+            records = []
+            pending = Future() if len(run) > 1 else None
+            try:
+                for e in run:
+                    slot = next(slots, None)
+                    if slot is None:
+                        break
+                    k = key, e
+                    slab.lru[k] = slot
+                    if cold:
+                        slab.lru.move_to_end(k, last=False)
+                    protect.add(slot)
+                    # Count allocated members as pending while reserving
+                    # the rest of the same contiguous run.
+                    if pending is not None:
+                        self.inflight[k] = pending
+                    records.append((e, slot))
+                    scheduled += 1
+                    self.stats["bytes"] += self.layouts[key].nbytes
+                    if optional:
+                        self.stats["spec_bytes"] += self.layouts[key].nbytes
+                        self._prefetched.add(k)
+            finally:
+                self._submit_records(key, records)
+            if len(records) < len(run):
+                self.stats["spec_skipped"] += len(missing) - scheduled
                 return
-            slab.lru[k] = slot
-            if cold:
-                slab.lru.move_to_end(k, last=False)
-            protect.add(slot)
-            if self.IO_SPLIT > 1:
-                parts = [self.pool.submit(self._read_part, key, e, slot, i, self.IO_SPLIT) for i in range(self.IO_SPLIT)]
-                self.inflight[k] = self.pool.submit(self._join_reads, parts)
-            else:
-                self.inflight[k] = self.pool.submit(self._read, key, e, slot)
-            self.stats["bytes"] += self.layouts[key].nbytes
-            if optional:
-                self.stats["spec_bytes"] += self.layouts[key].nbytes
-                self._prefetched.add(k)
 
     def batch_size(self, key: str, wanted: int = 16) -> int:
         return min(wanted, self.slabs[key].request_limit)
@@ -501,28 +583,57 @@ class ExpertStore:
             fut = self.inflight.get(k)
             return k in self.slabs[key].lru and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None))
 
-    def get_slots(self, key: str, ids) -> tuple[Slab, list[int]]:
-        """Make `ids` resident; return their slab and slots (blocking until loaded)."""
+    def _queue_lookahead_locked(self, lookahead, far_lookahead):
+        if lookahead is not None:
+            self._prefetch_locked(*lookahead, optional=True, cold=True)
+        if far_lookahead is not None:
+            # The farther forecast only uses workers left idle by confirmed
+            # demand and the nearest forecast, so it cannot build a long queue.
+            key, ids = far_lookahead
+            spare = self.io_threads - sum(not f.done() for f in self.inflight.values())
+            if spare > 0:
+                slab = self.slabs[key]
+                missing = [e for e in ids if (key, e) not in slab.lru][:spare]
+                before = self.stats["bytes"]
+                self._prefetch_locked(key, missing, optional=True, cold=True)
+                self.stats["far_bytes"] += self.stats["bytes"] - before
+
+    def get_slots(self, key: str, ids, *, lookahead=None, far_lookahead=None, observe=True) -> tuple[Slab, list[int]]:
+        """Make `ids` resident; queue optional lookahead behind their demand reads."""
         slab = self.slabs[key]
         ids = [int(e) for e in ids]
         with self.lock:
-            self._touch(key, ids)  # under any policy, so a switch starts from the same state
+            if observe:
+                self._touch(key, ids)  # under any policy, so a switch starts from the same state
+            else:
+                self._advance(key)
             ready = not self._closed
             for e in ids:
                 k = (key, e)
                 fut = self.inflight.get(k)
                 present = k in slab.lru
-                if present and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None)):
+                available = present and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None))
+                if available:
                     self.stats["prefetch_hits" if k in self._prefetched else "hits"] += 1
                 else:
                     self.stats["misses"] += 1
-                ready = ready and fut is None and present
+                ready = ready and available
+                if k in self._prefetched:
+                    self.stats["spec_used_bytes"] += self.layouts[key].nbytes
                 self._prefetched.discard(k)
                 self._needed.discard(k)
             if ready:
                 # Pin before releasing the lock; no I/O or lease is needed.
-                return slab, self._pin(slab, key, ids)
+                for e in ids:
+                    self.inflight.pop((key, e), None)
+                slots = self._pin(slab, key, ids)
+                if lookahead is not None or far_lookahead is not None:
+                    self._queue_lookahead_locked(lookahead, far_lookahead)
+                return slab, slots
         with self.demand(key, ids) as reads:
+            if lookahead is not None or far_lookahead is not None:
+                with self.lock:
+                    self._queue_lookahead_locked(lookahead, far_lookahead)
             for fut in reads:
                 if fut is not None:
                     t = time.perf_counter()
@@ -573,6 +684,9 @@ class ExpertStore:
             self._prefetched.clear()
             self._needed.clear()
             self._anchors.clear()
+            if hasattr(self, "_cw_mask"):
+                self._cw_mask.clear()
+                self._cw_ema.clear()
             self._rate.clear()
             self._sweep, self._at = 0, -1
             for slab in set(self.slabs.values()):

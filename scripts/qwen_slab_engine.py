@@ -840,7 +840,21 @@ def _shared_down_kernel(weighted, planned=False):
         """)
 
 
-def _down_mix(act, slots, weights, projection, tile=8, plan=None):
+@lru_cache(maxsize=1)
+def _ordered_route_sum_kernel():
+    """The single-row down kernel's FP32 pair reduction, over multiple rows."""
+    return mx.fast.metal_kernel(
+        name="qwen_ordered_route_sum", input_names=["partial"], output_names=["mixed"],
+        source="""
+            uint d = thread_position_in_grid.x, row = thread_position_in_grid.y;
+            uint width = partial_shape[2];
+            float sum = 0.0f;
+            for (uint e = 0; e < 8; ++e) sum += partial[(row * 8 + e) * width + d];
+            mixed[row * width + d] = bfloat(sum);
+        """)
+
+
+def _down_mix(act, slots, weights, projection, tile=8, plan=None, *, ordered=False):
     rows, hidden = act.shape[0], act.shape[-1]
     dim = projection[0].shape[1]
     partial = _shared_down_kernel(weights is not None, plan is not None)(
@@ -849,7 +863,13 @@ def _down_mix(act, slots, weights, projection, tile=8, plan=None):
         template=[("HIDDEN", hidden), ("DIM", dim), ("TILE", tile), ("ROWS", rows)],
         grid=(dim // tile * 32, rows * 8, 1), threadgroup=(64, 1, 1),
         output_shapes=[(rows, 8, dim)], output_dtypes=[mx.bfloat16 if weights is None else mx.float32])[0]
-    return partial if weights is None else partial.sum(axis=1).astype(mx.bfloat16)
+    if weights is None:
+        return partial
+    if ordered:
+        return _ordered_route_sum_kernel()(inputs=[partial], grid=(dim, rows, 1),
+                                           threadgroup=(min(256, dim), 1, 1),
+                                           output_shapes=[(rows, dim)], output_dtypes=[mx.bfloat16])[0]
+    return partial.sum(axis=1).astype(mx.bfloat16)
 
 
 @lru_cache(maxsize=1)
@@ -1109,6 +1129,76 @@ def _projection_window(projections, lo, hi):
     return tuple(None if p is None else (*(x[lo:hi] for x in p[:3]), p[3]) for p in projections)
 
 
+class _ActivationForecast:
+    """Calibrate a next-layer router's score margin using its actual routes."""
+
+    def __init__(self):
+        self.margin = 0.15
+        self.pending = None
+        self.predicted = self.matched = 0
+
+    def propose(self, scores, topk, limit):
+        order = np.argsort(-scores, kind="stable")
+        rank = order[:topk]
+        if topk == len(order):
+            return rank[:limit].tolist(), rank.tolist()
+        spread = max(float(scores[order[0]] - scores[order[min(15, len(order)-1)]]), 1e-6)
+        gaps = (scores[rank] - scores[order[topk]]) / spread
+        width = min(limit, max(min(4, topk), int(np.count_nonzero(gaps >= self.margin))))
+        self.pending = rank, gaps, width
+        return rank[:width].tolist(), rank.tolist()
+
+    def observe(self, actual):
+        if self.pending is None:
+            return
+        rank, gaps, width = self.pending
+        selected = np.isin(rank, actual)
+        self.predicted += width
+        self.matched += int(selected[:width].sum())
+        false_margin = float(gaps[~selected].max(initial=0))
+        # A missed rank raises the margin; repeated accurate visits release it.
+        # Only prefetch eligibility changes; exact routing still uses the real gate.
+        self.margin = max(0.10, 0.94 * self.margin, false_margin + 0.025)
+        self.pending = None
+
+
+class _RouteTransport:
+    """Previous-token gate-logit displacement, scoped to one live history."""
+
+    def __init__(self):
+        self.pending = {}
+        self.drift = {}
+
+    def predict(self, key, distance, base):
+        pair = key, distance
+        self.pending[pair] = base
+        delta = self.drift.get(pair)
+        return base if delta is None else base + 0.5 * delta
+
+    def observe(self, key, actual):
+        for distance in (1, 2):
+            pair = key, distance
+            base = self.pending.pop(pair, None)
+            if base is not None:
+                self.drift[pair] = actual - base
+
+    def clear(self):
+        self.pending.clear()
+        self.drift.clear()
+
+
+def _forecast_expert_union(scores, topk, width, limit):
+    """Rank likely block experts by the number and rank of predicting rows."""
+    order = np.argsort(-scores, axis=-1, kind="stable")[:, :topk]
+    n = min(width, 4, topk)
+    candidates = order[:, :n]
+    counts = np.bincount(candidates.ravel(), weights=np.tile(np.arange(n, 0, -1), len(candidates)),
+                         minlength=scores.shape[-1])
+    ids = np.flatnonzero(counts)
+    ranked = ids[np.argsort(-counts[ids], kind="stable")[:limit]].tolist()
+    return ranked, np.unique(order).tolist()
+
+
 class QwenSlabLayer:
     def __init__(
         self,
@@ -1133,6 +1223,8 @@ class QwenSlabLayer:
         self.readahead = readahead
         self.routing_counts = np.zeros(a.n_experts, dtype=np.int64) if a.is_moe else None
         self.prefill_slots = None
+        self.forecast = _ActivationForecast()
+        self.forecast_scales = {}
 
     def route(self, h: mx.array) -> tuple[mx.array, mx.array]:
         assert self.gate is not None
@@ -1181,12 +1273,44 @@ class QwenSlabLayer:
             self.store.reserve(self.key, sub)
         self.store.prefetch(self.key, sub, optional=True)
 
+    def forecast_input(self, h, other):
+        scale = self.forecast_scales.get(other.key)
+        if scale is None:
+            scale = other.post_norm.astype(mx.float32) / self.post_norm.astype(mx.float32)
+            self.forecast_scales[other.key] = scale
+        return (h.astype(mx.float32) * scale).astype(h.dtype)
+
+    @staticmethod
+    def single_stream_ffn(h, w, slots, slab):
+        rhs = mx.array(slots, mx.uint32)[None, :]
+        return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.astype(mx.float32).reshape(-1, 1),
+                                   *slab.moe_projections(), grouped=False)
+
+    @staticmethod
+    def exact_stream_ffn_rows(h, weights, slots, slab):
+        """Share Q4 tiles across tentative rows with the direct pair reduction."""
+        if h.shape[0] == 1:
+            return QwenSlabLayer.single_stream_ffn(h, weights, slots[0], slab)
+        rhs = mx.array(slots, mx.uint32)
+        p1, p3, p2 = slab.moe_projections()
+        if p3 is not None or p1[3] != 4 or p2[3] != 4:
+            return mx.concatenate([QwenSlabLayer.single_stream_ffn(h[j:j+1], weights[j:j+1], row, slab)
+                                   for j, row in enumerate(slots)], axis=0)
+        plan = _q4_decode_plan(rhs) if h.shape[0] > 8 else None
+        act = _shared_gate_up(h, rhs, p1, plan)
+        return _down_mix(act, rhs, weights.astype(mx.float32), p2, tile=4 if h.shape[0] > 16 else 8,
+                         plan=plan, ordered=True)
+
     def ffn_forward(
         self,
         h: mx.array,
         last_ids: dict[str, list[int]] | None = None,
         next_layer: "QwenSlabLayer | None" = None,
         next_ids: list[int] | None = None,
+        activation_width: int = 0,
+        activation_adaptive: bool = False,
+        transport: _RouteTransport | None = None,
+        far_layer: "QwenSlabLayer | None" = None,
     ) -> tuple[mx.array, np.ndarray | None]:
         if not self.a.is_moe:
             # 100% Dense SwiGLU FFN: `(E, k) = (1, 1)` record `e = 0` streamed through ExpertStore or mmap.
@@ -1210,9 +1334,39 @@ class QwenSlabLayer:
             return out.astype(h.dtype), None
 
         # Sparse MoE (e.g. Qwen3-30B-A3B 128-expert softmax Top-8)
-        w, idx = self.route(h)
+        if transport is None:
+            w, idx = self.route(h)
+        else:
+            actual_logits = self.gate(h).astype(mx.float32)
+            w, idx = _route_topk(actual_logits, self.a.top_k, self.a.norm_topk_prob)
         early = None
-        if next_ids and next_layer is not None and next_layer.readahead:
+        lookahead = None
+        protect_next = None
+        far_lookahead = None
+        if activation_width and next_layer is not None and next_layer.readahead:
+            next_input = h if transport is None else self.forecast_input(h, next_layer)
+            forecast = next_layer.gate(next_input).astype(mx.float32)
+            if transport is not None:
+                forecast = transport.predict(next_layer.key, 1, forecast)
+            far = (transport.predict(far_layer.key, 2, far_layer.gate(self.forecast_input(h, far_layer)).astype(mx.float32))
+                   if far_layer is not None else None)
+            mx.async_eval(idx, w, forecast, *([far] if far is not None else []))
+            width = min(activation_width, next_layer.readahead, self.a.top_k)
+            scores = np.array(forecast)[0]
+            if activation_adaptive:
+                rank, protect_next = next_layer.forecast.propose(scores, self.a.top_k, width)
+            else:
+                rank = np.argsort(-scores, kind="stable")[:width].tolist()
+            lookahead = (next_layer.key, rank)
+            if far is not None:
+                scores = np.array(far)[0]
+                order = np.argsort(-scores, kind="stable")
+                spread = max(float(scores[order[0]] - scores[order[min(15, len(order)-1)]]), 1e-6)
+                cutoff = scores[order[self.a.top_k]] if self.a.top_k < len(order) else scores[order[-1]]
+                far_ids = [int(e) for e in order[:2] if scores[e] - cutoff >= 0.15 * spread]
+                if far_ids:
+                    far_lookahead = (far_layer.key, far_ids)
+        elif next_ids and next_layer is not None and next_layer.readahead:
             # Launch attention + router first, then enqueue next-layer SSD
             # reads while Metal resolves the current layer's exact demand.
             mx.async_eval(idx, w)
@@ -1220,6 +1374,9 @@ class QwenSlabLayer:
             early, next_layer = next_layer, None
         idx_np = np.array(idx).astype(np.int64)
         flat_e = idx_np.reshape(-1)
+        if transport is not None:
+            transport.observe(self.key, actual_logits)
+        self.forecast.observe(flat_e)
         order_all = np.argsort(flat_e, kind="stable")
         fe_sorted = flat_e[order_all]
         if fe_sorted.size == 0:
@@ -1255,19 +1412,20 @@ class QwenSlabLayer:
             # lookahead protected until the following router takes over.
             if early is not None:
                 st.reserve_add(early.key, next_ids[:early.readahead])
+            if lookahead is not None:
+                st.reserve_add(lookahead[0], protect_next if protect_next is not None else lookahead[1])
+            if far_lookahead is not None:
+                st.reserve_add(*far_lookahead)
 
         grp_sz = st.batch_size(self.key, 16)
         if (h.shape == (1, 2048) and h.dtype == mx.bfloat16 and self.a.top_k == 8
                 and grp_sz >= 8 and isinstance(st, ExpertStore)):
             # Eight distinct routes fit in one lease. Bind slots in router
             # order; avoid the pair-slot sort, activation gather and output scatter.
-            if next_layer is not None:
+            if next_layer is not None and lookahead is None:
                 next_layer.issue_readahead(next_ids)
-            slab, physical = st.get_slots(self.key, flat_e)
-            rhs = mx.array(physical, mx.uint32)[None, :]
-            out = _qwen_moe_group_ffn(h[:, None, None, :], rhs, w.astype(mx.float32).reshape(-1, 1),
-                                      *slab.moe_projections(), grouped=False)
-            return out, idx_np
+            slab, physical = st.get_slots(self.key, flat_e, lookahead=lookahead, far_lookahead=far_lookahead)
+            return self.single_stream_ffn(h, w, physical, slab), idx_np
         groups = [ids[i : i + grp_sz] for i in range(0, len(ids), grp_sz)]
         # Start the first demand before later groups can fill the SSD queue.
         # The reservation above keeps its slots live until get_slots pins them.
@@ -1296,7 +1454,7 @@ class QwenSlabLayer:
             if hasattr(st, "prefetch"):
                 for g_ahead in groups[gi + 1 : gi + 3]:
                     st.prefetch(self.key, g_ahead, optional=True)
-            if not next_queued and next_layer is not None and gi + 3 >= len(groups):
+            if not next_queued and next_layer is not None and lookahead is None and gi + 3 >= len(groups):
                 next_layer.issue_readahead(next_ids)
                 next_queued = True
 
@@ -1304,7 +1462,8 @@ class QwenSlabLayer:
                 p1, p3, p2 = st.load_group(self.key, group)
                 slots = list(range(len(group)))
             else:
-                slab, slots = st.get_slots(self.key, group)
+                slab, slots = st.get_slots(self.key, group, lookahead=lookahead if gi == 0 else None,
+                                           far_lookahead=far_lookahead if gi == 0 else None)
                 p1, p3, p2 = slab.moe_projections()
                 if last_ids is None and h.shape[0] >= 64 and len(groups) == 1:
                     # A single prefill group can use the same layer-local
@@ -1378,6 +1537,14 @@ class QwenSlabModel:
         self.root = Path(root)
         cfg = json.loads((self.root / "config.json").read_text())
         self.a = QwenArgs.from_config(cfg)
+        # Calibrated gate forecasts follow the native Qwen3-30B-A3B
+        # single-row geometry. Other checkpoints keep their route-history
+        # policy until their own routing distributions have been measured.
+        self.activation_readahead = (
+            8 if (self.a.dim, self.a.inter, self.a.n_experts, self.a.top_k) == (2048, 768, 128, 8) else 0
+        )
+        self.activation_adaptive = True
+        self.transport_depth = 1
         lo, hi = (0, self.a.n_layers) if stage_range is None else stage_range
         self.lo, self.hi = lo, hi
         keys = [f"L{i:02d}" for i in range(lo, hi)]
@@ -1672,12 +1839,14 @@ class WaveKVState:
             self.pos = int(seq_kvs[0].length)
         self.last_ids: dict[str, list[int]] = {}
         self.recurrent: dict[str, list[int]] = {}
+        self.transport = _RouteTransport()
         mx.eval(*self.k_cache.values(), *self.v_cache.values())
 
     def swap_slot(self, r0: int, count: int, sk: SeqKV, a: QwenArgs) -> None:
         assert self.ragged and isinstance(self.pos, np.ndarray)
         self.recurrent.clear()
         self.last_ids.clear()
+        self.transport.clear()
         L = sk.length
         r1 = r0 + count
         for i in range(self.lo, self.hi):
@@ -1740,6 +1909,7 @@ class RollingKVState:
         self.slots = []
         self.k_cache, self.v_cache = {}, {}
         self.last_ids, self.recurrent = {}, {}
+        self.transport = _RouteTransport()
         self.retained_copy_bytes = 0
         self.peak_bytes = 0
 
@@ -1808,6 +1978,7 @@ class RollingKVState:
         if changed:
             self.last_ids.clear()
             self.recurrent.clear()
+            self.transport.clear()
         for i in range(self.lo, self.hi):
             for j, kv in arriving.items():
                 key, value = kv.layer(i)
@@ -1938,6 +2109,7 @@ def mixed_prefill_decode_stage(model, h_cat, lens, histories, ws, h_decode, *, g
     # A changing membership makes the mixed route union a demand set,
     # rather than evidence of recurrence for speculative reads.
     ws.recurrent.clear()
+    ws.transport.clear()
     for i, lay in model.layers.items():
         h_cat = _prefill_attention(lay, h_cat, lens, histories, seq_kvs, batches, a.rms_norm_eps)
         h_decode = h_decode + lay.attn.decode_step(
@@ -1990,6 +2162,14 @@ def step_stage_wave(
     # three groups of work, prioritize this layer over cross-layer guesses.
     saturated = (predict and h.shape[0] * a.top_k >=
                  3 * model.store.batch_size(model.layers[model.lo].key, 16))
+    activation_width = (min(model.activation_readahead, model.layers[model.lo].readahead)
+                        if resident_slots is None and a.is_moe
+                        and h.shape[0] == 1 and isinstance(model.store, ExpertStore)
+                        and model.store.slabs[model.layers[model.lo].key].slots < len(model.layers) * a.n_experts
+                        else 0)
+    transport = ws.transport if activation_width and model.transport_depth else None
+    if isinstance(ws, (WaveKVState, RollingKVState)) and h.shape[0] != 1:
+        ws.transport.clear()
 
     def hints(layer):
         if saturated:
@@ -2004,10 +2184,11 @@ def step_stage_wave(
     for i in range(model.lo, model.hi):
         lay = model.layers[i]
         if resident_slots is None:
-            lay.issue_readahead(hints(lay))
+            if not activation_width:
+                lay.issue_readahead(hints(lay))
             if i + 1 < model.hi:
                 nxt_lay = model.layers[i + 1]
-                nxt_ids = hints(nxt_lay)
+                nxt_ids = None if activation_width else hints(nxt_lay)
             else:
                 nxt_lay = model.layers[model.lo]
                 nxt_ids = next_wave_first_ids
@@ -2024,9 +2205,13 @@ def step_stage_wave(
             h = lay.resident_ffn(normed, resident_slots[i], decode=True, residual=h)
         else:
             previous = ws.last_ids.get(lay.key)
-            fo, _ = lay.ffn_forward(normed, last_ids=ws.last_ids, next_layer=nxt_lay, next_ids=nxt_ids)
+            fo, _ = lay.ffn_forward(normed, last_ids=ws.last_ids, next_layer=nxt_lay, next_ids=nxt_ids,
+                                    activation_width=activation_width if i + 1 < model.hi else 0,
+                                    activation_adaptive=model.activation_adaptive, transport=transport,
+                                    far_layer=model.layers.get(i+2) if transport is not None
+                                    and model.transport_depth > 1 else None)
             h = h + fo
-            if predict and not saturated and lay.readahead:
+            if predict and not saturated and lay.readahead and not activation_width:
                 # Promote experts repeated on consecutive steps. Only these
                 # high-confidence predictions get a two-layer head start.
                 if previous:
@@ -2155,7 +2340,10 @@ def _decode_steps(model, ws, slots, token, count):
             logits = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
             token = mx.argmax(logits, axis=-1)
         if slots is None:
-            yield token.tolist(), logits
+            result = token.tolist()
+            if isinstance(model.store, ExpertStore):
+                model.store.release_completed()
+            yield result, logits
         else:
             # The immutable slab allows one token of overlap. The next embedding
             # consumes the device ID directly while the host collects its predecessor.
@@ -2238,6 +2426,7 @@ class _LookupDraft:
         self.ends = {}
         self.indexed = 2
         self.source = None
+        self.match_length = 0
 
     def propose(self, history, limit):
         for end in range(self.indexed, len(history)):
@@ -2253,6 +2442,7 @@ class _LookupDraft:
                 if best == 8:
                     break
         self.source = pos
+        self.match_length = best if pos is not None else 0
         return [] if pos is None else history[pos:pos + limit]
 
 
@@ -2268,6 +2458,61 @@ class StreamLookupStats:
     direct_bytes: int = 0
     verify_seconds: float = 0.0
     direct_seconds: float = 0.0
+    draft_seconds: float = 0.0
+    neural_trials: int = 0
+    neural_blocks: int = 0
+    neural_verified: int = 0
+    neural_accepted: int = 0
+    exact_blocks: int = 0
+
+
+class _SSDProposalCost:
+    """Choose a neural proposal by useful tokens per streamed expert sweep.
+
+    Expert unions grow sublinearly with the number of tentative inputs.
+    Fit their marginal time cost online, and calibrate the draft's token
+    confidence against the target's observed matching prefix.
+    """
+
+    def __init__(self, moe=True):
+        self.alpha = 0.55 if moe else 0.1
+        self.draft_cost = 0.04
+        self.seen = np.zeros(10, dtype=np.int64)
+        self.hits = np.zeros(10, dtype=np.int64)
+
+    @staticmethod
+    def _bin(probability):
+        return min(9, int(probability * 10))
+
+    def probability(self, confidence):
+        i = self._bin(confidence)
+        return (4 * confidence + self.hits[i]) / (4 + self.seen[i])
+
+    @staticmethod
+    def _union_increment(index):
+        return 1 / (1 + 0.18 * index)
+
+    def permits(self, confidence, previous):
+        useful, survival, cost = 1.0, 1.0, 1.0
+        for i, p in enumerate(previous):
+            survival *= self.probability(p)
+            useful += survival
+            cost += self.alpha * self._union_increment(i) + self.draft_cost
+        extra = survival * self.probability(confidence)
+        next_cost = cost + self.alpha * self._union_increment(len(previous)) + self.draft_cost
+        margin = 1.03 if not previous else 1.0
+        return (useful + extra) / next_cost > margin * useful / cost
+
+    def observe(self, probabilities, matched, verify_seconds, draft_seconds, direct_seconds):
+        for i, p in enumerate(probabilities[:matched+1]):
+            b = self._bin(p)
+            self.seen[b] += 1
+            self.hits[b] += i < matched
+        union = sum(self._union_increment(j) for j in range(len(probabilities)))
+        alpha = max(0.05, (verify_seconds / direct_seconds - 1) / union)
+        draft = draft_seconds / (len(probabilities) * direct_seconds)
+        self.alpha = 0.75 * self.alpha + 0.25 * alpha
+        self.draft_cost = 0.75 * self.draft_cost + 0.25 * draft
 
 
 def _verify_streamed_block(model, ws, ids):
@@ -2289,8 +2534,79 @@ def _verify_streamed_block(model, ws, ids):
     return h, routes
 
 
-def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk=None, stats=None):
-    """Greedy n-gram verification with one SSD expert union per tentative block.
+def _verify_streamed_exact(model, ws, ids):
+    """Use ordinary one-row arithmetic at each position, leasing its layer's union once.
+
+    Causal KV writes follow position order; routers see one input each, then
+    the known expert union is leased before executing the same single-row
+    Q4 kernels used by direct generation. Small row groups fit one slab
+    window, so the previous two lazy-compute windows remain usable.
+    """
+    h = model.embed(ids)
+    a, eps = model.a, model.a.rms_norm_eps
+    pos, rows = int(ws.pos), len(ids)
+    store = model.store
+    routes = {}
+    for i, layer in model.layers.items():
+        hidden, norms, weights, choices = [], [], [], []
+        for j in range(rows):
+            r = h[j:j+1]
+            r = r + layer.attn.decode_step(mx.fast.rms_norm(r, layer.in_norm, eps),
+                                          ws.k_cache[i], ws.v_cache[i], pos+j)
+            normed = mx.fast.rms_norm(r, layer.post_norm, eps)
+            w, idx = layer.route(normed)
+            hidden.append(r)
+            norms.append(normed)
+            weights.append(w)
+            choices.append(idx)
+        indices = mx.concatenate(choices, axis=0)
+        next_layer = model.layers.get(i+1)
+        lookahead, protect_next = None, None
+        if model.activation_readahead and next_layer is not None and next_layer.readahead:
+            forecast = next_layer.gate(mx.concatenate(norms, axis=0)).astype(mx.float32)
+            mx.async_eval(indices, *weights, forecast)
+            ranked, protect_next = _forecast_expert_union(np.array(forecast), a.top_k,
+                                                           model.activation_readahead, next_layer.readahead)
+            lookahead = (next_layer.key, ranked)
+        idx_np = np.array(indices).astype(np.int64)
+        routes[layer.key] = idx_np
+        union, counts = np.unique(idx_np, return_counts=True)
+        layer.routing_counts[union] += counts
+        store.reserve(layer.key, union)
+        if lookahead is not None:
+            store.reserve_add(next_layer.key, protect_next)
+
+        cap = store.slabs[layer.key].slots // 4
+        groups, group, needed = [], [], set()
+        for j, selected in enumerate(idx_np):
+            selection = set(selected.tolist())
+            if group and len(needed | selection) > cap:
+                groups.append((group, sorted(needed)))
+                group, needed = [], set()
+            group.append(j)
+            needed.update(selection)
+        groups.append((group, sorted(needed)))
+        outputs = []
+        for gi, (positions, experts) in enumerate(groups):
+            slab, physical = store.get_slots(layer.key, experts,
+                                             lookahead=lookahead if gi+1 == len(groups) else None,
+                                             observe=False)
+            slot = dict(zip(experts, physical, strict=True))
+            inputs = mx.concatenate([norms[j] for j in positions], axis=0)
+            w = mx.concatenate([weights[j] for j in positions], axis=0)
+            physical_rows = [[slot[int(e)] for e in idx_np[j]] for j in positions]
+            ffn = layer.exact_stream_ffn_rows(inputs, w, physical_rows, slab)
+            block = [hidden[j] + ffn[k:k+1] for k, j in enumerate(positions)]
+            if len(groups) > 1:
+                mx.eval(*block)
+            outputs.extend(block)
+        h = mx.concatenate(outputs, axis=0)
+    return h, routes
+
+
+def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk=None, stats=None,
+                      draft_model=None):
+    """Greedy n-gram or neural verification with one SSD expert union per block.
 
     Verification writes into the uncommitted region of the normal decode
     arena. Only the accepted prefix advances its cursor; the next step
@@ -2323,10 +2639,16 @@ def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk
     del prior, kvs, h
     history = list(prompt_ids) + [first]
     lookup = _LookupDraft()
+    neural = _ModelDraft(draft_model) if draft_model is not None else None
+    cost = _SSDProposalCost(model.a.is_moe) if neural is not None else None
+    exact = (neural is not None and isinstance(model.store, ExpertStore)
+             and (model.a.dim, model.a.inter, model.a.n_experts, model.a.top_k) == (2048, 768, 128, 8)
+             and model.layers[model.lo].in_norm.dtype == mx.bfloat16)
     # A short first proposal calibrates overlap cheaply. Accepted blocks
     # expand quickly to the configured maximum.
     window, cooldown = min(4, draft_tokens), 0
     direct_rate = None
+    neural_pause, empty_trials = 0, 0
     store = model.store
     while left:
         draft = lookup.propose(history, min(left-1, window)) if left > 1 and not cooldown else []
@@ -2334,12 +2656,42 @@ def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk
         # speculative input and another expert sweep beyond the terminator.
         if model.a.eos_token_id in draft:
             draft = draft[:draft.index(model.a.eos_token_id)]
+        neural_span = False
+        probabilities = []
+        draft_elapsed = 0.0
+        # A short common bigram is a weak copy anchor in open-ended text.
+        # With a resident drafter, leave those positions to its cost policy.
+        if neural is not None and lookup.match_length < 4:
+            draft = []
+        if (not draft and neural is not None and direct_rate is not None
+                and left > 1 and not cooldown and not neural_pause):
+            start = time.perf_counter()
+            draft, probabilities = neural.propose_adaptive(history, min(left-1, draft_tokens),
+                                                            cost.permits, model.a.eos_token_id)
+            draft_elapsed = time.perf_counter() - start
+            stats.draft_seconds += draft_elapsed
+            stats.neural_trials += 1
+            neural_span = bool(draft)
+            if neural_span:
+                empty_trials = 0
+            else:
+                empty_trials += 1
+                # Resume with the intervening true tokens in one cheap
+                # draft prefill instead of probing every low-confidence token.
+                neural_pause = min(5, empty_trials + 1)
         then, before = time.perf_counter(), store.stats["bytes"]
         if draft:
             source_next = lookup.source + len(draft) if lookup.source is not None else len(history)
             bonus_hint = history[source_next] if source_next < len(history) else None
-            h, routes = _verify_streamed_block(model, ws, [history[-1], *draft])
-            logits = model.head(mx.fast.rms_norm(h, model.norm, eps)).astype(mx.float32)
+            inputs = [history[-1], *draft]
+            if exact:
+                h, routes = _verify_streamed_exact(model, ws, inputs)
+                logits = mx.concatenate([model.head(mx.fast.rms_norm(h[j:j+1], model.norm, eps)).astype(mx.float32)
+                                         for j in range(len(inputs))], axis=0)
+                stats.exact_blocks += 1
+            else:
+                h, routes = _verify_streamed_block(model, ws, inputs)
+                logits = model.head(mx.fast.rms_norm(h, model.norm, eps)).astype(mx.float32)
             target = mx.argmax(logits, axis=-1).tolist()
             matched = 0
             while matched < len(draft) and draft[matched] == target[matched]:
@@ -2347,14 +2699,32 @@ def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk
             take = matched + 1
             ws.pos += take
             ws.recurrent.clear()
+            ws.transport.clear()
             for layer, chosen in routes.items():
                 ws.last_ids[layer] = sorted(set(chosen[matched].tolist()))
+            if exact:
+                store.commit_routes(routes, take)
+                for layer in model.layers.values():
+                    chosen = routes[layer.key][:take]
+                    ids, counts = np.unique(chosen[-1], return_counts=True)
+                    BT._update_anchors(store, layer.key, model.a.n_experts, ids, counts,
+                                       layer.crosswave_anchors, visits=chosen)
+            if isinstance(store, ExpertStore):
+                store.release_completed()
             elapsed = time.perf_counter() - then
             stats.blocks += 1
             stats.verified += len(draft)
             stats.verify_seconds += elapsed
             stats.verify_bytes += store.stats["bytes"] - before
-            if matched == len(draft):
+            if neural_span:
+                if matched < len(draft):
+                    neural.trim_to(len(history) + matched)
+                cost.observe(probabilities, matched, elapsed, draft_elapsed, direct_rate)
+                stats.neural_blocks += 1
+                stats.neural_verified += len(draft)
+                if not matched or (elapsed + draft_elapsed) / take > direct_rate:
+                    cooldown = 2
+            elif matched == len(draft):
                 # The bonus token supplies an extra verified match against
                 # the same copy span. Use the available width immediately.
                 window = draft_tokens if target[matched] == bonus_hint else min(draft_tokens, window*2)
@@ -2367,9 +2737,12 @@ def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk
             logits = model.head(mx.fast.rms_norm(h, model.norm, eps)).astype(mx.float32)
             target = mx.argmax(logits, axis=-1).tolist()
             take = 1
+            if isinstance(store, ExpertStore):
+                store.release_completed()
             elapsed = time.perf_counter() - then
             direct_rate = elapsed if direct_rate is None else 0.75*direct_rate+0.25*elapsed
             cooldown = max(0, cooldown-1)
+            neural_pause = max(0, neural_pause-1)
             stats.direct_steps += 1
             stats.direct_seconds += elapsed
             stats.direct_bytes += store.stats["bytes"] - before
@@ -2379,6 +2752,8 @@ def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk
             if draft:
                 stats.block_tokens += 1
                 stats.accepted += int(j < matched)
+                if neural_span:
+                    stats.neural_accepted += int(j < matched)
             stats.emitted += 1
             yield token, logits[j]
 
@@ -2409,6 +2784,24 @@ class _ModelDraft:
             x = mx.argmax(logits[:, -1:, :], axis=-1)
             tokens.append(x)
         return mx.concatenate(tokens, axis=1)[0].tolist()
+
+    def propose_adaptive(self, history, limit, permits, eos):
+        """Stop at the first proposal whose estimated useful sweep gain falls."""
+        x = mx.array([history[self.offset:]])
+        tokens, probabilities = [], []
+        for _ in range(limit):
+            self.offset += x.shape[1]
+            logits = self.model(x, cache=self.cache)[0, -1].astype(mx.float32)
+            token = mx.argmax(logits)
+            confidence = mx.exp(mx.max(logits) - mx.logsumexp(logits))
+            mx.eval(token, confidence)
+            token_id, p = token.item(), confidence.item()
+            if token_id == eos or not permits(p, probabilities):
+                break
+            tokens.append(token_id)
+            probabilities.append(p)
+            x = token.reshape(1, 1)
+        return tokens, probabilities
 
 
 class QwenSession:
