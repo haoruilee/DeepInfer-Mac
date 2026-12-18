@@ -123,7 +123,9 @@ eight reads behind exact demand and reserves likely next-layer hits. The true
 router still selects eight experts at every layer. The store distinguishes
 completed prefetch hits, later-demanded prefetched bytes, unused bytes and
 physical read submissions; completed compute pins retire at the evaluated
-target output.
+target output. The service exposes cumulative counter values in
+`/stats` under `expert_io`, and single-row forecast accuracy under
+`route_forecast` (`matched / predicted`).
 
 With `--draft-model PATH --spec-k 8` and a small same-vocabulary MLX-LM
 draft, the SSD verifier instead shares the union of required experts across

@@ -37,6 +37,7 @@ Real-model results on 24 GB MacBook Airs:
 | Qwen3-30B, 128 short SSD-backed requests | **17.15 s** | 99.01 s at the current 16-row default; 176.99 s at the historical eight-row limit; 512 MiB expert slab |
 | Qwen3-30B, 512 × 32 output tokens | **231.02 s** | 406.03 s at width 256; 512 MiB slab |
 | Qwen3-30B, one ordinary SSD continuation | **3.85 / 4.21 tok/s** | 2.99 / 3.18 before activation forecasts, explanation / fiction, identical IDs, 512 MiB slab |
+| Qwen3-30B, SSD explanation with a small neural draft | **4.66 tok/s** | 4.14 with a 1 GiB direct expert cache; approximately 1.8 GiB peak MLX allocation, identical IDs |
 | Qwen3-30B, SSD-backed numeric / JSON copying | **8.45 / 8.00 s** | 28.07 / 20.12 s plain; same IDs, 512 MiB slab |
 | Qwen3-30B, four warm 25,776-token document lookups | **3.05–3.22 s** | 12.94 s before borrowing full prefix pages; 4.46 s in MLX-LM with 8-bit KV |
 | DeepSeek, 4,096-token prefill | **71.54 s** to first token | 124.96 s before demand-first double buffering, same output IDs |
@@ -372,6 +373,8 @@ issues four to eight predicted reads behind the confirmed demand. On a
 512 MiB expert slab the explanation and fiction controls improve from
 2.99 to 3.85 and 3.18 to 4.21 tokens/s, respectively, with all output IDs
 unchanged. See the [ordinary-generation replay](paper/logs/dec18-ssd-decode/).
+The service's `/stats` reports cumulative `expert_io` bytes, reads and wait
+time, and `route_forecast` predicted and matched expert IDs.
 
 Speculative and dense replicas process one request at a time. For SSD-backed
 copying and structured extraction, enable prompt lookup:
@@ -402,8 +405,11 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 \
 The SSD neural verifier chooses the proposal width using draft confidence and
 measured expert-sweep cost. It shares Q4 expert tiles while preserving
 single-position target arithmetic and updates the reuse history when inputs
-commit. This opt-in path favors predictable continuations; choose the direct
-decoder for a mixed chat workload and compact multi-request waves. The
+commit. In a similar-allocation test, an expert slab of 512 MiB plus the
+0.6B draft reaches 4.66 tok/s for an explanation, against 4.14 with a 1 GiB
+direct expert cache. Code ties at 4.31 tok/s; Chinese and fiction favor the
+larger direct cache. Choose the direct decoder for mixed chat workloads and
+compact multi-request waves. The
 [single-stream SSD study](paper/logs/dec18-ssd-decode/) compares both modes
 and a larger direct expert cache. For resident copying use `--spec --spec-k 12`;
 for resident neural drafting try `--draft-model PATH --spec-k 4` (see

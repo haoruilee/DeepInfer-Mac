@@ -64,6 +64,8 @@ Forecasting has a much clearer effect on when a miss is issued than on which old
 
 To measure the physical read path, we replay 32 real explanation steps after eight warm steps. Each arm requests the same 23.665 GB. The direct eight-worker, one-record arm delivers 2.93–2.98 GB/s. Grouping adjacent records into a single scatter read lowers submissions from 8,916 to 8,559 (4.0%) and delivers 2.94 GB/s. Splitting each record into two reads and doubling the worker count also produce about 2.93–2.96 GB/s. The measured full-depth generation screen supports the same choice: use single-record reads with eight workers by default, and spend the available bandwidth on useful expert records. See [I/O-only replay](io-screen.jsonl) and [full-depth screening](final-io-screen.jsonl).
 
+The 202-slot oracle still needs approximately 1.019 × (1 − 0.4318) = 0.579 GB of expert payload per input on the two traces. At the measured storage-only bandwidth of 2.95 GB/s, this corresponds to about 196 ms of read service per input even with future-aware demand-only replacement. This model identifies why the next gain must also amortize reads across positions or increase usable expert capacity.
+
 ## 3. Share experts across verified positions, including ordinary text
 
 Neural drafting extends expert reuse beyond repeated copy spans. A small, resident draft proposes a variable-length continuation; the target walks the layers once over that block. Each layer leases the union of expert IDs, applies the target's real routing weights and performs causal attention in position order. Several proposed positions can now use the same fetched weight tile.
@@ -77,7 +79,7 @@ E[outputs(m)] = 1 + sum_{i=1..m} product_{j=1..i} p_j
 C(m) = 1 + alpha * sum_{i=0..m-1} (1 + 0.18*i)^(-1) + m * delta
 ```
 
-Here `p_j` is the draft confidence calibrated against the target's observed matching prefixes; `alpha` and `delta` are updated from measured verification and draft times relative to the direct token rate. Continue proposing while the estimated output-per-cost ratio increases (the first proposal must earn an additional 3%). Empty low-confidence trials back off and re-enter by drafting on the intervening true prefix.
+Here `p_j` is the draft confidence calibrated against the target's observed matching prefixes; `alpha` and `delta` are updated from measured verification and draft times relative to the direct token rate. Continue proposing while the estimated output-per-cost ratio increases (the first proposal must earn an additional 3%). Cheap empty probes retry on the next target token; slower probes are spaced according to their measured cost, targeting about 10% of direct-token time.
 
 The native Q4 verifier uses the ordinary single-row Qwen attention, router and per-position head, sharing Q4 gate/up and down tiles while preserving the router-ordered FP32 reduction. Expert capacity bounds the group of rows. It writes causal KV in position order, and advances the cursor only over the target's matching inputs. The cache's recurrence clock and anchor history also advance over that committed prefix rather than over every tentative expert visit. Rejected candidates may have fetched useful weights, but their hypothetical visits contribute no observations to the next-use estimator.
 
@@ -115,7 +117,22 @@ Every output ID agrees in all four cases and repetitions. The explanation consum
 
 A second choice at similar peak allocation is to dedicate memory to expert retention. With one-layer transport, the earlier science and history direct tests rise from 4.04 and 4.14 tokens/s at 512 MiB to 4.36 and 4.84 at 1 GiB (peak MLX 1.82 GiB), with all IDs unchanged. Requested expert bytes fall from 0.719 and 0.714 to 0.565 and 0.537 GB/token. See the [512 MiB transport sweep](transport-screen-05.jsonl) and [1 GiB sweep](transport-screen-10.jsonl). A larger direct cache is a useful general-chat setting; the draft is an optional way to exploit predictability at a fixed expert budget.
 
-The final release retest confirms the explanation at 3.75 → 4.50 tokens/s and code at 3.89 → 3.89, with unchanged IDs. During the Chinese pair, concurrent video encoding increased system swap from approximately 11 to 17 GiB and reduced both rates sharply. We preserve the complete preceding ABBA pairs as the primary neural timings and retain the [later contention screen](neural-contention-screen.jsonl) and [environment observation](contention-observation.json) separately. The remaining same-prompt, similar-allocation comparison and fiction repeat can resume when the render workload finishes.
+During a later retest, concurrent video encoding increased system swap from approximately 11 to 17 GiB and reduced both generation rates sharply. The [contention screen](neural-contention-screen.jsonl) and [environment observation](contention-observation.json) preserve those completed records separately. Once rendering finished, a [fixed-backoff screen](neural-fixed-backoff-screen.jsonl) showed that skipping several tokens after an empty draft trial missed useful code spans: the code request used 49 direct steps and accepted only 19 neural proposals. Pricing the retries by measured probe cost recovered 35 accepted proposals with 27 direct steps.
+
+The last release runs use the cost-paced neural policy and compare the same four 80-token continuations with a 1 GiB direct expert cache. The first two columns retain the 0.6B draft allocation in both arms; the third uses its memory for more experts.
+
+| Continuation | 512 MiB direct tok/s | 512 MiB + draft tok/s | 1 GiB direct tok/s | GB/token with draft / 1 GiB direct | Draft accepted / proposed |
+|---|---:|---:|---:|---:|---:|
+| Explanation | 3.59 | 4.66 | 4.14 | 0.624 / 0.628 | 52 / 58 |
+| Code | 3.93 | 4.31 | 4.31 | 0.690 / 0.609 | 35 / 37 |
+| Chinese | 4.04 | 3.92 | 4.58 | 0.720 / 0.528 | 31 / 47 |
+| Fiction | 4.28 | 4.15 | 4.90 | 0.676 / 0.489 | 13 / 18 |
+
+All 80 output IDs agree across each task's arms. Peak MLX allocation is 1.80–1.82 GiB with the 512 MiB slab and draft, versus 1.82 GiB with the larger direct cache. The explanation with a draft is 1.13× faster than the larger direct cache, and code is essentially tied. Chinese and fiction favor the larger expert cache by 1.17× and 1.18×. These same-prompt, similar-allocation controls inform the serving choice: allocate memory to expert retention for general chat and exploit neural verification in highly predictable continuations. The [final neural pairs](neural-final.jsonl) and [larger-cache controls](memory-matched-direct.jsonl) contain the raw timings.
+
+The real Qwen HTTP application also serves identical 24-token explanation text with the default forecast and with route-history readahead. The default arm reports 5,828 matched IDs out of 5,959 predictions and completes in 9.03 rather than 11.10 s, including prefill. The [direct application check](http-direct-real.json) includes cumulative I/O and forecast counters. The [neural application check](http-real.json) emits the exact 32-token target continuation and accepts 17 of 21 neural proposals through the OpenAI-compatible chat endpoint.
+
+The implementation revisions are `559c8f1` (adjacent forecasting and exact block verification) and `649cdf9` (cost-paced probes and the service's I/O counters). The earlier screened candidates retain their own hyperparameters in their JSONL environment records.
 
 ## Relation to other engines
 
