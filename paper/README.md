@@ -50,7 +50,7 @@ Replacement study and second machine (M3 MacBook Air, 24 GB, dedicated):
 - `logs/policy_ab_m3_{4p5,3p0}.json`, `logs/policy_sweep_m3_*.json`: matched LRU vs. cycle-replacement blocks.
 - `logs/m3_matched.json` (`.matched.json`), `logs/m3_generation.json`: the paper protocol repeated on the M3.
 - `figures/make_replacement.py`: generates `results_replacement.tex`, `figures/replacement.pdf` and `logs/replacement_summary.json`.
-- `figures/make_progress.py`: generates `results_progress.tex`, `figures/progress.pdf` and `logs/progress_summary.json` (milestone numbers with their sources in `figures/data/progress.json`; the matched ladder from `laptop_matched.json` and `m3_matched.json`). `scripts/make_figures.py` draws the README version from the summary.
+- `figures/make_progress.py`: generates `results_progress.tex`, `figures/progress.pdf` and `logs/progress_summary.json` (milestone numbers with their sources in `figures/data/progress.json`; the matched ladder from `laptop_matched.json` and `m3_matched.json`). `scripts/make_figures.py` draws the [historical single-device graphics](../docs/benchmark_history.md) from these records and the current README graphics from the released cluster, serving and long-context measurements.
 
 From the repository root, generate the paper results with `uv run --no-project --with matplotlib python paper/figures/make_case_study.py` and `paper/figures/make_replacement.py`. Historical plots retain the conditions of their original measurements. The old cache labels and advancing-token comparisons are discussed in the appendix.
 

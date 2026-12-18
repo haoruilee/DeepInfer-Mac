@@ -21,7 +21,7 @@ also includes the historical single-model tools.
 | `batch_pipe.py RANK HOSTS STAGES ROWS WAVES STEPS` | One DeepSeek layer stage per Mac. Supports fixed or automatic layer cuts, cohort schedules and sharded ragged prefill. See [distributed execution](../docs/architecture.md#distributed-execution). |
 | `batch_ep.py RANK HOSTS [nll\|speed] [B] [STEPS]` | Experimental expert-parallel comparison, one process per rank. |
 | `real_speed.py` | Per-layer decode timing on the converted layers. |
-| `make_figures.py` | Redraws the README figures (`docs/assets/*.svg`) from the measured numbers. |
+| `make_figures.py` | Redraws the current and historical README SVGs directly from published experiment records; Python standard library only. |
 | `capture_indexer.py OUT.npz [N]` | Saves the indexer's real inputs (queries, head weights, keys, candidate masks) of an N-token prompt. |
 | `dosa_study.py CAPTURE.npz [SEED]` | Historical heuristic screening-cost study (issue #8). The current certified replay harnesses are in the frontier bundle. |
 | `bench_flash_indexer*.py` | Isolated component scoring, tiling and long-context indexer ablations. |

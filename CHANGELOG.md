@@ -23,6 +23,9 @@
   and 24 replacements unchanged. Link compression reduces bytes, with throughput depending on the bottleneck.
 - **Publication:** [overnight comparisons, raw trial history and actual captures](paper/logs/night18/),
   updated [manuscript and arXiv build](paper/), and bilingual deployment guidance.
+- **README figures:** the physical four-Mac endurance run, weak scaling, same-M4 engine comparisons,
+  recorded multilingual generations, SSD waves and long-context workloads replace the early
+  single-device showcase. [Historical figures](docs/benchmark_history.md) retain the original runs.
 
 ## v1.0.0
 

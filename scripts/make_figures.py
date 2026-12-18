@@ -1,123 +1,24 @@
-"""Draw the README figures (docs/assets/*.svg) from the measured numbers (paper/figures/data, paper/logs).
+"""Regenerate the repository's current and historical README figures.
 
-The SVGs follow the viewer's light/dark setting (prefers-color-scheme), use system fonts only, and
-are plain text so they diff and stay small. GitHub shows them at about 65% of their 1280-px width,
-so no text is smaller than 16 px. Run: python scripts/make_figures.py
+The current graphics read released physical-cluster and matched-work logs.
+Historical single-stream diagrams remain available from docs/benchmark_history.md.
+Run: python scripts/make_figures.py
 """
 import json
 from pathlib import Path
 
+if __package__:
+    from .readme_svg import card, esc, legend, svg
+    from .readme_current_figures import current_figures
+else:
+    from readme_svg import card, esc, legend, svg
+    from readme_current_figures import current_figures
+
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "assets"
 DATA = ROOT / "paper" / "figures" / "data"
-
-# on-disk sizes (GiB, du of the converted checkpoint) and the 5.5 GB-cache operating point of the
-# interleaved sweep (paper/logs/sweep2.json*): speculation on, cache that keeps 9 GB for macOS
-TOTAL_GB, RESIDENT_GB, EXPERTS_GB, ENGRAM_GB = 338, 7.6, 208, 114
 SWEEP = {r["cache"]: r for r in json.loads((DATA / "sweep2.json").read_text())["rows"]}
-OP = SWEEP[5.5]
-DECODE_TOKS = OP["tok_iw"]                      # 1.23 tok/s
-TOKEN_S, SSD_WAIT_S = OP["t_iw"], OP["wait_iw"] / 1e3
-DEMAND_GB, SPEC_GB = OP["demand_iw"], OP["spec_iw"]
-LOGS = ROOT / "paper" / "logs"
-NIGHT = LOGS / "night18"
-
-
-def observations(name):
-    return [json.loads(line) for line in (NIGHT / name).read_text().splitlines()]
-
-SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif"
-MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'PingFang SC', 'Noto Sans Mono CJK SC', monospace"
-
-THEME = """
-  .card { fill: #fcfcfb; stroke: #e4e3df; }
-  .t1 { fill: #0b0b0b; } .t2 { fill: #52514e; } .t3 { fill: #7a7974; }
-  .ram { fill: #2a78d6; } .read { fill: #eb6834; } .spec { fill: #1baf7a; } .disk { fill: #dcdad3; } .attn { fill: #b9b7af; }
-  .gpu { fill: #e9f1fc; stroke: #2a78d6; } .ssdbox { fill: #fdf0ea; stroke: #eb6834; }
-  .box { fill: #ffffff; stroke: #c9c7bf; } .wire { stroke: #8a8984; } .ah { fill: #8a8984; }
-  .wire-read { stroke: #eb6834; } .ah-read { fill: #eb6834; } .wire-spec { stroke: #1baf7a; } .ah-spec { fill: #1baf7a; }
-  .accent { fill: #1c5cab; } .accent2 { fill: #c4501f; } .accent3 { fill: #11805a; }
-  .grid { stroke: #e4e3df; } .axis { stroke: #8a8984; }
-  .l-ov { stroke: #2a78d6; } .l-iw { stroke: #1baf7a; } .d-ov { fill: #2a78d6; } .d-iw { fill: #1baf7a; }
-  .ring { stroke: #fcfcfb; }
-  .l-m4 { stroke: #b47a27; } .l-m3 { stroke: #2a78d6; } .d-m4 { fill: #b47a27; } .d-m3 { fill: #2a78d6; }
-  .o-m4 { stroke: #b47a27; fill: #fcfcfb; } .link { stroke: #b9b7af; }
-  @media (prefers-color-scheme: dark) {
-    .card { fill: #161b22; stroke: #30363d; }
-    .t1 { fill: #f0efec; } .t2 { fill: #c3c2b7; } .t3 { fill: #94938c; }
-    .ram { fill: #3987e5; } .read { fill: #d95926; } .spec { fill: #199e70; } .disk { fill: #3a3a37; } .attn { fill: #5b5a55; }
-    .gpu { fill: #14243a; stroke: #3987e5; } .ssdbox { fill: #2e1c14; stroke: #d95926; }
-    .box { fill: #0d1117; stroke: #484f58; } .wire { stroke: #8b949e; } .ah { fill: #8b949e; }
-    .wire-read { stroke: #e0703f; } .ah-read { fill: #e0703f; } .wire-spec { stroke: #2bbd88; } .ah-spec { fill: #2bbd88; }
-    .accent { fill: #86b6ef; } .accent2 { fill: #f08a5d; } .accent3 { fill: #5fd3a6; }
-    .grid { stroke: #30363d; } .axis { stroke: #8b949e; }
-    .l-ov { stroke: #3987e5; } .l-iw { stroke: #2bbd88; } .d-ov { fill: #3987e5; } .d-iw { fill: #2bbd88; }
-    .ring { stroke: #161b22; }
-    .l-m4 { stroke: #c48c3c; } .l-m3 { stroke: #3987e5; } .d-m4 { fill: #c48c3c; } .d-m3 { fill: #3987e5; }
-    .o-m4 { stroke: #c48c3c; fill: #161b22; } .link { stroke: #5b5a55; }
-  }
-"""
-
-
-def svg(w, h, body, title):
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
-            f'role="img" aria-label="{title}">\n<title>{title}</title>\n<style>{THEME}  text {{ font-family: {SANS}; }}\n'
-            f'  .mono {{ font-family: {MONO}; }}\n</style>\n{body}\n</svg>\n')
-
-
-def card(w, h):
-    return f'<rect class="card" x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="16"/>'
-
-
-def legend(x, y, items, gap=34):
-    out = []
-    for cls, label in items:
-        out.append(f'<rect class="{cls}" x="{x}" y="{y - 13}" width="16" height="16" rx="4"/>'
-                   f'<text class="t2" x="{x + 24}" y="{y}" font-size="18">{label}</text>')
-        x += 24 + 9.6 * len(label) + gap
-    return "".join(out)
-
-
-# ------------------------------------------------------------------------------ hero
-
-def hero():
-    """One square per GiB of converted weights, highlighting resident weights."""
-    W, H = 1280, 520
-    cols, cell, gap = 26, 17, 4
-    n_ram = round(RESIDENT_GB)
-    gx, gy = 680, 100
-    sq = []
-    for i in range(TOTAL_GB):
-        r, c = divmod(i, cols)
-        cls = "ram" if i < n_ram else "disk"
-        sq.append(f'<rect class="{cls}" x="{gx + c * (cell + gap)}" y="{gy + r * (cell + gap)}" width="{cell}" height="{cell}" rx="3"/>')
-    rows = -(-TOTAL_GB // cols)
-    ly = gy + rows * (cell + gap) + 30
-    leg = legend(gx, ly, [("ram", f"{RESIDENT_GB:.1f} GiB resident"), ("disk", "SSD weights")], gap=44)
-    frontier = max(r["context"] for r in observations("deepseek-real-long-frontier.jsonl") if r["stage"] == "done")
-    leased = [r["times_s"][0] for r in observations("deepseek-prefill-demand.jsonl")
-              if r["policy"] == "leased-double-buffer"]
-    cluster = json.loads((LOGS / "cluster_scaling.json").read_text())["runs"]
-    marathon = cluster["fan_p4_v5_marathon100_mixed64_b2560"]["tok_s_all"]
-    stats = [(f"{frontier / 1000:.0f}K", "real input tokens"),
-             (f"{sum(leased) / len(leased):.1f}", "4K first token (s)"),
-             (f"{marathon:.1f}", "tok/s on 4 Macs")]
-    st = "".join(f'<text class="accent" x="{64 + j * 200}" y="440" font-size="44" font-weight="700">{v}</text>'
-                 f'<text class="t2" x="{64 + j * 200}" y="470" font-size="17">{lab}</text>' for j, (v, lab) in enumerate(stats))
-    body = f"""{card(W, H)}
-<text class="t3" x="64" y="104" font-size="19" font-weight="600" letter-spacing="1.5">DEEPSEEK-V4.1-FLASH · MLX · APPLE SILICON</text>
-<text class="t1" x="64" y="172" font-size="60" font-weight="700" letter-spacing="-1">DeepInfer-Mac</text>
-<text class="t1" x="64" y="232" font-size="33" font-weight="600">A 750B-class model</text>
-<text class="t1" x="64" y="274" font-size="33" font-weight="600">on a 24 GB MacBook Air.</text>
-<text class="t2" x="64" y="324" font-size="20">{TOTAL_GB} GiB of weights, {RESIDENT_GB:.1f} GiB resident.</text>
-<text class="t2" x="64" y="354" font-size="20">Share expert reads and live prefixes across</text>
-<text class="t2" x="64" y="384" font-size="20">requests, on one Mac or a physical cluster.</text>
-{st}
-<text class="t3" x="{gx}" y="80" font-size="17">Each square = 1 GiB of converted weights</text>
-{''.join(sq)}
-{leg}"""
-    return svg(W, H, body, f"DeepInfer-Mac: {TOTAL_GB} GiB of DeepSeek-V4.1-Flash weights, {RESIDENT_GB:.1f} GiB resident")
-
 
 # ------------------------------------------------------------------------------ chat transcript
 
@@ -134,10 +35,6 @@ TRANSCRIPT = [
     ("you", "/img carrots.jpeg What is in this image? One sentence."),
     ("ds", "A small pile of four fresh orange carrots with green stems rests on a white background."),
 ]
-
-
-def esc(s):
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def terminal():
@@ -164,80 +61,6 @@ def terminal():
 <text x="{W / 2}" y="29" font-size="18" fill="#8b949e" text-anchor="middle">MacBook Air M4 · 24 GB — DeepSeek-V4.1-Flash, greedy</text>
 {chr(10).join(lines)}"""
     return svg(W, H, body, "Real chat output of DeepInfer-Mac on a MacBook Air M4 with 24 GB")
-
-
-# ------------------------------------------------------------------------------ architecture
-
-def arrow(x1, y1, x2, y2, kind=""):
-    w, a = {"": ("wire", "ah"), "read": ("wire-read", "ah-read"), "spec": ("wire-spec", "ah-spec")}[kind]
-    s = f'<line class="{w}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke-width="2.5"/>'
-    if x2 > x1:
-        s += f'<path class="{a}" d="M{x2} {y2} l-11 -6 v12 z"/>'
-    elif x2 < x1:
-        s += f'<path class="{a}" d="M{x2} {y2} l11 -6 v12 z"/>'
-    elif y2 > y1:
-        s += f'<path class="{a}" d="M{x2} {y2} l-6 -11 h12 z"/>'
-    else:
-        s += f'<path class="{a}" d="M{x2} {y2} l6 11 h-12 z"/>'
-    return s
-
-
-def box(x, y, w, h, title, sub):
-    s = f'<rect class="box" x="{x}" y="{y}" width="{w}" height="{h}" rx="10" stroke-width="1.5"/>'
-    s += f'<text class="t1" x="{x + w / 2}" y="{y + 34}" font-size="21" font-weight="600" text-anchor="middle">{title}</text>'
-    for i, line in enumerate(sub):
-        s += f'<text class="t2" x="{x + w / 2}" y="{y + 62 + i * 25}" font-size="17" text-anchor="middle">{line}</text>'
-    return s
-
-
-def architecture():
-    """One decode layer, the speculative path, and where time and memory go."""
-    W, H = 1280, 690
-    b = [card(W, H),
-         '<text class="t1" x="48" y="60" font-size="28" font-weight="700">One layer of a decode step (×40 per token)</text>',
-         '<text class="t2" x="48" y="92" font-size="19">Dense weights stay in memory. Missing experts are read from the SSD; the next layer\'s likely experts follow them.</text>',
-         '<rect class="gpu" x="40" y="120" width="780" height="340" rx="14" stroke-width="1.5" stroke-dasharray="6 5"/>',
-         '<text class="accent" x="62" y="150" font-size="17" font-weight="700" letter-spacing="1">UNIFIED MEMORY · GPU</text>',
-         '<rect class="ssdbox" x="990" y="120" width="250" height="340" rx="14" stroke-width="1.5" stroke-dasharray="6 5"/>',
-         '<text class="accent2" x="1010" y="150" font-size="17" font-weight="700" letter-spacing="1">INTERNAL SSD</text>',
-         box(62, 172, 220, 120, "Attention", ["sparse attention,", "indexer, mHC"]),
-         box(312, 172, 200, 120, "Router", ["6 of 384 experts", "+ next layer's guess"]),
-         box(542, 172, 256, 120, "Expert cache", ["MLX slab slots", "cycle replacement"]),
-         box(542, 318, 256, 104, "gather_qmm", ["demand groups,", "quantized matmuls"]),
-         box(1008, 172, 214, 120, "Routed experts", ["40 × 384, 2–4-bit", f"{EXPERTS_GB} GiB"]),
-         box(1008, 318, 214, 104, "Engram tables", ["4-bit rows", f"{ENGRAM_GB} GiB"]),
-         arrow(282, 232, 310, 232), arrow(512, 232, 540, 232), arrow(670, 292, 670, 316),
-         arrow(1006, 205, 800, 205, "read"), arrow(1006, 262, 800, 262, "spec"),
-         '<text class="accent2" x="903" y="195" font-size="17" font-weight="600" text-anchor="middle">misses</text>',
-         '<text class="accent3" x="903" y="292" font-size="17" font-weight="600" text-anchor="middle">next layer\'s</text>',
-         '<text class="accent3" x="903" y="314" font-size="17" font-weight="600" text-anchor="middle">guesses, after</text>',
-         '<text class="accent3" x="903" y="336" font-size="17" font-weight="600" text-anchor="middle">misses land</text>',
-         '<line class="wire-read" x1="1115" y1="422" x2="1115" y2="444" stroke-width="2" stroke-dasharray="5 4"/>'
-         '<line class="wire-read" x1="1115" y1="444" x2="172" y2="444" stroke-width="2" stroke-dasharray="5 4"/>'
-         '<line class="wire-read" x1="172" y1="444" x2="172" y2="306" stroke-width="2" stroke-dasharray="5 4"/>'
-         '<path class="ah-read" d="M172 294 l-6 12 h12 z"/>',
-         '<text class="t2" x="330" y="434" font-size="16" text-anchor="middle">Engram rows (layers 1, 14)</text>']
-    # time and memory bars at the 5.5 GB operating point
-    y0, bx, bw = 520, 48, 540
-    comp = TOKEN_S - SSD_WAIT_S
-    b.append(f'<text class="t1" x="{bx}" y="{y0}" font-size="21" font-weight="700">Historical token: {TOKEN_S:.2f} s ({DECODE_TOKS:.2f} tok/s)</text>')
-    ww = bw * SSD_WAIT_S / TOKEN_S
-    b.append(f'<rect class="read" x="{bx}" y="{y0 + 18}" width="{ww - 1.5}" height="38" rx="4"/>')
-    b.append(f'<rect class="ram" x="{bx + ww + 1.5}" y="{y0 + 18}" width="{bw - ww - 1.5}" height="38" rx="4"/>')
-    b.append(f'<text class="t2" x="{bx}" y="{y0 + 86}" font-size="17">SSD wait {SSD_WAIT_S:.2f} s</text>')
-    b.append(f'<text class="t2" x="{bx + bw}" y="{y0 + 86}" font-size="17" text-anchor="end">compute {comp:.2f} s</text>')
-    b.append(f'<text class="t3" x="{bx}" y="{y0 + 116}" font-size="17">5.5 GiB requested · per token {DEMAND_GB:.1f} GB needed, {SPEC_GB:.1f} GB read ahead</text>')
-    mx_, mw = 680, 552
-    b.append(f'<text class="t1" x="{mx_}" y="{y0}" font-size="21" font-weight="700">Historical memory allocation</text>')
-    parts = [("ram", RESIDENT_GB, "weights", f"{RESIDENT_GB:.1f}"), ("read", 7.091, "cache", "7.1"), ("disk", 24 - RESIDENT_GB - 7.091, "other + KV", "9.3")]
-    x = mx_
-    for i, (cls, gb, lab, val) in enumerate(parts):
-        w = mw * gb / 24
-        b.append(f'<rect class="{cls}" x="{x + (1.5 if i else 0)}" y="{y0 + 18}" width="{w - 3}" height="38" rx="4"/>')
-        b.append(f'<text class="t2" x="{x + 2}" y="{y0 + 86}" font-size="17">{lab} {val} GiB</text>')
-        x += w
-    b.append(f'<text class="t3" x="{mx_}" y="{y0 + 116}" font-size="17">5.5 GiB requested; 7.091 GiB reserved by the old allocator.</text>')
-    return svg(W, H, "\n".join(b), "How DeepInfer-Mac streams experts from the SSD, and where time and memory go")
 
 
 # ------------------------------------------------------------------------------ speed vs. cache
@@ -408,6 +231,8 @@ def progress():
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, f in (("hero", hero), ("chat", terminal), ("architecture", architecture), ("speed", speed), ("timeline", timeline), ("progress", progress)):
-        (OUT / f"{name}.svg").write_text(f(), encoding="utf-8")
+    figures = current_figures(ROOT / "paper" / "logs")
+    figures.update(chat=terminal(), speed=speed(), timeline=timeline(), progress=progress())
+    for name, content in figures.items():
+        (OUT / f"{name}.svg").write_text(content, encoding="utf-8")
         print("wrote", OUT / f"{name}.svg")

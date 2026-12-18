@@ -11,9 +11,9 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-<p align="center"><img src="docs/assets/hero.svg" alt="DeepInfer-Mac：338 GiB 权重，7.6 GiB 常驻内存" width="100%"></p>
+<p align="center"><img src="docs/assets/hero.svg" alt="DeepInfer-Mac：四台 Mac 完成百万 token 生成，真实 524,288-token 长前缀，驻留 Qwen 143.86 tok/s" width="100%"></p>
 
-DeepInfer-Mac 是面向内存受限的 Apple Silicon Mac 的推理引擎，在
+DeepInfer-Mac 是面向 Apple Silicon 的大模型推理引擎，覆盖单台笔记本到四台物理 Mac 的分层流水线。它在
 **24 GB 统一内存的 MacBook Air** 上运行 **DeepSeek-V4.1-Flash**（约 7485 亿文本权重，转换后 338 GiB）。它基于 [MLX](https://github.com/ml-explore/mlx)
 复现了 DeepSeek [DeepInfer](https://github.com/deepseek-ai/DeepInfer) 的模型侧能力，并用 **SSD 专家流式加载**
 替代 DeepInfer 的多卡专家并行：常驻的稠密权重占 7.6 GiB，每层每个 token 选中的 6 个路由专家按需从 SSD 读取。
@@ -26,7 +26,15 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 
 ## 当前实测
 
-以下均在 24 GB MacBook Air 上使用真实模型完成。
+<p align="center"><img src="docs/assets/cluster.svg" alt="四机 DeepSeek 百万 token 持续生成、Qwen 弱扩展，以及 cohort 和在途补位配对实测" width="100%"></p>
+
+百万 token 运行使用三台 M4 和一台 M3 Air、风扇辅助散热，64 个 prompt 共 10,240 路采样、100 个解码步。Qwen 的 SSD 弱扩展保持每波 256 行，总并发从 256 增至 1,024；30B 单机专家预算为 1.2 GiB、多机每台 0.6 GiB，14B 每台为 0.85 GiB。固定 256 路并发时，流式 30B 单机为 55.55 tok/s、四机为 50.59 tok/s；流水线适合更大的批量。详见[集群日志](paper/logs/cluster_scaling.json)、[逐波记录](paper/logs/cluster_step_traces.json.gz)和[跨模型实测](paper/logs/cross_model_generality.json)。
+
+<p align="center"><img src="docs/assets/serving.svg" alt="同台 M4 的 Qwen3-30B 竞品对照：驻留 143.86 对 MLX-LM 130.07 tok/s，HTTP 30.05–30.20 对 llama.cpp 46.67–50.21 秒" width="100%"></p>
+
+MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用相同输入 ID 与官方 GGUF Q4_K_M。答案检查与时延协议见[完整实验记录](paper/logs/night18/)。
+
+以下为 24 GB MacBook Air 的真实模型实测：
 
 | 工作负载 | 实测结果 | 对照条件 |
 | :--- | :--- | :--- |
@@ -37,7 +45,10 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 | Qwen3-30B，25,776-token 文档四个暖查询 | **3.05–3.22 秒** | 页借用前 12.94 秒，MLX-LM 8-bit KV 为 4.46 秒 |
 | DeepSeek，4,096-token 预填充 | 首 token **71.54 秒** | 需求优先双缓冲前 124.96 秒，输出 ID 全同 |
 | DeepSeek 真实长前缀 | **524,288 token，16.52 GiB** | 有界重放；Metal 峰值；256-token 续接校验一致 |
-| DeepSeek 四台物理 Mac | **103.6 tok/s** | 64 个 prompt × 160 个采样 × 100 步，共 1,024,000 个 token |
+| DeepSeek 四台物理 Mac | **103.6 tok/s** | 64 个 prompt × 160 个采样 × 100 步，共 1,024,000 个 token；后半段 90.6 tok/s |
+| DeepSeek 四机固定长度 cohort | **23.72 tok/s** | 独立 wave 12.00 tok/s，2,048 个 ID 全同 |
+| DeepSeek 四机实时补位 | **10.74 tok/s** | 独立 wave 后半段 8.95 tok/s，24 次补位、1,280 个 ID 全同 |
+| Qwen3-30B / Qwen3-14B 四机 SSD 路径 | **188.5 / 314.0 tok/s** | 每波 256 行、总 1,024 行的后半段吞吐 |
 
 [12 月 17–18 日完整实验记录](paper/logs/night18/)提供配对对照、答案检查、夜间全部结构化记录和真实索引输入；
 [当前论文](paper/main.pdf)说明算法与适用范围。大波次以更晚的首个回复换整批吞吐；
@@ -55,11 +66,11 @@ python -m deepinfer_mac batch paper/logs/batch_cli_1024x32_m4.prompt.jsonl -o st
 
 24 GB MacBook Air 上 DeepSeek-V4.1-Flash 的完整运行：
 
-| 配置 | 工作负载 | 同时在跑的行数 | 每行 token 数 | 端到端 tok/s |
+| 配置 | 工作负载 | 同时在跑的行数 | 每行 token 数 | 实测 tok/s |
 | :--- | :--- | ---: | ---: | ---: |
-| 一台 M4 Air，单路 | 对话 | 1 | | 1.27 |
-| 一台 M4 Air，`deepinfer-mac batch`（[日志](paper/logs/batch_cli_1024x32_m4.log)） | 1 个 prompt × 1,024 个样本，温度 0.6 | 1,024 | 32 | **29.5** |
-| 四台 Air，`scripts/batch_pipe.py`（[技术报告](paper/)） | 64 个 prompt × 160 个样本 | 10,240 | 100 | **103.6**（后半段 90.6） |
+| 一台 M4 Air，单路 | 对话 | 1 | | 1.27（decode） |
+| 一台 M4 Air，`deepinfer-mac batch`（[日志](paper/logs/batch_cli_1024x32_m4.log)） | 1 个 prompt × 1,024 个样本，温度 0.6 | 1,024 | 32 | **29.5**（端到端） |
+| 四台 Air，`scripts/batch_pipe.py`（[技术报告](paper/)） | 64 个 prompt × 160 个样本 | 10,240 | 100 | **103.6**（decode，后半段 90.6） |
 
 每步多快，取决于这一步的各行路由到多少个不同的专家。刚生成时，同一 prompt 的样本路由几乎相同；样本越写越不一样，
 每步读得越多。上表的单机运行中，第 1 个 token 那一步读 3 GB、第 8 步 42 GB、第 31 步 96 GB，耗时分别是 18.5 秒、
@@ -142,28 +153,9 @@ python -m deepinfer_mac batch prompts.jsonl -o answers.jsonl --samples 64 --rows
 
 ## 实际效果
 
-MacBook Air M4（24 GB）上 `python -m deepinfer_mac chat` 的真实输出（贪心解码）：
+<p align="center"><img src="docs/assets/showcase.svg" alt="四台 Mac 上的真实多语言生成片段：64 个独立 prompt、13,312 路并发、319,488 个输出 token、139.9 tok/s" width="100%"></p>
 
-<p align="center"><img src="docs/assets/chat.svg" alt="MacBook Air M4 上的真实对话输出" width="100%"></p>
-
-<details>
-<summary>文本版</summary>
-
-```text
-you> 用一句话介绍一下杭州。
-ds>  杭州是中国浙江省的省会，以西湖美景、深厚的历史文化底蕴和蓬勃发展的数字经济而闻名。
-     [decode 1.23 tok/s]
-you> What is 17 * 23? Answer with the number only.
-ds>  391
-you> Write a haiku about the sea.
-ds>  Waves crash on the shore,
-     Salt and endless blue expanse,
-     Moon pulls the tide home.
-you> /img carrots.jpeg What is in this image? One sentence.
-ds>  A small pile of four fresh orange carrots with green stems rests on a white background.
-```
-
-</details>
+图中的数学、中文历史、日文问答和英文故事片段来自同一场[真实 token trace](paper/logs/live_64prompt_v5_trace.jsonl.gz)。这场四机实验以 13,312 行执行 24 个解码步，实测聚合吞吐 139.9 tok/s。另见[20 秒 trace 可视化回放](https://github.com/haoruilee/DeepInfer-Mac/blob/28b2a44072f4255c13a994927a01577735c3c80f/docs/showcase_64prompt_multilingual_60fps.mp4)和[早期单机对话记录](docs/benchmark_history.md#single-device-chat-transcript)。
 
 ## 快速开始
 
@@ -277,11 +269,11 @@ Qwen 的稠密模型和投机解码走单请求路径。复制类任务可试用
 
 ## 工作原理
 
-稠密权重常驻内存；路由专家只在路由器选中、且不在缓存里时才从 SSD 读取——一次 `preadv`（`F_NOCACHE`）直接写进预分配的 MLX slab，零拷贝。于是每个 decode 步骤是一条链：attention → 路由 → 读取缺失专家 → 计算专家 → 下一层，GPU 计算时 SSD 处于空闲。**空闲窗口推测读取**利用这段时间：某层缺失的专家读完后，引擎读取下一层最可能用到的 3 个专家（用下一层的路由器作用于当前隐状态），并放在缓存的冷端。详见 [docs/architecture.md](docs/architecture.md) 和[技术报告](paper/)。
+需求优先租约先锁定当前专家组再预读；SSD 专家记录直写 MLX slab，驻留 Qwen 则直接使用同一存储结构。DeepSeek 的前缀合并让相同 token 历史共享 Transformer 计算，各采样保持独立；Qwen 分页让文档的完整 KV 页在不同分支之间共享。多机流水线沿连续层分片传递波次，两波 cohort 共享专家读盘，同时保留各自的序列状态。
 
-<p align="center"><img src="docs/assets/architecture.svg" alt="SSD 专家流式加载的数据流与时间、内存分配" width="100%"></p>
+<p align="center"><img src="docs/assets/architecture.svg" alt="共享活跃前缀、需求优先专家 slab、四机两波 cohort 流水线" width="100%"></p>
 
-<p align="center"><img src="docs/assets/timeline.svg" alt="真实 trace 中的 decode 时间线：有无空闲窗口推测读取" width="100%"></p>
+详见[架构说明](docs/architecture.md)、[分布式执行](docs/architecture.md#distributed-execution)和[配对 cohort 实测](paper/logs/night18/#circulating-cohorts-share-reads-and-keep-the-stages-busy)。
 
 ## 权重格式
 
@@ -299,27 +291,19 @@ Qwen 的稠密模型和投机解码走单请求路径。复制类任务可试用
 
 ## 性能
 
-历史 DeepSeek 单路测量：MacBook Air M4，24 GB，内置 SSD，macOS 26。
-最新配对 Qwen 与分布式结果见[当前实测](#当前实测)。
+### 小专家缓存下的排队任务
 
-| | |
-| :--- | :--- |
-| Decode，历史测量 | **1.23 tok/s**（请求 5.5 GiB，实际预留 7.091 GiB）；请求 6.5 GiB（实际预留 8.061 GiB）时 1.35 tok/s |
-| 批量生成 | 同一 prompt 1,024 个样本 × 32 个 token，端到端 **29.5 tok/s**；见[批量生成](#批量生成) |
-| 空闲窗口推测读取，历史测量 | 原交错实验快 11–27%，但不同配置处理不同 token 片段并继承缓存状态，属于旧版非配对实验记录 |
-| 首 token 延迟：14 token / 1K / 16K 的 prompt | 10 s / 约 49 s / 约 9 分钟 |
-| 多轮对话的后续轮次 | 只 prefill 新增 token |
-| SSD 专家读取 | 单个读请求 2.7 GB/s，多个并发约 3.0 GB/s；5.5 GB 缓存下每 token 需读 1.2 GB，另预读 0.8 GB |
-| 常驻内存 | 7.6 GiB 稠密权重 + 专家缓存（自动设定大小） |
+<p align="center"><img src="docs/assets/streaming.svg" alt="512 MiB 专家缓存下 Qwen 128 个短答 17.15 秒，512 路 × 32 token 为 231.02 秒，以及 32,768-token 持续生成" width="100%"></p>
 
-<p align="center"><img src="docs/assets/speed.svg" alt="不同专家缓存大小下的解码速度：有无空闲窗口推测读取" width="100%"></p>
+128 个短答在各测试宽度下回复全同，125/128 正确。512 路续写在两种宽度下均达到 16,384 个输出 token，351 个全文一致；扩大波次缩短整批完成时间，首个完整回复相应延后。详见 [128 路配对实验](paper/logs/night18/#one-hundred-twenty-eight-compact-requests-share-a-streamed-wave)和 [512 路持续生成](paper/logs/night18/#512-streamed-qwen-requests)。
 
-历史结果提示 SSD 竞争会影响性能，但不同配置连续处理不同 token，无法严格比较调度策略。新版基准恢复相同 prompt 状态、缓存预热与后续输入。实际预留 2.493 GiB 的短程真实模型检查中，所有配置输出一致，单纯重叠执行比推测读取更快。这是正确性检查，不代表普遍的提速结论。
-复现：`python scripts/spec_sweep.py`、`python scripts/spec_ablation.py` 与 `python -m deepinfer_mac bench`；原始日志见 [paper/logs](paper/logs)。
+### 长上下文与暖文档
 
-<p align="center"><img src="docs/assets/progress.svg" alt="各项优化下的解码速度：里程碑与配对阶梯" width="100%"></p>
+<p align="center"><img src="docs/assets/context.svg" alt="真实 DeepSeek 半百万 token 前缀，Metal 峰值 16.52 GiB；Qwen 25,776-token 暖文档四问 3.05–3.22 秒" width="100%"></p>
 
-各项优化的累积效果。右图中每个配置都从相同缓存状态重放相同 token，每次只加一项技术：M4 Air 上解码从 0.77 提升到 1.11 tok/s（+45%）；在专用的 M3 Air 上，再叠加 cycle 替换后从 1.05 提升到 1.42 tok/s（+35%）。左图是各个里程碑当时报告的数字，机器、缓存计量方式和 token 流各不相同，只能当作历史记录看，不是受控的加速比。解码受 SSD 读取约束（每 token 约 2 GB，SSD 约 3 GB/s），所以提升是稳步的而不是爆发式的。图的数据见 `paper/figures/make_progress.py`。
+DeepSeek 曲线记录每个 4,096-token 有界重放块的 Metal 峰值，最终三路 256-token 续接的八个索引层与 logits 一致。Qwen 比较文档已构建后的暖查询耗时，通过完整页借用减少重复 KV。详见[真实长前缀](paper/logs/night18/#real-half-million-token-deepseek-prefix)和[共享页实验](paper/logs/night18/#read-qwen-prefix-pages-in-place)。
+
+[历史单机基准](docs/benchmark_history.md)保留早期缓存扫描、SSD 时间线、配对解码阶梯和对话记录。全部图表由 `python scripts/make_figures.py` 读取公开实验数据重新生成。
 
 ## 针对你的 Mac 调优
 

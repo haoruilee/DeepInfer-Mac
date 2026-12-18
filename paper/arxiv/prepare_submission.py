@@ -85,7 +85,7 @@ def ancillary_files(tree, commit, date):
     roots = ("deepinfer_mac/", "tests/", "scripts/", "examples/", "experiments/",
              "docs/assets/", "paper/logs/", "paper/figures/")
     standalone = {"LICENSE", "pyproject.toml", "README.md", "README_zh.md", "CHANGELOG.md",
-                  "CONTRIBUTING.md", "docs/architecture.md", "paper/README.md"}
+                  "CONTRIBUTING.md", "docs/architecture.md", "docs/benchmark_history.md", "paper/README.md"}
     files = {name: data for name, data in tree.items()
              if (name.startswith(roots) or name in standalone) and not name.endswith(".tex")}
     for name, data in tree.items():
@@ -237,7 +237,7 @@ def main():
     commit = git("rev-parse", "HEAD").decode().strip()
     date = datetime.now().astimezone().date()
     paths = ["paper", "deepinfer_mac", "scripts", "tests", "examples", "experiments",
-             "docs/architecture.md", "docs/assets", "LICENSE", "pyproject.toml", "README.md",
+             "docs/architecture.md", "docs/benchmark_history.md", "docs/assets", "LICENSE", "pyproject.toml", "README.md",
              "README_zh.md", "CHANGELOG.md", "CONTRIBUTING.md"]
     tree = snapshot(commit, paths)
     sources = manuscript_files(tree, build)
