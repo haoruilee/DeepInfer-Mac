@@ -1,0 +1,45 @@
+{"kind": "environment", "mlx": "0.32.5", "device": {"device_name": "Apple M4", "max_recommended_working_set_size": 19069665280, "memory_size": 25769803776, "architecture": "applegpu_g16g", "max_buffer_length": 14302248960, "resource_limit": 499000}, "layers": [0, 4], "real_weights": true, "steps": 128, "measured_steps": 120, "prompt": [151644, 872, 198, 840, 20772, 7868, 12408, 304, 4236, 11682, 42643, 13, 151645, 198, 151644, 77091, 198, 151667, 271, 151668, 271], "teacher_ids": [32, 7868, 4916, 374, 264, 15811, 821, 5944, 304, 6366, 8038, 11, 31871, 553, 1181, 69894, 7321, 315, 7798, 13, 8886, 2436, 304, 264, 7868, 4916, 646, 614, 518, 1429, 1378, 2841, 11, 11136, 13862, 311, 438, 279, 2115, 323, 1290, 1682, 13, 1096, 5944, 6147, 369, 11050, 15039, 11, 35927, 11, 323, 36066, 7525, 11, 5310, 979, 279, 4916, 374, 23831, 13, 576, 1909, 3562, 2436, 374, 2598, 279, 3704, 11, 323, 1817, 2436, 646, 614, 7168, 11, 825, 11, 476, 1378, 2841, 13, 17718, 12408, 525, 13570, 1483, 304, 5257, 8357, 11, 1741, 438, 7868, 2711, 12408, 11, 92640, 11, 323, 7493, 12408, 11, 4152, 311, 862, 5726, 311, 4009, 69894, 11871, 323, 1824, 11050, 25185, 382, 785, 5944, 315, 264, 7868, 4916, 374, 4512, 52847]}
+{"kind": "component", "component": "qk_norm_rope", "microseconds": {"legacy": [183.57812496105907, 193.80517596800928], "fused": [184.17692172079114, 183.7675781644066]}, "speedup": 1.0256527847183898, "max_abs_diff": 0.0}
+{"kind": "component", "component": "attention_front", "microseconds": {"legacy": [317.6184923177061, 402.88232412422076], "fused": [350.89843777313945, 539.499675596744]}, "speedup": 0.8091895137951859, "max_abs_diff": 0.0}
+{"kind": "component", "component": "residual_rms", "microseconds": {"legacy": [161.63932014023885, 162.44547259702813], "fused": [175.36523409944493, 172.11523436344578]}, "speedup": 0.9326705301477333, "max_abs_diff": 0.0}
+{"kind": "component", "component": "softmax_top8", "microseconds": {"legacy": [189.1479491860082, 179.88818353842362], "fused": [167.2371445238241, 172.39957423953456]}, "speedup": 1.0865613531661669, "max_abs_diff": 0.0}
+{"kind": "component", "component": "post_attention_moe", "microseconds": {"legacy": [452.3969728325028, 459.02457804913865], "fused": [469.01171845092904, 449.0310857363511]}, "speedup": 0.9927876420626157, "max_abs_diff": 0.0}
+{"kind": "component", "component": "head_argmax", "microseconds": {"legacy": [2122.42881267836, 2182.6406252027177], "fused": [2081.563801766606, 2111.822490405757]}, "speedup": 1.0266331642084081, "max_abs_diff": 0.0}
+{"kind": "audit", "arm": "legacy", "cold_first_step_ms": 5.271625006571412, "max_hidden_and_kv_diff": 0.0}
+{"kind": "audit", "arm": "separate_front", "cold_first_step_ms": 1.77950004581362, "max_hidden_and_kv_diff": 0.0}
+{"kind": "audit", "arm": "compiled_front", "cold_first_step_ms": 1.7907089786604047, "max_hidden_and_kv_diff": 0.0}
+{"kind": "audit", "arm": "compact_graph", "cold_first_step_ms": 3.3627089578658342, "max_hidden_and_kv_diff": 0.0}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.8213604169432074, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.8789843753135453, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 1.8359211836165439, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compact_graph", "pipeline": false, "milliseconds": 1.8137111163620527, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compact_graph", "pipeline": false, "milliseconds": 2.2636597170882546, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 2.145674299875585, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.8482493081440527, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.8542756995884702, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.847263891249895, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.8812402840315674, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 1.7975430586375296, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compact_graph", "pipeline": false, "milliseconds": 1.8434361089020967, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compact_graph", "pipeline": false, "milliseconds": 1.7926263913977891, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 1.7984010414996494, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.826335066774239, "peak_mlx_bytes": 2005079644}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.942811458138749, "peak_mlx_bytes": 2005079644}
+{"kind": "summary", "pipeline": false, "speedup_median": {"separate_front": 0.9931063907440874, "compiled_front": 1.018495158535378, "compact_graph": 1.0121385229633486}, "speedup_mean": {"separate_front": 1.004156452642496, "compiled_front": 0.9852421598759336, "compact_graph": 0.9678843574435314}, "milliseconds": {"legacy": [1.8213604169432074, 1.8542756995884702, 1.847263891249895, 1.942811458138749], "separate_front": [1.8789843753135453, 1.8482493081440527, 1.8812402840315674, 1.826335066774239], "compiled_front": [1.8359211836165439, 2.145674299875585, 1.7975430586375296, 1.7984010414996494], "compact_graph": [1.8137111163620527, 2.2636597170882546, 1.8434361089020967, 1.7926263913977891]}}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.677947224622282, "peak_mlx_bytes": 2007896360}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.6263479163171723, "peak_mlx_bytes": 2007913452}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.6625625003750126, "peak_mlx_bytes": 2007913452}
+{"kind": "stage", "arm": "compact_graph", "pipeline": true, "milliseconds": 1.667046525593226, "peak_mlx_bytes": 2007913452}
+{"kind": "stage", "arm": "compact_graph", "pipeline": true, "milliseconds": 1.6531006918133546, "peak_mlx_bytes": 2007913452}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.6778201330453157, "peak_mlx_bytes": 2007916844}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.608986108719061, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.6681100668696065, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.6756347254461919, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.6443531252055739, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.6403315996285528, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "compact_graph", "pipeline": true, "milliseconds": 1.6158618091139942, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "compact_graph", "pipeline": true, "milliseconds": 1.6122517331192892, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.605261800189813, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.6500989586347714, "peak_mlx_bytes": 2007916888}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.7065729169795911, "peak_mlx_bytes": 2007916888}
+{"kind": "summary", "pipeline": true, "speedup_median": {"separate_front": 1.025340410968023, "compiled_front": 1.0153464956883884, "compact_graph": 1.025885720352289}, "speedup_mean": {"separate_front": 1.030395915230865, "compiled_front": 1.0216048312293973, "compact_graph": 1.0274888525190171}, "milliseconds": {"legacy": [1.677947224622282, 1.6681100668696065, 1.6756347254461919, 1.7065729169795911], "separate_front": [1.6263479163171723, 1.608986108719061, 1.6443531252055739, 1.6500989586347714], "compiled_front": [1.6625625003750126, 1.6778201330453157, 1.6403315996285528, 1.605261800189813], "compact_graph": [1.667046525593226, 1.6531006918133546, 1.6158618091139942, 1.6122517331192892]}}

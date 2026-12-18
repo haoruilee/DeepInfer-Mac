@@ -1,0 +1,35 @@
+{"kind": "environment", "mlx": "0.32.5", "device": {"device_name": "Apple M4", "max_recommended_working_set_size": 19069665280, "memory_size": 25769803776, "architecture": "applegpu_g16g", "max_buffer_length": 14302248960, "resource_limit": 499000}, "layers": [0, 4], "real_weights": true, "steps": 128, "measured_steps": 120, "prompt": [151644, 872, 198, 840, 20772, 7868, 12408, 304, 4236, 11682, 42643, 13, 151645, 198, 151644, 77091, 198, 151667, 271, 151668, 271], "teacher_ids": [32, 7868, 4916, 374, 264, 15811, 821, 5944, 304, 6366, 8038, 11, 31871, 553, 1181, 69894, 7321, 315, 7798, 13, 8886, 2436, 304, 264, 7868, 4916, 646, 614, 518, 1429, 1378, 2841, 11, 11136, 13862, 311, 438, 279, 2115, 323, 1290, 1682, 13, 1096, 5944, 6147, 369, 11050, 15039, 11, 35927, 11, 323, 36066, 7525, 11, 5310, 979, 279, 4916, 374, 23831, 13, 576, 1909, 3562, 2436, 374, 2598, 279, 3704, 11, 323, 1817, 2436, 646, 614, 7168, 11, 825, 11, 476, 1378, 2841, 13, 17718, 12408, 525, 13570, 1483, 304, 5257, 8357, 11, 1741, 438, 7868, 2711, 12408, 11, 92640, 11, 323, 7493, 12408, 11, 4152, 311, 862, 5726, 311, 4009, 69894, 11871, 323, 1824, 11050, 25185, 382, 785, 5944, 315, 264, 7868, 4916, 374, 4512, 52847]}
+{"kind": "component", "component": "qk_norm_rope", "microseconds": {"legacy": [198.404136881436, 262.9916994010273], "fused": [183.3959963732923, 183.56461714574834]}, "speedup": 1.2573443014982386, "max_abs_diff": 0.0}
+{"kind": "component", "component": "attention_front", "microseconds": {"legacy": [353.3020822032995, 758.8683283756836], "fused": [448.29964463133365, 575.855304759898]}, "speedup": 1.0859395946287902, "max_abs_diff": 0.0}
+{"kind": "component", "component": "residual_rms", "microseconds": {"legacy": [334.5616873957624, 258.61783979053143], "fused": [328.9848632448411, 226.81542941427324]}, "speedup": 1.0672529954029821, "max_abs_diff": 0.0}
+{"kind": "component", "component": "softmax_top8", "microseconds": {"legacy": [238.826660279301, 182.10205098512233], "fused": [168.7369804130867, 166.9158518780023]}, "speedup": 1.2540597628545567, "max_abs_diff": 0.0}
+{"kind": "component", "component": "post_attention_moe", "microseconds": {"legacy": [447.308757884457, 454.64567210729], "fused": [444.3212892510928, 435.4015313765558]}, "speedup": 1.0252711522798021, "max_abs_diff": 0.0}
+{"kind": "component", "component": "head_argmax", "microseconds": {"legacy": [2645.4952288380205, 2117.5555521040224], "fused": [2250.2265625613895, 2148.1145837848694]}, "speedup": 1.0829198150986428, "max_abs_diff": 0.0}
+{"kind": "audit", "arm": "separate_front", "max_hidden_and_kv_diff": 0.0}
+{"kind": "audit", "arm": "compiled_front", "max_hidden_and_kv_diff": 0.0}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.8145458336221054, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.7758072916573535, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 1.784815974921609, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 1.7798382003093138, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.7928892416724314, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.8203791667474434, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.8332100667369862, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.790390625440826, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 1.7930767333988722, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "compiled_front", "pipeline": false, "milliseconds": 1.7965833336347714, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "separate_front", "pipeline": false, "milliseconds": 1.7698614586455126, "peak_mlx_bytes": 2004489820}
+{"kind": "stage", "arm": "legacy", "pipeline": false, "milliseconds": 1.8328965253507097, "peak_mlx_bytes": 2004489820}
+{"kind": "summary", "pipeline": false, "speedup_median": {"separate_front": 1.0244175385169954, "compiled_front": 1.021069101262418}, "speedup_mean": {"separate_front": 1.0241386190693982, "compiled_front": 1.0205075350654764}, "milliseconds": {"legacy": [1.8145458336221054, 1.8203791667474434, 1.8332100667369862, 1.8328965253507097], "separate_front": [1.7758072916573535, 1.7928892416724314, 1.790390625440826, 1.7698614586455126], "compiled_front": [1.784815974921609, 1.7798382003093138, 1.7930767333988722, 1.7965833336347714]}}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.5715593743758898, "peak_mlx_bytes": 2006269924}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.6056069425151993, "peak_mlx_bytes": 2006291080}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.5615416671304654, "peak_mlx_bytes": 2006291080}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.5313079920209323, "peak_mlx_bytes": 2006291080}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.5764319415514667, "peak_mlx_bytes": 2006291080}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.6678031242918223, "peak_mlx_bytes": 2006291080}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.572907983791083, "peak_mlx_bytes": 2006291080}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.5728993001782026, "peak_mlx_bytes": 2006291112}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.521486458174574, "peak_mlx_bytes": 2006291112}
+{"kind": "stage", "arm": "compiled_front", "pipeline": true, "milliseconds": 1.491046532949743, "peak_mlx_bytes": 2006291112}
+{"kind": "stage", "arm": "separate_front", "pipeline": true, "milliseconds": 1.559407291157792, "peak_mlx_bytes": 2006291400}
+{"kind": "stage", "arm": "legacy", "pipeline": true, "milliseconds": 1.6055739581740152, "peak_mlx_bytes": 2006291400}
+{"kind": "summary", "pipeline": true, "speedup_median": {"separate_front": 1.0092561556717734, "compiled_front": 1.0411712920146141}, "speedup_mean": {"separate_front": 1.0163910837050851, "compiled_front": 1.0511780846926908}, "milliseconds": {"legacy": [1.5715593743758898, 1.6678031242918223, 1.572907983791083, 1.6055739581740152], "separate_front": [1.6056069425151993, 1.5764319415514667, 1.5728993001782026, 1.559407291157792], "compiled_front": [1.5615416671304654, 1.5313079920209323, 1.521486458174574, 1.491046532949743]}}

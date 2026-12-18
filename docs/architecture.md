@@ -67,8 +67,11 @@ The model in `scripts/qwen_slab_engine.py` converts local MLX 4-bit weights with
 them. With Qwen3-30B-A3B and a 16 GiB expert budget, routed experts remain in the GPU-visible slab.
 Resident MoE sorts expert slots, fuses the weighted output reduction and tiles wide down projections.
 Single-row Qwen decode packs aligned Q4 query, key and value weights into one projection;
-wider GEMMs retain the original three views and reduction geometry. The resident wide-wave
-router emits normalized Top-8 weights and physical expert slots in one SIMD pass.
+wider GEMMs retain the original three views and reduction geometry. The single-row compiled
+front fuses Q/K RMSNorm with RoPE, and the compiled post-attention block combines residual
+addition and RMSNorm. The SIMD router reads logits directly and emits normalized Top-8 weights
+and physical expert slots in one pass. Fixed-shape front, post and head graphs keep the active
+attention interval independent of compilation.
 When weights stream, wide BF16 expert pairs with FP32 weighted reduction amortize SSD reads across
 many independent rows. Each row retains its own causal attention history.
 

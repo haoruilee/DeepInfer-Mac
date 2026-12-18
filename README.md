@@ -46,6 +46,9 @@ Real-model results on 24 GB MacBook Airs:
 
 The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads. The former shares 4-bit MLX weights, while the latter compares MLX 4-bit with GGUF Q4_K_M. The exact-answer controls and [full protocol](paper/logs/night18/) accompany the timing.
 The [Metal follow-up](paper/logs/dec18-metal-followup/) measures single-row QKV fusion, the wider SIMD router and real 48-layer streamed parity.
+The [serving optimization replay](paper/logs/dec18-five-optimizations/) covers
+mixed expert sweeps, persistent KV slots, packed Q8 attention and compiled
+single-row normalization and routing.
 
 <p align="center"><img src="docs/assets/cluster.svg" alt="Four-Mac DeepSeek million-token endurance curve and Qwen SSD-backed weak scaling" width="100%"></p>
 

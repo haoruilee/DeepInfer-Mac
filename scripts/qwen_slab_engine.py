@@ -135,6 +135,13 @@ class QwenQuantEmbedding:
         )
 
 
+def _qwen_linear(x, w, scales, biases):
+    if scales is None:
+        return x.astype(w.dtype) @ w.T
+    return mx.quantized_matmul(x, w, scales, biases, transpose=True,
+                               group_size=F.GROUP, bits=4, mode="affine")
+
+
 class QwenLinear:
     def __init__(self, d: dict, prefix: str):
         self.w = d[f"{prefix}.weight"]
@@ -142,18 +149,7 @@ class QwenLinear:
         self.b = d.get(f"{prefix}.biases")
 
     def __call__(self, x: mx.array) -> mx.array:
-        if self.s is None:
-            return x.astype(self.w.dtype) @ self.w.T
-        return mx.quantized_matmul(
-            x,
-            self.w,
-            self.s,
-            self.b,
-            transpose=True,
-            group_size=F.GROUP,
-            bits=4,
-            mode="affine",
-        )
+        return _qwen_linear(x, self.w, self.s, self.b)
 
 
 class MmapExpertReader:
@@ -260,6 +256,64 @@ def _yarn_rope_kernel():
         """, header="#pragma clang fp contract(off)\n")
 
 
+@lru_cache(maxsize=1)
+def _decode_qk_kernel():
+    """One SIMD group per 128-channel Q/K head: native RMS and split-half RoPE."""
+    return mx.fast.metal_kernel(
+        name="qwen_decode_qk_norm_rope",
+        input_names=["raw_q", "raw_k", "q_weight", "k_weight", "offsets", "log_base", "eps"],
+        output_names=["query", "key"], ensure_row_contiguous=False, source="""
+            uint row = threadgroup_position_in_grid.z, head = threadgroup_position_in_grid.y;
+            uint lane = thread_position_in_threadgroup.x;
+            bool is_key = head >= Q_HEADS;
+            uint local_head = is_key ? head-Q_HEADS : head;
+            uint start = local_head*128 + lane*4;
+            float elements[4], sumsq = 0.0f;
+            for (uint j = 0; j < 4; ++j) {
+                elements[j] = is_key ? float(raw_k[row*raw_k_strides[0]+(start+j)*raw_k_strides[1]])
+                                     : float(raw_q[row*raw_q_strides[0]+(start+j)*raw_q_strides[1]]);
+                sumsq += elements[j]*elements[j];
+            }
+            float inv = metal::precise::rsqrt(simd_sum(sumsq)/128.0f+eps);
+            for (uint j = 0; j < 4; ++j) {
+                uint d = lane*4+j, pair = d%64;
+                float w = is_key ? float(k_weight[d]) : float(q_weight[d]);
+                // Keep the two BF16 rounding points of native RMSNorm.
+                float x = float(bfloat16_t(w*float(bfloat16_t(elements[j]*inv))));
+                float other = simd_shuffle_xor(x,ushort(16));
+                float theta = float(offsets[row])*metal::exp2(-float(pair)/64.0f*log_base);
+                float cosine = metal::fast::cos(theta), sine = metal::fast::sin(theta);
+                float y = d < 64 ? x*cosine-other*sine : other*sine+x*cosine;
+                if (is_key) key[(size_t(row)*KV_HEADS+local_head)*128+d] = bfloat16_t(y);
+                else query[(size_t(row)*Q_HEADS+local_head)*128+d] = bfloat16_t(y);
+            }
+        """)
+
+
+def _decode_qk_impl(q, k, q_norm, k_norm, offsets, base_log2, eps):
+    # The compiled tensor shapes are independent of the context position.
+    rows, q_heads, kv_heads = q.shape[0], q.shape[1] // 128, k.shape[1] // 128
+    return _decode_qk_kernel()(
+        inputs=[q, k, q_norm, k_norm, offsets, base_log2, mx.array(eps, mx.float32)],
+        template=[("Q_HEADS", q_heads), ("KV_HEADS", kv_heads)],
+        grid=(32, q_heads+kv_heads, rows), threadgroup=(32, 1, 1),
+        output_shapes=[(rows, q_heads, 1, 128), (rows, kv_heads, 1, 128)],
+        output_dtypes=[mx.bfloat16, mx.bfloat16])
+
+
+_decode_qk_norm_rope = mx.compile(_decode_qk_impl)
+
+
+@mx.compile
+def _resident_decode_front(h, weight, projection, cuts, q_norm, k_norm, offsets, log_base, eps):
+    """The position is a device scalar; this graph is reused across layers and steps."""
+    x = mx.fast.rms_norm(h, weight, eps)
+    qkv = _qwen_linear(x, *projection)
+    raw_q, raw_k, v = mx.split(qkv, cuts, axis=-1)
+    q, k = _decode_qk_impl(raw_q, raw_k, q_norm, k_norm, offsets, log_base, eps)
+    return q, k, v.reshape(h.shape[0], k.shape[1], 1, 128)
+
+
 class QwenGQA:
     """Standard Grouped-Query Attention with Qwen3 per-head RMSNorm (`q_norm`, `k_norm`) and RoPE."""
 
@@ -273,6 +327,7 @@ class QwenGQA:
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
         self.rope_base, self.rope_inverse, self.rope_amplitude = a.rope_parameters
+        self.rope_log2 = mx.array(math.log2(self.rope_base), mx.float32) if self.rope_base is not None else None
         self.qkv_proj, self.qkv_cuts = self._pack_qkv()
 
     def _pack_qkv(self):
@@ -365,27 +420,55 @@ class QwenGQA:
         """Batched 1-token decode across B rows: supports both uniform `int` pos and ragged `pos_vec [B]`."""
         a = self.a
         B = x.shape[0]
+        if isinstance(pos, np.ndarray):
+            pos = RaggedCursor(pos, a.n_kv_heads)
+        offset = pos if isinstance(pos, (int, np.integer)) else pos.offsets
         q, k, v = self.project_qkv(x, decode=True)
-        q = q.reshape(B, 1, a.n_heads, a.head_dim)
-        q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-        k = k.reshape(B, 1, a.n_kv_heads, a.head_dim)
-        k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
+        if (B == 1 and a.head_dim == 128 and self.rope_inverse is None
+                and q.dtype == k.dtype == self.q_norm.dtype == self.k_norm.dtype == mx.bfloat16):
+            offsets = mx.array(offset, mx.int32).reshape(-1)
+            q, k = _decode_qk_norm_rope(q, k, self.q_norm, self.k_norm, offsets,
+                                         self.rope_log2, a.rms_norm_eps)
+        else:
+            q = q.reshape(B, 1, a.n_heads, a.head_dim)
+            q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
+            k = k.reshape(B, 1, a.n_kv_heads, a.head_dim)
+            k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
+            q, k = self._rotate(q, offset), self._rotate(k, offset)
         v = v.reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
 
+        return self._attend_decode(q, k, v, k_cache, v_cache, pos, prefix)
+
+    def resident_decode_step(self, h, in_norm, k_cache, v_cache, pos, *, prefix=None):
+        a = self.a
+        packed = self.qkv_proj
+        if (packed is None or self.rope_inverse is not None or a.head_dim != 128
+                or packed.s.dtype != mx.bfloat16
+                or self.q_norm.dtype != mx.bfloat16 or self.k_norm.dtype != mx.bfloat16):
+            return self.decode_step(mx.fast.rms_norm(h, in_norm, a.rms_norm_eps),
+                                    k_cache, v_cache, pos, prefix=prefix)
+        if isinstance(pos, np.ndarray):
+            pos = RaggedCursor(pos, a.n_kv_heads)
+        offset = pos if isinstance(pos, (int, np.integer)) else pos.offsets
+        q, k, v = _resident_decode_front(
+            h, in_norm, (packed.w, packed.s, packed.b), self.qkv_cuts,
+            self.q_norm, self.k_norm, mx.array(offset, mx.int32).reshape(-1),
+            self.rope_log2, a.rms_norm_eps)
+        return self._attend_decode(q, k, v, k_cache, v_cache, pos, prefix)
+
+    def _attend_decode(self, q, k, v, k_cache, v_cache, pos, prefix):
+        a, B = self.a, q.shape[0]
         if isinstance(pos, PageCursor):
-            q, k = self._rotate(q, pos.offsets), self._rotate(k, pos.offsets)
             o = pos.attend(q, k, v, k_cache, v_cache, prefix=prefix)
         elif k_cache.dtype == mx.uint32:
             if isinstance(pos, (int, np.integer)):
                 p = int(pos)
-                q, k = self._rotate(q, p), self._rotate(k, p)
                 k_cache[:, :, p:p+1], v_cache[:, :, p:p+1] = Q8.quantize_pair(k, v)
                 positions = mx.full((B,), p, mx.int32)
                 physical = mx.arange(B, dtype=mx.int32)
                 length = p + 1
             else:
-                cursor = pos if isinstance(pos, RaggedCursor) else RaggedCursor(pos, a.n_kv_heads)
-                q, k = self._rotate(q, cursor.offsets), self._rotate(k, cursor.offsets)
+                cursor = pos
                 packed_k, packed_v = Q8.quantize_pair(k, v)
                 k_cache[cursor.write] = packed_k.squeeze(2)
                 v_cache[cursor.write] = packed_v.squeeze(2)
@@ -393,15 +476,13 @@ class QwenGQA:
             o = Q8.attention(q, k_cache, v_cache, positions, physical, length)
         elif isinstance(pos, (int, np.integer)):
             p = int(pos)
-            q, k = self._rotate(q, p), self._rotate(k, p)
             k_cache[:, :, p : p + 1, :] = k.astype(mx.bfloat16)
             v_cache[:, :, p : p + 1, :] = v.astype(mx.bfloat16)
             o = mx.fast.scaled_dot_product_attention(
                 q, k_cache[:, :, : p + 1, :], v_cache[:, :, : p + 1, :], scale=self.scale
             )
         else:
-            cursor = pos if isinstance(pos, RaggedCursor) else RaggedCursor(pos, a.n_kv_heads)
-            q, k = self._rotate(q, cursor.offsets), self._rotate(k, cursor.offsets)
+            cursor = pos
             k_cache[cursor.write] = k.squeeze(2).astype(mx.bfloat16)
             v_cache[cursor.write] = v.squeeze(2).astype(mx.bfloat16)
             if isinstance(cursor, RollingCursor):
@@ -818,13 +899,14 @@ def _route_topk(logits, k, normalize):
     return w, idx
 
 
-@lru_cache(maxsize=4)
-def _route_slots_kernel(normalize=False, grouped=False):
-    """One SIMD group per row; also order all 64 pairs for an eight-row wave."""
+@lru_cache(maxsize=8)
+def _route_slots_kernel(normalize=False, grouped=False, fused_softmax=False):
+    """One SIMD group per row; optionally normalize logits in the selector."""
     return mx.fast.metal_kernel(
-        name=f"qwen_route_slots_{int(normalize)}_{int(grouped)}",
-        header=f"#define NORMALIZE {int(normalize)}\n#define GROUPED {int(grouped)}\n",
-        input_names=["probs", "slots"],
+        name=f"qwen_route_slots_{int(normalize)}_{int(grouped)}_{int(fused_softmax)}",
+        header=(f"#define NORMALIZE {int(normalize)}\n#define GROUPED {int(grouped)}\n"
+                f"#define LOGITS {int(fused_softmax)}\n"),
+        input_names=["scores", "slots"],
         output_names=["weights", "physical"] + (["owners", "inverse"] if grouped else []),
         source="""
             uint tid = thread_position_in_threadgroup.x, lane = tid & 31;
@@ -835,14 +917,26 @@ def _route_slots_kernel(normalize=False, grouped=False):
             uint row = threadgroup_position_in_grid.x;
             #endif
             float p[4], selected = 0, total = 0;
+            // Match MLX's four consecutive reads per lane, including the
+            // FP32 denominator and probability rounding before Top-8.
             for (uint j = 0; j < 4; ++j)
-                p[j] = probs[row * 128 + j * 32 + lane];
+                p[j] = float(scores[row*128+lane*4+j]);
+            #if LOGITS
+            float maximum = simd_max(max(max(p[0],p[1]),max(p[2],p[3])));
+            float denom = 0.0f;
+            for (uint j = 0; j < 4; ++j) {
+                p[j] = fast::exp(p[j]-maximum);
+                denom += p[j];
+            }
+            float inv = 1.0f/simd_sum(denom);
+            for (uint j = 0; j < 4; ++j) p[j] *= inv;
+            #endif
             for (uint i = 0; i < 8; ++i) {
                 float best = simd_max(max(max(p[0], p[1]), max(p[2], p[3])));
                 total += best;
                 uint id = 128;
                 for (uint j = 0; j < 4; ++j)
-                    if (p[j] == best) id = min(id, j * 32 + lane);
+                    if (p[j] == best) id = min(id, lane * 4 + j);
                 id = simd_min(id);
                 if (lane == i) {
                     selected = best;
@@ -853,7 +947,7 @@ def _route_slots_kernel(normalize=False, grouped=False):
                     #endif
                 }
                 for (uint j = 0; j < 4; ++j)
-                    if (j * 32 + lane == id) p[j] = -INFINITY;
+                    if (lane * 4 + j == id) p[j] = -INFINITY;
             }
             #if NORMALIZE
             selected /= total;
@@ -875,16 +969,14 @@ def _route_slots_kernel(normalize=False, grouped=False):
 
 def _route_eight(logits, slots, normalize):
     rows = logits.shape[0]
-    probs = mx.softmax(logits.astype(mx.float32), axis=-1)
-    return _route_slots_kernel(normalize)(
-        inputs=[probs, slots], grid=(rows * 32, 1, 1), threadgroup=(32, 1, 1),
+    return _route_slots_kernel(normalize, fused_softmax=True)(
+        inputs=[logits, slots], grid=(rows * 32, 1, 1), threadgroup=(32, 1, 1),
         output_shapes=[(rows, 8), (rows, 8)], output_dtypes=[mx.float32, mx.uint32])
 
 
 def _route_sorted_eight(logits, slots, normalize):
-    probs = mx.softmax(logits.astype(mx.float32), axis=-1)
-    return _route_slots_kernel(normalize, grouped=True)(
-        inputs=[probs, slots], grid=(256, 1, 1), threadgroup=(256, 1, 1),
+    return _route_slots_kernel(normalize, grouped=True, fused_softmax=True)(
+        inputs=[logits, slots], grid=(256, 1, 1), threadgroup=(256, 1, 1),
         output_shapes=[(8, 8), (64,), (64,), (64,)],
         output_dtypes=[mx.float32, mx.uint32, mx.uint32, mx.uint32])
 
@@ -945,6 +1037,52 @@ def _resident_decode(h, logits, slots, k, normalize, projections, residual=None)
     return _resident_ffn(h, logits, slots, k, normalize, projections, residual, decode=True)
 
 
+@lru_cache(maxsize=1)
+def _residual_rms_kernel():
+    """Residual add and post-attention RMSNorm with MLX's four-read reduction."""
+    return mx.fast.metal_kernel(
+        name="qwen_residual_rms", input_names=["skip", "attn", "weight", "eps"],
+        output_names=["residual", "normed"], source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint tid = thread_position_in_threadgroup.x, lane = tid&31, sg = tid>>5;
+            size_t base = size_t(row)*2048+tid*4;
+            float x[4], sumsq = 0.0f;
+            for (uint j = 0; j < 4; ++j) {
+                bfloat16_t r = bfloat16_t(float(skip[base+j])+float(attn[base+j]));
+                residual[base+j] = r;
+                x[j] = float(r);
+                sumsq += x[j]*x[j];
+            }
+            sumsq = simd_sum(sumsq);
+            threadgroup float sums[32], inverse;
+            if (!sg) sums[lane] = 0.0f;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (!lane) sums[sg] = sumsq;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (!sg) {
+                float ss = simd_sum(sums[lane]);
+                if (!lane) inverse = metal::precise::rsqrt(ss/2048.0f+eps);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint j = 0; j < 4; ++j)
+                normed[base+j] = bfloat16_t(float(weight[tid*4+j])*float(bfloat16_t(x[j]*inverse)));
+        """)
+
+
+def _residual_rms(h, attention, weight, eps):
+    return _residual_rms_kernel()(
+        inputs=[h, attention, weight, mx.array(eps, mx.float32)],
+        grid=(512, h.shape[0], 1), threadgroup=(512, 1, 1),
+        output_shapes=[h.shape, h.shape], output_dtypes=[mx.bfloat16, mx.bfloat16])
+
+
+@mx.compile
+def _resident_post_decode(h, attention, weight, eps, gate, slots, normalize, projections):
+    residual, normed = _residual_rms(h, attention, weight, eps)
+    logits = _qwen_linear(normed, *gate)
+    return _resident_ffn(normed, logits, slots, 8, normalize, projections, residual, decode=True)
+
+
 @partial(mx.compile, shapeless=True)
 def _reduce_streamed_pairs(pairs, weights):
     return (pairs.astype(mx.float32) * weights[..., None]).sum(axis=1).astype(pairs.dtype)
@@ -999,6 +1137,11 @@ class QwenSlabLayer:
                 and down[3] == 4 and down[0].shape[1:] == (2048, 96)):
             return run(*args, residual)
         return residual + run(*args)
+
+    def resident_single_decode(self, h, attention, slots, projections):
+        gate = (self.gate.w, self.gate.s, self.gate.b)
+        return _resident_post_decode(h, attention, self.post_norm, self.a.rms_norm_eps,
+                                     gate, slots, self.a.norm_topk_prob, projections)
 
     def resident_projections(self, h, slots, decode=False):
         projections = self.store.slabs[self.key].moe_projections()
@@ -1955,7 +2098,8 @@ def _bind_single(model, slots, token):
     for i, layer in model.layers.items():
         projections = layer.store.slabs[layer.key].moe_projections()
         down = projections[2]
-        if down[3] != 4 or down[0].shape[1:] != (2048, 96) or layer.in_norm.dtype != mx.bfloat16:
+        if (down[3] != 4 or down[0].shape[1:] != (2048, 96)
+                or layer.in_norm.dtype != mx.bfloat16 or layer.post_norm.dtype != mx.bfloat16):
             return None
         plan.append((i, layer, slots[i], projections))
     return plan
@@ -1967,13 +2111,17 @@ def _single_step(plan, ws, h, a):
         pos = RaggedCursor(pos, a.n_kv_heads)
     prefix = ws.prefix if isinstance(pos, PageCursor) else None
     for i, layer, slots, projections in plan:
-        h = h + layer.attn.decode_step(mx.fast.rms_norm(h, layer.in_norm, a.rms_norm_eps),
-                                      ws.k_cache[i], ws.v_cache[i], pos,
-                                      prefix=prefix.layer(i) if prefix is not None else None)
-        normed = mx.fast.rms_norm(h, layer.post_norm, a.rms_norm_eps)
-        h = _resident_decode(normed, layer.gate(normed), slots, 8, a.norm_topk_prob, projections, h)
+        attention = layer.attn.resident_decode_step(h, layer.in_norm, ws.k_cache[i], ws.v_cache[i], pos,
+                                                    prefix=prefix.layer(i) if prefix is not None else None)
+        h = layer.resident_single_decode(h, attention, slots, projections)
     ws.advance()
     return h
+
+
+@mx.compile
+def _resident_decode_head(h, norm, head, eps):
+    logits = _qwen_linear(mx.fast.rms_norm(h, norm, eps), *head).astype(mx.float32)
+    return mx.argmax(logits, axis=-1), logits
 
 
 def _decode_steps(model, ws, slots, token, count):
@@ -1983,8 +2131,12 @@ def _decode_steps(model, ws, slots, token, count):
         h = model.embed(token)
         hd = (_single_step(plan, ws, h, model.a) if plan and h.dtype == mx.bfloat16
               else step_stage_wave(model, ws, h, resident_slots=slots))
-        logits = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
-        token = mx.argmax(logits, axis=-1)
+        if plan:
+            token, logits = _resident_decode_head(hd, model.norm, (model.head.w, model.head.s, model.head.b),
+                                                  model.a.rms_norm_eps)
+        else:
+            logits = model.head(mx.fast.rms_norm(hd, model.norm, model.a.rms_norm_eps)).astype(mx.float32)
+            token = mx.argmax(logits, axis=-1)
         if slots is None:
             yield token.tolist(), logits
         else:

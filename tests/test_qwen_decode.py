@@ -1,5 +1,6 @@
 """Single-row Q4 residual, sampled routing, and hybrid draft policy."""
 import json
+import math
 from types import SimpleNamespace
 
 import mlx.core as mx
@@ -22,6 +23,29 @@ def test_packed_qkv_decode_preserves_original_matvec_and_wide_projections(tmp_pa
         x = mx.random.normal((rows, args.dim), key=mx.random.key(rows)).astype(mx.bfloat16)
         for expected, actual in zip((p(x) for p in separate), attn.project_qkv(x, decode=True), strict=True):
             assert mx.array_equal(expected, actual).item()
+
+
+def test_fused_decode_normalization_matches_native_operations():
+    mx.random.seed(22)
+    w, kw = [mx.random.normal((128,)).astype(mx.bfloat16) for _ in range(2)]
+    for pos in (0, 1, 23, 1024, 32767):
+        raw_q = mx.random.normal((1, 4096)).astype(mx.bfloat16)
+        raw_k = mx.random.normal((1, 512)).astype(mx.bfloat16)
+        offset = mx.array([pos], mx.int32)
+        qx, kx = q._decode_qk_norm_rope(raw_q, raw_k, w, kw, offset,
+                                        mx.array(math.log2(1e6), mx.float32), 1e-6)
+        for actual, raw, weight, heads in ((qx, raw_q, w, 32), (kx, raw_k, kw, 4)):
+            normed = mx.fast.rms_norm(raw.reshape(1, 1, heads, 128), weight, 1e-6).transpose(0, 2, 1, 3)
+            for native_offset in (pos, offset):
+                reference = mx.fast.rope(normed, 128, traditional=False, base=1e6, scale=1.0,
+                                         offset=native_offset)
+                assert mx.array_equal(actual, reference).item()
+    h = mx.random.normal((8, 2048)).astype(mx.bfloat16)
+    attn = mx.random.normal(h.shape).astype(mx.bfloat16)
+    weight = mx.random.normal((2048,)).astype(mx.bfloat16)
+    residual, normed = q._residual_rms(h, attn, weight, 1e-6)
+    assert mx.array_equal(residual, h + attn).item()
+    assert mx.array_equal(normed, mx.fast.rms_norm(h + attn, weight, 1e-6)).item()
 
 
 def test_down_residual_rounding():
@@ -69,7 +93,7 @@ def test_q4_decode_plan_splits_expert_fanout_without_changing_products(rows):
     assert mx.array_equal(actual, expected).item()
 
 
-def test_single_row_q4_reads_borrowed_prefix(monkeypatch):
+def test_single_row_q4_reads_borrowed_prefix():
     n = 8192
     values = mx.ones((1, 1, n, 32), dtype=mx.bfloat16)
     base = q.SeqKV(n, {0: values}, {0: values})
@@ -82,14 +106,13 @@ def test_single_row_q4_reads_borrowed_prefix(monkeypatch):
     wave.bind([state])
     assert wave.borrowed == 128
 
-    def attend(hidden, keys, values, pos, *, prefix):
+    def attend(hidden, in_norm, keys, values, pos, *, prefix):
         query = mx.zeros((1, 1, 1, 32), mx.bfloat16)
         new = mx.ones_like(query)
         return pos.attend(query, new, new, keys, values, prefix).reshape(1, 32)
 
-    layer = SimpleNamespace(attn=SimpleNamespace(decode_step=attend), gate=lambda x: x,
-                            in_norm=mx.ones(32), post_norm=mx.ones(32))
-    monkeypatch.setattr(q, "_resident_decode", lambda x, logits, slots, k, norm, projections, residual: residual)
+    layer = SimpleNamespace(attn=SimpleNamespace(resident_decode_step=attend), in_norm=mx.ones(32),
+                            resident_single_decode=lambda h, attention, slots, projections: h + attention)
     result = q._single_step([(0, layer, None, None)], wave, mx.zeros((1, 32), mx.bfloat16), args)
     assert mx.array_equal(result, mx.ones_like(result)).item()
 
@@ -163,10 +186,11 @@ def test_fused_normalized_routes_and_recurrent_priority():
                              mx.random.normal((rows, 128)).astype(mx.bfloat16),
                              mx.zeros((rows, 128))))
     for logits in logits_cases:
-        weights, physical = q._route_eight(logits, slots, True)
-        ref, idx = q._route_topk(logits, 8, True)
-        assert mx.array_equal(physical, slots[idx]).item()
-        assert mx.array_equal(weights, ref).item()
+        for normalize in (False, True):
+            weights, physical = q._route_eight(logits, slots, normalize)
+            ref, idx = q._route_topk(logits, 8, normalize)
+            assert mx.array_equal(physical, slots[idx]).item()
+            assert mx.array_equal(weights, ref).item()
     recurrent = q._predict_routes([7, 3, 2], [1, 2, 4, 7])
     assert recurrent == [2, 7]
 

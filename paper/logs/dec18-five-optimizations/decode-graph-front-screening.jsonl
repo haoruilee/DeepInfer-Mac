@@ -1,0 +1,20 @@
+{"kind": "environment", "mlx": "0.32.5", "device": {"device_name": "Apple M4", "max_recommended_working_set_size": 19069665280, "memory_size": 25769803776, "architecture": "applegpu_g16g", "max_buffer_length": 14302248960, "resource_limit": 499000}, "layers": [0, 4], "real_weights": true, "steps": 128, "measured_steps": 120, "prompt": [151644, 872, 198, 840, 20772, 7868, 12408, 304, 4236, 11682, 42643, 13, 151645, 198, 151644, 77091, 198, 151667, 271, 151668, 271], "teacher_ids": [32, 7868, 4916, 374, 264, 15811, 821, 5944, 304, 6366, 8038, 11, 31871, 553, 1181, 69894, 7321, 315, 7798, 13, 8886, 2436, 304, 264, 7868, 4916, 646, 614, 518, 1429, 1378, 2841, 11, 11136, 13862, 311, 438, 279, 2115, 323, 1290, 1682, 13, 1096, 5944, 6147, 369, 11050, 15039, 11, 35927, 11, 323, 36066, 7525, 11, 5310, 979, 279, 4916, 374, 23831, 13, 576, 1909, 3562, 2436, 374, 2598, 279, 3704, 11, 323, 1817, 2436, 646, 614, 7168, 11, 825, 11, 476, 1378, 2841, 13, 17718, 12408, 525, 13570, 1483, 304, 5257, 8357, 11, 1741, 438, 7868, 2711, 12408, 11, 92640, 11, 323, 7493, 12408, 11, 4152, 311, 862, 5726, 311, 4009, 69894, 11871, 323, 1824, 11050, 25185, 382, 785, 5944, 315, 264, 7868, 4916, 374, 4512, 52847]}
+{"kind": "component", "component": "qk_norm_rope", "microseconds": {"legacy": [252.97558568126988, 214.45654283525073], "fused": [184.18261697661364, 200.28955077577848]}, "speedup": 1.2157762452588152, "max_abs_diff": 0.0}
+{"kind": "component", "component": "attention_front", "microseconds": {"legacy": [635.4889296744659, 764.711589908984], "fused": [771.8974607087148, 868.4466133672686]}, "speedup": 0.8536017179031126, "max_abs_diff": 0.0}
+{"kind": "component", "component": "residual_rms", "microseconds": {"legacy": [210.52408601462957, 250.33789052031352], "fused": [221.52897236082936, 192.59163263996015]}, "speedup": 1.112868983020211, "max_abs_diff": 0.0}
+{"kind": "component", "component": "post_attention_moe", "microseconds": {"legacy": [846.0224612463207, 620.6879884302907], "fused": [678.7861329939915, 658.9770509890513]}, "speedup": 1.0963902036155924, "max_abs_diff": 0.0}
+{"kind": "component", "component": "head_argmax", "microseconds": {"legacy": [2400.9726560810427, 2337.7777821830628], "fused": [2516.5542610920966, 2248.8033852520553]}, "speedup": 0.9944165349057361, "max_abs_diff": 0.0}
+{"kind": "audit", "max_hidden_and_kv_diff": 0.0}
+{"kind": "stage", "arm": "legacy", "milliseconds": 1.9950861082179472, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "fused", "milliseconds": 1.8259138839008908, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "fused", "milliseconds": 1.804615975318787, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "legacy", "milliseconds": 1.79231458362968, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "legacy", "milliseconds": 1.8017711826056864, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "fused", "milliseconds": 1.9490441006685917, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "fused", "milliseconds": 1.9500100752338767, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "legacy", "milliseconds": 1.8538881917872156, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "legacy", "milliseconds": 2.066937841785451, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "fused", "milliseconds": 1.7648145837786917, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "fused", "milliseconds": 1.7588614583170663, "peak_mlx_bytes": 2004492252}
+{"kind": "stage", "arm": "legacy", "milliseconds": 1.7752277752151713, "peak_mlx_bytes": 2004492252}
+{"kind": "summary", "speedup_median": 1.0069217211117016, "speedup_mean": 1.0209861709941446, "milliseconds": {"legacy": [1.9950861082179472, 1.79231458362968, 1.8017711826056864, 1.8538881917872156, 2.066937841785451, 1.7752277752151713], "fused": [1.8259138839008908, 1.804615975318787, 1.9490441006685917, 1.9500100752338767, 1.7648145837786917, 1.7588614583170663]}, "max_hidden_and_kv_diff": 0.0}

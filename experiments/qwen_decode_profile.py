@@ -56,15 +56,13 @@ def profile(model, ids, trace):
         if step == 1:
             costs.clear()  # discard phase compilation
         h = measure("embed", lambda: model.embed(token))
-        for i, layer, table, (up, _, down) in plan:
-            h = measure("attention", lambda: h + layer.attn.decode_step(
-                mx.fast.rms_norm(h, layer.in_norm, eps), ws.k_cache[i], ws.v_cache[i], ws.pos))
-            x = measure("norm", lambda: mx.fast.rms_norm(h, layer.post_norm, eps))
-            w, routes = measure("router", lambda: q._route_eight(layer.gate(x), table, a.norm_topk_prob))
-            act = measure("gate_up_silu", lambda: q._shared_gate_up(x[:, None, None, :], routes, up))
-            h = measure("down_mix_residual", lambda: q._single_down_mix(act, routes, w, down, residual=h))
+        for i, layer, table, projections in plan:
+            ao = measure("attention", lambda: layer.attn.resident_decode_step(
+                h, layer.in_norm, ws.k_cache[i], ws.v_cache[i], ws.pos))
+            h = measure("post_attention_moe", lambda: layer.resident_single_decode(h, ao, table, projections))
         ws.advance()
-        token = measure("head_argmax", lambda: mx.argmax(model.head(mx.fast.rms_norm(h, model.norm, eps)), axis=-1))
+        token, _ = measure("head_argmax", lambda: q._resident_decode_head(
+            h, model.norm, (model.head.w, model.head.s, model.head.b), eps))
         if token.item() != expected:
             raise RuntimeError(f"instrumented decode diverged at step {step}")
     return dict(ids=reference, pipelined_ms_per_token=elapsed * 1000 / len(reference),

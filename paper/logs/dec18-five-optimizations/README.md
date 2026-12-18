@@ -156,3 +156,51 @@ Data: [final stage](q8-stage.jsonl), [lookup](q8-retrieval.jsonl),
 [copy](q8-copy.jsonl). Reproduce with
 `PYTHONPATH=. python experiments/qwen_q8_kv_ab.py "$SLAB" --context 16384`,
 `--retrieval 256`, or `--retrieval 128 --task copy`.
+
+## 4. Fixed-shape decode graphs and normalization fusion
+
+The resident single-row path compiles its projection/attention front,
+post-attention MoE block and output head separately from the context
+length. The Q/K kernel uses one SIMD group per 128-channel head and
+fuses RMSNorm with split-half RoPE, preserving BF16 intermediate
+rounding. Post-attention residual addition and RMSNorm share one
+reduction. The SIMD Top-8 selector now computes the FP32 softmax in the
+same dispatch, using MLX's four consecutive values per lane; probabilities
+retain the original normalization and tie order.
+
+The kernels keep the existing native Q4 projections. Measured with the
+actual layer-0 inputs and affine-Q4 tensors:
+
+| Component | Previous (µs) | Fused (µs) | Speedup |
+|---|---:|---:|---:|
+| Q/K normalization + RoPE | 230.70 | 183.48 | 1.26× |
+| Fixed projection/attention front | 556.09 | 512.08 | 1.09× |
+| Residual addition + RMSNorm | 296.59 | 277.90 | 1.07× |
+| FP32 softmax + Top-8 | 210.46 | 167.83 | 1.25× |
+| Post-attention MoE block | 450.98 | 439.86 | 1.03× |
+| Final head and greedy selection | 2,381.53 | 2,199.17 | 1.08× |
+
+The [four-layer replay](decode-graph.jsonl) uses the real checkpoint's
+first 128 recorded continuation tokens, discards eight warmup steps,
+and measures four interleaved repetitions of each arm. In the
+one-token-overlap pipeline, the median step falls from 1.589 to
+1.526 ms (1.04×); the synchronous median falls from 1.827 to 1.789 ms
+(1.02×). Every component, hidden state and committed KV value agrees
+exactly. A [48-layer streamed replay](decode-graph-full-streamed.jsonl)
+also produces identical IDs and logits in all trials. Its elapsed
+time is essentially the same because expert reads dominate.
+
+A capacity-masked four-layer [compiled-block screen](decode-graph-compact-screening.jsonl)
+has exact arithmetic but gains little over the independently compiled
+front/post blocks at the tested bucket size. Fixed-capacity graphs also
+pay additional initial compilation and attend over their full bucket.
+The adopted path retains native attention over the actual context with
+fixed-shape front, router, post block and head. This concentrates fusion
+on small operations while preserving bandwidth-efficient weight reads.
+
+Accumulator and normalization order follow
+[MLX's native RMSNorm](https://github.com/ml-explore/mlx/blob/main/mlx/backend/metal/kernels/rms_norm.metal),
+[RoPE](https://github.com/ml-explore/mlx/blob/main/mlx/backend/metal/kernels/rope.metal)
+and [softmax](https://github.com/ml-explore/mlx/blob/main/mlx/backend/metal/kernels/softmax.h).
+Reproduce with `PYTHONPATH=. python experiments/qwen_decode_graph_ab.py "$SLAB"`
+and `--streamed` for the full-depth parity replay.

@@ -1,0 +1,4 @@
+{"kind": "full_streamed", "arm": "legacy", "layers": 48, "seconds": 4.581372958957218, "ids": [362, 7868, 4916, 374, 264, 821, 5944, 304], "exact_tokens": true, "max_logit_diff": 0.0}
+{"kind": "full_streamed", "arm": "fused", "layers": 48, "seconds": 4.507063375087455, "ids": [362, 7868, 4916, 374, 264, 821, 5944, 304], "exact_tokens": true, "max_logit_diff": 0.0}
+{"kind": "full_streamed", "arm": "fused", "layers": 48, "seconds": 4.5268997920211405, "ids": [362, 7868, 4916, 374, 264, 821, 5944, 304], "exact_tokens": true, "max_logit_diff": 0.0}
+{"kind": "full_streamed", "arm": "legacy", "layers": 48, "seconds": 4.467984416987747, "ids": [362, 7868, 4916, 374, 264, 821, 5944, 304], "exact_tokens": true, "max_logit_diff": 0.0}
