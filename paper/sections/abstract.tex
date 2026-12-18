@@ -8,5 +8,5 @@ For million-token contexts, DoSA-Metal pairs two-level Metal block gathering wit
 On one 24\,GB Air, DeepInfer-Mac runs the 338\,GiB DeepSeek-V4.1-Flash model, streams cold experts \AblIOSpdOverMmapX{}x faster than OS mmap, and prefills 524,288 tokens within 16.52\,GiB Metal memory.
 In 2M-token indexer replays, DoSA-Metal prunes over 96\% of full-range keys, accelerating FlashIndexer-MLX by \IdxSpdTwoM{}x across eight layers and \IdxCandSpdTwoM{}x on candidate layers with zero Top-K mismatches.
 Across four Airs, wave pipelining reaches \ScaleFourVSevenSameAll{}\,tok/s, or \ScaleFourVSevenSameMult{}x single-stream, on shared prefixes and \ScaleFourVFiveCodeMixAll{}\,tok/s on 64 coding prompts, outperforming FlexGen and Exo by up to \ScaleVFiveOverExoMatchedX{}x at \ScaleEnMixRedX{}x lower J/token.
-Finally, on Qwen3, a 512\,MiB slab serves 128 streamed 30B queries 5.77x faster and speeds verified copy decode by 5.24x, resident 30B outperforms MLX-LM at 143.86 versus 130.07\,tok/s, and four-Mac dense 14B reaches \GenQFourteenWFourEq{}\,tok/s.
+Finally, on Qwen3, a 512\,MiB slab serves 128 streamed 30B queries 5.77x faster and accelerates ordinary and verified copy decode by 1.28x and 5.24x, respectively; resident 30B outperforms MLX-LM at 143.86 versus 130.07\,tok/s, and four-Mac dense 14B reaches \GenQFourteenWFourEq{}\,tok/s.
 \end{abstract}

@@ -264,3 +264,53 @@ Every generated ID agrees across both arms and repetitions on all three tasks.
 The copy workloads achieve 5.24$\times$ and 3.97$\times$ decode speedups by amortizing dependent expert reads across known spans, with 3.32$\times$ and 2.52$\times$ whole-request speedups.
 The open-ended control identifies the role of repeated content in these gains.
 All measurements, including earlier draft widths, and the replay commands are released in \path{paper/logs/dec18-five-optimizations/}.
+
+\subsection{Predicting and sharing expert reads in ordinary generation}
+\label{sec:ordinary-ssd}
+The previous copy tests exploit a known continuation.
+Here we keep the same Q4 target, 512\,MiB expert slab and M4, and generate 64 tokens for each of six open-ended prompts.
+We compare the route-history prefetch policy with the adjacent-gate margin and residual transport of Equation~\ref{eq:route-transport}, using the same expert store.
+The explanation and fiction arms run in ABBA order; four additional prompts use one pair each.
+All output IDs agree.
+Table~\ref{tab:ordinary-ssd} separates decode throughput from requested expert bytes.
+
+\textbf{Activation forecasts reduce both bytes and wait time.}
+The geometric-mean speedup across six prompts is $1.28\times$; mean expert bytes per decode token fall from 0.785 to 0.728\,GB and blocking expert wait from 232 to 162\,ms.
+The fraction of speculative bytes subsequently demanded rises from 37.0\% to 97.5\%, at essentially the same 1.32\,GiB peak Metal allocation.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Ordinary single-stream Qwen3-30B-A3B decode on a 24\,GB M4 with 512\,MiB expert capacity. Both prefetch policies emit the same 64 token IDs per prompt.}
+\label{tab:ordinary-ssd}
+\begin{tabular}{lrr@{\qquad}rr}
+\toprule
+ & \multicolumn{2}{c}{Tokens/s} & \multicolumn{2}{c}{Expert GB/token} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Prompt & History & Transport & History & Transport \\
+\midrule
+Explanation & 2.99 & \textbf{3.85} & 0.809 & \textbf{0.758} \\
+Fiction     & 3.18 & \textbf{4.21} & 0.739 & \textbf{0.677} \\
+Code        & 2.86 & \textbf{3.74} & 0.822 & \textbf{0.760} \\
+Chinese     & 3.04 & \textbf{3.50} & 0.803 & \textbf{0.739} \\
+Science     & 3.03 & \textbf{3.95} & 0.772 & \textbf{0.719} \\
+History     & 3.08 & \textbf{3.98} & 0.766 & \textbf{0.714} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On the captured science and history activations, transport raises Top-4 next-expert precision at a distance of 12 layers from 83.9\% and 83.7\% to 88.2\% and 86.4\%.
+The same predictor improves a 202-slot demand-only cache replay from 32.07\% to 32.12\% hits when weakly blended into cyclic replacement, compared with a 43.18\% future-use oracle.
+Thus the consistent benefit at this capacity is timing the next misses rather than replacing the cyclical score.
+An SSD-only replay of 32 actual decode inputs delivers 2.93--2.98\,GB/s with eight readers; combining adjacent reads reduces submissions by 4.0\% at comparable bandwidth.
+
+\textbf{Neural verification rewards predictable continuations.}
+We also measure the cost-based neural verifier of Equation~\ref{eq:ssd-draft-cost} in an 80-token ABBA screen with a resident 4-bit Qwen3-0.6B draft loaded in both arms.
+All four prompts produce identical output IDs.
+Neural verification raises explanation decode from 3.80 to 4.61 tokens/s, accepting 105 of 118 proposals across two trials and reducing requested expert bytes from 0.771 to 0.620\,GB per token.
+Code improves by 5.1\%, while Chinese and fiction change by +1.7\% and $-3.0$\%, reflecting the importance of acceptance as well as the expert union's size.
+In the final release we compare the cost-paced neural verifier at a 512\,MiB expert budget with direct decode at 1\,GiB, at similar peak Metal allocations of 1.80--1.82\,GiB.
+On the same four prompts, the neural path reaches 4.66 versus 4.14 tokens/s for the explanation and approximately 4.31 for both code paths, while Chinese and fiction favor the larger expert cache by $1.17\times$ and $1.18\times$.
+Every generated ID agrees.
+For general chat at this allocation, retaining more experts is therefore useful, whereas predictable segments gain from joint verification.
+All route traces, forecast ranks, replay commands and full-model timings are in \path{paper/logs/dec18-ssd-decode/}.

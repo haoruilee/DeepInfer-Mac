@@ -31,6 +31,24 @@ Computing cached experts supplies some independent work. However, a miss-heavy l
 
 A speculative read pays off when its useful overlap exceeds the extra bandwidth and residency it consumes. A read that is already in flight can outlast its idle window and contend with the next layer. We therefore measure the critical-path benefit against resident-expert overlap alone. Section~\ref{sec:parallel-eval} reports this comparison on identical work.
 
+\textbf{Residual transport for single-stream decode.}
+In Qwen3-30B-A3B, the gate of layer $j$ can estimate its future expert demand from the normalized input $h_{l,t}$ of an earlier router at layer $l$ and input position $t$.
+Let $n_l$ denote the learned elementwise RMSNorm scale and $G_j$ the destination gate.
+We remap the scale and use the observed gate error of the preceding input:
+\begin{align}
+ u_{j|l,t} &= G_j((h_{l,t}/n_l)\odot n_j),\notag\\
+ \hat g_{j|l,t} &= u_{j|l,t}+\tfrac12
+       \bigl(G_j(h_{j,t-1})-u_{j|l,t-1}\bigr).
+\label{eq:route-transport}
+\end{align}
+The second term estimates the displacement of the gate logits across layers and requires only the preceding token's activations.
+Writing $e_t=G_j(h_{j,t})-u_{j|l,t}$, the coefficient minimizing $\mathbb{E}\norm{e_t-\beta e_{t-1}}^2$ is $\beta^*=\mathbb{E}[e_t^\top e_{t-1}]/\mathbb{E}\norm{e_{t-1}}^2$.
+Positive temporal correlation creates an opportunity to reduce logit error; we fix $\beta=1/2$ and measure expert-set precision directly.
+We retain the forecast Top-8 if resident and read a four-to-eight-expert prefix according to its score margins.
+The margin adapts to the largest false-positive gap observed at that layer.
+The store submits confirmed reads before those guesses; the actual forward pass uses the original target router.
+This couples a training-free prediction with cyclic reuse under a fixed cache budget.
+
 \subsection{Sharing a sweep across requests and token positions}
 \label{sec:shared-sweep}
 An admission can reuse experts already needed by live requests.
@@ -46,3 +64,15 @@ The expert demand of a cold verification sweep is $\sum_l b_l |\bigcup_{j=0}^{m}
 Verification is useful when its measured time per emitted token is below that of direct decoding.
 The KV arena writes speculative positions beyond its committed cursor; advancing that cursor by $A$ retains exactly the inputs on the verified path.
 The worker expands the proposal after a verified copy span and resumes one-token steps when matches are short.
+
+For ordinary text, a small, resident, vocabulary-compatible draft model can also propose the inputs.
+We estimate $\Pr(\ell\ge j)$ by the product of its calibrated token confidences and fit the time cost of an $m$-proposal sweep, normalized by direct decode time:
+\begin{equation}
+ C(m)=1+\alpha\sum_{i=0}^{m-1}(1+0.18i)^{-1}+m\delta .
+\label{eq:ssd-draft-cost}
+\end{equation}
+Here $\alpha$ and $\delta$ are updated from observed target-verification and draft times.
+The draft grows while $\mathbb{E}[A]/C(m)$ improves, equivalently while the marginal accepted-token probability per marginal sweep cost exceeds the current ratio, including a 3\% margin for the first proposal.
+An empty probe costing more than 10\% of a direct step is spaced according to its measured cost; a cheap probe resumes on the next token.
+The Q4 target verifier leases the known expert union per layer while retaining direct single-position attention, routing and FP32 reduction order.
+Only the accepted inputs advance both the KV cursor and the cache's recurrence and anchor estimates.
