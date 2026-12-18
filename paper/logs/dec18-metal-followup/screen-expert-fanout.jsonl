@@ -1,0 +1,18 @@
+{"rows": 16, "experts": 36, "max_fanout": 15, "groups4": 49, "groups8": 38}
+{"rows": 16, "variant": "group4-tile8-expert", "exact": true, "max_diff": 0.0}
+{"rows": 16, "variant": "group8-tile8-pair", "exact": true, "max_diff": 0.0}
+{"rows": 16, "variant": "group8-tile8-expert", "exact": true, "max_diff": 0.0}
+{"rows": 16, "variant": "group8-tile4-expert", "exact": true, "max_diff": 0.0}
+{"rows": 16, "timing_ms": {"current": [2.4868033742677653, 2.3520891863881843, 2.3327578128373716], "group4-tile8-expert": [2.8113769531046273, 2.373999344854383, 2.3462298122467473], "group8-tile8-pair": [2.7270670634607086, 2.3254010466189357, 2.317465485248249], "group8-tile8-expert": [2.3169674386736006, 2.327514312128187, 2.3055950623529498], "group8-tile4-expert": [2.35819790577807, 2.3757558592478745, 2.361048827879131]}, "ratios": {"current": 1.0, "group4-tile8-expert": 0.990770781586908, "group8-tile8-pair": 1.0114767901253217, "group8-tile8-expert": 1.0151584986169206, "group8-tile4-expert": 0.9962052282082642}}
+{"rows": 24, "experts": 38, "max_fanout": 24, "groups4": 68, "groups8": 49}
+{"rows": 24, "variant": "group4-tile4-expert", "exact": true, "max_diff": 0.0}
+{"rows": 24, "variant": "group8-tile4-pair", "exact": true, "max_diff": 0.0}
+{"rows": 24, "variant": "group8-tile4-expert", "exact": true, "max_diff": 0.0}
+{"rows": 24, "variant": "group4-tile8-expert", "exact": true, "max_diff": 0.0}
+{"rows": 24, "timing_ms": {"current": [3.0096757800492924, 2.9583834675577236, 2.966425139675266], "group4-tile4-expert": [2.991121093145921, 2.946725906440406, 2.9923951860837406], "group8-tile4-pair": [3.32171159243444, 3.2912324204517063, 3.3179003912664484], "group8-tile4-expert": [3.286348954134155, 3.2807682182465214, 3.2831119697220856], "group4-tile8-expert": [3.304789061076008, 3.2927076717896853, 3.2949570322671207]}, "ratios": {"current": 1.0, "group4-tile4-expert": 0.9917435795136329, "group8-tile4-pair": 0.8940669670143342, "group8-tile4-expert": 0.9035406550347941, "group4-tile8-expert": 0.9002925108356252}}
+{"rows": 32, "experts": 39, "max_fanout": 31, "groups4": 79, "groups8": 54}
+{"rows": 32, "variant": "group4-tile4-expert", "exact": true, "max_diff": 0.0}
+{"rows": 32, "variant": "group8-tile4-pair", "exact": true, "max_diff": 0.0}
+{"rows": 32, "variant": "group8-tile4-expert", "exact": true, "max_diff": 0.0}
+{"rows": 32, "variant": "group4-tile8-expert", "exact": true, "max_diff": 0.0}
+{"rows": 32, "timing_ms": {"current": [3.7784987016493687, 3.723480467670015, 3.707662765009445], "group4-tile4-expert": [3.7401399695227155, 3.719948563229991, 3.7251549529173644], "group8-tile4-pair": [4.132720046982286, 4.1168333427776815, 4.148132156842621], "group8-tile4-expert": [4.138216141654993, 4.114972014576779, 4.1256204385717865], "group4-tile8-expert": [4.173401688603917, 4.171145828877343, 4.139824875892373]}, "ratios": {"current": 1.0, "group4-tile4-expert": 0.99955049245776, "group8-tile4-pair": 0.9009757315618082, "group8-tile4-expert": 0.9025261831791329, "group4-tile8-expert": 0.8926756868321202}}

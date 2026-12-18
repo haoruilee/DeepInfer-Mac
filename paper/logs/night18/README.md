@@ -810,6 +810,10 @@ PYTHONPATH=. python experiments/qwen_llamacpp_ab.py "$LLAMA_SERVER" "$GGUF" "$SL
 PYTHONPATH=. python experiments/qwen_resident_http_burst.py "$SLAB" long --requests 32 --resident-rows 32
 ```
 
+The [December 18 follow-up](../dec18-metal-followup/) measures packed QKV
+and SIMD routing on actual Qwen layers, with full-depth streamed parity
+and an explicit active-weight bandwidth budget.
+
 ## Qwen 41K context
 
 On a single 24 GiB M4 Air, a 3,072-row table produced a common prefix

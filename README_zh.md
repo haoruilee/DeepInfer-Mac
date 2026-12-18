@@ -43,6 +43,7 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 | Qwen3-30B / Qwen3-14B 四机 SSD 路径 | **188.5 / 314.0 tok/s** | 每波 256 行、总 1,024 行的后半段吞吐 |
 
 MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用相同输入 ID 与官方 GGUF Q4_K_M。答案检查与时延协议见[完整实验记录](paper/logs/night18/)。
+[Metal 追加实测](paper/logs/dec18-metal-followup/)记录单路 QKV 融合、宽波次 SIMD 路由和真实 48 层流式校验。
 
 <p align="center"><img src="docs/assets/cluster.svg" alt="四机 DeepSeek 百万 token 持续生成曲线、Qwen SSD 弱扩展曲线" width="100%"></p>
 

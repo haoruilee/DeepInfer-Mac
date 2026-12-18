@@ -1,0 +1,16 @@
+{"rows": 8, "experts": 25, "max_fanout": 8, "groups4": 29, "groups8": 25}
+{"rows": 8, "variant": "sorted-native", "exact": true, "max_diff": 0.0}
+{"rows": 8, "variant": "broadcast-native", "exact": true, "max_diff": 0.0}
+{"rows": 8, "timing_ms": {"current": [1.4112565168034052, 1.563928390169167, 3.0615943906013854], "sorted-native": [1.458550139432191, 1.4638046886830125, 1.7162311251013307], "broadcast-native": [1.9012304692296311, 1.9406406245252583, 1.921126297020237]}, "ratios": {"current": 1.0, "sorted-native": 1.0683996316313455, "broadcast-native": 0.8140684933598057}}
+{"rows": 16, "experts": 36, "max_fanout": 15, "groups4": 49, "groups8": 38}
+{"rows": 16, "variant": "sorted-native", "exact": true, "max_diff": 0.0}
+{"rows": 16, "variant": "broadcast-native", "exact": true, "max_diff": 0.0}
+{"rows": 16, "timing_ms": {"current": [2.3512278767157113, 2.333520171305281, 2.341494795473409], "sorted-native": [2.530223297071643, 2.5226679681509268, 2.551587889684015], "broadcast-native": [3.588771485738107, 3.570371092791902, 3.56071745409281]}, "ratios": {"current": 1.0, "sorted-native": 0.9254103375711308, "broadcast-native": 0.6558127249575181}}
+{"rows": 24, "experts": 38, "max_fanout": 24, "groups4": 68, "groups8": 49}
+{"rows": 24, "variant": "sorted-native", "exact": true, "max_diff": 0.0}
+{"rows": 24, "variant": "broadcast-native", "exact": true, "max_diff": 0.0}
+{"rows": 24, "timing_ms": {"current": [3.0221477809391217, 2.9884368432249175, 3.0013613286428154], "sorted-native": [3.521712889778428, 3.4689179683482507, 3.4786015621648403], "broadcast-native": [5.34597592195496, 5.136385421792511, 5.214323578911717]}, "ratios": {"current": 1.0, "sorted-native": 0.8628068708090202, "broadcast-native": 0.5755993626443164}}
+{"rows": 32, "experts": 39, "max_fanout": 31, "groups4": 79, "groups8": 54}
+{"rows": 32, "variant": "sorted-native", "exact": true, "max_diff": 0.0}
+{"rows": 32, "variant": "broadcast-native", "exact": true, "max_diff": 0.0}
+{"rows": 32, "timing_ms": {"current": [3.70904492228874, 3.7488496091100387, 3.7353782645368483], "sorted-native": [4.397645187054877, 4.39506445400184, 4.376246733954758], "broadcast-native": [6.733917311066762, 6.7913958428107435, 6.700097655993886]}, "ratios": {"current": 1.0, "sorted-native": 0.849902954468773, "broadcast-native": 0.5547110384616682}}

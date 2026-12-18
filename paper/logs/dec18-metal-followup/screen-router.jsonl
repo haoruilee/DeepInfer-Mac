@@ -1,0 +1,5 @@
+{"rows": 1, "exact": true, "synthetic_exact": [true, true, true], "us": {"current": [303.6763516774954, 215.5767419935728], "one-pass-slot-router": [285.20857813418843, 204.97753894233028]}, "ratio": 1.0592978372539508}
+{"rows": 8, "exact": true, "synthetic_exact": [true, true, true], "us": {"current": [219.6602383719437, 212.58959964143287], "one-pass-slot-router": [177.66927135198785, 172.8154297779838]}, "ratio": 1.2332916005172039}
+{"rows": 16, "exact": true, "synthetic_exact": [true, true, true], "us": {"current": [281.12996483287134, 220.42675777811382], "one-pass-slot-router": [246.63777548994403, 238.32804299672716]}, "ratio": 1.034210460803373}
+{"rows": 24, "exact": true, "synthetic_exact": [true, true, true], "us": {"current": [221.18099013823667, 224.1849765596271], "one-pass-slot-router": [182.07324205832265, 176.4919434208423]}, "ratio": 1.2420781066703492}
+{"rows": 32, "exact": true, "synthetic_exact": [true, true, true], "us": {"current": [221.12931242190825, 224.9619940357661], "one-pass-slot-router": [176.73795514383528, 177.40519137987576]}, "ratio": 1.2596355762818838}

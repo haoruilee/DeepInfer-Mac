@@ -133,5 +133,8 @@ Reconciliation is harder: the gateway scored 47/96 at 16 clients and 54/96 at
 [Current native MLX-LM comparisons](logs/night18/#a-32-row-resident-wave-with-smaller-down-projection-tiles)
 use the same M4 and 4-bit checkpoint. [The tuned llama.cpp SSE comparison](logs/night18/#same-m4-qwen3-30b-check-against-llamacpp)
 uses the same model but GGUF Q4_K_M rather than MLX affine 4-bit weights; report token counts and separate short-answer scores.
+The [December 18 Metal follow-up](logs/dec18-metal-followup/) accounts for the active weight bandwidth,
+measures packed single-row QKV and the wider SIMD router on real layers, and checks full-depth streamed
+token and logit parity.
 The [warm-document comparisons](logs/night18/#cached-documents-over-the-http-service) report cached queries separately from cold seed builds.
 The [earlier single-Mac trials](logs/qwen_h2h/README.md) retain startup, repeated-request latency, MLX allocation, scored reconciliation and per-request tokens.
