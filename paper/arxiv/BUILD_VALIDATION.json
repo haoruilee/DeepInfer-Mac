@@ -1,22 +1,22 @@
 {
   "checked_date": "2026-12-18",
-  "source_git_commit": "183a1bd3d501fe651c14e7f04c2aa22f76409d5f",
+  "source_git_commit": "7ea3d4ec0732b93212f6f6746d81e1bb107df816",
   "compiler": "Tectonic 0.17.0 (local XeTeX)",
   "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex",
-  "pages": 49,
+  "pages": 51,
   "undefined_references": false,
   "missing_characters": false,
   "overfull_boxes": false,
   "standalone_upload_build": {
     "exit_code": 0,
-    "pages": 49,
+    "pages": 51,
     "identical_pdf_text": true,
     "undefined_references": false,
     "missing_characters": false,
     "overfull_boxes": false
   },
   "ancillary_verification": [
-    "Verified 726 files.",
+    "Verified 754 files.",
     "Historical cluster runtime SHA256 6819d34e9112ef9165e41cbbb3c7051367675eaf32264ed6464a889eb8d12757: 89 archived multi-Mac runs.",
     "v2 single-machine SHA256 716ac9570e7121133de3f9753139524b21d80c5ac569b4418d283127c2361483: M3 generation and four-schedule matched runs.",
     "v1 runtime SHA256 7c01c36ce4f694fd6f2dc2d3e31fa0611ae1abc84b788aca6ebcf4deea35cb95: M4 generation and matched runs.",
