@@ -3,6 +3,8 @@
 DeepInfer-Mac uses working-set-aware execution to make large-model inference viable within laptop memory.
 The storage path shares the union of required experts, transformer execution shares identical live prefixes, and independent sampling preserves the requested number of continuations.
 Demand-first scheduling and wider waves reduce the cost of SSD-backed inference; resident Qwen workloads benefit from expert-tile and KV-page reuse.
+Mixed prompt and decode sweeps and persistent KV slots reduce admission work, while packed Q8 KV lowers the decode arena to 56.25\% of its BF16 storage.
+When an output copies a span from its input, joint verification amortizes expert reads across token positions: numeric and JSON copying complete 3.32 and 2.52 times sooner on the 512\,MiB Qwen slab.
 Our matched comparisons measure these gains on a single M4 and across four physical Macs, while a real half-million-token DeepSeek prefix establishes bounded-memory execution with exact append selection.
 The useful deployment signals are the expert union, the live-prefix fraction and query coherence.
-They favor resident concurrency for interactive requests, shared-prefix execution for recurring documents, and wide SSD-backed waves for queued generation.
+They favor resident concurrency for interactive requests, shared-prefix execution for recurring documents, and wide SSD-backed waves or verified copy spans for queued generation and extraction.

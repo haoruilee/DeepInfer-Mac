@@ -117,6 +117,45 @@ def test_single_row_q4_reads_borrowed_prefix():
     assert mx.array_equal(result, mx.ones_like(result)).item()
 
 
+@pytest.mark.parametrize("moe", [True, False])
+@pytest.mark.parametrize("prefill_chunk", [None, 3])
+def test_streamed_lookup_keeps_only_verified_inputs(tmp_path, monkeypatch, moe, prefill_chunk):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=moe), root)
+    model = q.QwenSlabModel(root, cache_gb=(262144 if moe else 196608) / 2**30, cold_start=False)
+    try:
+        prompt = [17, 21, 8, 51, 36, 42]
+        length = 20
+        expected = list(q.slab_greedy_steps(model, prompt, length))
+        tokens = [t for t, _ in expected]
+        calls = []
+
+        def propose(self, history, limit):
+            n = len(history) - len(prompt)
+            calls.append(n)
+            draft = tokens[n:n+limit]
+            if len(calls) == 1:
+                return []
+            if len(calls) == 2:
+                draft[1] = (draft[1]+1) % model.a.vocab_size
+            elif len(calls) == 3:
+                draft[0] = (draft[0]+1) % model.a.vocab_size
+            return draft
+
+        monkeypatch.setattr(q._LookupDraft, "propose", propose)
+        stats = q.StreamLookupStats()
+        actual = list(q.slab_lookup_steps(model, prompt, length, 8, prefill_chunk=prefill_chunk, stats=stats))
+        assert [t for t, _ in actual] == tokens
+        for (_, a), (_, b) in zip(actual, expected, strict=True):
+            assert mx.allclose(a, b, rtol=0.025, atol=0.015).item()
+        assert stats.emitted == length
+        assert stats.blocks >= 3
+        assert stats.verified > stats.accepted > 0
+        assert stats.verify_bytes > 0 and stats.direct_steps > 0
+    finally:
+        model.close()
+
+
 def test_route_sample_and_cost_based_draft_exit(tmp_path, monkeypatch):
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)

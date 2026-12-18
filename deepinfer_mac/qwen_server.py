@@ -72,6 +72,9 @@ class Backend:
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
         self.eos = self.tokenizer.token_to_id("<|im_end|>")
         self.draft_tokens = draft_tokens
+        if not 0 <= draft_tokens <= 255:
+            raise ValueError("Qwen lookup supports 0 to 255 draft tokens")
+        self.lookup_stats = qwen.StreamLookupStats()
         self.session = None
         self.history = OrderedDict()
         self.pages = PromptPages()
@@ -92,9 +95,9 @@ class Backend:
         if kv_bits == 8 and (paged or draft_tokens or not self.model.a.is_moe or self.model.a.head_dim not in (32, 64, 128)):
             self.model.close()
             raise ValueError("8-bit KV requires contiguous greedy Qwen MoE with head dimension 32, 64 or 128")
-        if draft_tokens and not self.resident:
+        if draft_tokens and draft_root and not self.resident:
             self.model.close()
-            raise ValueError("Qwen speculation requires enough cache for all experts")
+            raise ValueError("Qwen neural drafting requires enough cache for all experts")
 
     def encode(self, chat):
         turns = [f"<|im_start|>{m.role}\n{m.content}<|im_end|>\n" for m in chat.messages]
@@ -215,7 +218,12 @@ class Backend:
                                         draft_tokens=self.draft_tokens, draft_model=self.draft)
         else:
             suffix = self.prepare(chat, encoded=encoded)
-            stream = (token for token, _ in qwen.slab_greedy_steps(self.model, suffix, chat.max_tokens))
+            if self.draft_tokens:
+                steps = qwen.slab_lookup_steps(self.model, suffix, chat.max_tokens, self.draft_tokens,
+                                                prefill_chunk=self.prefill_chunk, stats=self.lookup_stats)
+            else:
+                steps = qwen.slab_greedy_steps(self.model, suffix, chat.max_tokens)
+            stream = (token for token, _ in steps)
         decoder = DecodeStream(skip_special_tokens=True)
         try:
             for i, token in enumerate(stream):
@@ -233,9 +241,10 @@ class Backend:
 
     def batch(self, chats):
         """Offline entry point using the same worker as the HTTP scheduler."""
-        if len(chats) == 1 and self.kv_bits == 16:
-            for text, finish in self.generate(chats[0]):
-                yield [(0, text, finish)]
+        if self.draft_tokens or (len(chats) == 1 and self.kv_bits == 16):
+            for row, chat in enumerate(chats):
+                for text, finish in self.generate(chat):
+                    yield [(row, text, finish)]
             return
         batch = RollingBatch(self)
         additions = list(enumerate(chats))
@@ -602,7 +611,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         stats["contiguous_kv_copy_bytes"] = backend.contiguous_kv_copy_bytes
         stats["peak_contiguous_kv_bytes"] = backend.peak_contiguous_kv_bytes
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
-                    paged=backend.paged, kv_bits=backend.kv_bits, peak_shared_pages=backend.peak_shared_pages,
+                    paged=backend.paged, kv_bits=backend.kv_bits, streamed_lookup=vars(backend.lookup_stats),
+                    peak_shared_pages=backend.peak_shared_pages,
                     peak_borrowed_pages=backend.peak_borrowed_pages)
 
     @app.get("/v1/models")

@@ -374,9 +374,7 @@ class QwenGQA:
             grid=(pairs, 1, 1), threadgroup=(min(256, pairs), 1, 1),
             output_shapes=[x.shape], output_dtypes=[x.dtype])[0]
 
-    def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False,
-                    fork_mask=None) -> tuple[mx.array, mx.array, mx.array]:
-        """Causal prefill of equal-length sequences; only projections see flattened rows."""
+    def _prefill_qkv(self, x, rows, offset):
         a = self.a
         L = x.shape[0] // rows
         q, k, v = self.project_qkv(x)
@@ -385,8 +383,15 @@ class QwenGQA:
         k = k.reshape(rows, L, a.n_kv_heads, a.head_dim)
         k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
         v = v.reshape(rows, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+        return self._rotate(q, offset), self._rotate(k, offset), v
+
+    def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False,
+                    fork_mask=None) -> tuple[mx.array, mx.array, mx.array]:
+        """Causal prefill of equal-length sequences; only projections see flattened rows."""
+        a = self.a
+        L = x.shape[0] // rows
         offset = 0 if past is None else past[0].shape[2]
-        q, k = self._rotate(q, offset), self._rotate(k, offset)
+        q, k, v = self._prefill_qkv(x, rows, offset)
         if fork_mask is not None:
             # Pack the query rows along time, not the batch axis: every
             # branch can address the same prefix, with private causal tails.
@@ -407,6 +412,18 @@ class QwenGQA:
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
         o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
         return self.o_proj(o), append_k if keep_append else k, append_v if keep_append else v
+
+    def verify_block(self, x, k_cache, v_cache, position):
+        """Causal attention over a tentative block written into free KV slots."""
+        a = self.a
+        q, k, v = self._prefill_qkv(x, 1, position)
+        length = x.shape[0]
+        end = position + length
+        k_cache[:, :, position:end] = k.astype(mx.bfloat16)
+        v_cache[:, :, position:end] = v.astype(mx.bfloat16)
+        o = mx.fast.scaled_dot_product_attention(
+            q, k_cache[:, :, :end], v_cache[:, :, :end], scale=self.scale, mask="causal")
+        return self.o_proj(o.transpose(0, 2, 1, 3).reshape(length, a.n_heads*a.head_dim))
 
     def decode_step(
         self,
@@ -2220,6 +2237,7 @@ class _LookupDraft:
     def __init__(self):
         self.ends = {}
         self.indexed = 2
+        self.source = None
 
     def propose(self, history, limit):
         for end in range(self.indexed, len(history)):
@@ -2234,7 +2252,135 @@ class _LookupDraft:
                 best, pos = n, end
                 if best == 8:
                     break
+        self.source = pos
         return [] if pos is None else history[pos:pos + limit]
+
+
+@dataclass
+class StreamLookupStats:
+    verified: int = 0
+    accepted: int = 0
+    blocks: int = 0
+    block_tokens: int = 0
+    direct_steps: int = 0
+    emitted: int = 0
+    verify_bytes: int = 0
+    direct_bytes: int = 0
+    verify_seconds: float = 0.0
+    direct_seconds: float = 0.0
+
+
+def _verify_streamed_block(model, ws, ids):
+    """Route all tentative inputs together while the committed cursor stays fixed."""
+    h = model.embed(ids)
+    eps = model.a.rms_norm_eps
+    pos = int(ws.pos)
+    routes = {}
+    for i, layer in model.layers.items():
+        h = h + layer.attn.verify_block(mx.fast.rms_norm(h, layer.in_norm, eps),
+                                        ws.k_cache[i], ws.v_cache[i], pos)
+        fo, chosen = layer.ffn_forward(
+            mx.fast.rms_norm(h, layer.post_norm, eps), next_layer=model.layers.get(i+1),
+            next_ids=[0] if not model.a.is_moe else None)
+        if chosen is not None:
+            routes[layer.key] = chosen
+        h = h + fo
+        mx.eval(h, ws.k_cache[i], ws.v_cache[i])
+    return h, routes
+
+
+def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk=None, stats=None):
+    """Greedy n-gram verification with one SSD expert union per tentative block.
+
+    Verification writes into the uncommitted region of the normal decode
+    arena. Only the accepted prefix advances its cursor; the next step
+    overwrites rejected KV. Direct steps retain the regular single-row
+    streaming path and continue to look for a new copy anchor.
+    """
+    if not 1 <= draft_tokens <= 255 or not prompt_ids:
+        raise ValueError("lookup needs a prompt and 1 to 255 draft tokens")
+    if max_new <= 0:
+        return
+    if stats is None:
+        stats = StreamLookupStats()
+    # Share the prompt's expert union in one sweep, just as plain SSD
+    # generation does. An explicit chunk size can bound long prefill work.
+    prefill_chunk = len(prompt_ids) if prefill_chunk is None else prefill_chunk
+    prior = None
+    for start in range(0, len(prompt_ids), prefill_chunk):
+        ids = prompt_ids[start:start+prefill_chunk]
+        h, kvs, _ = prefill_stage_batch(model, model.embed(ids), [len(ids)], histories=[prior])
+        prior = kvs[0]
+    eps = model.a.rms_norm_eps
+    logits = model.head(mx.fast.rms_norm(h[-1:], model.norm, eps)).astype(mx.float32)
+    first = mx.argmax(logits, axis=-1).item()
+    stats.emitted += 1
+    yield first, logits[0]
+    left = max_new - 1
+    if not left:
+        return
+    ws = WaveKVState(model.a, [prior], [1], model.lo, model.hi, max_new=max_new)
+    del prior, kvs, h
+    history = list(prompt_ids) + [first]
+    lookup = _LookupDraft()
+    # A short first proposal calibrates overlap cheaply. Accepted blocks
+    # expand quickly to the configured maximum.
+    window, cooldown = min(4, draft_tokens), 0
+    direct_rate = None
+    store = model.store
+    while left:
+        draft = lookup.propose(history, min(left-1, window)) if left > 1 and not cooldown else []
+        # A terminating token needs only its target logit, rather than a
+        # speculative input and another expert sweep beyond the terminator.
+        if model.a.eos_token_id in draft:
+            draft = draft[:draft.index(model.a.eos_token_id)]
+        then, before = time.perf_counter(), store.stats["bytes"]
+        if draft:
+            source_next = lookup.source + len(draft) if lookup.source is not None else len(history)
+            bonus_hint = history[source_next] if source_next < len(history) else None
+            h, routes = _verify_streamed_block(model, ws, [history[-1], *draft])
+            logits = model.head(mx.fast.rms_norm(h, model.norm, eps)).astype(mx.float32)
+            target = mx.argmax(logits, axis=-1).tolist()
+            matched = 0
+            while matched < len(draft) and draft[matched] == target[matched]:
+                matched += 1
+            take = matched + 1
+            ws.pos += take
+            ws.recurrent.clear()
+            for layer, chosen in routes.items():
+                ws.last_ids[layer] = sorted(set(chosen[matched].tolist()))
+            elapsed = time.perf_counter() - then
+            stats.blocks += 1
+            stats.verified += len(draft)
+            stats.verify_seconds += elapsed
+            stats.verify_bytes += store.stats["bytes"] - before
+            if matched == len(draft):
+                # The bonus token supplies an extra verified match against
+                # the same copy span. Use the available width immediately.
+                window = draft_tokens if target[matched] == bonus_hint else min(draft_tokens, window*2)
+            else:
+                window = max(1, min(window, matched+1))
+                if not matched or (direct_rate and elapsed/take > direct_rate):
+                    cooldown = 2
+        else:
+            h = step_stage_wave(model, ws, model.embed([history[-1]]))
+            logits = model.head(mx.fast.rms_norm(h, model.norm, eps)).astype(mx.float32)
+            target = mx.argmax(logits, axis=-1).tolist()
+            take = 1
+            elapsed = time.perf_counter() - then
+            direct_rate = elapsed if direct_rate is None else 0.75*direct_rate+0.25*elapsed
+            cooldown = max(0, cooldown-1)
+            stats.direct_steps += 1
+            stats.direct_seconds += elapsed
+            stats.direct_bytes += store.stats["bytes"] - before
+        history.extend(target[:take])
+        left -= take
+        for j, token in enumerate(target[:take]):
+            if draft:
+                stats.block_tokens += 1
+                stats.accepted += int(j < matched)
+            stats.emitted += 1
+            yield token, logits[j]
 
 
 class _ModelDraft:

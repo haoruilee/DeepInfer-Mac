@@ -34,6 +34,7 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 | Qwen3-30B，32 路流式 HTTP | **30.05–30.20 秒** | 调优 llama.cpp 为 46.67–50.21 秒，均生成 4,096 个 token，权重量化格式不同 |
 | Qwen3-30B，128 个 SSD 短答请求 | **17.15 秒** | 当前默认 16 路为 99.01 秒，历史 8 路为 176.99 秒；512 MiB 专家缓存 |
 | Qwen3-30B，512 路 × 32 个输出 token | **231.02 秒** | 256 路上限为 406.03 秒；512 MiB 专家缓存 |
+| Qwen3-30B，SSD 数字 / JSON 复制 | **8.45 / 8.00 秒** | 普通解码 28.07 / 20.12 秒；输出 ID 全同，512 MiB 专家缓存 |
 | Qwen3-30B，25,776-token 文档四个暖查询 | **3.05–3.22 秒** | 页借用前 12.94 秒，MLX-LM 8-bit KV 为 4.46 秒 |
 | DeepSeek，4,096-token 预填充 | 首 token **71.54 秒** | 需求优先双缓冲前 124.96 秒，输出 ID 全同 |
 | DeepSeek 真实长前缀 | **524,288 token，16.52 GiB** | 有界重放；Metal 峰值；256-token 续接校验一致 |
@@ -44,6 +45,7 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 
 MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用相同输入 ID 与官方 GGUF Q4_K_M。答案检查与时延协议见[完整实验记录](paper/logs/night18/)。
 [Metal 追加实测](paper/logs/dec18-metal-followup/)记录单路 QKV 融合、宽波次 SIMD 路由和真实 48 层流式校验。
+[五项服务优化实测](paper/logs/dec18-five-optimizations/)涵盖混合专家扫描、KV 槽位复用、Q8 KV、融合解码图与历史匹配验证。
 
 <p align="center"><img src="docs/assets/cluster.svg" alt="四机 DeepSeek 百万 token 持续生成曲线、Qwen SSD 弱扩展曲线" width="100%"></p>
 
@@ -245,7 +247,10 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 16
 ```
 
 Qwen 服务支持 `/v1/chat/completions` 的贪心文本生成（`temperature=0`），支持流式和普通 JSON 响应。
-驻留 MoE 默认四路，可用 `--resident-compact-rows 8|16|32` 扩大并发，各请求保留独立因果 KV，结束的行可补位。
+驻留 MoE 默认四路，可用 `--resident-compact-rows 8|16|32` 扩大并发，各请求保留独立因果 KV。
+连续 KV 缓存保留活跃请求的物理槽位，结束请求释放槽位供新请求使用，按生成进度扩展时间维度。
+实际四层的 4,096-token 交错补位实验中，补位时间缩短为原来的 27.2%，存活历史拷贝量为原来的 16.7%。
+`/stats` 通过 `scheduler.refills`、`scheduler.mixed_steps`、`scheduler.contiguous_kv_copy_bytes` 与 `scheduler.peak_contiguous_kv_bytes` 报告补位、混合扫描及 KV 开销。
 30B 专家缓存设置为 16 GiB 可使专家全驻留。
 
 多个独立短请求需要从 SSD 流式执行时，可用：
@@ -256,6 +261,8 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --co
 
 流式模式默认 16 路，`--compact-rows` 可选 32、64、128、256 或 512。紧凑请求为单条消息（最多 256 UTF-8 字节），请求输出最多 128 token。较长请求会等待波次缩小后再进入。
 [512 路实测](paper/logs/night18/#512-streamed-qwen-requests)中，整批 16,384 个输出 token 从 406.03 秒降到 231.02 秒；首个完整回复从 188.35 秒延后到 230.98 秒。
+当新 prompt 与活跃解码请求同时存在时，专家扫描合并两者的专家并集，各请求的注意力仍独立计算。
+完整 48 层、512 MiB 缓存下，8 路解码与 2 路新请求的混合阶段从 3.894 秒降到 3.340 秒，专家读取量从 9.765 GB 降到 8.967 GB，输出 ID 全同。
 
 驻留 MoE 可选 `--paged-attention`：从共享前缀的完整 64-token 页直接读取，只为各分支分配可写尾部。
 长文档已缓存、最多八个短后缀同时到达时，可合并预填充；`/stats` 提供 `peak_shared_pages`、`peak_borrowed_pages`、
@@ -263,7 +270,16 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --co
 
 经常超过 Qwen3 [原生 32,768 token 上下文](https://huggingface.co/Qwen/Qwen3-30B-A3B#processing-long-texts)时，可在转换后的模型配置副本中设置 `"rope_scaling": {"rope_type": "yarn", "factor": 2.0, "original_max_position_embeddings": 32768}`；常规短请求保留原配置。见 [41K 冷启动与暖查询实测](paper/logs/night18/#qwen-41k-context)。其中无损 BF16 前缀压缩仍为实验补丁，不是正式服务缓存路径。
 
-Qwen 的稠密模型和投机解码走单请求路径。复制类任务可试用 `--spec --spec-k 12`；神经草稿需要安装 `draft` 扩展，并显式传入 `--draft-model PATH`。见[实验记录](paper/logs/qwen_h2h/online/)。
+长上下文或高并发受 KV 容量限制时，连续贪心 MoE 可使用 `--kv-bits 8`。每 32 个通道含 Q8 编码及 BF16 缩放、偏置，容量为 BF16 的 56.25%，由融合 Metal 注意力直接读取。30B 全模型的四路 16K 文档有效 KV 从 6 GiB 降到 3.375 GiB；实际四层四路解码快 1.12 倍。BF16 仍是默认精度，预填充和持久前缀页保留 BF16。
+
+Qwen 的稠密模型和投机解码走单请求路径。SSD 复制与结构化提取可开启历史匹配验证：
+
+```bash
+python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --spec --spec-k 48
+```
+
+验证块中的多个候选 token 共用一次专家扫描，提交已验证的 KV 前缀。数字与 JSON 复制解码分别提速 5.24 倍和 3.97 倍，整请求提速 3.32 倍和 2.52 倍，输出 ID 全同；普通解释续写为 1.04 倍。`/stats` 的 `streamed_lookup` 提供候选、接受、输出 token 及专家读取量。详见[真实模型对照](paper/logs/dec18-five-optimizations/#5-prompt-lookup-verification-on-ssd)。
+驻留复制可使用 `--spec --spec-k 12`；实验性驻留神经草稿需要安装 `draft` 扩展，并传入 `--draft-model PATH --spec-k 4`。见[驻留草稿实验](paper/logs/qwen_h2h/online/)。
 
 ### 分布式索引与流水线
 
@@ -357,15 +373,16 @@ DeepSeek 实验记录每个 4,096-token 有界重放块的 Metal 峰值，最终
 | `--prefill-chunk N` | DeepSeek 单请求 4,096；驻留 Qwen 单请求 256（宽波次自适应） | 增大预填充块可减少重复权重读取，也会增加临时内存。见[16K DeepSeek 与 mHC 对照](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt)。 |
 | `--packed-kv` | 关闭，DeepSeek | 保留原始 FP4 压缩 KV 编码，仅解包选中行。 |
 | `--paged-attention` | 关闭，驻留 Qwen | 共享完整 KV 页、按需扩展私有尾部；要求驻留贪心 MoE。 |
+| `--kv-bits 8` | 16（BF16），Qwen MoE | 连续解码 KV 采用仿射 Q8 编码、融合注意力直接读取，适合 KV 容量受限的贪心服务。 |
 | `--resident-compact-rows` / `--compact-rows` | Qwen：4 / 16 | 驻留上限可达 32 路，流式上限 512 路。 |
 | `--skip-miss 0.08` | 关闭 | 未命中缓存且路由权重占比 < 8% 的专家直接跳过。早期非交错测量：decode 快 19%；top-1 一致率 91.2% → 88.8%。 |
 | `--skip-miss 0.12` | 关闭 | decode 快 29%，一致率 88.8%，NLL +13%。 |
 | `--prefill-topk 4` | 关闭 | 最后 140 个 token 之外的 prompt token 只用 top-4 专家（有损；只对短到中等长度 prompt 有效）。 |
 | `DEEPINFER_CACHE_POLICY` | `cycle` | 专家替换策略。`cycle` 替换预计最晚被再次使用的专家（decode 按固定顺序循环经过各层）；`lru` 为旧策略。M3 Air 上的匹配 decode：4.5 GiB 时 +6%，3.0 GiB 时 +36%（此时 LRU 命中率跌到 6%）。 |
-| `--spec-k K` | 3 | 需求读取完成后，预读下一层 K 个预测专家，冷端插入并预留需求槽位。`0` 关闭；性能取决于工作负载，请用新版匹配基准比较。 |
+| `--spec-k K` | 3 | DeepSeek：需求读完后预读下一层 K 个预测专家。Qwen 投机：最大候选宽度，SSD 复制可选 48。`0` 关闭对应功能。 |
 | `--lookahead K` | 关闭 | 与需求读取同时预读预测专家，用于消融实验，不是对已有需求优先预取方法的复现。 |
 | `--moe-topk N` | 6 | 所有 token 使用的专家数（有损）。 |
-| `--spec` | 关闭 | DSpark 投机解码（与 DeepInfer 相同的累积置信度草稿排序）。吞吐选择器实测投机与普通步骤并保留更快者：在 24 GB 的 Air 上投机更慢（验证需读取草稿专家并集），因此会回落为普通解码——1.14 tok/s。 |
+| `--spec` | 关闭 | DeepSeek：DSpark 累积置信度草稿排序与实测吞吐选择；Qwen：驻留或 SSD 专家路径的历史匹配验证。 |
 
 各组件如何协同见 [docs/architecture.md](docs/architecture.md)。
 
@@ -385,7 +402,7 @@ DeepSeek 实验记录每个 4,096-token 有界重放块的 Metal 峰值，最终
 
 - **模型对齐**（`test_parity.py`）：小规模随机配置上覆盖全部机制的 prefill 与 19 步 decode；两侧关闭激活舍入时 logits 余弦中位数 ≥ 0.9999；分块 indexer 与一次性计算完全一致。
 - **视觉**（`test_vision.py`）：ViT + aligner 在 fp32 下完全一致（余弦 1.0000000）；多模态前向 ≥ 0.9999。
-- **DSpark**（`test_dspark.py`）：草稿 token 与参考 `forward_spec` 完全一致；贪心投机解码在拒绝与全接受两条路径上都与普通贪心解码一致。
+- **DSpark**（`test_dspark.py`）：在相同 Markov 历史下对照参考草稿 logits、置信度和超过数值误差的 Top-1 排序；验证拒绝与全接受路径的贪心续写。
 - **引擎、存储、服务**（`test_engine.py`、`test_store.py`、`test_server.py`）：端到端磁盘格式、slab/LRU 不变量与回归、HTTP API。
 - **真实权重**（[`scripts/real_check.py`](scripts/real_check.py)）：真实 checkpoint 的已转换层在真实对话上与参考实现逐层比对——关闭激活舍入时每层余弦 ≥ 0.99997；Engram 哈希 id 完全一致；转换后的 Engram 行与原始行误差 0.64%。
 

@@ -8,6 +8,7 @@ Read the [current manuscript](main.pdf). It explains three decisions that make v
 |---|---|
 | Same-M4 competitor comparisons (Qwen3-30B-A3B) | [Night 18: resident, HTTP and document controls](logs/night18/), [prior trials](logs/qwen_h2h/) |
 | Queued SSD waves at 512 MiB, widths 16–512 | [Short bursts, sustained continuations and exact-answer checks](logs/night18/#512-streamed-qwen-requests) |
+| Mixed admissions, rolling slots, packed Q8 KV and compiled/verified decode | [Five serving optimizations, paired real-model replays](logs/dec18-five-optimizations/) |
 | Demand-first prefill, live refill and physical link experiments | [DeepSeek overnight measurements](logs/night18/), [mixed-length cohort launch](logs/night18/ragged-cohort.md) |
 | Real 524,288-token DeepSeek prefix and exact append | [Full-model replay protocol](logs/night18/#real-half-million-token-deepseek-prefix), [actual captured arrays](logs/night18/captures/) |
 | Exact sparse index component benchmarks, up to two million tokens | [Adaptive screening study](logs/dosa_gate/), [real-capture screening replays](logs/night18/captures/) |
@@ -136,5 +137,9 @@ uses the same model but GGUF Q4_K_M rather than MLX affine 4-bit weights; report
 The [December 18 Metal follow-up](logs/dec18-metal-followup/) accounts for the active weight bandwidth,
 measures packed single-row QKV and the wider SIMD router on real layers, and checks full-depth streamed
 token and logit parity.
+The [five-optimization follow-up](logs/dec18-five-optimizations/) separates four-layer GPU
+component timings from full 48-layer task measurements. Its SSD prompt-lookup experiment compares
+numeric copying, an exact JSON record and an open-ended explanation with a 512 MiB expert slab;
+run `PYTHONPATH=. python experiments/qwen_streamed_lookup_ab.py "$SLAB" --width 48 --case copy --case structured --case explain`.
 The [warm-document comparisons](logs/night18/#cached-documents-over-the-http-service) report cached queries separately from cold seed builds.
 The [earlier single-Mac trials](logs/qwen_h2h/README.md) retain startup, repeated-request latency, MLX allocation, scored reconciliation and per-request tokens.

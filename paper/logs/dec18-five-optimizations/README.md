@@ -204,3 +204,58 @@ Accumulator and normalization order follow
 and [softmax](https://github.com/ml-explore/mlx/blob/main/mlx/backend/metal/kernels/softmax.h).
 Reproduce with `PYTHONPATH=. python experiments/qwen_decode_graph_ab.py "$SLAB"`
 and `--streamed` for the full-depth parity replay.
+
+## 5. Prompt-lookup verification on SSD
+
+[llama.cpp prompt lookup](https://github.com/ggml-org/llama.cpp/blob/master/docs/speculative.md)
+motivates a draft with zero extra model weights. The streamed Qwen path
+finds a matching n-gram in the request's token history, evaluates the
+last emitted token and its proposed continuation together, then commits
+the verified prefix of the existing BF16 KV arena. The next input is the
+target's correction or bonus token. One expert lease per layer serves
+the entire tentative block.
+
+The first proposal has at most four tokens. A fully verified proposal
+whose bonus also matches the copy source expands the next window to its
+configured maximum. Short matches reduce the window, and ordinary
+single-token steps look for new anchors. This reduces the number of
+dependent layer sweeps without requiring a resident draft model.
+
+The final ABBA comparison uses all 48 layers, the same 512 MiB slab,
+empty expert residency at the start of each trial, and a warmed process.
+Both arms use greedy decoding and stop at EOS or the identical token
+cap. Times are two-trial means; first-token latency includes prefill.
+
+| Workload | Generated IDs | Full time, plain / lookup | Decode, plain / lookup | Decode speedup | Decode expert reads |
+|---|---:|---:|---:|---:|---:|
+| Copy 24 numbers | 72 | 28.070 / 8.449 s | 24.284 / 4.638 s | 5.24× | 54.456 / 11.038 GB |
+| Copy JSON record | 46 | 20.121 / 7.999 s | 16.219 / 4.084 s | 3.97× | 37.208 / 10.186 GB |
+| Open-ended explanation | 32 | 13.926 / 13.695 s | 10.943 / 10.526 s | 1.04× | 24.752 / 24.332 GB |
+
+All 150 output IDs agree across arms and repetitions, including the
+terminators in both copy workloads. The numeric sequence and JSON
+record are reproduced exactly. The number copy emits 70 tokens in
+three verification blocks (67 accepted proposals and three bonus
+tokens), and the JSON emits 44 in two blocks (42 accepted proposals).
+Each uses one ordinary decode step after prefill to find a copy anchor.
+In the explanation, two blocks accept four of six proposals and serve
+six output tokens; 25 direct steps serve the rest. The first-token mean
+is 3.785/3.812 s for numbers, 3.902/3.916 s for JSON, and 2.983/3.169 s
+for the explanation. The 5.24× and 3.97× decode improvements therefore
+become 3.32× and 2.52× whole-request speedups, respectively.
+
+Earlier [width-12](streamed-lookup.jsonl) and [width-24](streamed-lookup-wide.jsonl)
+screens reached 2.61× and 3.31× numeric-copy decode speedups; the latter
+also reached 2.30× on JSON. The final [width-48 replay](streamed-lookup-final.jsonl)
+uses bonus-confirmed width expansion and ends proposals before EOS.
+The older width-12 `accepted` counter includes a verified suffix beyond
+an emitted EOS; the current `accepted` and `block_tokens` count yielded
+tokens, while `verified` counts proposals actually evaluated.
+
+For serial-copy or extraction service, use `--spec --spec-k 48` with
+the SSD slab. Direct decode and compact multi-request waves remain the
+ordinary serving modes. The regression suite compares the continuation
+after full, partial and zero acceptance with plain greedy decoding in
+both the MoE and dense engines.
+
+Reproduce with `PYTHONPATH=. python experiments/qwen_streamed_lookup_ab.py "$SLAB" --width 48 --case copy --case structured --case explain`.

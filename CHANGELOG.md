@@ -2,6 +2,20 @@
 
 ## Unreleased — December 17–18, 2026
 
+- **Qwen mixed sweeps and KV slots:** join new prompt tokens and live decode at each streamed
+  router, and retain physical KV slots during refill. Full-depth 8 + 2 mixed phases improve
+  1.17× with identical IDs; a four-layer staggered replay reduces bind time 3.67× and retained
+  KV copies 5.99×. Opt-in packed Q8 contiguous KV uses 56.25% of BF16 storage and improves
+  16K four-row decode 1.12× in a real-weight four-layer replay.
+- **Qwen single-stream decode:** compile fixed-shape front, post and head graphs; fuse Q/K RMSNorm
+  with RoPE, residual add with RMSNorm and FP32 softmax with Top-8. A four-layer pipelined replay
+  improves 1.04× with unchanged hidden states and KV. SSD prompt-lookup verification at width 48
+  delivers numeric and JSON copying 5.24× and 3.97× faster in decode (3.32× and 2.52× end to end),
+  with identical output IDs for all three measured tasks. The [five-optimization replay](paper/logs/dec18-five-optimizations/)
+  contains paired runs, task scores, and implementation comparisons.
+- **DSpark parity:** initialize the reference Markov embedding and head, and compare draft logits
+  and confidence on identical preceding tokens. Resolve genuinely separated greedy rankings
+  exactly and check near ties against their measured numerical error.
 - **Qwen serving:** fused resident expert reductions, sorted route slots, 8/16/32-row resident
   compact waves and 32–512-row SSD waves with interleaved prefill and live refill. On the same M4
   and checkpoint, 32 resident continuations reached 143.86 versus MLX-LM's 130.07 tok/s.

@@ -104,7 +104,16 @@ words plus a BF16 scale/bias word. A single SIMD dispatch packs K and V; the spl
 attention reads the packed physical slots and reuses each affine decode across four query heads
 when the GQA geometry allows it. Prefill and the prompt page cache retain BF16. The
 [real-weight serving follow-up](../paper/logs/dec18-five-optimizations/) measures the mixed sweeps,
-rolling arena and Q8 decode tradeoff.
+rolling arena, Q8 decode tradeoff and compiled normalization path.
+
+The SSD prompt-lookup path (`--spec --spec-k 48`) reuses an incremental two-token posting index
+over the request's history. Each verification writes the tentative inputs into free positions of
+the existing contiguous BF16 arena. Causal attention sees the original prefix plus those positions;
+the streamed router then leases the union of required experts for the block. Only accepted inputs
+advance the cursor. The bonus or correction token anchors the next proposal, and a fully verified
+copy span expands the window. The [full-depth A/B](../paper/logs/dec18-five-optimizations/#5-prompt-lookup-verification-on-ssd)
+measures 5.24× numeric-copy and 3.97× JSON-copy decode at a 512 MiB expert budget.
+This opt-in serial path and the default multi-request waves share the same expert store.
 Static YaRN uses the shared inverse-frequency table with precise Metal sine and cosine reduction for
 long positions, including ragged batches.
 

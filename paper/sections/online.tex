@@ -229,3 +229,38 @@ and expert payload from 756.67 to 406.43\,GB. Every request reaches
 116.52 to 92.45\,s, changing one reply and scoring 505/512 instead
 of 506/512. This width is intended for queued jobs
 (\path{paper/logs/night18/qwen30-streamed-512.jsonl}).
+
+\subsection{Sharing mixed admissions and reducing per-step memory traffic}
+\label{sec:serving-followup}
+On the same 24\,GB M4, we measure the individual effects of mixed-token sweeps, rolling KV slots, packed KV and fused decode graphs using Qwen3-30B-A3B and MLX 0.32.5.
+The streamed experiments use all 48 layers and a 512\,MiB expert slab; the four-layer replays use actual resident weights to isolate GPU work from storage wait.
+
+When two prompts arrive during eight live decodes, their shared expert sweep takes 3.340 instead of 3.894\,s and requests 8.967 instead of 9.765\,GB of expert data.
+Whole-group completion falls from 13.000 to 12.512\,s, with every generated ID unchanged across the paired replays.
+Keeping physical KV rows across admissions reduces bind time from 73.24 to 19.93\,ms over twelve staggered four-layer admission and decode cycles at 4,096 context tokens.
+Retained-history copies fall from 391.20 to 65.31\,MiB and peak arena size from 256.13 to 130.00\,MiB.
+The full-depth mixed replay retains its prior IDs and expert traffic.
+
+An optional affine-Q8 record stores 32 channels and two BF16 parameters in nine 32-bit words.
+The contiguous arena therefore uses $9/16$ of the BF16 storage: four 16,384-token histories occupy 3.375 rather than 6.00\,GiB of valid KV across all 48 layers.
+The attention kernel reads these records directly, sharing decoded values across query heads.
+With four 16K histories, the measured four-layer step takes 11.291 rather than 12.596\,ms; with one such history, it takes 3.734 rather than 3.325\,ms.
+Full-depth four-request lookup and copying replays produce the same IDs at both precisions, with the same two of four lookup and four of four copy answers correct.
+This makes Q8 most useful when KV capacity or long-context bandwidth limits concurrent serving.
+
+Single-row decode fuses Q/K normalization with RoPE and softmax with Top-8 routing, reducing their respective times from 230.70 to 183.48 and 210.46 to 167.83\,$\mu$s on actual layer inputs.
+Fixed-shape compiled graphs for the projection front, MoE post block and output head reduce median pipelined four-layer decode from 1.589 to 1.526\,ms, with identical hidden states and KV values.
+At 512\,MiB, full-depth streamed replay has nearly equal elapsed time and identical logits, consistent with its storage-bound critical path.
+
+\paragraph{Verifying multiple outputs per expert sweep.}
+We compare direct greedy generation with prompt-lookup verification (Section~\ref{sec:shared-sweep}) using a maximum draft width of 48 and two repetitions per arm in ABBA order.
+Every run starts with an empty expert slab in a warmed process.
+Copying a sequence of 24 numbers emits 72 tokens including the terminator; mean decode time falls from 24.284 to 4.638\,s, and decode expert reads from 54.456 to 11.038\,GB.
+The verified path emits 70 of those tokens in three blocks, reducing total request time including prefill from 28.070 to 8.449\,s.
+An exact 46-token JSON copy takes 4.084 rather than 16.219\,s in decode and 7.999 rather than 20.121\,s end to end.
+Both tasks reproduce the requested values in each arm.
+For a separate 32-token open-ended explanation, only four of six proposals match and direct decoding serves most positions; decode time falls from 10.943 to 10.526\,s.
+Every generated ID agrees across both arms and repetitions on all three tasks.
+The copy workloads achieve 5.24$\times$ and 3.97$\times$ decode speedups by amortizing dependent expert reads across known spans, with 3.32$\times$ and 2.52$\times$ whole-request speedups.
+The open-ended control identifies the role of repeated content in these gains.
+All measurements, including earlier draft widths, and the replay commands are released in \path{paper/logs/dec18-five-optimizations/}.

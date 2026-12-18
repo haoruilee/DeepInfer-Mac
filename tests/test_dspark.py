@@ -33,7 +33,7 @@ def models():
     T._restore(saved)
 
 
-def test_draft_matches_reference(models):
+def test_draft_matches_reference(models, monkeypatch):
     """Drafts from the reference's own target hiddens, so the check covers the draft stages,
     Markov head and confidence head without upstream ulp noise."""
     rm, mm, ds = models
@@ -46,13 +46,30 @@ def test_draft_matches_reference(models):
     ds.seed(st, T._mx(main_hidden[0]), list(range(P)))
     for i in range(P, 29):
         out_ids, _, main_hidden = rm(torch.tensor([[toks[i]]]), i)
-        r_ids, r_logits, r_conf = rm.forward_spec(out_ids, main_hidden, i)
         mm.forward(st, [toks[i]])
         d, dlog, conf = ds.draft(st, int(out_ids[0]), T._mx(main_hidden[0, 0]), i, SamplingParams(temperature=0), np.random.default_rng(0))
-        cos = [T._cmp(r_logits[0, j].float().numpy(), dlog[j])[0] for j in range(len(d))]
+        # Both Markov heads must use the same preceding token. A near tie in
+        # one BF16 forward can otherwise change every subsequent bias.
+        chosen = iter(d)
+        with monkeypatch.context() as patch:
+            patch.setattr(T.ref, "sample", lambda logits, temperature: torch.tensor(
+                [next(chosen)], dtype=torch.long, device=logits.device))
+            _, r_logits, r_conf = rm.forward_spec(out_ids, main_hidden, i)
+        reference = r_logits[0].float().numpy()
+        ref_ids = reference.argmax(axis=-1)
+        error = np.abs(reference - dlog).max(axis=-1)
+        rel = error / np.abs(reference).max(axis=-1)
+        cos = [T._cmp(a, b)[0] for a, b in zip(reference, dlog, strict=True)]
+        max_score = reference.max(axis=-1)
+        gap = max_score - reference[np.arange(len(d)), d]
         rconf = torch.sigmoid(r_conf[0].float()).numpy()
-        print(f"step {i}: ref drafts {r_ids[0, 1:].tolist()} mine {d} logit cos {np.round(cos, 6)} conf diff {np.abs(rconf - conf).max():.4f}")
-        assert d == r_ids[0, 1:].tolist()
+        print(f"step {i}: ref argmax {ref_ids.tolist()} mine {d} gap {np.round(gap, 6)} "
+              f"logit cos {np.round(cos, 6)} rel {rel.max():.4f} conf diff {np.abs(rconf - conf).max():.4f}")
+        assert d == dlog.argmax(axis=-1).tolist()
+        assert rel.max() < 0.01
+        # Require the exact reference winner whenever its lead exceeds
+        # the measured rounding error or one BF16 relative spacing.
+        assert np.all(gap <= np.minimum(2 * error, np.abs(max_score) * 2**-7))
         assert min(cos) > 0.9999 and np.abs(rconf - conf).max() < 0.01
 
 

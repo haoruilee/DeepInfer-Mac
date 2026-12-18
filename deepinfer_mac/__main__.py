@@ -124,7 +124,7 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("--model", default=str(DEFAULT_MODEL_DIR))
         p.add_argument("--cache-gb", type=float, default=None, help="expert cache size (default: free memory - dense weights - 4 GB, keeping >= 9 GB for macOS)")
-        p.add_argument("--spec", action="store_true", help="DSpark speculative decoding")
+        p.add_argument("--spec", action="store_true", help="DeepSeek DSpark or Qwen prompt-lookup speculation")
         p.add_argument("--packed-kv", action="store_true", help="store DeepSeek compressed KV in its exact FP4 representation")
         p.add_argument("--moe-topk", type=int, default=None, help="experts per token (model: 6); fewer = faster, lossy")
         p.add_argument("--skip-miss", type=float, default=0.0, help="skip a non-cached expert under this routing-weight share (e.g. 0.08); lossy")
@@ -132,7 +132,7 @@ def main(argv=None):
         p.add_argument("--prefill-chunk", type=int,
                        help="prompt tokens per prefill chunk (DeepSeek single-request default: 4096, Qwen resident: 256)")
         p.add_argument("--lookahead", type=int, default=0, help="prefetch the k most confident next-layer experts (0 = off)")
-        p.add_argument("--spec-k", type=int, default=3, help="idle-window speculation: read k guessed next-layer experts after each layer's misses, inserted cold (0 = off)")
+        p.add_argument("--spec-k", type=int, default=3, help="DeepSeek idle-window expert read-ahead; Qwen maximum prompt-lookup draft width (0 = off)")
         if name == "chat":
             p.add_argument("--think", action="store_true")
             p.add_argument("--effort", choices=["high", "max"], default=None, help="reasoning effort in thinking mode (API default: high = 75)")

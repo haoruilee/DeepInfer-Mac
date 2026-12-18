@@ -408,6 +408,27 @@ def test_streamed_q8_refills_preserve_logits_on_equal_token_histories(tokenized_
     asyncio.run(run())
 
 
+def test_streamed_qwen_lookup_serves_with_a_small_expert_cache(tokenized_slab):
+    app = create_qwen_app(tokenized_slab, 262144 / 2**30, draft_tokens=4)
+
+    async def run():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post("/v1/chat/completions", json={
+                "messages": [dict(role="user", content="19 19 19 19 19 19 19 19")], "max_tokens": 14})
+            response.raise_for_status()
+            assert response.json()["choices"][0]["finish_reason"] == "length"
+            stats = (await client.get("/stats")).json()
+            assert stats["resident"] is False
+            lookup = stats["streamed_lookup"]
+            assert lookup["emitted"] == 14
+            assert lookup["direct_steps"] + lookup["block_tokens"] == 13
+            assert lookup["blocks"] > 0
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("width", [32, 64, 128, 512])
 def test_online_wider_streamed_wave_drains_for_long_prompt(tokenized_slab, width):
     app = create_qwen_app(tokenized_slab, 262144 / 2**30, compact_rows=width)

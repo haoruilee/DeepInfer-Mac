@@ -6,6 +6,7 @@ Demand-first double buffering reduces first-token latency from 125.0 to 71.5 sec
 An occupancy bound characterizes prefix sharing, which completes 4,096 twelve-token continuations on four Macs in 132.63 rather than 260.44 seconds.
 Across live requests, two-wave cohorts raise late decode throughput from 8.95 to 10.74 tokens/s with the same 24 replacements and all 1,280 IDs unchanged.
 For Qwen3-30B-A3B, a 512\,MiB expert slab serves 128 short questions in 17.15 rather than 99.01 seconds at the 16-row default, with identical replies.
+Prompt-lookup verification accelerates SSD-backed numeric and JSON copying by 5.24 and 3.97 times in decode, preserving every output ID.
 With resident weights, 32 continuations reach 143.86 versus MLX-LM's 130.07 tokens/s on the same M4 and checkpoint.
 The real DeepSeek model builds a 524,288-token prefix with bounded replay, then verifies all eight sparse layers and final logits of a 256-token append at 16.52\,GiB peak Metal allocation.
 In a separate two-million-token indexer replay, the combined tiled and certified sparse index achieves a \IdxSpdTwoM{}-fold speedup over exhaustive scoring with identical Top-K selections.

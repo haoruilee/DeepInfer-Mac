@@ -30,3 +30,19 @@ where $D_{\mathrm{miss}}$ is the number of expert bytes actually fetched and $T_
 Computing cached experts supplies some independent work. However, a miss-heavy layer offers little of it. To give the SSD a longer head start, we predict a later layer's experts. Specifically, we follow the next-layer router predictor and the demand-first ordering of prior MoE offloading \citep{moeoffload}: guesses are issued after the current layer's demand reads have completed. Speculative entries receive low insertion priority, an established way to limit cache pollution \citep{qureshi2007}. The budget and lifetime rules apply to these reads as well.
 
 A speculative read pays off when its useful overlap exceeds the extra bandwidth and residency it consumes. A read that is already in flight can outlast its idle window and contend with the next layer. We therefore measure the critical-path benefit against resident-expert overlap alone. Section~\ref{sec:parallel-eval} reports this comparison on identical work.
+
+\subsection{Sharing a sweep across requests and token positions}
+\label{sec:shared-sweep}
+An admission can reuse experts already needed by live requests.
+Given the prompt and decode expert sets $P_l$ and $D_l$ at layer $l$, executing their union in one sweep saves $b_l |P_l\cap D_l|$ bytes relative to two cold sweeps, where $b_l$ is the stored expert size.
+The worker joins their hidden states at the router while preserving each sequence's attention history, following the mixed-token scheduling opportunity of iteration-level batching \citep{orca2022,llamacpp}.
+Actual savings depend on live cache residency.
+
+We also use prompt-lookup speculative decoding \citep{specdecoding,llamacpp} to share expert reads across positions of a single sequence.
+For $m$ proposed tokens, a causal target pass evaluates the last emitted token and the $m$ proposals together.
+If its greedy predictions match the first $\ell$ proposals, the pass emits $A=1+\ell$ tokens before any output cap or terminator.
+Thus $\mathbb{E}[A]=1+\sum_{j=1}^m \Pr(\ell\ge j)$.
+The expert demand of a cold verification sweep is $\sum_l b_l |\bigcup_{j=0}^{m} E_{l,j}|$, where $E_{l,j}$ is the route at tentative input position $j$.
+Verification is useful when its measured time per emitted token is below that of direct decoding.
+The KV arena writes speculative positions beyond its committed cursor; advancing that cursor by $A$ retains exactly the inputs on the verified path.
+The worker expands the proposal after a verified copy span and resumes one-token steps when matches are short.

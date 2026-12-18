@@ -36,6 +36,7 @@ Real-model results on 24 GB MacBook Airs:
 | Qwen3-30B, 32 streaming HTTP requests | **30.05–30.20 s** | 46.67–50.21 s in tuned llama.cpp, 4,096 tokens, different weight quantizations |
 | Qwen3-30B, 128 short SSD-backed requests | **17.15 s** | 99.01 s at the current 16-row default; 176.99 s at the historical eight-row limit; 512 MiB expert slab |
 | Qwen3-30B, 512 × 32 output tokens | **231.02 s** | 406.03 s at width 256; 512 MiB slab |
+| Qwen3-30B, SSD-backed numeric / JSON copying | **8.45 / 8.00 s** | 28.07 / 20.12 s plain; same IDs, 512 MiB slab |
 | Qwen3-30B, four warm 25,776-token document lookups | **3.05–3.22 s** | 12.94 s before borrowing full prefix pages; 4.46 s in MLX-LM with 8-bit KV |
 | DeepSeek, 4,096-token prefill | **71.54 s** to first token | 124.96 s before demand-first double buffering, same output IDs |
 | DeepSeek, real long prefix | **524,288 tokens, 16.52 GiB** | Bounded replay; peak Metal allocation; exact 256-token append audit |
@@ -46,6 +47,7 @@ Real-model results on 24 GB MacBook Airs:
 
 The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads. The former shares 4-bit MLX weights, while the latter compares MLX 4-bit with GGUF Q4_K_M. The exact-answer controls and [full protocol](paper/logs/night18/) accompany the timing.
 The [Metal follow-up](paper/logs/dec18-metal-followup/) measures single-row QKV fusion, the wider SIMD router and real 48-layer streamed parity.
+The [five serving optimizations](paper/logs/dec18-five-optimizations/) measure mixed expert sweeps, rolling KV slots, packed Q8 KV, fused decode graphs and prompt-lookup verification.
 The [serving optimization replay](paper/logs/dec18-five-optimizations/) covers
 mixed expert sweeps, persistent KV slots, packed Q8 attention and compiled
 single-row normalization and routing.
@@ -364,12 +366,27 @@ SSD-backed service:
 python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --compact-rows 128
 ```
 
-Speculative and dense replicas process one request at a time.
-For copying, add `--spec --spec-k 12`. For an experimental neural draft,
-install the `draft` extra and supply `--draft-model PATH --spec-k 4`.
-The hybrid policy tries prompt lookup before neural proposals and retires
-a slow draft. Direct decoding remains the default because
-[verification can change outputs](paper/logs/qwen_h2h/online/).
+Speculative and dense replicas process one request at a time. For SSD-backed
+copying and structured extraction, enable prompt lookup:
+
+```bash
+python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --spec --spec-k 48
+```
+
+One causal verification block shares expert reads across multiple proposed
+input tokens, and advances the KV cursor by the verified prefix. On the full
+30B model with 512 MiB for experts, a [paired replay](paper/logs/dec18-five-optimizations/#5-prompt-lookup-verification-on-ssd)
+accelerates numeric copying by 5.24× in decode (3.32× end to end) and JSON
+copying by 3.97× (2.52× end to end), with identical output IDs. The same
+open-ended explanation takes essentially the same time. `/stats` exposes
+verified proposals, accepted proposals, emitted tokens and expert bytes
+under `streamed_lookup`.
+
+For resident copying, use `--spec --spec-k 12`. The experimental resident
+neural draft uses the `draft` extra and `--draft-model PATH --spec-k 4`;
+its hybrid policy tries prompt lookup before neural proposals and retires a
+slow draft. Direct decoding remains the default for general chat and
+compact multi-request waves. See [resident draft comparisons](paper/logs/qwen_h2h/online/).
 See [document sessions](paper/logs/qwen_h2h/session/) for Python usage.
 
 ### Distributed index scoring
@@ -492,10 +509,10 @@ Regenerate all figures from the published experiment records with `python script
 | `--skip-miss 0.12` | off | +29% decode speed, agreement 88.8%, NLL +13%. |
 | `--prefill-topk 4` | off | Route prompt tokens outside the last 140 to their top-4 experts (lossy; helps only short-to-medium prompts). |
 | `DEEPINFER_CACHE_POLICY` | `cycle` | Expert replacement rule. `cycle` replaces the expert whose next use is expected latest (decode visits layers in a fixed cycle); `lru` is the previous rule. Matched decode on an M3 Air: +6% at 4.5 GiB, +36% at 3.0 GiB, where LRU's hit rate collapses to 6%. |
-| `--spec-k K` | 3 | After demand reads finish, read K predicted next-layer experts with cold insertion and reserved demand capacity. Set `0` to disable. Performance depends on workload; compare with the matched benchmark. |
+| `--spec-k K` | 3 | DeepSeek: read K predicted next-layer experts after demand reads. Qwen with `--spec` or `--draft-model`: maximum proposal width (try 48 for SSD copying). `0` disables the respective feature. |
 | `--lookahead K` | off | Eagerly read predicted next-layer experts alongside demand reads. This ablation mode issues optional reads alongside demand. |
 | `--moe-topk N` | 6 | Experts per token for every token (lossy). |
-| `--spec` | off | DSpark speculative decoding (cumulative-confidence draft ranking, as DeepInfer). A throughput chooser measures speculative vs. plain steps and keeps the faster: on this 24 GB Air speculation loses (verification streams the union of the drafts' experts), so it settles on plain decoding — 1.14 tok/s. |
+| `--spec` | off | DeepSeek DSpark with cumulative-confidence ranking and measured throughput selection; Qwen prompt lookup on resident or SSD-backed replicas. |
 
 See [docs/architecture.md](docs/architecture.md) for how the pieces fit together.
 
@@ -521,7 +538,7 @@ with CPU emulations of its TileLang kernels — as the oracle:
   ≥ 0.9999; query-blocked indexer identical to the one-shot version.
 - **Vision** (`test_vision.py`): ViT + aligner identical in fp32 (cosine 1.0000000); multimodal
   forward ≥ 0.9999.
-- **DSpark** (`test_dspark.py`): draft tokens identical to the reference `forward_spec`; greedy
+- **DSpark** (`test_dspark.py`): reference draft logits, confidence and resolved greedy rankings on the same Markov history; greedy
   speculative decoding reproduces plain greedy decoding on both the reject and full-accept paths.
 - **Engine, store, server** (`test_engine.py`, `test_store.py`, `test_server.py`): the converted
   on-disk format end to end, slab/LRU invariants and regressions, the HTTP API.
