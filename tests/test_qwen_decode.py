@@ -1,4 +1,5 @@
 """Single-row Q4 residual, sampled routing, and hybrid draft policy."""
+import json
 from types import SimpleNamespace
 
 import mlx.core as mx
@@ -7,6 +8,20 @@ import pytest
 from deepinfer_mac.paged_attention import PagedWave
 from test_cross_model_generality import _make_synthetic_qwen_checkpoint, convert_checkpoint
 import qwen_slab_engine as q
+
+
+def test_packed_qkv_decode_preserves_original_matvec_and_wide_projections(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True, n_layers=1), root)
+    args = q.QwenArgs.from_config(json.loads((root / "config.json").read_text()))
+    weights = mx.load(str(root / "dense/L00.safetensors"))
+    attn = q.QwenGQA(args, weights)
+    separate = [q.QwenLinear(weights, f"self_attn.{name}_proj") for name in ("q", "k", "v")]
+    assert attn.qkv_proj.w.shape[0] == (args.n_heads + 2 * args.n_kv_heads) * args.head_dim
+    for rows in (1, 8, 32):
+        x = mx.random.normal((rows, args.dim), key=mx.random.key(rows)).astype(mx.bfloat16)
+        for expected, actual in zip((p(x) for p in separate), attn.project_qkv(x, decode=True), strict=True):
+            assert mx.array_equal(expected, actual).item()
 
 
 def test_down_residual_rounding():
@@ -142,7 +157,12 @@ def test_rejected_neural_inputs_trimmed_before_lookup(tmp_path, monkeypatch):
 def test_fused_normalized_routes_and_recurrent_priority():
     mx.random.seed(291)
     slots = mx.arange(127, -1, -1).astype(mx.uint32)
-    for logits in (mx.random.normal((8, 128)), mx.zeros((1, 128))):
+    logits_cases = [mx.zeros((1, 128))]
+    for rows in (8, 16, 24, 32):
+        logits_cases.extend((mx.random.normal((rows, 128)),
+                             mx.random.normal((rows, 128)).astype(mx.bfloat16),
+                             mx.zeros((rows, 128))))
+    for logits in logits_cases:
         weights, physical = q._route_eight(logits, slots, True)
         ref, idx = q._route_topk(logits, 8, True)
         assert mx.array_equal(physical, slots[idx]).item()

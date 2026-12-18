@@ -144,6 +144,25 @@ def tokenized_slab(tmp_path):
     return root
 
 
+def test_live_completed_prompt_replay_beyond_page_budget(tokenized_slab, monkeypatch):
+    monkeypatch.setattr(qwen_server, "PromptPages", lambda: PromptPages(budget=1))
+    backend = Backend(tokenized_slab, 0.01, 0, None)
+    chat = Chat(messages=[dict(role="user", content="29 " * 140)], max_tokens=3)
+    try:
+        expected = list(backend.generate(chat))
+        assert backend.pages.used == 0
+        _, ids = backend.encode(chat)
+        # A repeat uses the existing prompt and first token even if every
+        # shared page was excluded by the budget.
+        def prefill(*args, **kwargs):
+            raise AssertionError("an exact completed prompt must enter decode directly")
+        monkeypatch.setattr(qwen, "_extend_resident", prefill)
+        assert list(backend.generate(chat)) == expected
+        assert backend.reused == len(ids)
+    finally:
+        backend.model.close()
+
+
 @pytest.mark.parametrize("paged,streamed", [(False, False), (True, False), (False, True)])
 def test_online_refill_preserves_independent_streams(tokenized_slab, paged, streamed):
     root = tokenized_slab

@@ -272,6 +272,36 @@ class QwenGQA:
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
         self.rope_base, self.rope_inverse, self.rope_amplitude = a.rope_parameters
+        self.qkv_proj, self.qkv_cuts = self._pack_qkv()
+
+    def _pack_qkv(self):
+        # Aligned affine-Q4 projections can share one resident weight buffer.
+        # Keep the original per-projection views for the wider GEMM path.
+        projections = (self.q_proj, self.k_proj, self.v_proj)
+        q = projections[0]
+        if not all(p.s is not None and p.b is not None and p.w.shape[0] % 32 == 0
+                   and p.w.dtype == q.w.dtype and p.w.shape[1:] == q.w.shape[1:]
+                   and p.s.dtype == q.s.dtype and p.b.dtype == q.b.dtype for p in projections):
+            return None, None
+        widths = [p.w.shape[0] for p in projections]
+        data = {"qkv.weight": mx.concatenate([p.w for p in projections], axis=0),
+                "qkv.scales": mx.concatenate([p.s for p in projections], axis=0),
+                "qkv.biases": mx.concatenate([p.b for p in projections], axis=0)}
+        packed = QwenLinear(data, "qkv")
+        mx.eval(packed.w, packed.s, packed.b)
+        start = 0
+        for p, width in zip(projections, widths, strict=True):
+            end = start + width
+            p.w, p.s, p.b = packed.w[start:end], packed.s[start:end], packed.b[start:end]
+            start = end
+        return packed, (widths[0], widths[0] + widths[1])
+
+    def project_qkv(self, x, *, decode=False):
+        # The single-row matvec preserves its reduction geometry in the
+        # packed matrix and saves two projection launches per layer.
+        if decode and x.shape[0] == 1 and self.qkv_proj is not None:
+            return mx.split(self.qkv_proj(x), self.qkv_cuts, axis=-1)
+        return self.q_proj(x), self.k_proj(x), self.v_proj(x)
 
     def _rotate(self, x, position):
         if self.rope_inverse is None:
@@ -293,11 +323,12 @@ class QwenGQA:
         """Causal prefill of equal-length sequences; only projections see flattened rows."""
         a = self.a
         L = x.shape[0] // rows
-        q = self.q_proj(x).reshape(rows, L, a.n_heads, a.head_dim)
+        q, k, v = self.project_qkv(x)
+        q = q.reshape(rows, L, a.n_heads, a.head_dim)
         q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-        k = self.k_proj(x).reshape(rows, L, a.n_kv_heads, a.head_dim)
+        k = k.reshape(rows, L, a.n_kv_heads, a.head_dim)
         k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-        v = self.v_proj(x).reshape(rows, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+        v = v.reshape(rows, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
         offset = 0 if past is None else past[0].shape[2]
         q, k = self._rotate(q, offset), self._rotate(k, offset)
         if fork_mask is not None:
@@ -333,11 +364,12 @@ class QwenGQA:
         """Batched 1-token decode across B rows: supports both uniform `int` pos and ragged `pos_vec [B]`."""
         a = self.a
         B = x.shape[0]
-        q = self.q_proj(x).reshape(B, 1, a.n_heads, a.head_dim)
+        q, k, v = self.project_qkv(x, decode=True)
+        q = q.reshape(B, 1, a.n_heads, a.head_dim)
         q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-        k = self.k_proj(x).reshape(B, 1, a.n_kv_heads, a.head_dim)
+        k = k.reshape(B, 1, a.n_kv_heads, a.head_dim)
         k = mx.fast.rms_norm(k, self.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-        v = self.v_proj(x).reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+        v = v.reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
 
         if isinstance(pos, PageCursor):
             q, k = self._rotate(q, pos.offsets), self._rotate(k, pos.offsets)
@@ -842,8 +874,11 @@ def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *,
             and h.shape[1] == 2048 and h.dtype == mx.bfloat16 and k == 8 and logits.shape[-1] == 128):
         gate, up, down = projections
         if up is None and gate[3] == down[3] == 4 and down[0].shape[1:] == (2048, 96):
-            w, idx = _route_topk(logits, k, normalize)
-            return _qwen_moe_group_ffn(h[:, None, None, :], slots[idx], w, *projections,
+            # The SIMD top-eight selector also handles ragged wide waves.
+            # It emits physical slots and normalized weights together, so
+            # the shared Q4 projections can consume them without a gather.
+            w, rhs = _route_eight(logits, slots, normalize)
+            return _qwen_moe_group_ffn(h[:, None, None, :], rhs, w, *projections,
                                       grouped=False, residual=residual, decode=decode)
     if logits.shape[-1] == 128 and k == 8 and h.shape[0] <= 8:
         if h.shape[0] == 8 and h.dtype == mx.bfloat16:
@@ -1873,6 +1908,7 @@ class QwenSession:
         self.prefill_chunk = prefill_chunk
         self.prefix = list(prefix_ids)
         self.kv = None
+        self.first_token = None
         self.verified = self.accepted = self.blocks = 0
         if self.prefix:
             slots = model.resident_slot_table()
@@ -1882,6 +1918,7 @@ class QwenSession:
 
     def reuse_prompt(self, ids):
         """Keep the shared causal state, leaving at least one token for logits."""
+        self.first_token = None
         n = 0
         while n < min(len(self.prefix), len(ids) - 1) and self.prefix[n] == ids[n]:
             n += 1
@@ -1919,6 +1956,7 @@ class QwenSession:
         if retain_prompt:
             self.prefix.extend(suffix)
             self.kv = kv
+            self.first_token = first
         yield first
         left = max_new - 1
         if not left:

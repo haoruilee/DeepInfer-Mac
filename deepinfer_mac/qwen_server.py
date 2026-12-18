@@ -152,6 +152,13 @@ class Backend:
         if self.paged:
             return None
         system, ids = encoded
+        session = self.session
+        if (session is not None and self.system == system and session.first_token is not None
+                and session.prefix == ids):
+            # The live document already owns the full prompt KV, even when
+            # it exceeds the shared page-cache budget.
+            self.reused = len(ids)
+            return session.first_token
         hit = self.pages.lookup_complete(system, ids)
         if hit is None:
             return None
@@ -161,12 +168,15 @@ class Backend:
         self.system = system
         self.session.prefix = list(ids)
         self.session.kv = self.pages.restore(pages)
+        self.session.first_token = first
         self.reused = len(ids)
         return first
 
     def save_prompt(self, first=None):
+        if first is not None:
+            self.session.first_token = first
         return self.pages.store(self.system, self.session.prefix, self.session.kv,
-                                None if self.paged else first)
+                                None if self.paged else self.session.first_token)
 
     @staticmethod
     def family(chat):
@@ -195,7 +205,7 @@ class Backend:
         decoder = DecodeStream(skip_special_tokens=True)
         try:
             for i, token in enumerate(stream):
-                if self.resident and i == 0:
+                if self.resident and i == 0 and first is None:
                     self.save_prompt(token)
                 if token == self.eos:
                     yield "", "stop"
@@ -306,9 +316,10 @@ class RollingBatch:
                 if self.rows[row].kv is not None:
                     self.wave.swap_slot(i, 1, self.rows[row].kv, model.a)
 
-    def finish_prefill(self, row, state, session, first, events):
+    def finish_prefill(self, row, state, session, first, events, *, cached=False):
         backend = self.backend
-        backend.save_prompt(first)
+        if not cached:
+            backend.save_prompt(first)
         if backend.paged:
             state.prompt_tokens = tuple(session.prefix)
         state.kv = session.kv
@@ -384,7 +395,7 @@ class RollingBatch:
                 if first is not None:
                     if self.expert_affinity:
                         state.signature = backend.history.get(Backend.family(state.chat), frozenset())
-                    self.finish_prefill(row, state, backend.session, first, events)
+                    self.finish_prefill(row, state, backend.session, first, events, cached=True)
                     continue
                 state.suffix = backend.prepare(state.chat, encoded=request)
                 state.session = backend.session

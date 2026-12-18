@@ -66,6 +66,9 @@ reduced from 207.37 to 115.66 GB and the output IDs unchanged. The subsequent de
 The model in `scripts/qwen_slab_engine.py` converts local MLX 4-bit weights without requantizing
 them. With Qwen3-30B-A3B and a 16 GiB expert budget, routed experts remain in the GPU-visible slab.
 Resident MoE sorts expert slots, fuses the weighted output reduction and tiles wide down projections.
+Single-row Qwen decode packs aligned Q4 query, key and value weights into one projection;
+wider GEMMs retain the original three views and reduction geometry. The resident wide-wave
+router emits normalized Top-8 weights and physical expert slots in one SIMD pass.
 When weights stream, wide BF16 expert pairs with FP32 weighted reduction amortize SSD reads across
 many independent rows. Each row retains its own causal attention history.
 
@@ -78,6 +81,8 @@ At width 512, first completion arrives later even though the whole burst finishe
 `deepinfer_mac/qwen_pages.py` keeps up to 256 MiB of immutable 64-token prompt pages. For contiguous
 resident serving, a completed prompt that fits this cache shares those pages and retains its final
 tail and first greedy token. An exact repeat can enter decode at once, with its original prompt KV.
+The live session also retains its first token, allowing direct replay of a repeated large document
+when its full KV exceeds the shared-page budget.
 The opt-in
 `--paged-attention` path in `deepinfer_mac/paged_attention.py` borrows full contiguous prefix pages
 and allocates only the private tails, on demand. It can release long private prefill layers after

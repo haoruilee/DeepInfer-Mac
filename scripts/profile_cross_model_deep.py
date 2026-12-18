@@ -95,13 +95,13 @@ def profile_prefill_operators(slab_dir: Path, cache_gb: float, lengths: list[int
             acc["rmsnorm_ms"] += dt
 
             at = lay.attn
-            q = at.q_proj(hn).reshape(1, L, a.n_heads, a.head_dim)
+            q, k, v = at.project_qkv(hn)
+            q = q.reshape(1, L, a.n_heads, a.head_dim)
             q = mx.fast.rms_norm(q, at.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-            k = at.k_proj(hn).reshape(1, L, a.n_kv_heads, a.head_dim)
+            k = k.reshape(1, L, a.n_kv_heads, a.head_dim)
             k = mx.fast.rms_norm(k, at.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-            v = at.v_proj(hn).reshape(1, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
-            q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
-            k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=0)
+            v = v.reshape(1, L, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+            q, k = at._rotate(q, 0), at._rotate(k, 0)
             dt, t0 = _sync_ms(t0, q, k, v)
             acc["gqa_qkv_qknorm_rope_ms"] += dt
 
@@ -253,13 +253,13 @@ def profile_decode_batches(slab_dir: Path, cache_gb: float, batches: list[int], 
 
                 at = lay.attn
                 p = int(ws.pos)
-                q = at.q_proj(hn).reshape(B, 1, a.n_heads, a.head_dim)
+                q, k, v = at.project_qkv(hn, decode=True)
+                q = q.reshape(B, 1, a.n_heads, a.head_dim)
                 q = mx.fast.rms_norm(q, at.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-                k = at.k_proj(hn).reshape(B, 1, a.n_kv_heads, a.head_dim)
+                k = k.reshape(B, 1, a.n_kv_heads, a.head_dim)
                 k = mx.fast.rms_norm(k, at.k_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
-                v = at.v_proj(hn).reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
-                q = mx.fast.rope(q, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
-                k = mx.fast.rope(k, a.head_dim, traditional=False, base=a.rope_theta, scale=1.0, offset=p)
+                v = v.reshape(B, 1, a.n_kv_heads, a.head_dim).transpose(0, 2, 1, 3)
+                q, k = at._rotate(q, p), at._rotate(k, p)
                 ws.k_cache[i][:, :, p : p + 1, :] = k.astype(mx.bfloat16)
                 ws.v_cache[i][:, :, p : p + 1, :] = v.astype(mx.bfloat16)
                 dt, t0 = _sync_ms(t0, q, ws.k_cache[i], ws.v_cache[i])

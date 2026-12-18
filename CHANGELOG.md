@@ -14,6 +14,9 @@
 - **Qwen numerical parity:** share layer-local prefill gather geometry between resident and
   single-group streamed execution, retain the tail and first token of completed prompts in the
   contiguous prompt cache, and use precise inverse-frequency YaRN rotation on Metal.
+- **Resident decode:** pack aligned Q4 Q/K/V for a single-row matvec and extend the SIMD
+  expert-slot router to 9–32-row decode. Exact live-prompt replay uses the current session's
+  KV even for documents larger than the shared prompt-page budget.
 - **DeepSeek prefill:** demand-first double buffering, wider prefill blocks and fused mHC mixing.
   The 4,096-token matched TTFT fell from 124.96 to 71.54 s with identical output IDs.
 - **Exact indexer:** aligned tiled scoring, cheaper certificate norms and negative-head sign votes,
