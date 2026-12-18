@@ -35,7 +35,7 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 | Qwen3-30B，128 个 SSD 短答请求 | **17.15 秒** | 当前默认 16 路为 99.01 秒，历史 8 路为 176.99 秒；512 MiB 专家缓存 |
 | Qwen3-30B，512 路 × 32 个输出 token | **231.02 秒** | 256 路上限为 406.03 秒；512 MiB 专家缓存 |
 | Qwen3-30B，单路普通 SSD 续写 | **3.85 / 4.21 tok/s** | 激活预测前解释 / 故事为 2.99 / 3.18，输出 ID 全同，512 MiB 专家缓存 |
-| Qwen3-30B，SSD 解释续写＋小型神经草稿 | **4.66 tok/s** | 1 GiB 直接专家缓存为 4.14；Metal 峰值均约 1.8 GiB，输出 ID 全同 |
+| Qwen3-30B，SSD 解释续写＋小型神经草稿 | **4.66 tok/s** | 1 GiB 直接专家缓存为 4.13；Metal 峰值均约 1.8 GiB，输出 ID 全同 |
 | Qwen3-30B，SSD 数字 / JSON 复制 | **8.45 / 8.00 秒** | 普通解码 28.07 / 20.12 秒；输出 ID 全同，512 MiB 专家缓存 |
 | Qwen3-30B，25,776-token 文档四个暖查询 | **3.05–3.22 秒** | 页借用前 12.94 秒，MLX-LM 8-bit KV 为 4.46 秒 |
 | DeepSeek，4,096-token 预填充 | 首 token **71.54 秒** | 需求优先双缓冲前 124.96 秒，输出 ID 全同 |
@@ -293,7 +293,7 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 \
   --draft-model "$DRAFT" --spec-k 8
 ```
 
-SSD 神经草稿按置信度与实测专家扫描成本选择候选长度，以单位置的计算顺序验证目标 token，共享 Q4 权重读取，并根据已提交的真实路由更新复用历史。相近 Metal 峰值下，512 MiB 专家 slab＋0.6B 草稿的解释续写为 4.66 tok/s，1 GiB 直接专家缓存为 4.14；代码均约 4.31，中文与故事受益于更大的直接缓存。混合对话和多请求波次优先使用默认直接解码；见[单路 SSD 实测与专家缓存容量实验](paper/logs/dec18-ssd-decode/)。驻留复制可用 `--spec --spec-k 12`，驻留神经草稿可试 `--draft-model PATH --spec-k 4`，见[驻留草稿实验](paper/logs/qwen_h2h/online/)。
+SSD 神经草稿按置信度与实测专家扫描成本选择候选长度，以单位置的计算顺序验证目标 token，共享 Q4 权重读取，并根据已提交的真实路由更新复用历史。相近 Metal 峰值下，512 MiB 专家 slab＋0.6B 草稿的解释续写为 4.66 tok/s，1 GiB 直接专家缓存为 4.13；代码均约 4.31，中文与故事受益于更大的直接缓存。混合对话和多请求波次优先使用默认直接解码；见[单路 SSD 实测与专家缓存容量实验](paper/logs/dec18-ssd-decode/)。驻留复制可用 `--spec --spec-k 12`，驻留神经草稿可试 `--draft-model PATH --spec-k 4`，见[驻留草稿实验](paper/logs/qwen_h2h/online/)。
 
 ### 分布式索引与流水线
 

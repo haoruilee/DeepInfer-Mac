@@ -123,10 +123,10 @@ The last release runs use the cost-paced neural policy and compare the same four
 
 | Continuation | 512 MiB direct tok/s | 512 MiB + draft tok/s | 1 GiB direct tok/s | GB/token with draft / 1 GiB direct | Draft accepted / proposed |
 |---|---:|---:|---:|---:|---:|
-| Explanation | 3.59 | 4.66 | 4.14 | 0.624 / 0.628 | 52 / 58 |
+| Explanation | 3.59 | 4.66 | 4.13 | 0.624 / 0.628 | 52 / 58 |
 | Code | 3.93 | 4.31 | 4.31 | 0.690 / 0.609 | 35 / 37 |
 | Chinese | 4.04 | 3.92 | 4.58 | 0.720 / 0.528 | 31 / 47 |
-| Fiction | 4.28 | 4.15 | 4.90 | 0.676 / 0.489 | 13 / 18 |
+| Fiction | 4.28 | 4.15 | 4.89 | 0.676 / 0.489 | 13 / 18 |
 
 All 80 output IDs agree across each task's arms. Peak MLX allocation is 1.80–1.82 GiB with the 512 MiB slab and draft, versus 1.82 GiB with the larger direct cache. The explanation with a draft is 1.13× faster than the larger direct cache, and code is essentially tied. Chinese and fiction favor the larger expert cache by 1.17× and 1.18×. These same-prompt, similar-allocation controls inform the serving choice: allocate memory to expert retention for general chat and exploit neural verification in highly predictable continuations. The [final neural pairs](neural-final.jsonl) and [larger-cache controls](memory-matched-direct.jsonl) contain the raw timings.
 

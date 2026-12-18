@@ -10,7 +10,7 @@
   proposal width from confidence and measured sweep cost, and learns cache
   recurrence from committed routes. Cost-paced retries recover predictable code
   spans; at similar peak allocation, the 512 MiB slab with a 0.6B draft reaches
-  4.66 tok/s on an explanation versus 4.14 with a 1 GiB direct cache. The service
+  4.66 tok/s on an explanation versus 4.13 with a 1 GiB direct cache. The service
   exposes `expert_io` and `route_forecast` counters. The [real-model SSD study](paper/logs/dec18-ssd-decode/)
   includes route traces, retention and read-geometry replays, fixed-slab
   direct and draft comparisons, and expert-cache capacity replays.

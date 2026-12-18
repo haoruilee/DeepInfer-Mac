@@ -12,7 +12,8 @@ Integrity and evidence audit (Python standard library, from this directory):
 
 The audit checks the file manifest, historical source fingerprints, original
 matched blocks, the overnight inventory, exact 524,288-token append selections,
-same-machine Qwen comparisons, and physical-Mac live replacement outputs.
+same-machine Qwen comparisons, physical-Mac live replacement outputs, and
+ordinary SSD forecast and similar-allocation neural verification comparisons.
 
 Obtain the model checkpoints, tokenizer and official reference implementation
 from their respective repositories and under their original terms. Use
@@ -46,6 +47,13 @@ Evidence map
     by original run file and line. The accompanying inventory includes
     incomplete and unstructured line counts. Endpoint labels are pseudonyms.
     overnight-health.jsonl provides the initialization and eight inspections.
+
+  paper/logs/dec18-ssd-decode/README.md
+    Six ordinary-generation pairs (including two ABBA controls), full
+    48-layer route traces, 1–24-layer forecast captures and cache replays,
+    neural draft confidences, expert-cache capacity comparisons and real
+    chat endpoint checks. Recompute the paired rates and token-ID agreement
+    with verify_artifact.py; the README lists the model replay commands.
 
   paper/logs/night18/deepseek-real-long-frontier.jsonl
     Actual full-model bounded prefix through 524,288 tokens, followed by

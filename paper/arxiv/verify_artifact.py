@@ -5,6 +5,7 @@ import gzip
 import json
 from collections import Counter
 from pathlib import Path
+from statistics import geometric_mean, mean
 
 ROOT = Path(__file__).resolve().parent
 HISTORICAL = ROOT / "provenance/51536c9"
@@ -146,6 +147,81 @@ def check_overnight():
     print("Capture inventory: six reconstructable actual-model inputs.")
 
 
+def check_ordinary_ssd():
+    directory = ROOT / "paper/logs/dec18-ssd-decode"
+
+    def runs(name, slots):
+        rows = [json.loads(line) for line in (directory / f"{name}.jsonl").read_text().splitlines()]
+        assert (rows[0]["kind"], rows[0]["model"], rows[0]["layers"], rows[0]["slots"],
+                rows[0]["record_bytes"]) == ("environment", "Qwen3-30B-A3B", 48, slots, 2654208)
+        assert all(r["kind"] == "run" for r in rows[1:])
+        return rows[1:]
+
+    def rate(rows):
+        return sum(len(r["tokens"]) - 1 for r in rows) / sum(r["decode_s"] for r in rows)
+
+    def per_token(rows, key, scale):
+        return scale * sum(r["decode"][key] for r in rows) / sum(len(r["tokens"]) - 1 for r in rows)
+
+    cases = ("explain", "story", "code", "zh", "science", "history")
+    pairs = runs("direct-final-ab", 202) + runs("direct-final-heldout", 202)
+    groups = {(name, width): [r for r in pairs if r["case"] == name and r["activation"] == width]
+              for name in cases for width in (0, 8)}
+    assert len(pairs) == 16 and all(len(r["tokens"]) == 64 for r in pairs)
+    gains, payload, waits, useful, precision = [], [[], []], [[], []], [[], []], []
+    for name in cases:
+        a, b = groups[name, 0], groups[name, 8]
+        assert len(a) == len(b) == (2 if name in ("explain", "story") else 1)
+        assert all(r["input_ids"] == a[0]["input_ids"] and r["tokens"] == a[0]["tokens"]
+                   for r in a + b)
+        gains.append(rate(b) / rate(a))
+        for j, rows in enumerate((a, b)):
+            payload[j].append(per_token(rows, "bytes", 1e-9))
+            waits[j].append(per_token(rows, "wait_s", 1000))
+            useful[j].append(sum(r["decode"]["spec_used_bytes"] for r in rows) /
+                             sum(r["decode"]["spec_bytes"] for r in rows))
+        precision.append(sum(r["forecast"]["matched"] for r in b) /
+                         sum(r["forecast"]["predicted"] for r in b))
+    assert round(geometric_mean(gains), 2) == 1.28
+    assert [round(mean(values), 3) for values in payload] == [0.785, 0.728]
+    assert [round(mean(values)) for values in waits] == [232, 162]
+    assert [round(100 * mean(values), 1) for values in useful] == [37.0, 97.5]
+    assert round(100 * mean(precision), 1) == 98.1
+
+    early = runs("neural-commit-ab", 202)
+    final = runs("neural-final", 202)
+    larger = runs("memory-matched-direct", 404)
+    assert len(early) == 16 and len(final) == 8 and len(larger) == 4
+    expected_rates = [(4.66, 4.13), (4.15, 4.89), (4.31, 4.31), (3.92, 4.58)]
+    for name, expected in zip(cases[:4], expected_rates, strict=True):
+        a, b = ([r for r in early if r["case"] == name and r["draft_width"] == width] for width in (0, 8))
+        f = sorted((r for r in final if r["case"] == name), key=lambda r: r["draft_width"])
+        c = [r for r in larger if r["case"] == name]
+        assert len(a) == len(b) == 2 and len(f) == 2 and len(c) == 1
+        assert [r["draft_width"] for r in f + c] == [0, 8, 0]
+        assert all(len(r["tokens"]) == 80 and r["tokens"] == a[0]["tokens"] and
+                   r["input_ids"] == a[0]["input_ids"] for r in a + b + f + c)
+        if name == "explain":
+            assert [round(rate(rows), 2) for rows in (a, b)] == [3.80, 4.61]
+            assert [round(per_token(rows, "bytes", 1e-9), 3) for rows in (a, b)] == [0.771, 0.620]
+        assert (round(rate([f[1]]), 2), round(rate(c), 2)) == expected
+        assert 1.79 < f[1]["peak_mlx_bytes"] / 2**30 < 1.83 and 1.82 < c[0]["peak_mlx_bytes"] / 2**30 < 1.83
+
+    direct = json.loads((directory / "http-direct-real.json").read_text())
+    a, b = direct["runs"]
+
+    def content(r):
+        return r["response"]["choices"][0]["message"]["content"]
+
+    assert direct["same_text"] and content(a) == content(b)
+    assert b["stats"]["route_forecast"] == {"predicted": 5959, "matched": 5828}
+    draft = json.loads((directory / "http-real.json").read_text())
+    assert draft["same_text"] and content(draft) == draft["expected_text"]
+    assert (draft["stats"]["streamed_lookup"]["neural_accepted"],
+            draft["stats"]["streamed_lookup"]["neural_verified"]) == (17, 21)
+    print("Ordinary SSD evidence: six exact 64-token forecast comparisons, 1.28x geometric-mean decode gain; four exact 80-token draft and similar-allocation controls; two real chat-path checks.")
+
+
 def main():
     count = 0
     for line in (ROOT / "MANIFEST.sha256").read_text().splitlines():
@@ -263,6 +339,7 @@ def main():
     print(f"Replacement comparisons: 2 runs at the earlier LRU default, {len(sweeps)} capacity sweeps.")
     print("M3 requests reproduce the M4 output tokens exactly.")
     check_overnight()
+    check_ordinary_ssd()
     print("File integrity and saved protocol checks passed. Model inference replays use the accompanying scripts and checkpoints.")
 
 

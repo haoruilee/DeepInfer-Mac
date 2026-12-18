@@ -161,7 +161,7 @@ def submission_metadata(files, pages, date, commit):
     if authors != ["Haorui Li", "Taosong Fang"]:
         raise ValueError("Synchronize author metadata with the manuscript title page.")
     comments = (f"{pages} pages, {figure_count} figures. Equal contribution: Haorui Li and Taosong Fang. "
-                "Updated real 524K-token model replay, matched Qwen3 serving and four-Mac experiments. "
+                "Updated real 524K-token model replay, ordinary SSD decode, matched Qwen3 serving and four-Mac experiments. "
                 f"Code and data: {REPOSITORY}")
     previous = json.loads((OUT / "metadata.json").read_text())
     return {

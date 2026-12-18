@@ -310,7 +310,7 @@ All four prompts produce identical output IDs.
 Neural verification raises explanation decode from 3.80 to 4.61 tokens/s, accepting 105 of 118 proposals across two trials and reducing requested expert bytes from 0.771 to 0.620\,GB per token.
 Code improves by 5.1\%, while Chinese and fiction change by +1.7\% and $-3.0$\%, reflecting the importance of acceptance as well as the expert union's size.
 In the final release we compare the cost-paced neural verifier at a 512\,MiB expert budget with direct decode at 1\,GiB, at similar peak Metal allocations of 1.80--1.82\,GiB.
-On the same four prompts, the neural path reaches 4.66 versus 4.14 tokens/s for the explanation and approximately 4.31 for both code paths, while Chinese and fiction favor the larger expert cache by $1.17\times$ and $1.18\times$.
+On the same four prompts, the neural path reaches 4.66 versus 4.13 tokens/s for the explanation and approximately 4.31 for both code paths, while Chinese and fiction favor the larger expert cache by $1.17\times$ and $1.18\times$.
 Every generated ID agrees.
 For general chat at this allocation, retaining more experts is therefore useful, whereas predictable segments gain from joint verification.
 All route traces, forecast ranks, replay commands and full-model timings are in \path{paper/logs/dec18-ssd-decode/}.
