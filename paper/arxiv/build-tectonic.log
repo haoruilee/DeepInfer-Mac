@@ -3,10 +3,8 @@ note: using only cached resource files
 note: Running TeX ...
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
 warning: sections/scaling:156: Underfull \hbox (badness 1102) in paragraph at lines 155--156
-warning: sections/scaling:289: Underfull \hbox (badness 4981) in paragraph at lines 288--289
-warning: sections/scaling:385: Underfull \hbox (badness 6141) in paragraph at lines 385--385
-warning: sections/scaling:385: Underfull \hbox (badness 1496) in paragraph at lines 385--385
-warning: sections/scaling:392: Underfull \hbox (badness 2744) in paragraph at lines 392--392
+warning: sections/scaling:329: Underfull \hbox (badness 4981) in paragraph at lines 328--329
+warning: sections/scaling:467: Underfull \hbox (badness 2744) in paragraph at lines 467--467
 warning: sections/indexer:101: Underfull \hbox (badness 1496) in paragraph at lines 90--101
 warning: sections/indexer:101: Underfull \hbox (badness 1048) in paragraph at lines 90--101
 warning: sections/indexer:101: Underfull \hbox (badness 1158) in paragraph at lines 90--101
@@ -37,9 +35,7 @@ note: Running BibTeX on main.aux ...
 note: Rerunning TeX because bibtex was run ...
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
 warning: sections/scaling:156: Underfull \hbox (badness 1102) in paragraph at lines 155--156
-warning: sections/scaling:385: Underfull \hbox (badness 6141) in paragraph at lines 385--385
-warning: sections/scaling:385: Underfull \hbox (badness 1496) in paragraph at lines 385--385
-warning: sections/scaling:392: Underfull \hbox (badness 2744) in paragraph at lines 392--392
+warning: sections/scaling:467: Underfull \hbox (badness 2744) in paragraph at lines 467--467
 warning: sections/indexer:101: Underfull \hbox (badness 1496) in paragraph at lines 90--101
 warning: sections/indexer:101: Underfull \hbox (badness 1048) in paragraph at lines 90--101
 warning: sections/indexer:101: Underfull \hbox (badness 1158) in paragraph at lines 90--101
@@ -69,9 +65,7 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in para
 note: Rerunning TeX because "main.aux" changed ...
 warning: sections/scaling:150: Underfull \hbox (badness 7362) in paragraph at lines 149--150
 warning: sections/scaling:156: Underfull \hbox (badness 1102) in paragraph at lines 155--156
-warning: sections/scaling:385: Underfull \hbox (badness 6141) in paragraph at lines 385--385
-warning: sections/scaling:385: Underfull \hbox (badness 1496) in paragraph at lines 385--385
-warning: sections/scaling:392: Underfull \hbox (badness 2744) in paragraph at lines 392--392
+warning: sections/scaling:467: Underfull \hbox (badness 2744) in paragraph at lines 467--467
 warning: sections/indexer:101: Underfull \hbox (badness 1496) in paragraph at lines 90--101
 warning: sections/indexer:101: Underfull \hbox (badness 1048) in paragraph at lines 90--101
 warning: sections/indexer:101: Underfull \hbox (badness 1158) in paragraph at lines 90--101
@@ -100,9 +94,9 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
 warning: warnings were issued by the TeX engine; use --print and/or --keep-logs for details.
 note: Running xdvipdfmx ...
-note: Writing `main.log` (31.6318359375 KiB)
-note: Writing `main.blg` (205 B)
-note: Writing `main.aux` (52.7451171875 KiB)
-note: Writing `main.bbl` (16.3935546875 KiB)
+note: Writing `main.log` (32.9072265625 KiB)
 note: Writing `main.out` (12.1015625 KiB)
-note: Writing `main.pdf` (693.904296875 KiB)
+note: Writing `main.bbl` (16.3935546875 KiB)
+note: Writing `main.blg` (205 B)
+note: Writing `main.pdf` (1.0893125534057617 MiB)
+note: Writing `main.aux` (53.693359375 KiB)
