@@ -1,0 +1,1941 @@
+{
+  "revision": "c29fd8c1d436f011a3ab15a7dda978b5c3dd089f",
+  "profile": "overnight",
+  "cases": [
+    {
+      "id": "link-m4a-m3",
+      "phase": "links",
+      "kind": "link",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "link-m4a-m4-local",
+      "phase": "links",
+      "kind": "link",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "link-m4a-m4b",
+      "phase": "links",
+      "kind": "link",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "link-m3-m4-local",
+      "phase": "links",
+      "kind": "link",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "link-m3-m4b",
+      "phase": "links",
+      "kind": "link",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "link-m4-local-m4b",
+      "phase": "links",
+      "kind": "link",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "direct-m4a-m4b",
+      "phase": "links",
+      "kind": "link",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "paged-continuous",
+      "phase": "paged",
+      "kind": "paged",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "ssd-ordinary-abba",
+      "phase": "ssd",
+      "kind": "ssd",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "ssd-ordinary-heldout",
+      "phase": "ssd",
+      "kind": "ssd",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "ssd-neural",
+      "phase": "ssd",
+      "kind": "ssd",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "ssd-larger-cache",
+      "phase": "ssd",
+      "kind": "ssd",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "ssd-read-geometry",
+      "phase": "ssd",
+      "kind": "io",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-strong-1",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-strong",
+      "arm": "1-mac",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-strong-2",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-strong",
+      "arm": "2-mac",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-strong-4",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-strong",
+      "arm": "4-mac",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-weak-1",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-weak",
+      "arm": "1-mac",
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-weak-2",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-weak",
+      "arm": "2-mac",
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-weak-4",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-weak",
+      "arm": "4-mac",
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-schedule-wave",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-schedule",
+      "arm": "wave",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-schedule-flexgen",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-schedule",
+      "arm": "flexgen",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-affinity-off",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-affinity",
+      "arm": "off",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-affinity-on",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-affinity",
+      "arm": "on",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-stages-equal",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-stages",
+      "arm": "equal",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-stages-balanced",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-stages",
+      "arm": "balanced",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-return-ring",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-return",
+      "arm": "ring",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen-return-direct",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "group": "qwen-return",
+      "arm": "direct",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-fixed-wave",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "group": "deepseek-cohort",
+      "arm": "wave",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-fixed-cohort",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "group": "deepseek-cohort",
+      "arm": "cohort",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-activations-0",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "group": "deepseek-wire",
+      "arm": "bf16",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-activations-1",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "group": "deepseek-wire",
+      "arm": "packed",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-refill-wave",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "group": "deepseek-live",
+      "arm": "wave",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-refill-cohort",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "group": "deepseek-live",
+      "arm": "cohort",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-mesh-replicated",
+      "phase": "deepseek-pipe",
+      "kind": "mesh",
+      "group": "deepseek-kv",
+      "arm": "replicated",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-mesh-striped",
+      "phase": "deepseek-pipe",
+      "kind": "mesh",
+      "group": "deepseek-kv",
+      "arm": "striped",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "deepseek-mesh-packed",
+      "phase": "deepseek-pipe",
+      "kind": "mesh",
+      "group": "deepseek-kv",
+      "arm": "packed",
+      "matched": true,
+      "strict": true,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "dosa-real-index",
+      "phase": "dosa",
+      "kind": "dosa",
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-1-mlx-lm",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-1",
+      "arm": "mlx-lm",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-1-resident",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-1",
+      "arm": "resident",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-1-llamacpp",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-1",
+      "arm": "llama.cpp",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-1-deepinfer",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-1",
+      "arm": "deepinfer",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-4-mlx-lm",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-4",
+      "arm": "mlx-lm",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-4-resident",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-4",
+      "arm": "resident",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-4-llamacpp",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-4",
+      "arm": "llama.cpp",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-4-deepinfer",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-4",
+      "arm": "deepinfer",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-8-mlx-lm",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-8",
+      "arm": "mlx-lm",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-8-resident",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-8",
+      "arm": "resident",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-8-llamacpp",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-8",
+      "arm": "llama.cpp",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-8-deepinfer",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-8",
+      "arm": "deepinfer",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-16-mlx-lm",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-16",
+      "arm": "mlx-lm",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-16-resident",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-16",
+      "arm": "resident",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-16-llamacpp",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-16",
+      "arm": "llama.cpp",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-16-deepinfer",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-16",
+      "arm": "deepinfer",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-32-mlx-lm",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-32",
+      "arm": "mlx-lm",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "native-32-resident",
+      "phase": "peers",
+      "kind": "native",
+      "group": "native-32",
+      "arm": "resident",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-32-llamacpp",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-32",
+      "arm": "llama.cpp",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "http-32-deepinfer",
+      "phase": "peers",
+      "kind": "http",
+      "group": "http-32",
+      "arm": "deepinfer",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "qwen14-four-mac",
+      "phase": "generality",
+      "kind": "qwen-pipe",
+      "group": "qwen14",
+      "arm": "four-mac",
+      "matched": false,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "pending",
+          "reason": null
+        },
+        "m3": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4-local": {
+          "status": "pending",
+          "reason": null
+        },
+        "m4b": {
+          "status": "pending",
+          "reason": null
+        }
+      },
+      "status": "pending"
+    },
+    {
+      "id": "million-wave",
+      "phase": "endurance",
+      "kind": "deepseek-pipe",
+      "group": "million",
+      "arm": "wave",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "ok",
+          "dir": "cases/million-wave/attempt-001/h0-m4a",
+          "resources": {
+            "run": {
+              "wall_s": 561.3406362080714,
+              "max_rss_bytes": 11985715200,
+              "peak_footprint_bytes": 19610607632,
+              "swap_before": "total = 2048.00M  used = 1677.69M  free = 370.31M  (encrypted)",
+              "swap_after": "total = 2048.00M  used = 1105.50M  free = 942.50M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 727.931392
+            }
+          },
+          "rank": {
+            "rank": 0,
+            "host": "192.168.2.1",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "wave",
+            "layers": "0-11",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797634791.657,
+              1797635267.873
+            ],
+            "policy": "cycle",
+            "prefill_s": 75.935,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 19.21678831250756,
+            "idle_s": 3.7791828314463295e-05,
+            "GB_per_stage": 29.1382272,
+            "ssd_wait_s": 0.7483741397736594,
+            "decode_payload_bytes": 2623733760,
+            "activation_bytes": 2516582400,
+            "activation_wire_bytes": 2516582400,
+            "peak_GB": 17.879598028957844,
+            "layers_end": [
+              "0-11",
+              "0-11",
+              "0-11",
+              "0-11"
+            ],
+            "slabs": [
+              [
+                15.48,
+                136,
+                24
+              ],
+              [
+                12.53,
+                166,
+                24
+              ]
+            ],
+            "token_dump": "~/runs/deepinfer-fourmac/20261219-065824-ca92bc74/cases/million-wave/attempt-001/tokens_deepseek.r0.npz"
+          }
+        },
+        "m3": {
+          "status": "ok",
+          "dir": "cases/million-wave/attempt-001/h1-m3",
+          "resources": {
+            "run": {
+              "wall_s": 561.4430661660153,
+              "max_rss_bytes": 8358985728,
+              "peak_footprint_bytes": 17177517976,
+              "swap_before": "total = 2048.00M  used = 942.06M  free = 1105.94M  (encrypted)",
+              "swap_after": "total = 2048.00M  used = 942.06M  free = 1105.94M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 458.96165376
+            }
+          },
+          "rank": {
+            "rank": 1,
+            "host": "192.168.2.2",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "wave",
+            "layers": "12-19",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797634791.49,
+              1797635267.8
+            ],
+            "policy": "cycle",
+            "prefill_s": 74.038,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 15.813201513849586,
+            "idle_s": 4.010523194321043,
+            "GB_per_stage": 14.68157952,
+            "ssd_wait_s": 0.36502178068622015,
+            "decode_payload_bytes": 2663055360,
+            "activation_bytes": 2516582400,
+            "activation_wire_bytes": 2516582400,
+            "peak_GB": 14.513240817934275,
+            "layers_end": [
+              "12-19",
+              "12-19",
+              "12-19",
+              "12-19"
+            ],
+            "slabs": [
+              [
+                12.53,
+                226,
+                24
+              ],
+              [
+                15.48,
+                87,
+                21
+              ]
+            ]
+          }
+        },
+        "m4-local": {
+          "status": "ok",
+          "dir": "cases/million-wave/attempt-001/h2-m4-local",
+          "resources": {
+            "run": {
+              "wall_s": 561.6363214169396,
+              "max_rss_bytes": 5282430976,
+              "peak_footprint_bytes": 18417148064,
+              "swap_before": "total = 9216.00M  used = 8048.12M  free = 1167.88M  (encrypted)",
+              "swap_after": "total = 9216.00M  used = 7984.12M  free = 1231.88M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 717.660356608
+            }
+          },
+          "rank": {
+            "rank": 2,
+            "host": "192.168.2.3",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "wave",
+            "layers": "20-29",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797634791.481,
+              1797635267.519
+            ],
+            "policy": "cycle",
+            "prefill_s": 75.037,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 12.713665187572284,
+            "idle_s": 7.2860193610928645,
+            "GB_per_stage": 26.104135680000002,
+            "ssd_wait_s": 0.01626698227482848,
+            "decode_payload_bytes": 2747197440,
+            "activation_bytes": 2516582400,
+            "activation_wire_bytes": 2516582400,
+            "peak_GB": 15.697867717593908,
+            "layers_end": [
+              "20-29",
+              "20-29",
+              "20-29",
+              "20-29"
+            ],
+            "slabs": [
+              [
+                15.48,
+                270,
+                24
+              ]
+            ]
+          }
+        },
+        "m4b": {
+          "status": "ok",
+          "dir": "cases/million-wave/attempt-001/h3-m4b",
+          "resources": {
+            "run": {
+              "wall_s": 561.3835092500085,
+              "max_rss_bytes": 9835954176,
+              "peak_footprint_bytes": 18332901344,
+              "swap_before": "total = 2048.00M  used = 532.88M  free = 1515.12M  (encrypted)",
+              "swap_after": "total = 2048.00M  used = 524.88M  free = 1523.12M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 813.671026688
+            }
+          },
+          "rank": {
+            "rank": 3,
+            "host": "192.168.2.4",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "wave",
+            "layers": "30-39",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797634791.25,
+              1797635267.501
+            ],
+            "policy": "cycle",
+            "prefill_s": 71.879,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 13.632478090250515,
+            "idle_s": 6.432385930500459,
+            "GB_per_stage": 29.825556480000003,
+            "ssd_wait_s": 1.3558744688052684,
+            "decode_payload_bytes": 245760,
+            "activation_bytes": 0,
+            "activation_wire_bytes": 0,
+            "peak_GB": 15.585701297968626,
+            "layers_end": [
+              "30-39",
+              "30-39",
+              "30-39",
+              "30-39"
+            ],
+            "slabs": [
+              [
+                15.48,
+                172,
+                24
+              ],
+              [
+                19.91,
+                76,
+                19
+              ]
+            ],
+            "tok_s_all": 138.67451624605525,
+            "tok_s_second_half": 128.22190661090048,
+            "tokens": 61440,
+            "token_dump": "~/runs/deepinfer-fourmac/20261219-065824-ca92bc74/cases/million-wave/attempt-001/tokens_deepseek.r3.npz"
+          }
+        }
+      },
+      "status": "ok",
+      "tokens": 61440,
+      "sampled": true
+    },
+    {
+      "id": "million-cohort",
+      "phase": "endurance",
+      "kind": "deepseek-pipe",
+      "group": "million",
+      "arm": "cohort",
+      "matched": true,
+      "strict": false,
+      "nodes": {
+        "m4a": {
+          "status": "ok",
+          "dir": "cases/million-cohort/attempt-001/h0-m4a",
+          "resources": {
+            "run": {
+              "wall_s": 730.9627065840177,
+              "max_rss_bytes": 11986845696,
+              "peak_footprint_bytes": 21245927464,
+              "swap_before": "total = 2048.00M  used = 1105.50M  free = 942.50M  (encrypted)",
+              "swap_after": "total = 2048.00M  used = 1041.50M  free = 1006.50M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 532.80866304
+            }
+          },
+          "rank": {
+            "rank": 0,
+            "host": "192.168.2.1",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "cohort",
+            "layers": "0-11",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797635351.853,
+              1797635999.742
+            ],
+            "policy": "cycle",
+            "prefill_s": 75.47,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 15.680715742812026,
+            "idle_s": 9.6747649028354,
+            "GB_per_stage": 18.28988928,
+            "ssd_wait_s": 1.0106809833087027,
+            "decode_payload_bytes": 2623733760,
+            "activation_bytes": 2516582400,
+            "activation_wire_bytes": 2516582400,
+            "peak_GB": 19.637620009481907,
+            "layers_end": [
+              "0-11",
+              "0-11",
+              "0-11",
+              "0-11"
+            ],
+            "slabs": [
+              [
+                15.48,
+                136,
+                24
+              ],
+              [
+                12.53,
+                166,
+                24
+              ]
+            ],
+            "token_dump": "~/runs/deepinfer-fourmac/20261219-065824-ca92bc74/cases/million-cohort/attempt-001/tokens_deepseek.r0.npz"
+          }
+        },
+        "m3": {
+          "status": "ok",
+          "dir": "cases/million-cohort/attempt-001/h1-m3",
+          "resources": {
+            "run": {
+              "wall_s": 730.9182662910316,
+              "max_rss_bytes": 11222040576,
+              "peak_footprint_bytes": 19050094488,
+              "swap_before": "total = 2048.00M  used = 942.06M  free = 1105.94M  (encrypted)",
+              "swap_after": "total = 2048.00M  used = 942.06M  free = 1105.94M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 364.059570176
+            }
+          },
+          "rank": {
+            "rank": 1,
+            "host": "192.168.2.2",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "cohort",
+            "layers": "12-19",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797635375.018,
+              1797635999.675
+            ],
+            "policy": "cycle",
+            "prefill_s": 100.98,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 9.910411520744674,
+            "idle_s": 15.497623072752807,
+            "GB_per_stage": 9.137725439999999,
+            "ssd_wait_s": 0.5036002821094977,
+            "decode_payload_bytes": 2663055360,
+            "activation_bytes": 2516582400,
+            "activation_wire_bytes": 2516582400,
+            "peak_GB": 16.34834898635745,
+            "layers_end": [
+              "12-19",
+              "12-19",
+              "12-19",
+              "12-19"
+            ],
+            "slabs": [
+              [
+                12.53,
+                226,
+                24
+              ],
+              [
+                15.48,
+                87,
+                21
+              ]
+            ]
+          }
+        },
+        "m4-local": {
+          "status": "ok",
+          "dir": "cases/million-cohort/attempt-001/h2-m4-local",
+          "resources": {
+            "run": {
+              "wall_s": 731.1162720419234,
+              "max_rss_bytes": 8944812032,
+              "peak_footprint_bytes": 19173712416,
+              "swap_before": "total = 9216.00M  used = 7984.12M  free = 1231.88M  (encrypted)",
+              "swap_after": "total = 9216.00M  used = 7984.12M  free = 1231.88M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 535.673356288
+            }
+          },
+          "rank": {
+            "rank": 2,
+            "host": "192.168.2.3",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "cohort",
+            "layers": "20-29",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797635351.469,
+              1797635999.447
+            ],
+            "policy": "cycle",
+            "prefill_s": 74.929,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 11.694467333417075,
+            "idle_s": 13.768038736093635,
+            "GB_per_stage": 16.71634944,
+            "ssd_wait_s": 0.66096150992477,
+            "decode_payload_bytes": 2747197440,
+            "activation_bytes": 2516582400,
+            "activation_wire_bytes": 2516582400,
+            "peak_GB": 16.967435903847218,
+            "layers_end": [
+              "20-29",
+              "20-29",
+              "20-29",
+              "20-29"
+            ],
+            "slabs": [
+              [
+                15.48,
+                270,
+                24
+              ]
+            ]
+          }
+        },
+        "m4b": {
+          "status": "ok",
+          "dir": "cases/million-cohort/attempt-001/h3-m4b",
+          "resources": {
+            "run": {
+              "wall_s": 730.8363920419943,
+              "max_rss_bytes": 11911348224,
+              "peak_footprint_bytes": 19230023816,
+              "swap_before": "total = 2048.00M  used = 524.88M  free = 1523.12M  (encrypted)",
+              "swap_after": "total = 2048.00M  used = 524.88M  free = 1523.12M  (encrypted)",
+              "swapouts": 0,
+              "host_nand_read_gb": 593.775153152
+            }
+          },
+          "rank": {
+            "rank": 3,
+            "host": "192.168.2.4",
+            "hosts": [
+              "192.168.2.1",
+              "192.168.2.2",
+              "192.168.2.3",
+              "192.168.2.4"
+            ],
+            "seed": 7,
+            "prompt_suite": "default",
+            "prompt_offset": 0,
+            "schedule": "cohort",
+            "layers": "30-39",
+            "rows": 2560,
+            "prompts": 16,
+            "waves": 4,
+            "steps": 6,
+            "crosswave_anchors": 1,
+            "temp": 1.0,
+            "prompt_file": "",
+            "prefill_chunk": 0,
+            "cache_gb": 3.9,
+            "sharded_prefill": false,
+            "wall_decode": [
+              1797635351.324,
+              1797635999.357
+            ],
+            "policy": "cycle",
+            "prefill_s": 72.083,
+            "prefill_tokens_total": 1408,
+            "prompt_len_min": 22,
+            "prompt_len_max": 22,
+            "prompt_len_mean": 22.0,
+            "stage_s": 12.915779795250273,
+            "idle_s": 12.625636364585565,
+            "GB_per_stage": 18.89851392,
+            "ssd_wait_s": 1.5924936760614703,
+            "decode_payload_bytes": 245760,
+            "activation_bytes": 0,
+            "activation_wire_bytes": 0,
+            "peak_GB": 16.54417657852173,
+            "layers_end": [
+              "30-39",
+              "30-39",
+              "30-39",
+              "30-39"
+            ],
+            "slabs": [
+              [
+                15.48,
+                172,
+                24
+              ],
+              [
+                19.91,
+                76,
+                19
+              ]
+            ],
+            "tok_s_all": 103.23726485460139,
+            "tok_s_second_half": 102.60568492915935,
+            "tokens": 61440,
+            "waves_per_cohort": 2,
+            "token_dump": "~/runs/deepinfer-fourmac/20261219-065824-ca92bc74/cases/million-cohort/attempt-001/tokens_deepseek.r3.npz"
+          }
+        }
+      },
+      "status": "ok",
+      "tokens": 61440,
+      "sampled": true
+    }
+  ],
+  "comparisons": [
+    {
+      "group": "million",
+      "baseline": "wave",
+      "arm": "cohort",
+      "baseline_tok_s": 128.22190661090048,
+      "tok_s": 102.60568492915935,
+      "matched": true,
+      "exact_ids": false,
+      "matching_ids": 53624,
+      "total_ids": 71680,
+      "identical_rows": 5684,
+      "total_rows": 10240,
+      "sampled": true,
+      "pass": true,
+      "speedup": 0.800219616453875
+    }
+  ]
+}
