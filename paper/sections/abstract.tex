@@ -1,13 +1,11 @@
 \begin{abstract}
-Large-model inference on a laptop depends on the working set accessed by each token.
-DeepInfer-Mac runs a 338\,GiB DeepSeek-V4.1-Flash checkpoint on a 24\,GB MacBook Air with 7.6\,GiB of resident weights and SSD-backed experts.
-The engine separates expert reads, distinct live prefixes and independent sampling, then schedules each at its own granularity.
-Demand-first double buffering reduces first-token latency from 125.0 to 71.5 seconds at 4,096 input tokens.
-An occupancy bound characterizes prefix sharing, which completes 4,096 twelve-token continuations on four Macs in 132.63 rather than 260.44 seconds.
-Across live requests, two-wave cohorts raise late decode throughput from 8.95 to 10.74 tokens/s with the same 24 replacements and all 1,280 IDs unchanged.
-For Qwen3-30B-A3B, a 512\,MiB expert slab serves 128 short questions in 17.15 rather than 99.01 seconds at the 16-row default, with identical replies.
-Prompt-lookup verification accelerates SSD-backed numeric and JSON copying by 5.24 and 3.97 times in decode, preserving every output ID.
-With resident weights, 32 continuations reach 143.86 versus MLX-LM's 130.07 tokens/s on the same M4 and checkpoint.
-The real DeepSeek model builds a 524,288-token prefix with bounded replay, then verifies all eight sparse layers and final logits of a 256-token append at 16.52\,GiB peak Metal allocation.
-In a separate two-million-token indexer replay, the combined tiled and certified sparse index achieves a \IdxSpdTwoM{}-fold speedup over exhaustive scoring with identical Top-K selections.
+Sparse Mixture-of-Experts models make 750B-class inference feasible on a 24\,GB laptop by activating only a small fraction of SSD-resident weights per token.
+Yet existing engines mismatch this working set: OS-paged reads and LRU caching thrash memory or evict experts before cyclic reuse, monolithic batching duplicates SSD reads or shared-prefix compute, and multi-Mac or million-token runs stall on multi-hop collectives, fanless thermal limits, and exhaustive sparse-index scans.
+We present DeepInfer-Mac, a working-set-aware Apple Silicon engine that decouples demanded expert unions, distinct live prefixes, and independent two-stage sampling.
+It pairs zero-copy uncached SSD slabs, demand-first double buffering, and cyclic expected-next-use caching with thermally balanced multi-wave pipelines and loop-cut expert anchors.
+For million-token contexts, FlashIndexer-MLX combines two-level Metal block gathering with DoSA-Metal, using a certified BF16 pre-rounding floor under Flush-to-Zero semantics to screen keys with zero false drops.
+On one 24\,GB MacBook Air, DeepInfer-Mac runs the 338\,GiB DeepSeek-V4.1-Flash model, streams cold experts \AblIOSpdOverMmapX{}x faster than OS mmap, and prefills 524,288 tokens via bounded replay in 16.52\,GiB Metal memory with exact append verification.
+In 2M-token indexer replays, DoSA-Metal certifiably prunes over 96\% of full-range keys, driving FlashIndexer-MLX to a \IdxSpdTwoM{}x eight-layer speedup and \IdxCandSpdTwoM{}x on candidate layers with zero Top-K mismatches.
+Across four Airs, wave pipelining reaches \ScaleFourVSevenSameAll{}\,tok/s, or \ScaleFourVSevenSameMult{}x single-stream, on shared prefixes and \ScaleFourVFiveCodeMixAll{}\,tok/s across 64 coding prompts, beating FlexGen and Exo by up to \ScaleVFiveOverExoMatchedX{}x at \ScaleEnMixRedX{}x lower J/token.
+On Qwen3, a 512\,MiB slab serves 128 streamed 30B queries 5.77x faster and speeds verified copy decode by 5.24x, resident 30B beats MLX-LM at 143.86 versus 130.07\,tok/s, and 4-Mac streaming hits \GenQFourteenWFourEq{}\,tok/s on dense Qwen3-14B.
 \end{abstract}
