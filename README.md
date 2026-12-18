@@ -36,6 +36,7 @@ Real-model results on 24 GB MacBook Airs:
 | Qwen3-30B, 32 streaming HTTP requests | **30.05–30.20 s** | 46.67–50.21 s in tuned llama.cpp, 4,096 tokens, different weight quantizations |
 | Qwen3-30B, 128 short SSD-backed requests | **17.15 s** | 99.01 s at the current 16-row default; 176.99 s at the historical eight-row limit; 512 MiB expert slab |
 | Qwen3-30B, 512 × 32 output tokens | **231.02 s** | 406.03 s at width 256; 512 MiB slab |
+| Qwen3-30B, one ordinary SSD continuation | **3.85 / 4.21 tok/s** | 2.99 / 3.18 before activation forecasts, explanation / fiction, identical IDs, 512 MiB slab |
 | Qwen3-30B, SSD-backed numeric / JSON copying | **8.45 / 8.00 s** | 28.07 / 20.12 s plain; same IDs, 512 MiB slab |
 | Qwen3-30B, four warm 25,776-token document lookups | **3.05–3.22 s** | 12.94 s before borrowing full prefix pages; 4.46 s in MLX-LM with 8-bit KV |
 | DeepSeek, 4,096-token prefill | **71.54 s** to first token | 124.96 s before demand-first double buffering, same output IDs |
@@ -48,9 +49,7 @@ Real-model results on 24 GB MacBook Airs:
 The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads. The former shares 4-bit MLX weights, while the latter compares MLX 4-bit with GGUF Q4_K_M. The exact-answer controls and [full protocol](paper/logs/night18/) accompany the timing.
 The [Metal follow-up](paper/logs/dec18-metal-followup/) measures single-row QKV fusion, the wider SIMD router and real 48-layer streamed parity.
 The [five serving optimizations](paper/logs/dec18-five-optimizations/) measure mixed expert sweeps, rolling KV slots, packed Q8 KV, fused decode graphs and prompt-lookup verification.
-The [serving optimization replay](paper/logs/dec18-five-optimizations/) covers
-mixed expert sweeps, persistent KV slots, packed Q8 attention and compiled
-single-row normalization and routing.
+The [single-stream SSD study](paper/logs/dec18-ssd-decode/) measures adjacent-gate forecasts, residual-logit transport, expert retention and cost-adaptive neural verification on ordinary text.
 
 <p align="center"><img src="docs/assets/cluster.svg" alt="Four-Mac DeepSeek million-token endurance curve and Qwen SSD-backed weak scaling" width="100%"></p>
 
@@ -366,6 +365,14 @@ SSD-backed service:
 python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --compact-rows 128
 ```
 
+For a single SSD-backed Qwen3-30B-A3B conversation, the default decoder
+predicts the next layer's expert demand from the current activation and
+previous-token gate displacement. It protects likely resident experts and
+issues four to eight predicted reads behind the confirmed demand. On a
+512 MiB expert slab the explanation and fiction controls improve from
+2.99 to 3.85 and 3.18 to 4.21 tokens/s, respectively, with all output IDs
+unchanged. See the [ordinary-generation replay](paper/logs/dec18-ssd-decode/).
+
 Speculative and dense replicas process one request at a time. For SSD-backed
 copying and structured extraction, enable prompt lookup:
 
@@ -382,11 +389,25 @@ open-ended explanation takes essentially the same time. `/stats` exposes
 verified proposals, accepted proposals, emitted tokens and expert bytes
 under `streamed_lookup`.
 
-For resident copying, use `--spec --spec-k 12`. The experimental resident
-neural draft uses the `draft` extra and `--draft-model PATH --spec-k 4`;
-its hybrid policy tries prompt lookup before neural proposals and retires a
-slow draft. Direct decoding remains the default for general chat and
-compact multi-request waves. See [resident draft comparisons](paper/logs/qwen_h2h/online/).
+To share expert reads across predictable positions of ordinary text, install
+the `draft` extra and use a small Qwen draft with the same vocabulary:
+
+```bash
+uv pip install -e '.[draft]'
+DRAFT=/path/to/Qwen3-0.6B-4bit
+python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 \
+  --draft-model "$DRAFT" --spec-k 8
+```
+
+The SSD neural verifier chooses the proposal width using draft confidence and
+measured expert-sweep cost. It shares Q4 expert tiles while preserving
+single-position target arithmetic and updates the reuse history when inputs
+commit. This opt-in path favors predictable continuations; choose the direct
+decoder for a mixed chat workload and compact multi-request waves. The
+[single-stream SSD study](paper/logs/dec18-ssd-decode/) compares both modes
+and a larger direct expert cache. For resident copying use `--spec --spec-k 12`;
+for resident neural drafting try `--draft-model PATH --spec-k 4` (see
+[resident draft comparisons](paper/logs/qwen_h2h/online/)).
 See [document sessions](paper/logs/qwen_h2h/session/) for Python usage.
 
 ### Distributed index scoring
@@ -509,7 +530,7 @@ Regenerate all figures from the published experiment records with `python script
 | `--skip-miss 0.12` | off | +29% decode speed, agreement 88.8%, NLL +13%. |
 | `--prefill-topk 4` | off | Route prompt tokens outside the last 140 to their top-4 experts (lossy; helps only short-to-medium prompts). |
 | `DEEPINFER_CACHE_POLICY` | `cycle` | Expert replacement rule. `cycle` replaces the expert whose next use is expected latest (decode visits layers in a fixed cycle); `lru` is the previous rule. Matched decode on an M3 Air: +6% at 4.5 GiB, +36% at 3.0 GiB, where LRU's hit rate collapses to 6%. |
-| `--spec-k K` | 3 | DeepSeek: read K predicted next-layer experts after demand reads. Qwen with `--spec` or `--draft-model`: maximum proposal width (try 48 for SSD copying). `0` disables the respective feature. |
+| `--spec-k K` | 3 | DeepSeek: read K predicted next-layer experts after demand reads. Qwen with `--spec` or `--draft-model`: maximum proposal width (try 48 for SSD copying or 8 with a small neural draft). `0` disables the respective feature. |
 | `--lookahead K` | off | Eagerly read predicted next-layer experts alongside demand reads. This ablation mode issues optional reads alongside demand. |
 | `--moe-topk N` | 6 | Experts per token for every token (lossy). |
 | `--spec` | off | DeepSeek DSpark with cumulative-confidence ranking and measured throughput selection; Qwen prompt lookup on resident or SSD-backed replicas. |

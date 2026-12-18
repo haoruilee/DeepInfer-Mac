@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-18",
+  "timezone": "Asia/Shanghai",
+  "observation_time_local": "16:15",
+  "reason": "System-wide rendering workload began concurrently with the later neural verification retest.",
+  "swap_used_mib_before_render": 11176.12,
+  "swap_used_mib_at_observation": 17635.19,
+  "active_video_encoders": 6,
+  "cpu_power_warning": "none reported by pmset",
+  "neural_control_explanation_decode_tps": 3.753,
+  "neural_width8_explanation_decode_tps": 4.497,
+  "neural_control_chinese_decode_tps": 0.824,
+  "neural_width8_chinese_decode_tps": 0.267,
+  "action": "Retained completed records and stopped the timed sweep before its fiction pairs completed. Use the completed earlier ABBA experiments for primary neural timing until a comparable repetition can run."
+}

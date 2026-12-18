@@ -2,6 +2,15 @@
 
 ## Unreleased — December 17–18, 2026
 
+- **Ordinary SSD decode:** adaptive adjacent-gate prefetch with previous-token
+  logit transport and demand-first leases. On the full Qwen3-30B-A3B checkpoint
+  at 512 MiB expert capacity, paired explanation and fiction decode rise from
+  2.99 to 3.85 and 3.18 to 4.21 tok/s with identical IDs. Optional SSD neural
+  drafting shares native Q4 expert tiles across verified positions, selects
+  proposal width from confidence and measured sweep cost, and learns cache
+  recurrence from committed routes. The [real-model SSD study](paper/logs/dec18-ssd-decode/)
+  includes route traces, retention and read-geometry replays, fixed-slab
+  direct and draft comparisons, and expert-cache capacity replays.
 - **Qwen mixed sweeps and KV slots:** join new prompt tokens and live decode at each streamed
   router, and retain physical KV slots during refill. Full-depth 8 + 2 mixed phases improve
   1.17× with identical IDs; a four-layer staggered replay reduces bind time 3.67× and retained

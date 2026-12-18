@@ -34,6 +34,7 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 | Qwen3-30B，32 路流式 HTTP | **30.05–30.20 秒** | 调优 llama.cpp 为 46.67–50.21 秒，均生成 4,096 个 token，权重量化格式不同 |
 | Qwen3-30B，128 个 SSD 短答请求 | **17.15 秒** | 当前默认 16 路为 99.01 秒，历史 8 路为 176.99 秒；512 MiB 专家缓存 |
 | Qwen3-30B，512 路 × 32 个输出 token | **231.02 秒** | 256 路上限为 406.03 秒；512 MiB 专家缓存 |
+| Qwen3-30B，单路普通 SSD 续写 | **3.85 / 4.21 tok/s** | 激活预测前解释 / 故事为 2.99 / 3.18，输出 ID 全同，512 MiB 专家缓存 |
 | Qwen3-30B，SSD 数字 / JSON 复制 | **8.45 / 8.00 秒** | 普通解码 28.07 / 20.12 秒；输出 ID 全同，512 MiB 专家缓存 |
 | Qwen3-30B，25,776-token 文档四个暖查询 | **3.05–3.22 秒** | 页借用前 12.94 秒，MLX-LM 8-bit KV 为 4.46 秒 |
 | DeepSeek，4,096-token 预填充 | 首 token **71.54 秒** | 需求优先双缓冲前 124.96 秒，输出 ID 全同 |
@@ -46,6 +47,7 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用相同输入 ID 与官方 GGUF Q4_K_M。答案检查与时延协议见[完整实验记录](paper/logs/night18/)。
 [Metal 追加实测](paper/logs/dec18-metal-followup/)记录单路 QKV 融合、宽波次 SIMD 路由和真实 48 层流式校验。
 [五项服务优化实测](paper/logs/dec18-five-optimizations/)涵盖混合专家扫描、KV 槽位复用、Q8 KV、融合解码图与历史匹配验证。
+[单路 SSD 续写实测](paper/logs/dec18-ssd-decode/)研究相邻层门控预测、跨 token 残差传输、专家驻留和自适应神经草稿验证。
 
 <p align="center"><img src="docs/assets/cluster.svg" alt="四机 DeepSeek 百万 token 持续生成曲线、Qwen SSD 弱扩展曲线" width="100%"></p>
 
@@ -272,6 +274,8 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --co
 
 长上下文或高并发受 KV 容量限制时，连续贪心 MoE 可使用 `--kv-bits 8`。每 32 个通道含 Q8 编码及 BF16 缩放、偏置，容量为 BF16 的 56.25%，由融合 Metal 注意力直接读取。30B 全模型的四路 16K 文档有效 KV 从 6 GiB 降到 3.375 GiB；实际四层四路解码快 1.12 倍。BF16 仍是默认精度，预填充和持久前缀页保留 BF16。
 
+单路 SSD 版 Qwen3-30B-A3B 默认使用当前激活与上一 token 的门控偏移预测下一层专家，保留即将用到的驻留专家，在当前层确定性读取之后预读 4–8 个高置信候选。512 MiB 专家缓存下，解释、故事分别从 2.99 提升到 3.85、从 3.18 提升到 4.21 tok/s，输出 ID 全同。见[普通续写对照](paper/logs/dec18-ssd-decode/)。
+
 Qwen 的稠密模型和投机解码走单请求路径。SSD 复制与结构化提取可开启历史匹配验证：
 
 ```bash
@@ -279,7 +283,16 @@ python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 --sp
 ```
 
 验证块中的多个候选 token 共用一次专家扫描，提交已验证的 KV 前缀。数字与 JSON 复制解码分别提速 5.24 倍和 3.97 倍，整请求提速 3.32 倍和 2.52 倍，输出 ID 全同；普通解释续写为 1.04 倍。`/stats` 的 `streamed_lookup` 提供候选、接受、输出 token 及专家读取量。详见[真实模型对照](paper/logs/dec18-five-optimizations/#5-prompt-lookup-verification-on-ssd)。
-驻留复制可使用 `--spec --spec-k 12`；实验性驻留神经草稿需要安装 `draft` 扩展，并传入 `--draft-model PATH --spec-k 4`。见[驻留草稿实验](paper/logs/qwen_h2h/online/)。
+普通续写中预测性较强的任务还可使用同词表的小型神经草稿，共享相邻位置的专家读取：
+
+```bash
+uv pip install -e '.[draft]'
+DRAFT=/path/to/Qwen3-0.6B-4bit
+python -m deepinfer_mac serve --backend qwen --model "$SLAB" --cache-gb 0.5 \
+  --draft-model "$DRAFT" --spec-k 8
+```
+
+SSD 神经草稿按置信度与实测专家扫描成本选择候选长度，以单位置的计算顺序验证目标 token，共享 Q4 权重读取，并根据已提交的真实路由更新复用历史。混合对话和多请求波次优先使用默认直接解码；见[单路 SSD 实测与专家缓存容量实验](paper/logs/dec18-ssd-decode/)。驻留复制可用 `--spec --spec-k 12`，驻留神经草稿可试 `--draft-model PATH --spec-k 4`，见[驻留草稿实验](paper/logs/qwen_h2h/online/)。
 
 ### 分布式索引与流水线
 
@@ -379,7 +392,7 @@ DeepSeek 实验记录每个 4,096-token 有界重放块的 Metal 峰值，最终
 | `--skip-miss 0.12` | 关闭 | decode 快 29%，一致率 88.8%，NLL +13%。 |
 | `--prefill-topk 4` | 关闭 | 最后 140 个 token 之外的 prompt token 只用 top-4 专家（有损；只对短到中等长度 prompt 有效）。 |
 | `DEEPINFER_CACHE_POLICY` | `cycle` | 专家替换策略。`cycle` 替换预计最晚被再次使用的专家（decode 按固定顺序循环经过各层）；`lru` 为旧策略。M3 Air 上的匹配 decode：4.5 GiB 时 +6%，3.0 GiB 时 +36%（此时 LRU 命中率跌到 6%）。 |
-| `--spec-k K` | 3 | DeepSeek：需求读完后预读下一层 K 个预测专家。Qwen 投机：最大候选宽度，SSD 复制可选 48。`0` 关闭对应功能。 |
+| `--spec-k K` | 3 | DeepSeek：需求读完后预读下一层 K 个预测专家。Qwen 投机：最大候选宽度，SSD 复制可选 48，小神经草稿可试 8。`0` 关闭对应功能。 |
 | `--lookahead K` | 关闭 | 与需求读取同时预读预测专家，用于消融实验，不是对已有需求优先预取方法的复现。 |
 | `--moe-topk N` | 6 | 所有 token 使用的专家数（有损）。 |
 | `--spec` | 关闭 | DeepSeek：DSpark 累积置信度草稿排序与实测吞吐选择；Qwen：驻留或 SSD 专家路径的历史匹配验证。 |

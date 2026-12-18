@@ -114,6 +114,27 @@ advance the cursor. The bonus or correction token anchors the next proposal, and
 copy span expands the window. The [full-depth A/B](../paper/logs/dec18-five-optimizations/#5-prompt-lookup-verification-on-ssd)
 measures 5.24× numeric-copy and 3.97× JSON-copy decode at a 512 MiB expert budget.
 This opt-in serial path and the default multi-request waves share the same expert store.
+
+For ordinary one-row SSD-backed Qwen3-30B-A3B decode, the adjacent-layer gate
+predicts expert IDs on the current normalized activation. Rescaling by the
+destination RMSNorm and adding half the preceding token's gate-logit
+displacement improves the forecast. The adaptive score margin admits four to
+eight reads behind exact demand and reserves likely next-layer hits. The true
+router still selects eight experts at every layer. The store distinguishes
+completed prefetch hits, later-demanded prefetched bytes, unused bytes and
+physical read submissions; completed compute pins retire at the evaluated
+target output.
+
+With `--draft-model PATH --spec-k 8` and a small same-vocabulary MLX-LM
+draft, the SSD verifier instead shares the union of required experts across
+tentative positions. It keeps the native one-row Qwen3 Q4 attention, routing,
+and reduction order; shared gate/up/down tiles produce multiple positions per
+lease. Its cost model calibrates proposal confidence and measured time per
+expert sweep. Only accepted input positions update the cache's logical
+cycle and anchor statistics. See the [full-depth ordinary generation
+measurements](../paper/logs/dec18-ssd-decode/) for direct, neural and
+memory-budget controls.
+
 Static YaRN uses the shared inverse-frequency table with precise Metal sine and cosine reduction for
 long positions, including ragged batches.
 

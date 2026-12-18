@@ -1,0 +1,6 @@
+{"case": "science", "slots": 202, "hit_rate": {"cycle-anchors": 0.31742424242424244, "cycle": 0.3196496212121212, "forecast-blended": 0.32012310606060607, "forecast-utility": 0.3103693181818182, "oracle": 0.434375}}
+{"case": "science", "slots": 404, "hit_rate": {"cycle-anchors": 0.46647727272727274, "cycle": 0.47102272727272726, "forecast-blended": 0.4712594696969697, "forecast-utility": 0.46505681818181815, "oracle": 0.640530303030303}}
+{"case": "science", "slots": 808, "hit_rate": {"cycle-anchors": 0.6422348484848485, "cycle": 0.6464962121212121, "forecast-blended": 0.6482954545454546, "forecast-utility": 0.6444602272727272, "oracle": 0.8002367424242425}}
+{"case": "history", "slots": 202, "hit_rate": {"cycle-anchors": 0.32073863636363636, "cycle": 0.32168560606060603, "forecast-blended": 0.3222064393939394, "forecast-utility": 0.3105113636363636, "oracle": 0.42930871212121213}}
+{"case": "history", "slots": 404, "hit_rate": {"cycle-anchors": 0.49266098484848486, "cycle": 0.49507575757575756, "forecast-blended": 0.4953125, "forecast-utility": 0.4891098484848485, "oracle": 0.6472064393939394}}
+{"case": "history", "slots": 808, "hit_rate": {"cycle-anchors": 0.6698863636363637, "cycle": 0.6762310606060606, "forecast-blended": 0.6775568181818182, "forecast-utility": 0.670501893939394, "oracle": 0.8253314393939394}}

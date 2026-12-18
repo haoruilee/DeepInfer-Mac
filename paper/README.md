@@ -9,6 +9,7 @@ Read the [current manuscript](main.pdf). It explains three decisions that make v
 | Same-M4 competitor comparisons (Qwen3-30B-A3B) | [Night 18: resident, HTTP and document controls](logs/night18/), [prior trials](logs/qwen_h2h/), [figure generator](figures/make_regimes.py) |
 | Queued SSD waves at 512 MiB, widths 16–512 | [Short bursts, sustained continuations and exact-answer checks](logs/night18/#512-streamed-qwen-requests) |
 | Mixed admissions, rolling slots, packed Q8 KV and compiled/verified decode | [Five serving optimizations, paired real-model replays](logs/dec18-five-optimizations/) |
+| Ordinary single-stream SSD generation | [Residual gate transport, reuse and neural verification](logs/dec18-ssd-decode/) |
 | Demand-first prefill, live refill and physical link experiments | [DeepSeek overnight measurements](logs/night18/), [mixed-length cohort launch](logs/night18/ragged-cohort.md) |
 | Real 524,288-token DeepSeek prefix and exact append | [Full-model replay protocol](logs/night18/#real-half-million-token-deepseek-prefix), [actual captured arrays](logs/night18/captures/) |
 | Exact sparse index component benchmarks, up to two million tokens | [Adaptive screening study](logs/dosa_gate/), [real-capture screening replays](logs/night18/captures/) |
@@ -141,5 +142,8 @@ The [five-optimization follow-up](logs/dec18-five-optimizations/) separates four
 component timings from full 48-layer task measurements. Its SSD prompt-lookup experiment compares
 numeric copying, an exact JSON record and an open-ended explanation with a 512 MiB expert slab;
 run `PYTHONPATH=. python experiments/qwen_streamed_lookup_ab.py "$SLAB" --width 48 --case copy --case structured --case explain`.
+The [single-stream SSD study](logs/dec18-ssd-decode/) records real open-ended
+continuations, adjacent and long-horizon expert forecasts, cache and I/O replays,
+and a cost-adaptive neural verifier with exact single-position arithmetic.
 The [warm-document comparisons](logs/night18/#cached-documents-over-the-http-service) report cached queries separately from cold seed builds.
 The [earlier single-Mac trials](logs/qwen_h2h/README.md) retain startup, repeated-request latency, MLX allocation, scored reconciliation and per-request tokens.
