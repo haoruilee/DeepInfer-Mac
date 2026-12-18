@@ -247,11 +247,14 @@ class Backend:
         batch = RollingBatch(self)
         additions = list(enumerate(chats))
         fork = self.wide_fork(chats) if len(chats) == _WIDE_FORK_ROWS else None
+        fresh = (self.fresh_batch(additions, len(chats))
+                 if fork is None and self.resident and not self.paged and len(chats) >= 8
+                 and all(compact_request(c) for c in chats) else None)
         try:
             while additions or batch.rows or batch.prefills:
-                events = batch.advance(additions, [], fork)
+                events = batch.advance(additions, [], fork, fresh)
                 additions = []
-                fork = None
+                fork = fresh = None
                 if events:
                     yield events
         finally:

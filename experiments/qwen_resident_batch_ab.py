@@ -12,7 +12,7 @@ from qwen_streamed_online import MIXED
 from qwen_streamed_burst import TOPICS
 
 
-def run(root, engine, count, rows=8, resident_prefill_tokens=256):
+def run(root, engine, count, rows=8, resident_prefill_tokens=None):
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
     typical = [f"Explain {topic} in five detailed paragraphs." for topic in TOPICS[:rows]]
@@ -79,8 +79,9 @@ def run(root, engine, count, rows=8, resident_prefill_tokens=256):
             return tokenizer.decode(row[:row.index(eos)] if eos in row else row).strip()
 
         score = [answer_text(row).casefold() == target.casefold() for row, (_, target) in zip(answers, tasks, strict=True)]
+        budget = (1024 if rows > 16 else 512 if rows > 8 else 256) if resident_prefill_tokens is None else resident_prefill_tokens
         return dict(engine=engine, mlx=version("mlx"), load_s=load_s, tokens=count, rows=rows,
-                    resident_prefill_tokens=resident_prefill_tokens if engine == "resident" else None,
+                    resident_prefill_tokens=budget if engine == "resident" else None,
                     input_ids=prompts, ids=ids, first_all_s=first_s, seconds=elapsed, peak_mlx_bytes=peak,
                     accuracy=sum(score), answers=[answer_text(row) for row in answers])
     finally:
@@ -94,7 +95,7 @@ if __name__ == "__main__":
     p.add_argument("model", type=Path)
     p.add_argument("--tokens", type=int, default=128)
     p.add_argument("--rows", type=int, choices=range(1, 33), default=8)
-    p.add_argument("--resident-prefill-tokens", type=int, default=256,
+    p.add_argument("--resident-prefill-tokens", type=int, default=None,
                    help="use the resident prefill kernel up to this total prompt length")
     args = p.parse_args()
     print(json.dumps(run(args.model.expanduser(), args.engine, args.tokens, args.rows, args.resident_prefill_tokens),

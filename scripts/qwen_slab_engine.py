@@ -1926,7 +1926,7 @@ class RollingKVState:
         a = self.a
         for cache in (self.k_cache, self.v_cache):
             for i in range(self.lo, self.hi):
-                old = cache.get(i)
+                old = cache.pop(i, None)
                 buf = mx.zeros((rows, a.n_kv_heads, cap, self.width), self.dtype)
                 for length, pairs in groups.items():
                     dst, src = zip(*pairs)
@@ -1935,11 +1935,16 @@ class RollingKVState:
                     else:
                         buf[mx.array(dst), :, :length] = old[mx.array(src), :, :length]
                     self.retained_copy_bytes += len(pairs) * length * a.n_kv_heads * self.width * self.dtype.size
+                del old
+                if cap >= 4096:
+                    mx.eval(buf)
                 cache[i] = buf
+        if cap >= 4096:
+            mx.clear_cache()
         self.capacity, self.max_cap = rows, cap
 
     def _expanded(self, required):
-        return self._rounded(max(required + 32, self.max_cap + max(32, self.max_cap // 4)))
+        return self._rounded(max(required + 32, self.max_cap + min(1024, max(32, self.max_cap // 4))))
 
     def _evaluate(self):
         mx.eval(*self.k_cache.values(), *self.v_cache.values())
@@ -1987,8 +1992,8 @@ class RollingKVState:
                     key, value = Q8.quantize_pair(key, value)
                 self.k_cache[i][dst:dst+1, :, :kv.length] = key
                 self.v_cache[i][dst:dst+1, :, :kv.length] = value
-            if self.kv_bits == 8 and arriving:
-                # Finish each layer's upload before packing the next one.
+            if arriving and (self.kv_bits == 8 or cap >= 4096):
+                # Finish each layer's upload before packing or copying the next one.
                 mx.eval(self.k_cache[i], self.v_cache[i])
         self.slots = [assigned[j] for j in order]
         self.positions = np.array([positions[j] for j in order], dtype=np.int32)
@@ -2246,7 +2251,7 @@ def slab_greedy_steps(model: QwenSlabModel, prompt_ids: list[int], max_new: int,
 
 
 def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_new: int, *, resident=False,
-                            resident_prefill_tokens=256):
+                            resident_prefill_tokens=None):
     """Yield (token IDs, logits) in input order for a fixed number of greedy steps per row."""
     if max_new <= 0:
         return
@@ -2256,6 +2261,8 @@ def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_
     slots = model.resident_slot_table() if resident else None
     lens = list(map(len, prompts))
     rows = len(lens)
+    if resident_prefill_tokens is None:
+        resident_prefill_tokens = 1024 if rows > 16 else 512 if rows > 8 else 256
     ragged = min(lens) != max(lens)
     h = model.embed([t for prompt in prompts for t in prompt])
     eps = model.a.rms_norm_eps
@@ -2264,7 +2271,9 @@ def slab_greedy_batch_steps(model: QwenSlabModel, prompts: list[list[int]], max_
     # kernels (different rounding), so preserve per-sequence attention.
     prefill_slots = slots if sum(lens) <= resident_prefill_tokens else None
     if prefill_slots is None or ragged or (rows > 1 and lens[0] < 16):
-        h, seq_kvs, _ = prefill_stage_batch(model, h, lens, resident_slots=prefill_slots)
+        h, seq_kvs, _ = prefill_stage_batch(
+            model, h, lens, resident_slots=prefill_slots,
+            group_fresh=prefill_slots is not None and rows > 8 and min(lens) >= 16)
         repeats = [1] * rows
         last = h[mx.array(np.cumsum(lens, dtype=np.int32) - 1)]
     else:
