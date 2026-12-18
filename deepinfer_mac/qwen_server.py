@@ -604,12 +604,16 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
     @app.get("/stats")
     async def metrics():
         backend = app.state.backend
-        stats["store_bytes"] = backend.model.store.stats["bytes"]
+        expert_io = backend.model.store.stats.copy()
+        stats["store_bytes"] = expert_io["bytes"]
         stats["mixed_steps"] = backend.mixed_steps
         stats["contiguous_kv_copy_bytes"] = backend.contiguous_kv_copy_bytes
         stats["peak_contiguous_kv_bytes"] = backend.peak_contiguous_kv_bytes
+        forecast = dict(predicted=sum(layer.forecast.predicted for layer in backend.model.layers.values()),
+                        matched=sum(layer.forecast.matched for layer in backend.model.layers.values()))
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
                     paged=backend.paged, kv_bits=backend.kv_bits, streamed_lookup=vars(backend.lookup_stats),
+                    expert_io=expert_io, route_forecast=forecast,
                     peak_shared_pages=backend.peak_shared_pages,
                     peak_borrowed_pages=backend.peak_borrowed_pages)
 

@@ -2648,7 +2648,7 @@ def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk
     # expand quickly to the configured maximum.
     window, cooldown = min(4, draft_tokens), 0
     direct_rate = None
-    neural_pause, empty_trials = 0, 0
+    neural_pause = 0
     store = model.store
     while left:
         draft = lookup.propose(history, min(left-1, window)) if left > 1 and not cooldown else []
@@ -2672,13 +2672,12 @@ def slab_lookup_steps(model, prompt_ids, max_new, draft_tokens, *, prefill_chunk
             stats.draft_seconds += draft_elapsed
             stats.neural_trials += 1
             neural_span = bool(draft)
-            if neural_span:
-                empty_trials = 0
-            else:
-                empty_trials += 1
-                # Resume with the intervening true tokens in one cheap
-                # draft prefill instead of probing every low-confidence token.
-                neural_pause = min(5, empty_trials + 1)
+            if not neural_span:
+                # Repoll a cheap draft on the next token: even short gaps in
+                # confidence can be followed by a long predictable span.
+                # Space expensive empty probes to around 10% of direct
+                # decode time, resuming on the intervening true prefix.
+                neural_pause = min(5, math.ceil(draft_elapsed / (0.10 * direct_rate)))
         then, before = time.perf_counter(), store.stats["bytes"]
         if draft:
             source_next = lookup.source + len(draft) if lookup.source is not None else len(history)

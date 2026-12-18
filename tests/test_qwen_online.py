@@ -328,6 +328,8 @@ def test_online_refill_preserves_independent_streams(tokenized_slab, paged, stre
             if streamed:
                 assert stats["prefix_bytes"] == 0
                 assert stats["scheduler"]["store_bytes"] > 0
+                assert stats["expert_io"]["bytes"] == stats["scheduler"]["store_bytes"]
+                assert stats["expert_io"]["io_requests"] > 0
                 assert stats["scheduler"]["mixed_steps"] > 0
                 # The ninth, long request arrives behind a full eight-row
                 # wave and must not replace a still-live high-numbered slot.

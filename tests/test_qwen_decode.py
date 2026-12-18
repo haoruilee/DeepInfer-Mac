@@ -196,15 +196,19 @@ def test_streamed_neural_verification_reanchors_after_rejection(tmp_path, monkey
         expected = list(q.slab_greedy_steps(model, prompt, length))
         tokens = [t for t, _ in expected]
         trims = []
+        probes = []
 
         class Draft:
             attempts = 0
 
             def propose_adaptive(self, history, limit, permits, eos):
                 self.attempts += 1
+                probes.append(len(history))
+                if self.attempts == 1:
+                    return [], []
                 n = len(history) - len(prompt)
                 draft = tokens[n:n+min(2, limit)]
-                if self.attempts == 1:
+                if self.attempts == 2:
                     draft[0] = (draft[0] + 1) % model.a.vocab_size
                 return draft, [0.99] * len(draft)
 
@@ -216,6 +220,7 @@ def test_streamed_neural_verification_reanchors_after_rejection(tmp_path, monkey
         stats = q.StreamLookupStats()
         actual = list(q.slab_lookup_steps(model, prompt, length, 4, draft_model=object(), stats=stats))
         assert [t for t, _ in actual] == tokens
+        assert probes[1] == probes[0] + 1
         assert trims and stats.neural_blocks >= 2 and stats.neural_accepted > 0
     finally:
         model.close()

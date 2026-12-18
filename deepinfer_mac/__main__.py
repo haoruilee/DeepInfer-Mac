@@ -132,7 +132,7 @@ def main(argv=None):
         p.add_argument("--prefill-chunk", type=int,
                        help="prompt tokens per prefill chunk (DeepSeek single-request default: 4096, Qwen resident: 256)")
         p.add_argument("--lookahead", type=int, default=0, help="prefetch the k most confident next-layer experts (0 = off)")
-        p.add_argument("--spec-k", type=int, default=3, help="DeepSeek idle-window expert read-ahead; Qwen maximum prompt-lookup draft width (0 = off)")
+        p.add_argument("--spec-k", type=int, default=3, help="DeepSeek idle-window expert read-ahead; Qwen maximum verification draft width (0 = off)")
         if name == "chat":
             p.add_argument("--think", action="store_true")
             p.add_argument("--effort", choices=["high", "max"], default=None, help="reasoning effort in thinking mode (API default: high = 75)")
@@ -147,7 +147,7 @@ def main(argv=None):
                            help="maximum SSD-streamed Qwen compact wave (default: 16)")
             p.add_argument("--resident-compact-rows", type=int, choices=(4, 8, 16, 32),
                            help="maximum Qwen resident compact wave (default: 4)")
-            p.add_argument("--draft-model", help="optional MLX-LM Qwen draft checkpoint for resident chat")
+            p.add_argument("--draft-model", help="optional same-vocabulary MLX-LM Qwen draft checkpoint for resident or SSD-backed generation")
             p.add_argument("--host", default="127.0.0.1")
             p.add_argument("--port", type=int, default=8000)
             p.add_argument("--rows", type=int, choices=range(1, 9), default=1,
