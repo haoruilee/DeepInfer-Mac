@@ -4,7 +4,7 @@ Run from the repository root:
 PYTHONPATH=. python experiments/qwen_metal_decode_ab.py "$SLAB"
 
 Teacher-forced tokens and prompts are taken from the published 32-row run.
-Stage timing excludes model loading, prompt prefill and the first four steps.
+Stage timing excludes model loading, prompt prefill and the first eight steps.
 It measures a component of generation, rather than whole-model throughput.
 """
 import argparse
@@ -24,6 +24,8 @@ from scripts import qwen_slab_engine as q
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "paper/logs/night18/qwen30-resident-32.jsonl"
 RUN = "qwen-product32r-fixed-32"
+STEPS = 96
+WARMUP = 8
 
 
 @mx.compile
@@ -52,17 +54,17 @@ def wave(model, kvs, count):
                          ragged=len({kv.length for kv in kvs}) > 1)
 
 
-def replay(model, kvs, tokens, slots, legacy, count=30, audit=False):
+def replay(model, kvs, tokens, slots, separated, legacy, audit=False):
     rows = len(kvs)
     originals = [(layer.attn, layer.attn.project_qkv) for layer in model.layers.values()]
-    if legacy and rows == 1:
-        for attn, _ in originals:
-            attn.project_qkv = lambda x, *, decode=False, at=attn: (at.q_proj(x), at.k_proj(x), at.v_proj(x))
+    if legacy:
+        for (attn, _), projections in zip(originals, separated, strict=True):
+            attn.project_qkv = lambda x, *, decode=False, p=projections: tuple(proj(x) for proj in p)
     try:
-        state = wave(model, kvs, count)
+        state = wave(model, kvs, STEPS)
         hidden = []
-        for j in range(count):
-            if j == 4:
+        for j in range(STEPS):
+            if j == WARMUP:
                 start = perf_counter()
             h = model.embed([row[j] for row in tokens])
             if legacy and rows > 1:
@@ -72,7 +74,7 @@ def replay(model, kvs, tokens, slots, legacy, count=30, audit=False):
             mx.eval(h)
             if audit:
                 hidden.append(np.array(h.astype(mx.float32)))
-        ms = (perf_counter() - start) * 1000 / (count - 4)
+        ms = (perf_counter() - start) * 1000 / (STEPS - WARMUP)
         if audit:
             return hidden + [np.array(x.astype(mx.float32))
                              for cache in (state.k_cache, state.v_cache) for x in cache.values()]
@@ -135,11 +137,19 @@ def main():
     try:
         assert (model.a.dim, model.a.n_experts, model.a.top_k) == (2048, 128, 8)
         slots = model.resident_slot_table()
+        # The baseline uses the original independent projection buffers,
+        # rather than inheriting the packed candidate's storage layout.
+        separated = []
+        for i in model.layers:
+            dense = mx.load(str(slab / "dense" / f"L{i:02d}.safetensors"))
+            projections = [q.QwenLinear(dense, f"self_attn.{name}_proj") for name in ("q", "k", "v")]
+            mx.eval(*(x for p in projections for x in (p.w, p.s, p.b)))
+            separated.append(projections)
         print(json.dumps(dict(kind="environment", revision=subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
             mlx=version("mlx"), macos=platform.mac_ver()[0], device=mx.device_info(),
             model="Qwen3-30B-A3B affine 4-bit", real_weights=True, layer_range=[0, 4],
-            source=str(SOURCE.relative_to(ROOT)), source_run=RUN, measured_steps=26)), flush=True)
+            source=str(SOURCE.relative_to(ROOT)), source_run=RUN, measured_steps=STEPS - WARMUP)), flush=True)
         for rows in (1, 16, 24, 32):
             prompts, tokens = record["input_ids"][:rows], record["ids"][:rows]
             lens = [len(p) for p in prompts]
@@ -151,14 +161,14 @@ def main():
             if rows > 1:
                 print(json.dumps(dict(kind="router_plan", rows=rows,
                                       **router_ab(model, slots, kvs, tokens))), flush=True)
-            before = replay(model, kvs, tokens, slots, True, count=10, audit=True)
-            after = replay(model, kvs, tokens, slots, False, count=10, audit=True)
+            before = replay(model, kvs, tokens, slots, separated, True, audit=True)
+            after = replay(model, kvs, tokens, slots, separated, False, audit=True)
             error = max(float(np.max(np.abs(a - b))) for a, b in zip(before, after, strict=True))
             times = {"before": [], "after": []}
             for name, legacy in (("before", True), ("after", False), ("after", False), ("before", True)):
-                times[name].append(replay(model, kvs, tokens, slots, legacy))
+                times[name].append(replay(model, kvs, tokens, slots, separated, legacy))
             print(json.dumps(dict(kind="four_layer_decode", rows=rows,
-                                  candidate="packed_qkv" if rows == 1 else "simd_router",
+                                  candidate="packed_qkv" if rows == 1 else "simd_router_and_packed_views",
                                   max_hidden_and_kv_diff=error, milliseconds=times,
                                   speedup=float(np.mean(times["before"]) / np.mean(times["after"])),
                                   peak_mlx_bytes=mx.get_peak_memory())), flush=True)
