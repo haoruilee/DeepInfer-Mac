@@ -267,7 +267,10 @@ def rebuild(root):
             n = job["node"]
             entry = good.get(n)
             if entry is None:
-                result["nodes"][n] = dict(status=latest.get(n, {}).get("status","pending"),
+                status = latest.get(n, {}).get("status", "pending")
+                if case["coupled"] and status == "ok":
+                    status = "unpaired"
+                result["nodes"][n] = dict(status=status,
                                           reason=latest.get(n, {}).get("reason"))
                 continue
             try:
@@ -278,7 +281,8 @@ def rebuild(root):
                 raw[n] = data
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 result["nodes"][n] = dict(status="invalid", reason=str(exc))
-        result["status"] = "ok" if all(n["status"]=="ok" for n in result["nodes"].values()) else "partial"
+        statuses = {n["status"] for n in result["nodes"].values()}
+        result["status"] = next(iter(statuses)) if len(statuses) == 1 else "partial"
         if result["status"] == "ok" and case["kind"].endswith("-pipe"):
             try:
                 m, seq = pipeline_tokens(dirs)

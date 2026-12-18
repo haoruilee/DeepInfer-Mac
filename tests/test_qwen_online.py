@@ -279,7 +279,8 @@ def tokenized_slab(tmp_path):
     return root
 
 
-def test_benchmark_pipeline_dumps_align_across_schedules(tokenized_slab, tmp_path):
+@pytest.mark.parametrize("prompts_per_wave", [1, 2])
+def test_benchmark_pipeline_dumps_align_across_schedules(tokenized_slab, tmp_path, prompts_per_wave):
     import os
     from pathlib import Path
     import socket
@@ -308,7 +309,8 @@ def test_benchmark_pipeline_dumps_align_across_schedules(tokenized_slab, tmp_pat
                 process.wait()
 
     single = tmp_path/"single"
-    finish(start(["single", tokenized_slab, "--rows", 8, "--prompts", 4, "--steps", 4, *common], single), single)
+    finish(start(["single", tokenized_slab, "--rows", 8, "--prompts", 2*prompts_per_wave,
+                  "--steps", 4, *common], single), single)
     control = pipeline_tokens([single])
     for schedule in ("wave", "flexgen"):
         with socket.socket() as probe:
@@ -316,7 +318,7 @@ def test_benchmark_pipeline_dumps_align_across_schedules(tokenized_slab, tmp_pat
             port = probe.getsockname()[1]
         dirs = [tmp_path/f"{schedule}-{r}" for r in range(2)]
         procs = [start(["pipe", tokenized_slab, r, "127.0.0.1,127.0.0.1", "0-2,3-6", 4, 2, 4,
-                        "--prompts", 2, "--distinct-waves", 1, "--schedule", schedule, "--port", port,
+                        "--prompts", prompts_per_wave, "--distinct-waves", 1, "--schedule", schedule, "--port", port,
                         *common], d) for r, d in enumerate(dirs)]
         try:
             for process, d in zip(procs, dirs):

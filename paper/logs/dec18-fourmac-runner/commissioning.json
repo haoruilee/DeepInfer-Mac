@@ -1,0 +1,280 @@
+{
+  "revision": "2c5516b4761938d94d3d669b42cb85dff6378c2d",
+  "profile": "smoke",
+  "chip": "Apple M4",
+  "memory_gib": 24,
+  "physical_workers": 1,
+  "cases": {
+    "ssd-ordinary-abba": {
+      "status": "ok",
+      "rows": [
+        {
+          "prompt": "explain",
+          "activation": 0,
+          "draft": 0,
+          "repetitions": 2,
+          "tokens": 22,
+          "cache_gib": 0.5,
+          "decode_tok_s": 2.661993872650222,
+          "expert_gb_per_token": 0.846692352,
+          "wait_ms_per_token": 259.77127500068906,
+          "forecast_predicted": 0,
+          "forecast_matched": 0,
+          "accepted": 0,
+          "proposed": 0,
+          "peak_mlx_gib": 1.3209163658320904,
+          "exact_ids": true
+        },
+        {
+          "prompt": "explain",
+          "activation": 8,
+          "draft": 0,
+          "repetitions": 2,
+          "tokens": 22,
+          "cache_gib": 0.5,
+          "decode_tok_s": 3.6498503110652107,
+          "expert_gb_per_token": 0.8179786472727273,
+          "wait_ms_per_token": 170.27655054434118,
+          "forecast_predicted": 5726,
+          "forecast_matched": 5598,
+          "accepted": 0,
+          "proposed": 0,
+          "peak_mlx_gib": 1.3209163658320904,
+          "exact_ids": true
+        },
+        {
+          "prompt": "story",
+          "activation": 0,
+          "draft": 0,
+          "repetitions": 2,
+          "tokens": 22,
+          "cache_gib": 0.5,
+          "decode_tok_s": 2.9856635897064097,
+          "expert_gb_per_token": 0.7414891985454545,
+          "wait_ms_per_token": 222.89106107994238,
+          "forecast_predicted": 0,
+          "forecast_matched": 0,
+          "accepted": 0,
+          "proposed": 0,
+          "peak_mlx_gib": 1.3208612315356731,
+          "exact_ids": true
+        },
+        {
+          "prompt": "story",
+          "activation": 8,
+          "draft": 0,
+          "repetitions": 2,
+          "tokens": 22,
+          "cache_gib": 0.5,
+          "decode_tok_s": 4.02003197210442,
+          "expert_gb_per_token": 0.7052954530909091,
+          "wait_ms_per_token": 144.85843513499606,
+          "forecast_predicted": 6048,
+          "forecast_matched": 5926,
+          "accepted": 0,
+          "proposed": 0,
+          "peak_mlx_gib": 1.3206323496997356,
+          "exact_ids": true
+        }
+      ],
+      "resources": {
+        "forecast": {
+          "wall_s": 55.315973874996416,
+          "max_rss_bytes": 1255882752,
+          "peak_footprint_bytes": 1669662448,
+          "swap_before": "total = 14336.00M  used = 12863.50M  free = 1472.50M  (encrypted)",
+          "swap_after": "total = 14336.00M  used = 12839.50M  free = 1496.50M  (encrypted)",
+          "swapouts": 0,
+          "host_nand_read_gb": 144.543350784
+        }
+      }
+    },
+    "dosa-real-index": {
+      "status": "ok",
+      "rows": [
+        {
+          "capture": "m4-layer2-393216-coherent16.npz",
+          "mode": "tiled",
+          "queries": 16,
+          "keys": 196736,
+          "topk": 512,
+          "median_ms": 15.575353929307312,
+          "exact_dense": true,
+          "exact_capture": true,
+          "trials": [
+            {
+              "ms": 16.24395791441202,
+              "profile": {},
+              "peak_mlx_bytes": 264654564,
+              "truth_mismatches": 0,
+              "dense_mismatches": 0
+            },
+            {
+              "ms": 14.906749944202602,
+              "profile": {},
+              "peak_mlx_bytes": 264654564,
+              "truth_mismatches": 0,
+              "dense_mismatches": 0
+            }
+          ]
+        },
+        {
+          "capture": "m4-layer2-393216-coherent16.npz",
+          "mode": "default",
+          "queries": 16,
+          "keys": 196736,
+          "topk": 512,
+          "median_ms": 15.682125522289425,
+          "exact_dense": true,
+          "exact_capture": true,
+          "trials": [
+            {
+              "ms": 16.415084013715386,
+              "profile": {},
+              "peak_mlx_bytes": 264654564,
+              "truth_mismatches": 0,
+              "dense_mismatches": 0
+            },
+            {
+              "ms": 14.949167030863464,
+              "profile": {},
+              "peak_mlx_bytes": 264654564,
+              "truth_mismatches": 0,
+              "dense_mismatches": 0
+            }
+          ]
+        },
+        {
+          "capture": "m4-layer2-393216-coherent16.npz",
+          "mode": "early",
+          "queries": 16,
+          "keys": 196736,
+          "topk": 512,
+          "median_ms": 20.456792030017823,
+          "exact_dense": true,
+          "exact_capture": true,
+          "trials": [
+            {
+              "ms": 21.98404201772064,
+              "profile": {
+                "query_cosine": [
+                  0.6413760781288147
+                ],
+                "pilot_failed_rows": [
+                  0
+                ],
+                "slabs": [
+                  {
+                    "rows": 16,
+                    "keys": 196693,
+                    "overflow": 1,
+                    "exact_survivors": 154755,
+                    "peak": 26980,
+                    "hot": 2048,
+                    "fused": false,
+                    "dense_recovery": false
+                  }
+                ]
+              },
+              "peak_mlx_bytes": 179819836,
+              "truth_mismatches": 0,
+              "dense_mismatches": 0
+            },
+            {
+              "ms": 18.929542042315006,
+              "profile": {
+                "query_cosine": [
+                  0.6413760781288147
+                ],
+                "pilot_failed_rows": [
+                  0
+                ],
+                "slabs": [
+                  {
+                    "rows": 16,
+                    "keys": 196693,
+                    "overflow": 1,
+                    "exact_survivors": 154755,
+                    "peak": 26980,
+                    "hot": 2048,
+                    "fused": false,
+                    "dense_recovery": false
+                  }
+                ]
+              },
+              "peak_mlx_bytes": 179819836,
+              "truth_mismatches": 0,
+              "dense_mismatches": 0
+            }
+          ]
+        }
+      ],
+      "resources": {
+        "run": {
+          "wall_s": 19.352424667100422,
+          "max_rss_bytes": 245710848,
+          "peak_footprint_bytes": 741131128,
+          "swap_before": "total = 14336.00M  used = 12839.50M  free = 1496.50M  (encrypted)",
+          "swap_after": "total = 14336.00M  used = 12839.50M  free = 1496.50M  (encrypted)",
+          "swapouts": 0,
+          "host_nand_read_gb": 0.276443136
+        }
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "group": "dosa-real-index",
+      "node": "m4-local",
+      "capture": "m4-layer2-393216-coherent16.npz",
+      "baseline": "tiled",
+      "arm": "default",
+      "speedup": 0.9931915101157457,
+      "exact_ids": true,
+      "exact_capture": true,
+      "pass": true
+    },
+    {
+      "group": "dosa-real-index",
+      "node": "m4-local",
+      "capture": "m4-layer2-393216-coherent16.npz",
+      "baseline": "tiled",
+      "arm": "early",
+      "speedup": 0.7613781235323895,
+      "exact_ids": true,
+      "exact_capture": true,
+      "pass": true
+    },
+    {
+      "group": "ssd-ordinary-abba",
+      "node": "m4-local",
+      "prompt": "explain",
+      "baseline_tok_s": 2.661993872650222,
+      "tok_s": 3.6498503110652107,
+      "speedup": 1.3710964358574953,
+      "expert_gb_before": 0.846692352,
+      "expert_gb_after": 0.8179786472727273,
+      "exact_ids": true,
+      "pass": true
+    },
+    {
+      "group": "ssd-ordinary-abba",
+      "node": "m4-local",
+      "prompt": "story",
+      "baseline_tok_s": 2.9856635897064097,
+      "tok_s": 4.02003197210442,
+      "speedup": 1.3464450536102508,
+      "expert_gb_before": 0.7414891985454545,
+      "expert_gb_after": 0.7052954530909091,
+      "exact_ids": true,
+      "pass": true
+    }
+  ],
+  "resume": {
+    "completed_cases_retained": [
+      "ssd-ordinary-abba",
+      "dosa-real-index"
+    ],
+    "new_attempts": 0
+  }
+}
