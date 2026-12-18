@@ -11,6 +11,9 @@
   pages, layer-local private prefill reclamation, and batched short suffixes of warm documents.
   Four 25,776-token warm queries fell from 12.94 to 3.05–3.22 s. Paged attention stays opt-in;
   the static-YaRN 41K lossless BF16 experiment remains a separate patch.
+- **Qwen numerical parity:** share layer-local prefill gather geometry between resident and
+  single-group streamed execution, retain the tail and first token of completed prompts in the
+  contiguous prompt cache, and use precise inverse-frequency YaRN rotation on Metal.
 - **DeepSeek prefill:** demand-first double buffering, wider prefill blocks and fused mHC mixing.
   The 4,096-token matched TTFT fell from 124.96 to 71.54 s with identical output IDs.
 - **Exact indexer:** aligned tiled scoring, cheaper certificate norms and negative-head sign votes,

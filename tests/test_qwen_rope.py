@@ -32,3 +32,16 @@ def test_yarn_prefill_and_ragged_decode_share_the_frequency_table():
             angle = position / (divisor * 1e6 ** (channel / 64))
             expected = (1 + 0.1 * math.log(4)) * (left * math.cos(angle) - right * math.sin(angle))
             np.testing.assert_allclose(rotated[0, 0, 0, channel].item(), expected, atol=2e-5)
+
+    # Check a strided multi-token block against precise trig of the FP32
+    # phases; the same position must rotate identically in prefill and decode.
+    block = mx.broadcast_to(text, (3, 2, 1, 128)).transpose(0, 2, 1, 3)
+    actual = yarn._rotate(block, mx.array(positions, mx.int32))
+    inverse = np.array(yarn.rope_inverse)
+    source = np.array(block * yarn.rope_amplitude)
+    phase = (np.array(positions, dtype=np.float32)[:, None, None]
+             + np.arange(2, dtype=np.float32)[None, :, None]) * inverse[None, None, :]
+    sine, cosine = np.sin(phase.astype(np.float64))[:, None], np.cos(phase.astype(np.float64))[:, None]
+    a, b = np.split(source, 2, axis=-1)
+    expected = np.concatenate((a * cosine - b * sine, b * cosine + a * sine), axis=-1)
+    np.testing.assert_allclose(np.array(actual), expected, atol=2e-5, rtol=0)

@@ -31,6 +31,29 @@ def test_pages_share_ancestors_and_evict_leaves():
         assert restored.v[0].reshape(-1).tolist() == [-t for t in tokens]
 
 
+def test_completed_prompt_pages_reuse_tail_and_first_token():
+    cache = PromptPages(page_size=2, budget=32)
+
+    def store(last, first):
+        x = mx.array([10, 11, last]).reshape(1, 1, -1, 1)
+        cache.store(None, [10, 11, last], qwen.SeqKV(3, {0: x}, {0: -x}), first)
+
+    store(12, 42)
+    store(13, 43)
+    first, pages = cache.lookup_complete(None, [10, 11, 12])
+    restored = cache.restore(pages)
+    assert first == 42
+    assert restored.length == 3
+    assert restored.k[0].reshape(-1).tolist() == [10, 11, 12]
+    assert restored.v[0].reshape(-1).tolist() == [-10, -11, -12]
+    assert cache.used == 32
+    store(14, 44)
+    assert cache.lookup_complete(None, [10, 11, 13]) is None
+    assert cache.lookup_complete(None, [10, 11, 12])[0] == 42
+    assert cache.lookup_complete(None, [10, 11, 14])[0] == 44
+    assert len(cache.lookup(None, [10, 11, 14, 15])) == 1
+
+
 def test_expert_affinity_has_bounded_bypass():
     jobs = [(Chat(messages=[dict(role="user", content=str(n))]), ReplyQueue()) for n in range(3)]
     history = {Backend.family(chat): {i} for i, (chat, _) in enumerate(jobs)}
@@ -223,6 +246,7 @@ def test_resident_compact_wave_refills_and_drains_for_long_prompt(tokenized_slab
             assert stats["max_rows"] == width
             assert stats["refills"] >= 2
             assert stats["completed"] == 2 * len(jobs) + 1
+            assert (await client.get("/stats")).json()["reused_tokens"] >= jobs[-1][1]
 
     asyncio.run(run())
 

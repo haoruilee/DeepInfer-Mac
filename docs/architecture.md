@@ -75,7 +75,10 @@ and can grow to 512. A compact request is one message of at most 256 UTF-8 bytes
 of 128 tokens. The streamed 128-request study finished in 17.15 s rather than 99.01 s at width 16.
 At width 512, first completion arrives later even though the whole burst finishes sooner.
 
-`deepinfer_mac/qwen_pages.py` keeps up to 256 MiB of immutable 64-token prompt pages. The opt-in
+`deepinfer_mac/qwen_pages.py` keeps up to 256 MiB of immutable 64-token prompt pages. For contiguous
+resident serving, a completed prompt that fits this cache shares those pages and retains its final
+tail and first greedy token. An exact repeat can enter decode at once, with its original prompt KV.
+The opt-in
 `--paged-attention` path in `deepinfer_mac/paged_attention.py` borrows full contiguous prefix pages
 and allocates only the private tails, on demand. It can release long private prefill layers after
 using them. Up to eight short suffixes of one already-warm long document can prefill together.
@@ -83,6 +86,8 @@ The four-query, 25,776-token warm lookup took 3.05–3.22 s with page borrowing 
 Paged attention remains off by default; changing reduction order can change tokens. The static-YaRN
 41K BF16 prefix compression is a separate [experimental patch](../paper/logs/night18/#qwen-41k-context),
 while the released cache supports the contiguous and shared-page paths.
+Static YaRN uses the shared inverse-frequency table with precise Metal sine and cosine reduction for
+long positions, including ragged batches.
 
 ## Exact sparse indexing
 

@@ -83,7 +83,7 @@ class QwenArgs:
                              scaling.get("beta_fast", 32), scaling.get("beta_slow", 1))
         ramp = 0.1 * math.log(factor)
         amplitude = scaling.get("attention_factor", 1.0 + ramp)
-        return None, mx.array(1.0 / inverse), float(amplitude)
+        return None, mx.array(inverse), float(amplitude)
 
     @classmethod
     def from_config(cls, cfg: dict) -> "QwenArgs":
@@ -230,6 +230,35 @@ class RaggedCursor:
         self.mask = mx.arange(self.limit, dtype=mx.int32)[None, None, None, :] <= self.offsets[:, None, None, None]
 
 
+@lru_cache(maxsize=1)
+def _yarn_rope_kernel():
+    """Rotate split-half Qwen heads using inverse frequencies and precise range reduction."""
+    return mx.fast.metal_kernel(
+        name="qwen_yarn_rope",
+        input_names=["x", "inverse", "offsets"],
+        output_names=["rotated"],
+        ensure_row_contiguous=False,
+        source="""
+            uint i = thread_position_in_grid.x;
+            uint half_dim = x_shape[3] / 2;
+            uint pair = i % half_dim;
+            uint row = i / half_dim;
+            uint pos = row % x_shape[2];
+            uint head = (row / x_shape[2]) % x_shape[1];
+            uint batch = row / (x_shape[2] * x_shape[1]);
+            uint start = offsets_shape[0] == 1 ? 0 : batch;
+            float angle = float(offsets[start * offsets_strides[0]] + int(pos)) * inverse[pair];
+            float cosine;
+            float sine = metal::precise::sincos(angle, cosine);
+            size_t base = batch * x_strides[0] + head * x_strides[1] + pos * x_strides[2];
+            float a = float(x[base + pair * x_strides[3]]);
+            float b = float(x[base + (pair + half_dim) * x_strides[3]]);
+            size_t dest = size_t(row) * x_shape[3] + pair;
+            rotated[dest] = a * cosine - b * sine;
+            rotated[dest + half_dim] = b * cosine + a * sine;
+        """, header="#pragma clang fp contract(off)\n")
+
+
 class QwenGQA:
     """Standard Grouped-Query Attention with Qwen3 per-head RMSNorm (`q_norm`, `k_norm`) and RoPE."""
 
@@ -242,13 +271,22 @@ class QwenGQA:
         self.q_norm = d[f"{prefix}.q_norm.weight"]
         self.k_norm = d[f"{prefix}.k_norm.weight"]
         self.scale = a.head_dim**-0.5
-        self.rope_base, self.rope_freqs, self.rope_amplitude = a.rope_parameters
+        self.rope_base, self.rope_inverse, self.rope_amplitude = a.rope_parameters
 
     def _rotate(self, x, position):
+        if self.rope_inverse is None:
+            return mx.fast.rope(x, self.a.head_dim, traditional=False, base=self.rope_base,
+                                scale=1.0, offset=position)
         if self.rope_amplitude != 1.0:
             x = x * self.rope_amplitude
-        return mx.fast.rope(x, self.a.head_dim, traditional=False, base=self.rope_base,
-                            scale=1.0, offset=position, freqs=self.rope_freqs)
+        # Multiply by inverse frequencies and use precise range reduction:
+        # long-position phases must agree across Metal GPU generations.
+        offsets = mx.array(position, mx.int32).reshape(-1)
+        pairs = x.size // 2
+        return _yarn_rope_kernel()(
+            inputs=[x, self.rope_inverse, offsets],
+            grid=(pairs, 1, 1), threadgroup=(min(256, pairs), 1, 1),
+            output_shapes=[x.shape], output_dtypes=[x.dtype])[0]
 
     def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False,
                     fork_mask=None) -> tuple[mx.array, mx.array, mx.array]:
@@ -857,6 +895,10 @@ def _reduce_streamed_pairs(pairs, weights):
     return (pairs.astype(mx.float32) * weights[..., None]).sum(axis=1).astype(pairs.dtype)
 
 
+def _projection_window(projections, lo, hi):
+    return tuple(None if p is None else (*(x[lo:hi] for x in p[:3]), p[3]) for p in projections)
+
+
 class QwenSlabLayer:
     def __init__(
         self,
@@ -910,9 +952,7 @@ class QwenSlabLayer:
             if slots is bound:
                 # Large sorted gathers use the layer's expert count to
                 # choose a GEMM. Expose its contiguous run, not all layers.
-                projections = tuple(
-                    None if p is None else (*(x[lo:hi] for x in p[:3]), p[3])
-                    for p in projections)
+                projections = _projection_window(projections, lo, hi)
                 return local, projections
         return slots, projections
 
@@ -1051,6 +1091,17 @@ class QwenSlabLayer:
             else:
                 slab, slots = st.get_slots(self.key, group)
                 p1, p3, p2 = slab.moe_projections()
+                if last_ids is None and h.shape[0] >= 64 and len(groups) == 1:
+                    # A single prefill group can use the same layer-local
+                    # gather geometry as resident prefill. Match the GEMM
+                    # dispatch even when the request entered through SSD I/O.
+                    with st.lock:
+                        physical = [slab.lru.get((self.key, e)) for e in range(self.a.n_experts)]
+                    if None not in physical:
+                        lo, hi = min(physical), max(physical) + 1
+                        if hi - lo == len(physical):
+                            p1, p3, p2 = _projection_window((p1, p3, p2), lo, hi)
+                            slots = [slot - lo for slot in slots]
 
             slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
             if len(groups) == 1:
@@ -1838,6 +1889,16 @@ class QwenSession:
             self.prefix = self.prefix[:n]
             self.kv = self.kv.prefix(n) if n else None
         return n
+
+    def replay_prompt(self, first, max_new):
+        """Continue an exact cached prompt without rerunning its final prefill."""
+        yield first
+        if max_new > 1:
+            model = self.model
+            ws = WaveKVState(model.a, [self.kv], [1], model.lo, model.hi, max_new=max_new)
+            slots = model.resident_slot_table()
+            for ids, _ in _decode_steps(model, ws, slots, mx.array([first]), max_new - 1):
+                yield ids[0]
 
     def steps(self, suffix, max_new, *, draft_tokens=0, draft_model=None, retain_prompt=False):
         """Yield token IDs. Supply only the new tokens following the fixed prefix."""

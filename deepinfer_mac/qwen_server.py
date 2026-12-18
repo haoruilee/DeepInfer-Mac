@@ -146,8 +146,27 @@ class Backend:
                 self.session.prefix = ids[:self.reused]
         return ids[self.reused:]
 
-    def save_prompt(self):
-        return self.pages.store(self.system, self.session.prefix, self.session.kv)
+    def restore_complete_prompt(self, encoded):
+        # Exact terminal replay uses a contiguous KV snapshot. The opt-in
+        # paged path keeps its shared prefixes and private suffix prefill.
+        if self.paged:
+            return None
+        system, ids = encoded
+        hit = self.pages.lookup_complete(system, ids)
+        if hit is None:
+            return None
+        first, pages = hit
+        if self.session is None or self.system != system:
+            self.session = qwen.QwenSession(self.model, [], prefill_chunk=self.prefill_chunk or 256)
+        self.system = system
+        self.session.prefix = list(ids)
+        self.session.kv = self.pages.restore(pages)
+        self.reused = len(ids)
+        return first
+
+    def save_prompt(self, first=None):
+        return self.pages.store(self.system, self.session.prefix, self.session.kv,
+                                None if self.paged else first)
 
     @staticmethod
     def family(chat):
@@ -162,17 +181,22 @@ class Backend:
             self.history.popitem(last=False)
 
     def generate(self, chat):
-        suffix = self.prepare(chat)
-        if self.resident:
+        encoded = self.encode(chat)
+        first = self.restore_complete_prompt(encoded) if self.resident and not self.draft_tokens else None
+        if first is not None:
+            stream = self.session.replay_prompt(first, chat.max_tokens)
+        elif self.resident:
+            suffix = self.prepare(chat, encoded=encoded)
             stream = self.session.steps(suffix, chat.max_tokens, retain_prompt=True,
                                         draft_tokens=self.draft_tokens, draft_model=self.draft)
         else:
+            suffix = self.prepare(chat, encoded=encoded)
             stream = (token for token, _ in qwen.slab_greedy_steps(self.model, suffix, chat.max_tokens))
         decoder = DecodeStream(skip_special_tokens=True)
         try:
             for i, token in enumerate(stream):
                 if self.resident and i == 0:
-                    self.save_prompt()
+                    self.save_prompt(token)
                 if token == self.eos:
                     yield "", "stop"
                     return
@@ -284,7 +308,7 @@ class RollingBatch:
 
     def finish_prefill(self, row, state, session, first, events):
         backend = self.backend
-        backend.save_prompt()
+        backend.save_prompt(first)
         if backend.paged:
             state.prompt_tokens = tuple(session.prefix)
         state.kv = session.kv
@@ -353,7 +377,16 @@ class RollingBatch:
                 return
         for row, state in list(self.prefills.items()):
             if state.suffix is None:
-                state.suffix = backend.prepare(state.chat, encoded=encoded.get(row))
+                request = encoded.get(row)
+                if request is None:
+                    request = backend.encode(state.chat)
+                first = backend.restore_complete_prompt(request)
+                if first is not None:
+                    if self.expert_affinity:
+                        state.signature = backend.history.get(Backend.family(state.chat), frozenset())
+                    self.finish_prefill(row, state, backend.session, first, events)
+                    continue
+                state.suffix = backend.prepare(state.chat, encoded=request)
                 state.session = backend.session
             session = state.session
             chunk = state.suffix[state.cursor:state.cursor + (backend.prefill_chunk or 256)]
