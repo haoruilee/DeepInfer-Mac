@@ -11,7 +11,7 @@ from deepinfer_mac import format as F
 from deepinfer_mac.store import ExpertStore
 
 
-def _make(tmp_path, n, slots=96):
+def _make(tmp_path, n, slots=96, threads=8):
     lay = F.ExpertLayout(2, 2, 3, dim=128, inter=64)
     rng = np.random.default_rng(0)
     data = rng.integers(0, 256, size=(n, lay.stride), dtype=np.uint8)
@@ -20,7 +20,7 @@ def _make(tmp_path, n, slots=96):
     (tmp_path / "experts").mkdir()
     data.tofile(tmp_path / "experts" / "L00.bin")
     (tmp_path / "layout.json").write_text(json.dumps({"experts": {"L00": lay.to_json()}}))
-    s = ExpertStore(tmp_path, budget_bytes=slots * lay.stride)
+    s = ExpertStore(tmp_path, budget_bytes=slots * lay.stride, threads=threads)
     return s, data, lay
 
 
@@ -321,6 +321,30 @@ def test_split_failure_waits_for_every_writer_before_reusing_slot(store, monkeyp
         fut.result(timeout=5)
     monkeypatch.setattr(s, "_read_part", original)
     _check(s, data, lay, "L00", [2])
+
+
+def test_split_reads_do_not_occupy_io_pool_with_joiners(tmp_path):
+    """Split-read fan-in must not consume pool threads or starve subsequent parts."""
+    s, data, lay = _make(tmp_path, 32, slots=24, threads=2)
+    s.IO_SPLIT = 2
+    second_started = threading.Event()
+    original = s._read_part
+
+    def part(key, e, slot, i, n):
+        if e == 1 and i == 0:
+            second_started.set()
+        if e == 0 and i == 1:
+            assert second_started.wait(5), "joiner occupied the remaining I/O worker"
+        return original(key, e, slot, i, n)
+
+    try:
+        s._read_part = part
+        s.prefetch("L00", [0, 1])
+        _check(s, data, lay, "L00", [0, 1])
+        assert s.stats["io_requests"] == 4
+    finally:
+        second_started.set()
+        s.close()
 
 
 def test_nested_demand_lease_covers_both_overlap_groups(big_store):

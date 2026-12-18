@@ -446,6 +446,37 @@ class ExpertStore:
         if error is not None:
             raise error  # all writers have stopped before the slot becomes evictable
 
+    @staticmethod
+    def _join_parts(parts) -> Future:
+        """Complete after every split reader stops, without occupying an I/O worker."""
+        future: Future = Future()
+        lock = threading.Lock()
+        remaining = len(parts)
+        error: BaseException | None = None
+
+        def done(part: Future) -> None:
+            nonlocal remaining, error
+            exc: BaseException | None = None
+            try:
+                part.result()
+            except BaseException as err:
+                exc = err
+            with lock:
+                if exc is not None and error is None:
+                    error = exc
+                remaining -= 1
+                if remaining:
+                    return
+                final_error = error
+            if final_error is not None:
+                future.set_exception(final_error)
+            else:
+                future.set_result(None)
+
+        for part in parts:
+            part.add_done_callback(done)
+        return future
+
     def _discard_failed(self, key: str, ids):
         slab = self.slabs[key]
         for e in ids:
@@ -476,7 +507,7 @@ class ExpertStore:
             e, slot = records[0]
             parts = [self.pool.submit(self._read_part, key, e, slot, i, self.IO_SPLIT)
                      for i in range(self.IO_SPLIT)]
-            future = self.pool.submit(self._join_reads, parts)
+            future = self._join_parts(parts)
             self.stats["io_requests"] += self.IO_SPLIT
         elif len(records) == 1:
             future = self.pool.submit(self._read, key, *records[0])

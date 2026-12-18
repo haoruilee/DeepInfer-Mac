@@ -1,6 +1,6 @@
 """Single-owner Qwen3 greedy chat endpoint for converted Mac slabs."""
 import asyncio
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from functools import partial
@@ -297,6 +297,7 @@ class RollingBatch:
         tokens = mx.array([state.token for state in states])
         for state in states:
             state.kv = None
+            state.owned_kv = False
         self.stream = qwen._decode_steps(model, self.wave, self.slots, tokens, length)
 
     def bind_contiguous(self, model):
@@ -317,7 +318,18 @@ class RollingBatch:
                 order.append(arrivals.popleft())
         order.extend(arrivals)
         sources = [self.rows[row].kv if self.rows[row].kv is not None else previous[row] for row in order]
-        slots = self.wave.rebind(sources, [self.rows[row].position for row in order])
+        session = getattr(self.backend, "session", None)
+        live_kv = session.kv if session is not None else None
+        counts = Counter(id(s) for s in sources if isinstance(s, qwen.SeqKV))
+        consume = {
+            j for j, row in enumerate(order)
+            if getattr(self.rows[row], "owned_kv", False)
+            and isinstance(sources[j], qwen.SeqKV)
+            and sources[j] is not live_kv
+            and sources[j].base is None
+            and counts[id(sources[j])] == 1
+        }
+        slots = self.wave.rebind(sources, [self.rows[row].position for row in order], consume=consume)
         self.order = [order[j] for j in slots]
 
     def finish_prefill(self, row, state, session, first, events, *, cached=False):
@@ -327,6 +339,7 @@ class RollingBatch:
         if backend.paged:
             state.prompt_tokens = tuple(session.prefix)
         state.kv = session.kv
+        state.owned_kv = not cached and session.kv.base is None
         state.position = session.kv.length
         state.session = state.suffix = None
         del self.prefills[row]
@@ -413,7 +426,7 @@ class RollingBatch:
                      and past.length >= 4096)
             # After the first append, an unfinished prompt owns its KV. It
             # can replace a long layer at a time without duplicating the arena.
-            reclaim = (backend.paged and past is not None and past.base is None
+            reclaim = (past is not None and past.base is None
                        and state.cursor > len(chunk) and past.length >= _RECLAIM_PREFILL_CONTEXT)
             h, session.kv = qwen._extend_resident(backend.model, self.slots, chunk, session.kv,
                                                   route_sample=sample, split_prefix=split, reclaim_private=reclaim)
@@ -467,6 +480,7 @@ class RollingBatch:
             hd = model.embed([self.rows[r].token for r in decode_rows])
             for row in decode_rows:
                 self.rows[row].kv = None
+                self.rows[row].owned_kv = False
             h, caches, signatures, hd = qwen.mixed_prefill_decode_stage(
                 model, model.embed(ids), lengths, histories, self.wave, hd, group_fresh=width >= 64)
             backend.mixed_steps += 1
@@ -480,6 +494,7 @@ class RollingBatch:
             state.kv = kv
             if state.cursor < len(state.suffix):
                 continue
+            state.owned_kv = kv.base is None
             state.position = kv.length
             state.suffix = None
             del self.prefills[row]
@@ -550,6 +565,7 @@ class Row:
         self.decoder = DecodeStream(skip_special_tokens=True)
         self.suffix = None
         self.cursor = 0
+        self.owned_kv = False
 
     def emit(self, row, token, backend, events):
         self.token = token

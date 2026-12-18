@@ -601,3 +601,27 @@ def test_online_wide_fork_requires_eight_short_branches_of_cached_document(token
             assert stats["reused_tokens"] >= 64
 
     asyncio.run(run())
+
+
+def test_streaming_contiguous_rebind_consumes_private_prefill_kvs(tmp_path):
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
+    model = qwen.QwenSlabModel(root, cache_gb=0.01, cold_start=False)
+    try:
+        slots = model.resident_slot_table()
+        prompts = [[3] * 25, [5] * 21, [7] * 17, [9] * 13]
+        flat = sum(prompts, [])
+        lens = list(map(len, prompts))
+        _, ref_kvs, _ = qwen.prefill_stage_batch(model, model.embed(flat), lens, resident_slots=slots)
+        _, consume_kvs, _ = qwen.prefill_stage_batch(model, model.embed(flat), lens, resident_slots=slots)
+
+        ref_wave = qwen.RollingKVState(model.a, model.lo, model.hi)
+        got_wave = qwen.RollingKVState(model.a, model.lo, model.hi)
+        assert ref_wave.rebind(ref_kvs, lens) == got_wave.rebind(consume_kvs, lens, consume={0, 1, 2})
+        assert all(not consume_kvs[j].k and not consume_kvs[j].v for j in (0, 1, 2))
+        assert len(consume_kvs[3].k) == len(model.layers)
+        for i in model.layers:
+            assert mx.array_equal(got_wave.k_cache[i], ref_wave.k_cache[i]).item()
+            assert mx.array_equal(got_wave.v_cache[i], ref_wave.v_cache[i]).item()
+    finally:
+        model.close()

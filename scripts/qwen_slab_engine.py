@@ -1950,8 +1950,9 @@ class RollingKVState:
         mx.eval(*self.k_cache.values(), *self.v_cache.values())
         self.peak_bytes = max(self.peak_bytes, self.nbytes())
 
-    def rebind(self, sources, positions):
+    def rebind(self, sources, positions, *, consume=()):
         """Bind old logical row indices and fresh SeqKV objects; return slot order."""
+        consume = set(consume)
         kept = {j: self.slots[src] for j, src in enumerate(sources) if isinstance(src, int)}
         arriving = {j: src for j, src in enumerate(sources) if isinstance(src, SeqKV)}
         required = max(positions) + 1
@@ -1973,28 +1974,47 @@ class RollingKVState:
             free = iter(j for j in range(self.capacity) if j not in occupied)
             assigned.update((j, next(free)) for j in arriving)
             compact = len(_contiguous_runs(sorted(assigned.values()))) > 4
+        stream_alloc = False
         if compact:
             order = sorted(kept, key=kept.get) + list(arriving)
             assigned = {j: slot for slot, j in enumerate(order)}
             transfers = [(assigned[j], src, positions[j]) for j, src in kept.items()]
-            self._resize(count, cap, transfers)
+            if not transfers and arriving:
+                self.k_cache.clear()
+                self.v_cache.clear()
+                self.capacity, self.max_cap = count, cap
+                stream_alloc = True
+            else:
+                self._resize(count, cap, transfers)
         else:
             order = sorted(assigned, key=assigned.get)
         if changed:
             self.last_ids.clear()
             self.recurrent.clear()
             self.transport.clear()
+        a = self.a
         for i in range(self.lo, self.hi):
+            if stream_alloc:
+                self.k_cache[i] = mx.zeros((count, a.n_kv_heads, cap, self.width), self.dtype)
+                self.v_cache[i] = mx.zeros((count, a.n_kv_heads, cap, self.width), self.dtype)
             for j, kv in arriving.items():
-                key, value = kv.layer(i)
+                if j in consume and kv.base is None:
+                    key, value = kv.k.pop(i), kv.v.pop(i)
+                else:
+                    key, value = kv.layer(i)
                 dst = assigned[j]
                 if self.kv_bits == 8:
                     key, value = Q8.quantize_pair(key, value)
                 self.k_cache[i][dst:dst+1, :, :kv.length] = key
                 self.v_cache[i][dst:dst+1, :, :kv.length] = value
-            if arriving and (self.kv_bits == 8 or cap >= 4096):
-                # Finish each layer's upload before packing or copying the next one.
+                del key, value
+            if arriving and (self.kv_bits == 8 or cap >= 4096 or consume):
+                # Finish each layer's upload before packing or releasing the next one.
                 mx.eval(self.k_cache[i], self.v_cache[i])
+                if consume and cap >= 4096 and (i - self.lo + 1) % 4 == 0:
+                    mx.clear_cache()
+        if stream_alloc and cap >= 4096:
+            mx.clear_cache()
         self.slots = [assigned[j] for j in order]
         self.positions = np.array([positions[j] for j in order], dtype=np.int32)
         self.ragged = changed and bool(kept) or min(positions) != max(positions)
