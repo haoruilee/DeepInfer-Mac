@@ -1,9 +1,9 @@
-# Four-Mac performance campaign
+# Multi-Mac performance campaign
 
 For the prioritized experimental schedule, hourly monitoring, and agent
 handoff, see the [Chinese operations runbook](RUNBOOK_zh.md).
 
-A single controller runs the current inference engine on four physical Macs,
+A single controller runs the current inference engine on two or more physical Macs,
 using the installed model files, and collects matched performance results.
 The same configuration works for the short commissioning run, the core
 optimization campaign and the million-token endurance run.
@@ -18,7 +18,7 @@ cp experiments/four_mac.example.toml experiments/four_mac.local.toml
 
 Edit the local TOML with each Mac's SSH endpoint, private data-plane IP,
 Python interpreter and model paths. Keep the intended pipeline rank order
-in the four `[[nodes]]` entries. Use `ssh = "LOCAL"` for the controller when
+in the `[[nodes]]` entries. Use `ssh = "LOCAL"` for the controller when
 it is also a worker. Model and run paths beginning with `~/` resolve in the
 worker's home directory. A node can override any default model path in its
 `[nodes.models]` table.
@@ -47,6 +47,53 @@ The controller stages a Git-commit-pinned runtime and the published
 compressed index captures under each worker's `run_root/RUN_ID/runtime`.
 Existing checkout directories and model files stay in place. SSH
 authentication uses the configured Mac accounts or SSH aliases.
+
+## Different node counts and memory sizes
+
+Keep the example's `[defaults]` and model paths. For a two-Mac lab, replace
+its node and cluster sections with the following and edit both addresses.
+
+```toml
+[[nodes]]
+name = "studio"
+ssh = "LOCAL"
+mesh = "10.0.0.1"
+deepseek_cache_gib = 24
+qwen_cache_gib = 4
+
+[[nodes]]
+name = "mini"
+ssh = "mini"
+mesh = "10.0.0.2"
+
+[cluster]
+reference = "studio"
+```
+
+Omitted splits tile the 48 Qwen or 40 DeepSeek/Qwen14 layers evenly.
+Explicit splits must cover every layer exactly once, in order, with a
+nonempty range per rank. The first and last nodes default to the two-Mac
+pair and the short and long paged tests. The last node defaults to the
+single-Mac reference. Remove stale node names, splits and direct links
+when changing the topology.
+
+Strong scaling holds total rows and prompts fixed. Three ranks with
+64 prompts use four waves of 16 prompts. Weak scaling runs one wave per
+rank. The original four-Mac setup without overrides keeps the published
+1/2/4 matrix and 3 GiB KV replay control. Other setups test 1 through N.
+
+- `deepseek_cache_gib` overrides the pipeline and KV replay budget for one
+  rank. Other ranks use `workload.deepseek_cache_gib`.
+- `qwen_cache_gib` overrides that Mac's Qwen pipeline budget. Fallbacks are
+  `strong_total_cache_gib / ranks` for strong scaling, `weak_cache_gib` for
+  the other Qwen3-30B runs and 0.85 GiB for Qwen14.
+  Overrides can change total cache across scales. Compare `total_cache_gib`
+  before attributing a speed change to the number of machines.
+
+`--prepare-only` writes chip, RAM and planned rank budgets to both summaries.
+Run the links phase to populate per-direction 8 MiB send rates. Missing
+measurements stay empty. The runner uses the saved inventory for each
+completed attempt when rebuilding results.
 
 ## Run
 
@@ -104,14 +151,14 @@ existing manifest preserves its source archive and matrix.
 
 | Phase | Matched experiments |
 |---|---|
-| `links` | All six physical pairs, 4 KiB–8 MiB traffic; optional direct-return link. |
+| `links` | All physical pairs, 4 KiB–8 MiB traffic and optional direct-return link. |
 | `paged` | Qwen3-30B-A3B, approximately 6K and 25K shared-document contexts, 4 distinct essay continuations up to 128 tokens each. Fresh-process contiguous → paged → paged → contiguous order, full IDs, actual arena expansion, TTFT, decode throughput, peak Metal memory, RSS, swap and prefix-build time. |
 | `ssd` | Six ordinary prompts; activation forecast 0/8, interleaved repeats on two prompts, four held-out prompts. Greedy neural draft 0/8 and the larger direct-cache control. Actual route capture and expert-read thread/split/coalescing replay. Separate result for every Mac. |
-| `qwen-pipe` | One/two/four-Mac strong scaling (fixed total rows, prompts and cache); weak scaling (fixed per-wave geometry), wave/weight-major scheduling, affinity off/on, equal/balanced stages and direct-return A/B when configured. |
+| `qwen-pipe` | Strong scaling (fixed total rows and prompts), weak scaling (fixed per-wave geometry), wave/weight-major scheduling, affinity off/on, equal/balanced stages and direct-return A/B when configured. |
 | `deepseek-pipe` | Wave/cohort, BF16/packed activation transport, identical fixed live refills, and real 8K generation with replicated, striped BF16 and striped packed compressed KV. |
 | `dosa` | Certified DoSA-Metal and tiled dense indexer on released real captures from 32K to 524K model contexts, including the coherent 16-query subset; default versus early admission, exact Top-K, timing, admission/recovery profiles. |
 | `peers` | On the reference Mac, same-checkpoint native MLX-LM and DeepInfer at 1/4/8/16/32 rows, plus matched real loopback HTTP versus llama.cpp. Fixed continuation limits, actual input/output IDs, latency, throughput, memory and separate native short-answer checks. |
-| `generality` | Four-stage dense Qwen3-14B replay. |
+| `generality` | Dense Qwen3-14B replay across the configured stages. |
 | `endurance` | Wave/cohort, 2,560 rows × 4 waves × 100 decode steps per arm (1,024,000 generated IDs after the initial token). Same cache and stage geometry, sampled continuations. |
 
 The fixed-width pipeline control uses greedy decoding so identical

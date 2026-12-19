@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import math
 import re
 import tomllib
 from pathlib import Path
@@ -35,7 +36,10 @@ MODEL_KEYS = ("qwen", "qwen_raw", "draft", "qwen14", "deepseek", "llama_server",
 
 
 def stages(spec, layers, count):
-    ranges = [tuple(map(int, part.split("-"))) for part in spec.split(",")]
+    try:
+        ranges = [(int(a), int(b)) for a, b in (part.split("-") for part in spec.split(","))]
+    except (ValueError, AttributeError) as exc:
+        raise ValueError(f"invalid stage split {spec!r}, expected ranges such as 0-23,24-47") from exc
     if (len(ranges) != count or any(a > b for a, b in ranges)
             or ranges[0][0] != 0 or ranges[-1][1] != layers - 1
             or any(a[1] + 1 != b[0] for a, b in zip(ranges, ranges[1:]))):
@@ -43,11 +47,18 @@ def stages(spec, layers, count):
     return ranges
 
 
+def even_stages(layers, count):
+    """Inclusive, non-overlapping ranges in pipeline rank order."""
+    if count > layers:
+        raise ValueError(f"cannot place {layers} layers on {count} nonempty stages")
+    return ",".join(f"{i*layers//count}-{(i+1)*layers//count-1}" for i in range(count))
+
+
 def load_config(path):
     raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     defaults = raw["defaults"]
     nodes = []
-    for entry in raw["nodes"]:
+    for entry in raw.get("nodes", []):
         nodes.append({
             "name": entry["name"], "ssh": entry["ssh"], "mesh": entry["mesh"],
             "python": entry.get("python", defaults["python"]),
@@ -55,21 +66,37 @@ def load_config(path):
             "pythonpath": entry.get("pythonpath", defaults.get("pythonpath", [])),
             "models": {**defaults.get("models", {}), **entry.get("models", {})},
         })
+        for key in ("qwen_cache_gib", "deepseek_cache_gib"):
+            if key in entry:
+                value = entry[key]
+                if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"{entry['name']}.{key} must be a positive finite number")
+                nodes[-1][key] = value
     names = [n["name"] for n in nodes]
-    if len(nodes) != 4 or len(set(names)) != 4 or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", n) for n in names):
-        raise ValueError("configure four distinct node names (letters, digits, underscores, hyphens)")
+    count = len(names)
+    if count < 2 or len(set(names)) != count or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", n) for n in names):
+        raise ValueError("configure at least two distinct node names (letters, digits, underscores, hyphens)")
     for key in ("ssh", "mesh"):
         values = [n[key] for n in nodes]
-        if len(set(values)) != 4 or any(not v or v.startswith("-") or "," in v for v in values):
-            raise ValueError(f"{key}: configure four distinct addresses, with at most one LOCAL SSH target")
-    c = dict(raw["cluster"])
+        if len(set(values)) != count or any(not v or v.startswith("-") or "," in v for v in values):
+            raise ValueError(f"{key}: configure distinct addresses, with at most one LOCAL SSH target")
+    c = dict(reference=names[-1], paged_short=names[0], paged_long=names[-1],
+             two_nodes=[names[0], names[-1]], port_base=5800)
+    c.update(raw.get("cluster", {}))
     for key in ("reference", "paged_short", "paged_long"):
         if c[key] not in names:
             raise ValueError(f"unknown node: cluster.{key}={c[key]}")
-    if len(set(c["two_nodes"])) != 2 or not set(c["two_nodes"]) <= set(names):
+    pair = c["two_nodes"]
+    if not isinstance(pair, list) or len(pair) != 2 or len(set(pair)) != 2 or not set(pair) <= set(names):
         raise ValueError("cluster.two_nodes must name two configured Macs")
-    for key, total, number in (("qwen_two", 48, 2), ("qwen_equal", 48, 4), ("qwen_balanced", 48, 4),
-                               ("deepseek_stages", 40, 4), ("marathon_stages", 40, 4), ("qwen14_stages", 40, 4)):
+    c.setdefault("qwen_two", even_stages(48, 2))
+    c.setdefault("qwen_equal", c["qwen_two"] if count == 2 else even_stages(48, count))
+    c.setdefault("qwen_balanced", c["qwen_equal"])
+    c.setdefault("deepseek_stages", even_stages(40, count))
+    c.setdefault("marathon_stages", c["deepseek_stages"])
+    c.setdefault("qwen14_stages", even_stages(40, count))
+    for key, total, number in (("qwen_two", 48, 2), ("qwen_equal", 48, count), ("qwen_balanced", 48, count),
+                               ("deepseek_stages", 40, count), ("marathon_stages", 40, count), ("qwen14_stages", 40, count)):
         stages(c[key], total, number)
     direct = raw.get("direct_links", [])
     for link in direct:
@@ -79,8 +106,11 @@ def load_config(path):
     if set(overrides) - set(DEFAULT_WORK):
         raise ValueError(f"unknown workload fields: {sorted(set(overrides) - set(DEFAULT_WORK))}")
     work = DEFAULT_WORK | overrides
-    if any(work[k] <= 0 for k in work if k != "peer_widths"):
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+           for k, v in work.items() if k != "peer_widths"):
         raise ValueError("workload sizes, cache budgets and timeout scale must be positive")
+    if any(type(work[key]) is not int for key in ("strong_rows", "strong_prompts")):
+        raise ValueError("strong_rows and strong_prompts must be integers")
     widths = work["peer_widths"]
     if not widths or len(widths) != len(set(widths)) or not set(widths) <= {1, 4, 8, 16, 32}:
         raise ValueError("peer_widths must select distinct values from 1, 4, 8, 16, 32")
@@ -97,6 +127,10 @@ def build_plan(config, profile):
     c = config["cluster"]
     nodes = {n["name"]: n for n in config["nodes"]}
     hosts = list(nodes)
+    count = len(hosts)
+    # Preserve the published matrix (including its port sequence and KV replay control).
+    legacy = count == 4 and not any("deepseek_cache_gib" in node or "qwen_cache_gib" in node
+                                    for node in nodes.values())
     reference = c["reference"]
     smoke = profile == "smoke"
     cases = []
@@ -109,8 +143,8 @@ def build_plan(config, profile):
         cases.append(case)
 
     def port():
-        p = c["port_base"] + 8 * len(cases)
-        if not 1024 <= p <= 65531:
+        p = c["port_base"] + max(8, count) * len(cases)
+        if not 1024 <= p <= 65535 - max(4, count):
             raise ValueError("cluster.port_base leaves insufficient ports for the matrix")
         return p
 
@@ -178,7 +212,8 @@ def build_plan(config, profile):
     def qpipe(name, order, split, rows, waves, prompts, cache, *, group, arm, matched,
               schedule="wave", affinity=0, link=True, model="qwen", layers=48, phase="qwen-pipe"):
         cuts = stages(split, layers, len(order))
-        args = ["--prompts", prompts, "--steps", work["qwen_steps"], "--cache-gb", cache]
+        budgets = [nodes[n].get("qwen_cache_gib", cache) for n in order]
+        args = ["--prompts", prompts, "--steps", work["qwen_steps"], "--cache-gb", budgets[0]]
         if rows % prompts or work["qwen_steps"] < 4:
             raise ValueError("Qwen rows must divide by prompts; qwen_steps must be at least four")
         env = {"PIPE_TEMP": "0", "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
@@ -190,51 +225,65 @@ def build_plan(config, profile):
         else:
             jobs = mesh_jobs(order, "scripts/qwen_slab_engine.py",
                 lambda r, ips, p: ["pipe", f"@{model}@", r, ips, split, rows, waves, work["qwen_steps"],
-                    "--port", p, "--prompts", prompts, "--cache-gb", cache, "--schedule", schedule,
+                    "--port", p, "--prompts", prompts, "--cache-gb", budgets[r], "--schedule", schedule,
                     "--distinct-waves", 1, "--affinity", affinity],
                 env=env, needs=lambda r: [{"model": model, "layers": list(cuts[r])}], timeout=1800)
         add(phase, name, "qwen-pipe", jobs, coupled=len(order)>1, group=group, arm=arm, matched=matched)
 
-    # Strong scaling keeps both total rows, distinct prompts and total expert-cache GiB fixed.
-    for n, order, split in ((1, [reference], "0-47"), (2, c["two_nodes"], c["qwen_two"]),
-                            (4, hosts, c["qwen_balanced"])):
-        if work["strong_rows"] % n or work["strong_prompts"] % n:
-            raise ValueError("strong_rows and strong_prompts must divide evenly across 1/2/4 waves")
-        qpipe(f"qwen-strong-{n}", order, split, work["strong_rows"]//n, n, work["strong_prompts"]//n,
+    def scaling(full_split):
+        # Keep the first and last ranks on intermediate runs; the explicit
+        # two-node pair and reference still define the small-scale controls.
+        yield 1, [reference], "0-47"
+        for n in range(2, count):
+            if n == 2:
+                yield n, c["two_nodes"], c["qwen_two"]
+            elif not legacy:
+                yield n, hosts[:n-1] + hosts[-1:], even_stages(48, n)
+        yield count, hosts, c[full_split]
+
+    # Waves need not equal ranks. Keep every logical row and distinct prompt,
+    # e.g. 64 prompts on 3 ranks use 4 waves of 16, never 3 truncated waves.
+    rows, prompts = work["strong_rows"], work["strong_prompts"]
+    if rows % prompts:
+        raise ValueError("strong_rows must be a multiple of strong_prompts")
+    for n, order, split in scaling("qwen_balanced"):
+        waves = next((w for w in range(n, prompts+1) if prompts % w == 0), prompts)
+        qpipe(f"qwen-strong-{n}", order, split, rows//waves, waves, prompts//waves,
               work["strong_total_cache_gib"]/n, group="qwen-strong", arm=f"{n}-mac", matched=True)
-    # Weak scaling grows both the total workload and the total expert budget, at fixed per-wave geometry.
+    # Weak scaling grows the workload at fixed per-wave geometry.
     wr, wp, wc = work["weak_rows_per_wave"], work["weak_prompts_per_wave"], work["weak_cache_gib"]
-    for n, order, split in ((1, [reference], "0-47"), (2, c["two_nodes"], c["qwen_two"]),
-                            (4, hosts, c["qwen_equal"])):
+    for n, order, split in scaling("qwen_equal"):
         qpipe(f"qwen-weak-{n}", order, split, wr, n, wp, wc, group="qwen-weak", arm=f"{n}-mac", matched=False)
 
-    qpipe("qwen-schedule-wave", hosts, c["qwen_equal"], wr, 4, wp, wc,
+    qpipe("qwen-schedule-wave", hosts, c["qwen_equal"], wr, count, wp, wc,
           group="qwen-schedule", arm="wave", matched=True, link=False)
-    qpipe("qwen-schedule-flexgen", hosts, c["qwen_equal"], wr, 4, wp, wc,
+    qpipe("qwen-schedule-flexgen", hosts, c["qwen_equal"], wr, count, wp, wc,
           group="qwen-schedule", arm="flexgen", matched=True, schedule="flexgen", link=False)
     if not smoke:
-        qpipe("qwen-affinity-off", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+        qpipe("qwen-affinity-off", hosts, c["qwen_balanced"], wr, count, wp, wc,
               group="qwen-affinity", arm="off", matched=True, link=False)
-        qpipe("qwen-affinity-on", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+        qpipe("qwen-affinity-on", hosts, c["qwen_balanced"], wr, count, wp, wc,
               group="qwen-affinity", arm="on", matched=True, affinity=1, link=False)
-        qpipe("qwen-stages-equal", hosts, c["qwen_equal"], wr, 4, wp, wc,
-              group="qwen-stages", arm="equal", matched=True)
-        qpipe("qwen-stages-balanced", hosts, c["qwen_balanced"], wr, 4, wp, wc,
-              group="qwen-stages", arm="balanced", matched=True)
+        if legacy or c["qwen_equal"] != c["qwen_balanced"]:
+            qpipe("qwen-stages-equal", hosts, c["qwen_equal"], wr, count, wp, wc,
+                  group="qwen-stages", arm="equal", matched=True)
+            qpipe("qwen-stages-balanced", hosts, c["qwen_balanced"], wr, count, wp, wc,
+                  group="qwen-stages", arm="balanced", matched=True)
         if direct_env(hosts):
-            qpipe("qwen-return-ring", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+            qpipe("qwen-return-ring", hosts, c["qwen_balanced"], wr, count, wp, wc,
                   group="qwen-return", arm="ring", matched=True, link=False)
-            qpipe("qwen-return-direct", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+            qpipe("qwen-return-direct", hosts, c["qwen_balanced"], wr, count, wp, wc,
                   group="qwen-return", arm="direct", matched=True, link=True)
 
     def dpipe(name, split, rows, waves, prompts, steps, *, group, arm, schedule="wave",
               packed=False, live=False, endurance=False):
         phase = "endurance" if endurance else "deepseek-pipe"
-        stages(split, 40, 4)
+        stages(split, 40, count)
         if rows % prompts or steps < 4 or (schedule == "cohort" and (waves < 4 or waves % 2)):
             raise ValueError(f"{name}: rows must divide by prompts, steps >= 4, and cohorts need an even wave count >= 4")
         def env(rank, p):
-            return {"DEEPINFER_HF_MODEL_DIR": "@deepseek@", "CACHE_GB": str(work["deepseek_cache_gib"]),
+            budget = nodes[hosts[rank]].get("deepseek_cache_gib", work["deepseek_cache_gib"])
+            return {"DEEPINFER_HF_MODEL_DIR": "@deepseek@", "CACHE_GB": str(budget),
                     "PIPE_PORT": str(p), "PROMPTS": str(prompts), "PIPE_SEED": "7",
                     "PIPE_TEMP": "1" if endurance else "0", "PIPE_DISTINCT_WAVES": "1",
                     "PIPE_AFFINITY": "1" if endurance else "0", "PIPE_SCHEDULE": schedule,
@@ -258,13 +307,14 @@ def build_plan(config, profile):
     for schedule in ("wave", "cohort"):
         dpipe(f"deepseek-refill-{schedule}", c["deepseek_stages"], base_rows, base_waves,
               base_prompts, 10, group="deepseek-live", arm=schedule, schedule=schedule, live=True)
+    mesh_default = 3 if legacy else work["deepseek_cache_gib"]
     for label, flags in (("replicated", []), ("striped", ["--shard-kv"]),
                          ("packed", ["--shard-kv", "--packed-kv"])):
         add("deepseek-pipe", f"deepseek-mesh-{label}", "mesh", mesh_jobs(
             hosts, "experiments/deepseek_mesh_replay.py",
             lambda r, ips, p: ["--model", "@deepseek@", "--rank", r, "--hosts", ips, "--port", p,
                                "--context", 512 if smoke else 8192, "--tokens", 4 if smoke else 12,
-                               "--cache-gb", 3, *flags],
+                               "--cache-gb", nodes[hosts[r]].get("deepseek_cache_gib", mesh_default), *flags],
             env={"MESH_DIRECT": direct_env(hosts)}, needs=dneed, timeout=1800),
             coupled=True, group="deepseek-kv", arm=label, matched=True, strict=True)
 
@@ -301,21 +351,22 @@ def build_plan(config, profile):
                 command("run", "experiments/qwen_resident_batch_ab.py",
                     [engine, f"@{model}@", "--rows", width, "--tokens", 32 if smoke else 128],
                     need=need, timeout=1200)), group=f"native-{width}", arm=engine, matched=True)
-        count = 32 if smoke else 128
+        output_tokens = 32 if smoke else 128
         add("peers", f"http-{width}-llamacpp", "http", local_to(reference,
             command("run", "experiments/qwen_llamacpp_ab.py",
                 ["@llama_server@", "@llama_gguf@", "@qwen@/tokenizer.json", "@out@/llama-server.log",
-                 "--slots", width, "--tokens", count, "--context-per-slot", 256, "--fit-mib", 0,
+                 "--slots", width, "--tokens", output_tokens, "--context-per-slot", 256, "--fit-mib", 0,
                  "--kv", "q4_0" if width == 32 else "q8_0", "--ubatch", 256 if width == 32 else 128],
                 need=qneed + [{"model": "llama_server"}, {"model": "llama_gguf"}], timeout=1200)),
             group=f"http-{width}", arm="llama.cpp", matched=True)
         add("peers", f"http-{width}-deepinfer", "http", local_to(reference,
             command("run", "experiments/qwen_resident_http_burst.py",
                 ["@qwen@", "long", "--requests", width, "--resident-rows", max(4,width),
-                 "--tokens", count], need=qneed, timeout=1200)),
+                 "--tokens", output_tokens], need=qneed, timeout=1200)),
             group=f"http-{width}", arm="deepinfer", matched=True)
-    qpipe("qwen14-four-mac", hosts, c["qwen14_stages"], wr, 4, wp, .85,
-          group="qwen14", arm="four-mac", matched=False, model="qwen14", layers=40, phase="generality")
+    size = "four-mac" if count == 4 else f"{count}-mac"
+    qpipe(f"qwen14-{size}", hosts, c["qwen14_stages"], wr, count, wp, .85,
+          group="qwen14", arm=size, matched=False, model="qwen14", layers=40, phase="generality")
     for schedule in ("wave", "cohort"):
         dpipe(f"million-{schedule}", c["marathon_stages"], work["marathon_rows"], work["marathon_waves"],
               work["marathon_prompts_per_wave"], work["marathon_steps"], group="million", arm=schedule,

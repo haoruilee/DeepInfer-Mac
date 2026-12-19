@@ -1,4 +1,4 @@
-"""Rebuild evidence and a readable summary from saved four-Mac attempts."""
+"""Rebuild evidence and a readable summary from saved multi-Mac attempts."""
 
 from __future__ import annotations
 
@@ -7,6 +7,16 @@ import json
 from collections import defaultdict
 from pathlib import Path
 from statistics import geometric_mean, mean
+
+
+def command_cache_gib(cmd):
+    """Read the budget that will actually reach this rank, including old manifests."""
+    args = cmd.get("args", [])
+    if "CACHE_GB" in cmd.get("env", {}):
+        return float(cmd["env"]["CACHE_GB"])
+    if "--cache-gb" in args:
+        return float(args[args.index("--cache-gb")+1])
+    return None
 
 
 def records(path):
@@ -90,11 +100,13 @@ def attempts(root, case):
         yield json.loads(path.read_text(encoding="utf-8"))
 
 
-def successes(root, case):
+def successes(root, case, history=None):
     """Select successful node results; a communicating job is one atomic attempt."""
     expected = {j["node"] for j in case["jobs"]}
     selected = {}
-    for attempt in attempts(root, case):
+    if history is None:
+        history = attempts(root, case)
+    for attempt in history:
         completed = {n: entry for n, entry in attempt["nodes"].items()
                      if entry["status"] == "ok" and (Path(root) / entry["dir"] / "status.json").is_file()}
         if case["coupled"]:
@@ -249,17 +261,37 @@ def compare_pipeline(a, b):
                 identical_rows=exact, total_rows=len(sa), sampled=ma["temp"]>0)
 
 
+def hardware(root, path):
+    """Only publish chip and capacity, never SSH endpoints, paths or boot IDs."""
+    if path:
+        try:
+            info = json.loads((root / path).read_text(encoding="utf-8"))
+            size = info.get("memory_bytes")
+            return dict(chip=info.get("chip"), memory_gib=size / 2**30 if size else None)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass  # Historical or partially transferred runs may lack inventory.
+    return dict(chip=None, memory_gib=None)
+
+
 def rebuild(root):
     root = Path(root)
-    run = json.loads((root / "manifest.json").read_text())
+    run = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    inventory = root / "inventory-latest.json"
+    current = json.loads(inventory.read_text(encoding="utf-8")) if inventory.is_file() else {}
+    machines = {}
     cases = []
     cache = {}
     for case in run["cases"]:
-        good = successes(root, case)
         last = list(attempts(root, case))
+        good = successes(root, case, last)
         latest = {}
+        paths = {}
         for at in last:
             latest.update(at["nodes"])
+            for node, entry in at["nodes"].items():
+                # A later failed retry must not relabel an earlier successful run.
+                if node not in good or entry.get("dir") == good[node]["dir"]:
+                    paths[node] = at.get("inventory", {}).get(node)
         result = {k: case[k] for k in ("id","phase","kind","group","arm","matched","strict")}
         result["nodes"] = {}
         dirs, raw = [], {}
@@ -281,6 +313,22 @@ def rebuild(root):
                 raw[n] = data
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 result["nodes"][n] = dict(status="invalid", reason=str(exc))
+        if case["kind"] in ("qwen-pipe", "deepseek-pipe", "mesh", "link"):
+            for rank, job in enumerate(case["jobs"]):
+                n = job["node"]
+                path = paths.get(n, current.get(n))
+                if path not in machines:
+                    machines[path] = hardware(root, path)
+                row = result["nodes"][n]
+                row.update(rank_index=rank, **machines[path])
+                if case["kind"] == "link":
+                    row["send_MB_s"] = next((r["send_MB_s"] for r in row.get("rows", [])
+                                             if r.get("bytes_each_way") == 8 << 20), None)
+                else:
+                    row["cache_gib"] = command_cache_gib(job["commands"][0])
+        if case["group"] == "qwen-strong":
+            budgets = [row.get("cache_gib") for row in result["nodes"].values()]
+            result["total_cache_gib"] = sum(budgets) if None not in budgets else None
         statuses = {n["status"] for n in result["nodes"].values()}
         result["status"] = next(iter(statuses)) if len(statuses) == 1 else "partial"
         if result["status"] == "ok" and case["kind"].endswith("-pipe"):
@@ -296,6 +344,19 @@ def rebuild(root):
                 result.update(status="invalid", reason=str(exc))
         cache.setdefault(case["id"], raw)
         cases.append(result)
+
+    # Keep both directions and direct-return measurements distinct. These are
+    # pairwise probes, not throughput attributed to the generation run itself.
+    links = defaultdict(dict)
+    for case in cases:
+        if case["kind"] == "link" and case["status"] == "ok":
+            for n, row in case["nodes"].items():
+                if row["send_MB_s"] is not None:
+                    links[n][case["id"]] = row["send_MB_s"]
+    for case in cases:
+        if case["kind"] in ("qwen-pipe", "deepseek-pipe", "mesh"):
+            for n, row in case["nodes"].items():
+                row["link_MB_s"] = links[n]
 
     comparisons = []
     by_group = defaultdict(list)
@@ -417,12 +478,27 @@ def rebuild(root):
 def write_report(root):
     root = Path(root)
     data = rebuild(root)
-    (root/"summary.json").write_text(json.dumps(data, indent=2, ensure_ascii=False)+"\n")
-    lines = ["# Four-Mac experiment results", "", f"Source: `{data['revision']}` · Profile: `{data['profile']}`",
+    (root/"summary.json").write_text(json.dumps(data, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
+    lines = ["# Multi-Mac experiment results", "", f"Source: `{data['revision']}` · Profile: `{data['profile']}`",
              "", "| Case | Status | Completed nodes |", "|---|---|---|"]
     for case in data["cases"]:
         ok = sum(n["status"]=="ok" for n in case["nodes"].values())
         lines.append(f"| {case['id']} | {case['status']} | {ok}/{len(case['nodes'])} |")
+    totals = [f"{case['arm']} {case['total_cache_gib']:g} GiB"
+              for case in data["cases"] if case.get("total_cache_gib") is not None]
+    if totals:
+        lines += ["", "Strong scaling total cache · " + " · ".join(totals)]
+    lines += ["", "## Pipeline and mesh ranks", "",
+              "Cache is the requested budget. See Physical links for measured 8 MiB rates by node and route.",
+              "", "| Case | Rank | Node | Chip | RAM (GiB) | Cache (GiB) |", "|---|---:|---|---|---:|---:|"]
+    for case in data["cases"]:
+        for node, row in case["nodes"].items():
+            if "cache_gib" in row:
+                ram = row["memory_gib"]
+                budget = row["cache_gib"]
+                lines.append(f"| {case['id']} | {row['rank_index']} | {node} | {row['chip'] or '—'} | "
+                             f"{f'{ram:g}' if ram is not None else '—'} | "
+                             f"{f'{budget:g}' if budget is not None else '—'} |")
     lines.extend(["", "## SSD generation", "", "| Node / prompt | Study | Before | After | Speedup | Same IDs |",
                   "|---|---|---:|---:|---:|---|"])
     for c in data["comparisons"]:
@@ -463,9 +539,9 @@ def write_report(root):
     for c in data["cases"]:
         if c["kind"] == "link":
             for node, n in c["nodes"].items():
-                rows = n.get("rows")
-                if rows:
-                    lines.append(f"| {c['id']} / {node} | {rows[0]['ms_per_exchange']:.3f} | {rows[-1]['send_MB_s']:.1f} |")
+                small = next((r for r in n.get("rows", []) if r.get("bytes_each_way") == 4096), None)
+                if small and n["send_MB_s"] is not None:
+                    lines.append(f"| {c['id']} / {node} | {small['ms_per_exchange']:.3f} | {n['send_MB_s']:.1f} |")
     lines += ["", "## Expert-read geometry", "", "| Node | Threads:split:coalesce | GB/s | Expert bytes |",
               "|---|---|---:|---:|"]
     for c in data["cases"]:
