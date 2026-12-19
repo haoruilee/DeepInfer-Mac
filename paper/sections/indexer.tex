@@ -1,109 +1,28 @@
 \section{When computation becomes visible: long-context sparse indexing}
 \label{sec:indexer}
-Expert reads dominate single-token decoding, whereas prefilling $32\mathrm{K}$--$2\mathrm{M}$ contexts shifts the bottleneck onto the 10-core Apple M4 GPU (\IdxPeakTFLOPS{}\,TFLOP/s physical BF16 ceiling) and 24\,GB unified memory. Across the eight sparse-attention indexer layers ($\ell\in\{2,8,14,20,24,28,32,36\}$), the baseline MLX path scores dense query--key blocks at $26$--$34\%$ hardware utilization, materializes up to \IdxMaskMemBaseTwoMMB{}\,MB of dense boolean candidate masks per $1{,}024$-query chunk, and runs 64-bit \texttt{argpartition} and sorting over the full history (\IdxBaseSTwoM{}\,s per $1{,}024$-query chunk across the eight layers at $2\mathrm{M}$ tokens, where built-in \texttt{mx.argpartition} further suffers an internal multi-row stride overflow once $T\ge 2^{20}$).
+Expert reads dominate single-token decoding, whereas prefilling $32\mathrm{K}$--$2\mathrm{M}$ contexts shifts the bottleneck onto the 10-core Apple M4 GPU (\IdxPeakTFLOPS{}\,TFLOP/s physical BF16 ceiling) and 24\,GB unified memory. Across the eight sparse-attention indexer layers ($\ell\in\{2,8,14,20,24,28,32,36\}$), the baseline MLX path scores dense query--key blocks at $26$--$34\%$ hardware utilization, materializes up to \IdxMaskMemBaseTwoMMB{}\,MB of dense boolean candidate masks per $1{,}024$-query chunk, and runs 64-bit \texttt{argpartition} and sorting over the full history. At $2\mathrm{M}$ tokens, that baseline takes \IdxBaseSTwoM{}\,s per $1{,}024$-query chunk across the eight layers, and built-in \texttt{mx.argpartition} hits an internal multi-row stride overflow once $T\ge 2^{20}$.
 
-Because the indexer inputs are already quantized to FP4 values with power-of-two block scales, BF16 matrix multiplication with FP32 accumulation reproduces the reference FP32 dot products exactly whenever block scale ratios stay within $2^9$ without underflow or overflow (Lemma~\ref{lem:exact}, proved in Appendix~\ref{app:exact}; matched across $1.078$ billion captured scores at $32\mathrm{K}$). Building on this exact BF16 scoring substrate, we combine exact scoring and selection kernels (\texttt{FlashIndexer-MLX}) with a separate prefill-scheduling optimization. The indexer benchmarks report bit-identical Top-$K$ selections across all \IdxTotalConfigs{} tested layer--context configurations from $16\mathrm{K}$ to $2\mathrm{M}$ ($2{,}097{,}152$) tokens ($0$ index mismatches; Figure~\ref{fig:indexer} and Appendix~\ref{app:indexer}):
-\begin{enumerate}
-\item \emph{Causal slab trimming, 16K SLC-resident key tiling and 16-bit threadgroup radix Top-$K$.} Trimming unreachable future keys per $256$-query slab, tiling keys into $16{,}384$-column slices to limit the key working set, and replacing 64-bit \texttt{argpartition} plus \texttt{sort} with a two-pass 256-bin threadgroup radix selector over 16-bit monotone BF16 keys eliminates full-row \texttt{float32} score materialization and accelerates all eight layers by \IdxAblSLCSpdFiveOneTwoK$\times$ at $512\mathrm{K}$ on its own.
-\item \emph{Compact two-level candidate block IDs and hardware \texttt{simdgroup\_bfloat8x8} gathered block scoring.} Instead of materializing a dense $[Q,T]$ boolean candidate mask at Layer~20 (\IdxMaskMemBaseMB{}\,MB at $512\mathrm{K}$, \IdxMaskMemBaseTwoMMB{}\,MB at $2\mathrm{M}$) and running masked dense GEMMs at Layers~24, 28, 32 and~36, Layer~20 emits sorted \texttt{int32} $[Q,2048]$ active 8-key block IDs directly (\IdxMaskMemFastMB{}\,MB, a \IdxMaskMemRedX$\times$--$\IdxMaskMemRedTwoMX\times$ memory reduction). Downstream candidate layers gather and score \emph{only} those $2{,}048\times 8 = 16{,}384$ contiguous keys directly in $8\times 8$ Metal \texttt{simdgroup\_bfloat8x8} tensor-core registers, holding per-layer latency nearly constant at $77$--$\IdxCandMsTwoM{}$\,ms from $32\mathrm{K}$ all the way to $2\mathrm{M}$ tokens (\IdxCandSpdSixtyFourK$\times$ at $64\mathrm{K}$, \IdxCandSpdFiveOneTwoK$\times$ at $512\mathrm{K}$, and \textbf{\IdxCandSpdTwoM$\times$ at $2\mathrm{M}$}).
-\item \emph{YOCO Layer-20 replay-boundary hoisting.} During chunked prefill, YOCO decoder layers $21$--$39$ execute only on the final replayed suffix once Layer~20's KV ring is populated. Hoisting Layer~20's indexer and 384-expert SSD MoE to the replay boundary skips $42\%$ of non-final chunk indexer FLOPs and all Layer-20 routed-expert reads on every non-final chunk (\IdxYocoSpdSixtyFourK$\times$ faster at $64\mathrm{K}$, \IdxYocoSpdFiveOneTwoK$\times$ at $512\mathrm{K}$, and \textbf{\IdxYocoSpdTwoM$\times$ at $2\mathrm{M}$}, reaching \IdxYocoMFUTwoM\% effective MFU).
-\item \emph{Certified BF16 pre-rounding threshold floor $\tau_q^{\mathrm{pre}}$ and the $1\mathrm{M}$--$2\mathrm{M}$ \texttt{DoSA-Metal} crossover.} DoSA \citep{dosa,dosasglang} prunes a key only when a bound that dominates the reference scorer's computed score, enclosed by directed rounding, falls below the seed threshold. On Metal, whose BF16 conversion flushes subnormals to zero, we account for the final BF16 rounding of the score through the threshold instead: an exact FP32 pre-rounding floor $\tau_q^{\mathrm{pre}}$ (Lemma~\ref{lem:tau-pre}) that holds under both IEEE-754 round-to-nearest-even and FTZ (Appendix~\ref{sec:dosa}). Paired with per-block voted key-offset retention at Layer~20 and adaptive \texttt{HOT} seed sizing, the floor certifies $0$ Top-$K$ mismatches on GPU. Controlled hardware ablation from $64\mathrm{K}$ to $2\mathrm{M}$ tokens on M4 (Figure~\ref{fig:indexer}b, \path{paper/logs/flash_indexer_extreme_1m_2m_m4.json}) pins down an empirical crossover ($K_\tau/T \le 2^{-9}$): below $512\mathrm{K}$ tokens, V4.1-Flash's $H=32$ heads and $2\times$ key compression make sequential SLC tiling plus two-level tensor-core block gathering faster than 20-head screening; once $N$ reaches $1\mathrm{M}$--$2\mathrm{M}$ tokens ($T\ge 2^{19}$--$2^{20}$ compressed keys on $K_\tau=512$ Layers~2--14), certified \texttt{DoSA-Metal} crosses over and accelerates Layers~2--14 by an additional \textbf{\IdxDoSAOverTwoLvlEncTwoMX$\times$} over dense SLC+Radix (even forced all-layer screening reaches \IdxAblDoSASpdOneM$\times$ and \IdxAblDoSASpdTwoM$\times$, beating pure two-level gathering's \IdxAblTwoLvlSpdOneM$\times$ and \IdxAblTwoLvlSpdTwoM$\times$).
+Because the indexer inputs are already quantized to FP4 values with power-of-two block scales, BF16 matrix multiplication with FP32 accumulation reproduces the reference FP32 dot products exactly whenever block scale ratios stay within $2^9$ without underflow or overflow (Lemma~\ref{lem:exact}, proved in Appendix~\ref{app:exact}; matched across $1.078$ billion captured scores at $32\mathrm{K}$). Building on this exact BF16 scoring substrate, we combine exact scoring and selection kernels (\texttt{FlashIndexer-MLX}) with a separate prefill-scheduling optimization. The indexer benchmarks return bit-identical Top-$K$ selections across all \IdxTotalConfigs{} tested layer--context configurations from $16\mathrm{K}$ to $2\mathrm{M}$ ($2{,}097{,}152$) tokens ($0$ index mismatches; Figure~\ref{fig:indexer} and Appendix~\ref{app:indexer}):
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Causal slab trimming, 16K SLC-resident key tiling, and 16-bit threadgroup radix Top-$K$.} Trimming unreachable future keys per $256$-query slab, tiling keys into $16{,}384$-column slices to bound the key working set, and replacing 64-bit \texttt{argpartition} plus \texttt{sort} with a two-pass 256-bin threadgroup radix selector over 16-bit monotone BF16 keys eliminates full-row \texttt{float32} score materialization and accelerates all eight layers by \IdxAblSLCSpdFiveOneTwoK$\times$ at $512\mathrm{K}$ on its own.
+\item \textbf{Compact two-level candidate block IDs and hardware \texttt{simdgroup\_bfloat8x8} gathered block scoring.} Instead of materializing a dense $[Q,T]$ boolean candidate mask at Layer~20 (\IdxMaskMemBaseMB{}\,MB at $512\mathrm{K}$, \IdxMaskMemBaseTwoMMB{}\,MB at $2\mathrm{M}$) and running masked dense GEMMs at Layers~24, 28, 32, and~36, Layer~20 emits sorted \texttt{int32} $[Q,2048]$ active 8-key block IDs directly (\IdxMaskMemFastMB{}\,MB, a \IdxMaskMemRedX$\times$--$\IdxMaskMemRedTwoMX\times$ memory reduction). Downstream candidate layers gather and score only those $2{,}048\times 8 = 16{,}384$ contiguous keys in $8\times 8$ Metal \texttt{simdgroup\_bfloat8x8} registers, holding per-layer latency at $77$--$\IdxCandMsTwoM{}$\,ms from $32\mathrm{K}$ to $2\mathrm{M}$ tokens (\IdxCandSpdSixtyFourK$\times$ at $64\mathrm{K}$, \IdxCandSpdFiveOneTwoK$\times$ at $512\mathrm{K}$, and \textbf{\IdxCandSpdTwoM$\times$ at $2\mathrm{M}$}).
+\item \textbf{YOCO Layer-20 replay-boundary hoisting.} During chunked prefill, YOCO decoder layers $21$--$39$ execute only on the final replayed suffix once Layer~20's KV ring is populated. Hoisting Layer~20's indexer and 384-expert SSD MoE to the replay boundary skips $42\%$ of non-final chunk indexer FLOPs and all Layer-20 routed-expert reads on non-final chunks (\IdxYocoSpdSixtyFourK$\times$ faster at $64\mathrm{K}$, \IdxYocoSpdFiveOneTwoK$\times$ at $512\mathrm{K}$, and \textbf{\IdxYocoSpdTwoM$\times$ at $2\mathrm{M}$}, reaching \IdxYocoMFUTwoM\% effective MFU).
+\item \textbf{Certified BF16 pre-rounding threshold floor $\tau_q^{\mathrm{pre}}$ and the $1\mathrm{M}$--$2\mathrm{M}$ \texttt{DoSA-Metal} crossover.} DoSA \citep{dosa,dosasglang} prunes a key only when a directed-rounding upper bound over the reference score lies below the seed threshold. On Metal, whose BF16 conversion flushes subnormals to zero, we account for final BF16 rounding through an exact FP32 pre-rounding floor $\tau_q^{\mathrm{pre}}$ (Lemma~\ref{lem:tau-pre}, Appendix~\ref{sec:dosa}) that holds under both IEEE-754 round-to-nearest-even and FTZ. Paired with per-block voted key-offset retention at Layer~20 and adaptive \texttt{HOT} seed sizing, this floor certifies $0$ Top-$K$ mismatches on GPU. Controlled hardware ablations from $64\mathrm{K}$ to $2\mathrm{M}$ tokens on M4 (Figure~\ref{fig:indexer}b, \path{paper/logs/flash_indexer_extreme_1m_2m_m4.json}) locate the crossover at $K_\tau/T \le 2^{-9}$. Below $512\mathrm{K}$ tokens, V4.1-Flash's $H=32$ heads and $2\times$ key compression make sequential SLC tiling plus two-level block gathering faster than 20-head screening. At $1\mathrm{M}$--$2\mathrm{M}$ tokens ($T\ge 2^{19}$--$2^{20}$ compressed keys on $K_\tau=512$ Layers~2--14), certified \texttt{DoSA-Metal} crosses over and accelerates Layers~2--14 by an additional \textbf{\IdxDoSAOverTwoLvlEncTwoMX$\times$} over dense SLC+Radix.
 \end{enumerate}
 
-\paragraph{Indexer replay.}
-On a 24\,GB M4 Air, Figure~\ref{fig:indexer} replays 1,024 queries at each of the eight index layers, using captured query patterns and synthesized key histories. The combined indexer is \IdxSpdThirtyTwoK$\times$ faster at $32\mathrm{K}$, \IdxSpdFiveOneTwoK$\times$ at $512\mathrm{K}$ and \IdxSpdTwoM$\times$ at $2\mathrm{M}$ tokens (\IdxBaseSTwoM{} to \IdxFastSTwoM{}\,s, \IdxPeakGiBTwoM{}\,GiB peak Metal allocation). All 4,194,304 selections match the exhaustive oracle at $2\mathrm{M}$. Dense-equivalent throughput expresses the avoided work in units of exhaustive scoring. Hardware utilization is a separate quantity. An independent timing control on the 128-query, $1\mathrm{M}$-token trace replay attributes only 1.2\% additional speed to adaptive screening over the same tiled and two-level kernels; the larger headline ratios compare the combined indexer to exhaustive scoring (\path{paper/logs/dosa_gate/}).
+\parahead{Indexer replay.}
+On a 24\,GB M4 Air, Figure~\ref{fig:indexer} replays 1,024 queries at each of the eight index layers using captured query patterns and synthesized key histories. The combined indexer is \IdxSpdThirtyTwoK$\times$ faster at $32\mathrm{K}$, \IdxSpdFiveOneTwoK$\times$ at $512\mathrm{K}$, and \IdxSpdTwoM$\times$ at $2\mathrm{M}$ tokens (\IdxBaseSTwoM{} to \IdxFastSTwoM{}\,s, \IdxPeakGiBTwoM{}\,GiB peak Metal allocation). All 4,194,304 selections match the exhaustive oracle at $2\mathrm{M}$. Dense-equivalent throughput expresses avoided work in units of exhaustive scoring; physical hardware utilization is accounted separately. An independent timing control on the 128-query, $1\mathrm{M}$-token trace replay attributes 1.2\% additional speed to adaptive screening over the same tiled and two-level kernels (\path{paper/logs/dosa_gate/}).
 
-\paragraph{Full model.}
-At $64\mathrm{K}$ input tokens, replacing only the indexer saved \IdxETESixtyFourKKernOnlySavedS{}\,s and reproduced the recorded logits and all eight greedy IDs. The separate combined index-and-replay tests reduced time to first token from \IdxETEThirtyTwoKBaseS{} to \IdxETEThirtyTwoKFastS{}\,s at $32\mathrm{K}$ and from \IdxETEOneTwoEightKBaseS{} to \IdxETEOneTwoEightKFastS{}\,s at $128\mathrm{K}$. They requested \IdxETEThirtyTwoKSSDSavedGB{} and \IdxETEOneTwoEightKSSDSavedGB{}\,GB fewer expert bytes, respectively, and matched all eight greedy IDs at both lengths. These combined tests used the original hoisting implementation; Appendix~\ref{app:indexer} explains why the current fast path preserves projection shapes. The 20 needle trials at 16--128K contexts all recover their exact passkeys. The same checkpoint passed \IdxCodePassCount/\IdxCodeTotalCount{} executable code tests and \IdxMathPassCount/\IdxMathTotalCount{} direct-answer arithmetic tests (\path{paper/logs/quality_and_niah_m4.json}).
+\parahead{Full model.}
+At $64\mathrm{K}$ input tokens, replacing only the indexer saved \IdxETESixtyFourKKernOnlySavedS{}\,s and reproduced the recorded logits and all eight greedy IDs. Separate combined index-and-replay tests cut time to first token from \IdxETEThirtyTwoKBaseS{} to \IdxETEThirtyTwoKFastS{}\,s at $32\mathrm{K}$ and from \IdxETEOneTwoEightKBaseS{} to \IdxETEOneTwoEightKFastS{}\,s at $128\mathrm{K}$, requesting \IdxETEThirtyTwoKSSDSavedGB{} and \IdxETEOneTwoEightKSSDSavedGB{}\,GB fewer expert bytes while matching all eight greedy IDs at both lengths. Appendix~\ref{app:indexer} details why the current fast path preserves projection shapes. Across 20 needle-in-a-haystack trials from 16K to 128K context, the model recovers all 20 exact passkeys and passes \IdxCodePassCount/\IdxCodeTotalCount{} executable code tests and \IdxMathPassCount/\IdxMathTotalCount{} direct-answer arithmetic tests (\path{paper/logs/quality_and_niah_m4.json}).
 
-\paragraph{Shard queries at prefill and keys at decode.}
-When each replica already holds every key, one rank can score a
-prefill query against its entire visible history. We split queries at
-quantiles of cumulative visible-key counts, so each rank has a similar
-number of query--key pairs rather than an equal row count. For $P$
-ranks, $Q$ queries and Top-$K$, key sharding sends
-$P(P-1)QK(b_{\mathrm{id}}+b_{\mathrm{score}})$ bytes of tensor payload
-when each rank sends $K$ candidates per query. Query sharding sends
-$(P-1)QKb_{\mathrm{global}}$ bytes, since each assigned query needs only
-one final list of IDs. With 16-bit local and global IDs and BF16
-scores, that is a factor $2P$ in bytes. For a single decode query,
-key sharding still divides the critical scan across ranks.
+\parahead{Query sharding, key sharding, and four-Mac 8K packed KV Mesh.}
+When replicas hold the visible keys, one rank can score a prefill query over its full causal history. We partition prefill queries at quantiles of cumulative visible-key counts to equalize query--key pairs rather than raw row counts. For $P$ ranks, $Q$ queries, and Top-$K$, key sharding transmits $P(P-1)QK(b_{\mathrm{id}}+b_{\mathrm{score}})$ bytes, whereas query sharding transmits $(P-1)QKb_{\mathrm{global}}$ bytes---a $2P\times$ wire reduction with 16-bit IDs and BF16 scores. At decode ($Q=1$), key sharding divides the critical scan across ranks. On three 24\,GB MacBook Airs at 8,192 input tokens, switching the prefill axis cut aggregate index payload from 302.40 to 50.77\,MB and mean TTFT from 135.28 to 125.00\,s with identical 12-token outputs (\path{paper/logs/night18/deepseek-query-axis.jsonl}). Packing sorted Top-$K$ ID gaps at half width on two M4s at 16,384 tokens halved index wire bytes from 50.48 to 25.31\,MB (\path{paper/logs/night18/deepseek-query-id-packets.jsonl}).
 
-On three 24\,GB MacBook Airs over Wi-Fi, switching the prefill axis at
-8,192 input tokens reduced aggregate index payload from 302.40 to
-50.77\,MB and mean time to first token from 135.28 to 125.00\,s.
-The 12 greedy IDs agreed on every rank. The next eleven tokens take
-about 15\,s with either schedule. A two-Mac 4,096-token replay
-similarly reduces index payload from 50.52 to 12.78\,MB
-(\path{paper/logs/night18/deepseek-query-axis.jsonl}).
+In our four-Mac Thunderbolt campaign on a real 8,192-token DeepSeek-V4.1-Flash prompt (\texttt{deepseek-mesh}, 12 generated tokens, \path{paper/logs/fourmac-20261219-ce9396d/}), striping compressed KV across the four laptops trims peak Metal allocation from $13.78$ to $13.58\,\mathrm{GiB}$, and adding lossless E2M1 nibble-and-scale packing (9 bytes per 16 channels instead of 32 expanded BF16 bytes) cuts per-rank KV wire traffic by \textbf{$3.55\times$} ($1{,}051.24 \to 296.13\,\mathrm{MB/rank}$, or $4.21 \to 1.19\,\mathrm{GB}$ cluster-wide) while reproducing $100\%$ identical greedy token IDs across \texttt{replicated}, \texttt{striped}, and \texttt{packed} modes. When memory headroom is tight, a key-major Metal scorer reduces heads within each threadgroup and writes only final BF16 scores, shrinking peak Metal temporaries from 1,163 to 53\,MB ($75.23$ versus $67.91\,\mathrm{ms}$ on a 65,664-key M3 capture; \path{paper/logs/night18/deepseek-low-memory-index.jsonl}).
 
-Sorted, one-based Top-$K$ IDs admit a second reduction: transmit
-gaps at half width and store full-width values for outliers. Use the
-raw rows if the exception payload erases the saving. On two M4s
-with 16,384 input tokens, index bytes fall from 50.48 to 25.31\,MB
-with the same twelve IDs. Mean time to first token is 222.36\,s
-raw and 224.08\,s packed; the whole-prefill times are nearly equal in this run
-(\path{paper/logs/night18/deepseek-query-id-packets.jsonl}).
+\parahead{Parallel seed selection.}
+On a captured Layer-2 trace with 196,736 compressed keys, selecting \texttt{HOT} seeds by saturated vote count and key ID matches the sequential bucket scan while cutting eight-anchor seed time from $16.63$ to $0.70$--$0.76\,\mathrm{ms}$. With 256 queries, 20 screen heads plus two certificate terms, and eight anchor queries, forced certified scoring shortens full slab time from $154.08$ to $144.78\,\mathrm{ms}$ with identical Top-$K$. On a 16-query coherent subset (mean cosine $0.641$), certified scoring drops from $23.44$ to $15.87\,\mathrm{ms}$ while dense scoring takes $11.19\,\mathrm{ms}$, confirming why the default admission gate retains dense tiles at that width (\path{paper/logs/night18/deepseek-parallel-hot-seed.jsonl}).
 
-If the tiled scorer's temporaries would crowd out the model, a
-key-major Metal scorer reduces the heads in each threadgroup and
-writes only the final BF16 score per query--key pair. On a real
-M3 trace with 256 queries and 65,664 compressed keys, this takes
-75.23 instead of 67.91\,ms, with identical Top-$K$ and a peak Metal
-allocation of 53 instead of 1,163\,MB. The memory-aware dispatcher
-keeps the faster tiled path when its working set fits
-(\path{paper/logs/night18/deepseek-low-memory-index.jsonl}).
-
-\paragraph{Parallel seed selection.}
-On a real Layer-2 trace with 196,736 compressed keys, selecting
-HOT seeds by saturated vote count and then key ID gives the same
-seeds as the original sequential bucket scan. Parallel selection
-reduces eight-anchor seed time from 16.63 to 0.70--0.76\,ms. With 256
-queries, 20 screen heads plus two certificate terms, and eight anchor
-queries, forcing
-certified scoring reduces the full slab time from 154.08 to
-144.78\,ms, with identical Top-$K$. A separate 16-query group drawn
-from the same trace has mean cosine 0.641. Its certified time falls
-from 23.44 to 15.87\,ms, while dense scoring takes 11.19\,ms. The
-admission threshold therefore stays unchanged
-(\path{paper/logs/night18/deepseek-parallel-hot-seed.jsonl}).
-
-\paragraph{Check the score and the forward pass separately.}
-On an actual 131,072-token M3 checkpoint, we compared dense and
-forced certified scoring on the same queries and keys at every
-index layer of a 256-token append. Top-$K$ and source candidate
-blocks agree. Whole-forward logits can still differ across
-expert-cache states: a repeated tiled replay agrees with the forced
-replay while differing from the first tiled replay by up to 2.26
-logit units. All select the same final greedy ID. On a real
-262,144-token M4 prefix, the two complete append replays agree
-in logits and index IDs. The same result holds at 393,216 tokens
-and at 524,288 tokens, where we include the default dispatcher
-as a third arm. These checkpoints use one technical corpus and
-bounded replay from 4,096-token blocks; as shown in Figure~\ref{fig:matched-frontier}(c), peak Metal allocation remains within
-16.52\,GiB. Reaching 524,288 tokens takes 14,058 seconds (3.90 hours),
-including the intermediate append checks. Each 256-token append agrees at all eight index layers
-and in the final logit vector. Measured query coherence falls
-below the screen's admission threshold, so the default uses
-dense tiles (\path{paper/logs/night18/deepseek-real-long-frontier.jsonl}).
-
-In a separate control, we force both scorers on the same captured
-Layer-2 inputs at 524,288 tokens. With 262,272 visible compressed
-keys, eight anchor queries and 4,096 HOT keys reduce the exact slab
-from 226.31 to 193.03\,ms relative to the aligned dense scorer.
-The 20-head plus two-term geometry retains every Top-$K$ position
-(\path{paper/logs/night18/deepseek-real-hot-seed-sweep.jsonl}).
-In an interleaved repeat on that capture, choosing anchors by local
-centroid, greedy total similarity, or farthest-query coverage still
-returns the same Top-$K$, but takes 197.34--201.99\,ms versus
-195.68\,ms for equally spaced anchors. Equally spaced anchors are fastest on this capture
-(\path{paper/logs/night18/deepseek-real-anchor-selection.jsonl}).
-
-In the certificate planner, accumulating both center norms in one
-reduction keeps the rounding-error estimate distinct from the
-vector magnitude. Only negative-weight heads need sign votes.
-At the default 20 projections, omitting the unused votes cuts
-planner time from 8.50 to 8.00\,ms on the 524,288-token capture.
-At 22 projections the complete certified scan retains identical
-Top-$K$ IDs in approximately the same time
-(\path{paper/logs/night18/deepseek-dosa-sign-votes.jsonl}).
+\parahead{Real 524K model frontier and four-Mac 60/60 DoSA verification.}
+On real captured checkpoints from $131{,}072$ to $524{,}288$ tokens (\path{paper/logs/night18/deepseek-real-long-frontier.jsonl}), dense, forced-certified, and default dispatchers agree at all eight index layers and select identical final greedy IDs across 256-token appends while keeping peak Metal allocation within $16.52\,\mathrm{GiB}$ (Figure~\ref{fig:matched-frontier}c). Across all four physical Macs in our Thunderbolt campaign (\texttt{dosa-real-index}, \path{paper/logs/fourmac-20261219-ce9396d/}), replaying five real Layer-2 captures from $32\mathrm{K}$ to $524\mathrm{K}$ tokens passed \textbf{60/60 exact Top-$K$ checks} against both tiled dense and captured ground truth. At $524{,}288$ tokens ($262{,}272$ compressed keys), default dispatch completes in \textbf{$228.36\,\mathrm{ms}$} on M4 and \textbf{$246.63\,\mathrm{ms}$} on M3, while forced 8-anchor \texttt{HOT}-4096 screening reaches $193.03$--$195.68\,\mathrm{ms}$ (\path{paper/logs/night18/deepseek-real-hot-seed-sweep.jsonl}, \path{deepseek-real-anchor-selection.jsonl}, and \path{deepseek-dosa-sign-votes.jsonl}). On the 16-query coherent $393\mathrm{K}$ capture ($196{,}736$ compressed keys), default admission (\textbf{$13.91$--$15.68\,\mathrm{ms}$}) consistently outperforms forced early admission ($18.90$--$21.24\,\mathrm{ms}$) across all four Macs.

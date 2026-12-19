@@ -4,9 +4,9 @@ Attention state, Engram lookup and the residual mixers share the machine with th
 
 The dense FP8 tensors retain their values when converted to MLX's MXFP8 representation. Routed experts use affine quantization at two to four bits per weight, selected by layer; Engram tables use four-bit rows. As a result, the conversion is lossy as a whole, and the per-layer precision choices balance reconstruction error with storage and read volume. The formats and allocation sizes can be found in Appendix~\ref{app:format}.
 
-Long prompts introduce a different working set. Since many tokens pass through a layer together, prefill can touch most of its experts. To bound this working set, we process those experts in batches that fit the same cache budget. The engine also supports bounded replay, inherited from the upstream execution strategy, which omits much of the later-layer work on older prompt tokens. The end-to-end quality examples in Section~\ref{sec:e2e} use full prefill. When evaluating execution changes under bounded replay, both arms use the same replay policy unless we are specifically measuring its effect.
+Long prompts introduce a different working set. Since many tokens pass through a layer together, prefill can touch most of its experts. To bound this working set, we process those experts in batches that fit the same cache budget. The engine also supports bounded replay, inherited from the upstream execution strategy, which omits much of the later-layer work on older prompt tokens. The end-to-end quality examples in Section~\ref{sec:e2e} use full prefill. When evaluating execution changes under bounded replay, both configurations use the same replay policy unless we are specifically measuring its effect.
 
-\paragraph{Fuse residual mixing at prefill widths.}
+\parahead{Fuse residual mixing at prefill widths.}
 For each token and channel, the four-stream residual mixer forms
 $y_k=p_k h+\sum_{j=1}^{4} C_{jk}r_j$. The original implementation
 materializes the FP32 products for all input--output stream pairs;

@@ -6,7 +6,8 @@ Read the [current manuscript](main.pdf). It explains three decisions that make v
 
 | Result | Released inputs and measurements |
 |---|---|
-| Same-M4 competitor comparisons (Qwen3-30B-A3B) | [Night 18: resident, HTTP and document controls](logs/night18/), [prior trials](logs/qwen_h2h/), [figure generator](figures/make_regimes.py) |
+| December 18–19 four-Mac Thunderbolt campaign (60-case matrix, 1–32 peer sweep, 26.9K Paged KV, 4.63× Qwen scaling, 15.11 tok/s live-refill cohorts, 3.55× 8K KV Mesh, 2.05M-token endurance, M3 3.0/4.5 GiB policy A/B) | [Four-Mac campaign bundle](logs/fourmac-20261219-ce9396d/), [campaign figure generator](figures/make_fourmac_campaign.py) |
+| Same-M4 competitor comparisons (Qwen3-30B-A3B) | [Four-Mac 1–32 sweep](logs/fourmac-20261219-ce9396d/), [Night 18 controls](logs/night18/), [prior trials](logs/qwen_h2h/), [figure generator](figures/make_regimes.py) |
 | Queued SSD waves at 512 MiB, widths 16–512 | [Short bursts, sustained continuations and exact-answer checks](logs/night18/#512-streamed-qwen-requests) |
 | Mixed admissions, rolling slots, packed Q8 KV and compiled/verified decode | [Five serving optimizations, paired real-model replays](logs/dec18-five-optimizations/) |
 | Ordinary single-stream SSD generation | [Residual gate transport, reuse and neural verification](logs/dec18-ssd-decode/) |

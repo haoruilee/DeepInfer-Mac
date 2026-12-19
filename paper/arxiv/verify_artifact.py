@@ -222,6 +222,64 @@ def check_ordinary_ssd():
     print("Ordinary SSD evidence: six exact 64-token forecast comparisons, 1.28x geometric-mean decode gain; four exact 80-token draft and similar-allocation controls; two real chat-path checks.")
 
 
+def check_fourmac_campaign():
+    bundle = ROOT / "paper/logs/fourmac-20261219-ce9396d"
+    r1 = json.loads((bundle / "round1-2daf7b9-summary.json").read_text())
+    r2 = json.loads((bundle / "round2-ce9396d-summary.json").read_text())
+    r3 = json.loads((bundle / "round3-ce9396d-cliff-free-summary.json").read_text())
+    r4 = json.loads((bundle / "round4-c29fd8c-summary.json").read_text())
+    p30 = json.loads((bundle / "policy-lru-cycle-3.0.json").read_text())
+    p45 = json.loads((bundle / "policy-lru-cycle-4.5.json").read_text())
+    p27 = json.loads((bundle / "paged-m4b-27k-summary.json").read_text())
+
+    # 5/5 native & 5/5 HTTP wins across batch widths 1, 4, 8, 16, 32
+    c1 = {c["group"]: c for c in r1["comparisons"] if "group" in c}
+    c2 = {c["group"]: c for c in r2["comparisons"] if "group" in c}
+    c3 = {c["group"]: c for c in r3["comparisons"] if "group" in c}
+    for w in (1, 4, 8, 16, 32):
+        nat = c2[f"native-{w}"]
+        htp = c1[f"http-{w}"]
+        assert nat["tok_s"] > nat["baseline_tok_s"] and nat["speedup"] > 1.03, w
+        assert htp["tok_s"] > htp["baseline_tok_s"] and htp["speedup"] > 1.23, w
+
+    # 24/24 exact-ID 4-Mac SSD lookahead pairs (1.355x geomean)
+    ssd = [c for c in r1["comparisons"] if c.get("group") in ("ssd-ordinary-abba", "ssd-ordinary-heldout")]
+    assert len(ssd) == 24 and all(c["exact_ids"] for c in ssd)
+    assert round(geometric_mean(c["speedup"] for c in ssd), 3) == 1.355
+
+    # Paged KV 6.1K (Round 4 streamed rebind) & 26.9K zero-swap survival
+    by1 = {c["id"]: c for c in r1["cases"]}
+    by4 = {c["id"]: c for c in r4["cases"]}
+    p6_rows = by4["paged-continuous"]["nodes"]["m4a"]["rows"]
+    assert max(r["peak_mlx_gib"] for r in p6_rows if r["mode"] == "contiguous") < 20.1
+    assert max(r["peak_mlx_gib"] for r in p6_rows if r["mode"] == "paged") < 17.7
+    assert p27["paged_exact_ids_across_all_4_runs"] and p27["contiguous_timed_out"]
+    assert min(r["complete_s"] for r in p27["paged_runs"]) < 28.6
+
+    # 4-Mac Qwen scaling (358.13 tok/s, 4.63x weak, 3.03x over FlexGen) & Dense 14B (311.14 tok/s)
+    assert round(c1["qwen-stages"]["tok_s"], 2) == 358.13
+    assert round(c1["qwen-stages"]["tok_s"] / c1["qwen-weak"]["baseline_tok_s"], 2) == 4.63
+    assert round(c1["qwen-schedule"]["baseline_tok_s"] / c1["qwen-schedule"]["tok_s"], 2) == 3.03
+    assert round(by1["qwen14-four-mac"]["nodes"]["m4b"]["rank"]["tok_s_second_half"], 2) == 311.14
+
+    # 4-Mac DeepSeek cohorts, 8K packed KV Mesh (3.55x wire reduction) & 2.05M-token endurance
+    assert c3["deepseek-cohort"]["exact_ids"] and round(c3["deepseek-live"]["tok_s"], 2) == 15.11
+    assert c3["deepseek-live"]["exact_ids"] and c1["deepseek-wire"]["exact_ids"]
+    mesh_str = by1["deepseek-mesh-striped"]["nodes"]
+    mesh_pak = by1["deepseek-mesh-packed"]["nodes"]
+    str_b = sum(n["kv_bytes"] for n in mesh_str.values())
+    pak_b = sum(n["kv_bytes"] for n in mesh_pak.values())
+    assert round(str_b / pak_b, 2) == 3.55
+    mw_tb = sum(n["resources"]["run"]["host_nand_read_gb"] for n in by1["million-wave"]["nodes"].values()) / 1000.0
+    mc_tb = sum(n["resources"]["run"]["host_nand_read_gb"] for n in by1["million-cohort"]["nodes"].values()) / 1000.0
+    assert round(mw_tb - mc_tb, 1) == 30.0
+
+    # Direct M3 3.0 & 4.5 GiB cycle vs LRU hit-rate retests
+    check_matched(p30["runs"], ["idle-window", "idle-window-cycle"], 9, 144)
+    check_matched(p45["runs"], ["idle-window", "idle-window-cycle"], 9, 144)
+    print("Four-Mac Thunderbolt campaign: 5/5 native & HTTP sweeps, 24 exact SSD pairs (1.355x), 26.9K Paged KV, 4.63x Qwen scaling, 15.11 tok/s live-refill cohorts, 3.55x 8K KV Mesh, and -30.0 TB 2.05M-token endurance.")
+
+
 def main():
     count = 0
     for line in (ROOT / "MANIFEST.sha256").read_text().splitlines():
@@ -340,6 +398,7 @@ def main():
     print("M3 requests reproduce the M4 output tokens exactly.")
     check_overnight()
     check_ordinary_ssd()
+    check_fourmac_campaign()
     print("File integrity and saved protocol checks passed. Model inference replays use the accompanying scripts and checkpoints.")
 
 

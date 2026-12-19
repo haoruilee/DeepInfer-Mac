@@ -19,7 +19,7 @@ $\sum_g n_gc_g\leq M$ and $4B_g\leq n_g$. Prefill uses batches of at most $B_g$ 
 decode requests already fit because $B_g\geq D$. The budget covers record capacity and bounds
 the array payloads. Dense weights, KV caches, allocator overhead and process RSS are accounted for separately.
 
-\paragraph{Admission and leases.} Two previous request groups remain pinned while lazy GPU
+\parahead{Admission and leases.} Two previous request groups remain pinned while lazy GPU
 work may reference them. An optional read is admitted only if (i) the number of unfinished,
 unleased reads remains at most $n_g-3B_g$, and (ii) at least $B_g$ slots remain free or
 immediately evictable. Condition (i) is needed even at cold start, when the pin sets are empty.
@@ -42,7 +42,7 @@ leases are reference-counted. As a result, the outer request retains its lease u
 \end{proof}
 This proposition guarantees slot capacity and lifetime. I/O latency still depends on SSD service time and queueing; an unused prediction can replace an older unpinned record.
 
-\paragraph{Allocation audit.} The former allocator imposed a minimum of 96 slots separately
+\parahead{Allocation audit.} The earlier allocator imposed a minimum of 96 slots separately
 on each layout, after proportionally dividing the requested budget. This exceeded that
 budget on the production manifest. Table~\ref{tab:budget-audit} reports a deterministic
 allocation calculation from that manifest, saved in \path{paper/logs/cache_budget_audit.json}. Regression tests exercise all experts at the minimum capacity, hold

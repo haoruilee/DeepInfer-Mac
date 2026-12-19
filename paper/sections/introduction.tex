@@ -1,32 +1,31 @@
 \section{Introduction}
-Large-model inference on personal computers is useful for document analysis, code generation and repeated sampling, particularly when inputs and intermediate states remain local.
-The difficulty is that inference must deliver enough work per second within a small physical memory budget.
-For example, the converted DeepSeek-V4.1-Flash checkpoint occupies 338\,GiB, while a MacBook Air provides 24\,GB of unified memory.
-DeepSeek's mixture-of-experts (MoE) backbone selects six of the 384 routed experts in each of its 40 layers \citep{deepseek41flash}.
-Therefore, attention, routing and a changing subset of experts reside in memory while most weights remain on the SSD (Figure~\ref{fig:overview}).
+Running large language models on personal computers keeps private documents, source code, and interactive sessions on the user's machine.
+The main obstacle is fitting useful throughput into a small unified memory pool.
+The converted DeepSeek-V4.1-Flash checkpoint, for example, occupies 338\,GiB on disk, whereas a fanless MacBook Air provides 24\,GB of shared CPU and GPU RAM.
+Fortunately, DeepSeek's mixture-of-experts (MoE) backbone activates only six of 384 routed experts in each of its 40 layers \citep{deepseek41flash}.
+Attention weights, routers, and a small expert cache can therefore stay in RAM while inactive experts stream from the internal NVMe SSD (Figure~\ref{fig:overview}).
 
-Offloading systems use sparse activation, caching and batched transfers to exploit the disparity between stored and active weights \citep{flexgen,llmflash,moeoffload}.
-Two properties determine their performance on a memory-constrained unified-memory device: the number of bytes delivered to the GPU and the amount of computation performed on those bytes.
-Per-layer routing reveals required weights progressively, and read-ahead can displace records that the next computation needs.
-At high concurrency, expert reads become shareable across requests, yet a batch can still repeat identical forward passes for samples with the same live prefix.
-As the prefix grows, attention state and index scoring introduce a further working set whose cost depends on the query geometry.
-These costs motivate scheduling at the granularity of the data and state each computation actually uses.
+Existing offloading systems rely on activation sparsity, operating-system file caches, or weight-major batching to bridge flash capacity and RAM \citep{flexgen,llmflash,moeoffload}.
+On unified-memory Apple Silicon, however, two bottlenecks govern actual throughput: how many flash bytes each step transfers, and how much useful work each transferred byte performs.
+First, OS file caches duplicate experts already resident in Metal buffers, while least-recently-used (LRU) eviction discards early layers right before the next token's 40-layer cycle visits them again.
+Second, standard serving either reads experts one request at a time or duplicates forward passes and multi-gigabyte KV buffers across requests sharing a long document.
+Third, as context reaches hundreds of thousands of tokens or layers split across multiple Macs, exhaustive sparse-attention indexing and per-layer network collectives become the critical path.
 
-We present DeepInfer-Mac, a working-set-aware inference engine for Apple Silicon.
-The key idea is to separate the units of storage, transformer computation and sampling: the union of requested experts, the set of distinct live prefixes and the set of independent continuations.
-The runtime reserves the current demand group before reading ahead and reuses each record directly from a unified-memory slab.
-It also factors identical live prefixes into shared transformer rows, while maintaining independent draws from the categorical distribution.
-For long contexts, shared KV pages reduce the state transferred to each branch, and a finite-precision certificate determines when sparse index screening can replace an exhaustive tiled scan.
-Together, these mechanisms adapt storage traffic and computation to the live workload.
+To remove these bottlenecks, we build DeepInfer-Mac, an Apple Silicon inference engine organized around each step's live working set.
+This design matches every subsystem's unit of work to the data it actually consumes: demanded expert unions for SSD reads, distinct live prefixes for compute and KV pages, and circulating cohorts for multi-Mac stages.
+At the storage layer, DeepInfer-Mac scatters page-aligned expert records from uncached NVMe descriptors directly into wired Metal slabs.
+The scheduler pins all experts needed by the running layer before issuing speculative lookahead, and evicts the unpinned slot whose expected cyclic reuse is furthest away.
+For concurrent and long-context requests, Metal Paged Attention borrows immutable prefix pages without copying contiguous KV arenas.
+Meanwhile, Certified DoSA-Metal applies a directed BF16 threshold floor under Metal Flush-to-Zero semantics to prune over 96\% of sparse-attention keys with zero Top-$K$ changes.
+Across multiple Macs over Thunderbolt, wave-circulating pipelines and dual-wave cohorts amortize SSD reads across requests while sending one compact payload per stage boundary.
 
-The resulting design suggests three empirical questions.
-First, how much expert traffic and time can scheduling and prefix sharing save at a fixed output budget?
-A matched four-Mac comparison reduces transformer rows from 45,056 to 1,313 and completes 4,096 twelve-token continuations in 132.63 rather than 260.44 seconds (Sections~\ref{sec:parallel-eval} and~\ref{sec:prefix}).
-Second, can the same working-set approach improve practical serving on both streamed and resident models?
-With a 512\,MiB expert slab, a 128-row Qwen3-30B-A3B wave completes the same short answers in 17.15 rather than 99.01 seconds; with resident weights, 32 concurrent continuations reach 143.86 rather than MLX-LM's 130.07 tokens/s on the same M4 and checkpoint (Section~\ref{sec:matched-qwen}).
-Third, how does the engine extend to physical clusters and long input histories?
-Two-wave cohorts increase late live-replacement throughput from 8.95 to 10.74 tokens/s on four Macs with identical output IDs, and a real 524,288-token DeepSeek prefix supports an exact 256-token append at 16.52\,GiB peak Metal allocation (Sections~\ref{sec:scaling} and~\ref{sec:indexer}).
-We use these results to select deployment settings by expert-union size, prefix reuse and index coherence.
+We evaluate DeepInfer-Mac on single 24\,GB MacBook Airs and a four-Mac Thunderbolt cluster (three M4 Airs and one M3 Air) across 60 controlled benchmarks and over 2.1 million generated tokens.
+First, on a single M4 Air serving Qwen3-30B-A3B, width-scaled resident batched prefill and shared expert tile plans outperform MLX-LM 0.32.2 (\FMNativeOneOurs{}--\FMNativeThirtyTwoOurs{} versus \FMNativeOneMLX{}--\FMNativeThirtyTwoMLX{}\,tok/s) across all widths from 1 to 32.
+Over streaming HTTP, the same engine completes requests 1.24--1.43$\times$ faster than tuned llama.cpp across those five concurrencies (Section~\ref{sec:matched-qwen}).
+Second, on shared long documents, Metal Paged Attention completes four 26.9K-token continuations in \FMPagedTwentySevenBestS{}\,s at \FMPagedTwentySevenGiB{}\,GiB with zero swapouts, whereas contiguous KV allocates 31.7\,GiB and stalls in SSD swap past 1,800\,s (Section~\ref{sec:matched-qwen}).
+Third, on single-laptop DeepSeek-V4.1-Flash, cyclic replacement raises 3.0\,GiB M3 expert hits from \FMMThreeSmallHitLRU{}\% to \FMMThreeSmallHitCycle{}\% (\FMMThreeSmallSpdX{}$\times$ decode), bounded replay prefills 524,288 real tokens within 16.52\,GiB, and Certified DoSA-Metal accelerates 2M-token indexing by \IdxSpdTwoM{}$\times$ (Sections~\ref{sec:replacement} and~\ref{sec:indexer}).
+Fourth, across four Thunderbolt Airs, Qwen3-30B-A3B achieves \FMQwenBalancedMult{}$\times$ super-linear weak scaling to \FMQwenBalancedFour{}\,tok/s (\FMQwenOverFlexX{}$\times$ over FlexGen), and dense Qwen3-14B reaches \FMQwenFourteenFour{}\,tok/s.
+On four-Mac DeepSeek-V4.1-Flash, cliff-free stage cuts and dual-wave cohorts reach \FMDSLiveCohortRThree{}\,tok/s under 24 live refills, shrink 8K KV wire traffic by 3.55$\times$, and save \FMMillionNANDSavedTB{}\,TB (\FMMillionNANDSavedPct{}\%) of physical flash reads across 2.05M tokens (Sections~\ref{sec:scaling} and~\ref{sec:indexer}).
 
 \begin{figure}[htbp]
 \centering

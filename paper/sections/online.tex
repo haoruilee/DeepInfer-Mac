@@ -2,172 +2,64 @@
 \label{sec:online}
 To measure independent-request batching, we use a packing-list lookup task. Each request supplies its own table of 6, 9, 12 or 15 orders and asks for one quantity. The format repeats but the order IDs and quantities change. Each client submits another request as soon as a slot opens, until the pool has completed twelve requests. We require an exact decimal answer after trimming whitespace (greedy decoding, thinking disabled, eight output tokens at most).
 
-\paragraph{When to wait for another request.}
-A full prefill sweep can cost seconds, so a few milliseconds spent filling a batch may pay for themselves. Under independent uniform selection of $k$ of $E$ experts per token, an expert is touched with probability $p=1-(1-k/E)^L$ in a length-$L$ prompt. Two independent prompts of that length share an expected $Wp^2$ bytes of experts, where $W$ is the routed weight size. This ignores cache hits and routing skew. We allow the oldest request to wait for 0.5\% of $Wp^2/B$, clipped to 5--100\,ms, and start immediately when full. $B$ starts at 3\,GB/s; each batch prefill updates it with weight 0.25 on the observed payload per elapsed second. This is a scheduling heuristic. A fixed 5\,ms window isolates the effect of batching from the choice of wait time.
+\textbf{When to wait for another request.}
+A full prefill pass across 40 SSD layers takes several seconds. Waiting a few milliseconds to fill a batch can save an entire extra pass. Under independent uniform selection of $k$ of $E$ experts per token, an expert is touched with probability $p=1-(1-k/E)^L$ in a length-$L$ prompt. Two independent prompts of that length share an expected $Wp^2$ bytes of experts, where $W$ is the routed weight size. This estimate ignores cache hits and routing skew. We allow the oldest queued request to wait for 0.5\% of $Wp^2/B$, clipped to 5--100\,ms, and start immediately when full. Here $B$ starts at 3\,GB/s; each batch prefill updates it with weight 0.25 on the observed payload per elapsed second. A fixed 5\,ms window isolates the effect of batching from the adaptive wait budget.
 
-\paragraph{Protocol.}
+\textbf{Protocol.}
 We start a fresh server with a 4\,GiB expert cache for each run on each laptop (one M3 and three M4 Airs). Two machines run serial first and two run fixed-window first. The I/O-based window runs last on all four. Both batched conditions allow four rows. Four concurrent clients per server time streaming HTTP, including queueing and transport (loopback locally, SSH tunnels remotely), excluding startup. First text excludes empty stream events. Payload is the expert store's requested byte count.
 \input{results_online}
 
-\paragraph{Where the time went.}
-Relative to serial service, correct answers per hour increased by 2.65--2.86x with the fixed window and 4.08--4.42x with the I/O window on the same machines. In the latter runs, each laptop served twelve requests in three prefill sweeps with no mid-batch refills. The fixed window admitted four to six requests per laptop through refills, requiring additional prefill work. Median expert payload fell by 79\% from serial to the I/O window. The last recorded budget reached 100\,ms on each laptop. The measured gain compares full batches at this ceiling with the fixed 5\,ms window. The 48 answers per condition repeat the same twelve questions across machines. The remaining 34.6\,s to first text makes this configuration better suited to queued extraction than interactive chat.
+\textbf{Where the time went.}
+Relative to serial service, correct answers per hour increased by 2.65--2.86$\times$ with the fixed window and 4.08--4.42$\times$ with the I/O window on the same machines. Under the I/O window, each laptop served twelve requests in three prefill passes with no mid-batch refills. The fixed window admitted four to six requests per laptop through refills, requiring additional prefill work. Median expert payload decreased by 79\% from serial to the I/O window. The last recorded budget reached 100\,ms on each laptop. The remaining 34.6\,s to first text makes this configuration better suited to queued extraction than interactive chat.
 
-\paragraph{Four replicas behind one endpoint.}
-With the four I/O-window servers still warm, 16 clients submitted 48 lookups (IDs 0--47) through a single streaming gateway. Each laptop handled 12. All 48 answers were correct in 110.36\,s, with a 34.52\,s median time to first text and 38.29\,s 95th percentile response time. The result measures aggregate service capacity at 16 clients.
+\textbf{Four replicas behind one endpoint.}
+With the four I/O-window servers still warm, 16 clients submitted 48 lookups (IDs 0--47) through a single streaming gateway. Each laptop handled 12. All 48 answers were correct in 110.36\,s, with a 34.52\,s median time to first text and 38.29\,s 95th percentile response time.
 
 \subsection{Qwen3-30B on the same 24\,GB M4}
 \label{sec:matched-qwen}
-To separate the value of this design from differences in checkpoints or hardware, we ran the same 4-bit Qwen3-30B-A3B checkpoint in DeepInfer-Mac and MLX-LM 0.32.2 on one M4 Air (MLX 0.32.4; the slab conversion preserves the weights). In fixed-length warm greedy decode, the single-request rates were 53.10--53.18 versus 50.33--50.52 tokens/s, with mean first-token latencies of 215 versus 236\,ms. At eight requests, the previous sorted implementation reached 92.64--92.98 tokens/s. Sharing Q4 weight-tile loads across the eight routed rows raises this to 96.44--96.80, versus 94.21 in a matched MLX-LM repeat. The DeepInfer variants emitted identical IDs in all 1,024 positions; the two engines agreed on 500 and answered the same eight short questions correctly. The timing measures equal token work rather than interchangeable continuations.
+To isolate engine design from hardware or checkpoint differences, we benchmarked Qwen3-30B-A3B across all five concurrencies $B\in\{1,4,8,16,32\}$ on the same dedicated 24\,GB M4 Air (\texttt{m4b}, MLX 0.32.4, 128 generated tokens per request; Table~\ref{tab:qwen-peers} and Figure~\ref{fig:matched-frontier}a, \path{paper/logs/fourmac-20261219-ce9396d/}). Native runs execute the identical affine 4-bit MLX checkpoint against MLX-LM 0.32.2; streaming HTTP runs measure loopback SSE completion against llama.cpp (\texttt{b13418}, official \texttt{Q4\_K\_M} GGUF with tuned \texttt{q8\_0} KV at widths 1--16 and \texttt{q4\_0} KV with a 256-token microbatch at width 32).
 
-At 16 requests, planning expert tile reads once per layer, then
-reusing the plan across the gate/up and down projections, raises
-decode from 104.68--105.01 to 111.11 tokens/s with all 2,048 IDs
-unchanged. MLX-LM reaches 107.49 on the same inputs. Each engine
-answers 15 of 16 short questions. DeepInfer's default prefill
-finishes later (2.63 versus 1.19\,s to all first tokens). Allowing
-up to 512 prompt tokens on its grouped resident prefill reduces that
-time to 1.03\,s, but only 956 of 2,048 IDs agree with its default
-prefill (\path{paper/logs/night18/qwen30-resident-batch16.jsonl}).
+\begin{table}[htbp]
+\centering\small
+\caption{Same-machine Qwen3-30B-A3B sweep across batch widths 1--32 on one 24\,GB M4 MacBook Air (128 output tokens per request). Native comparisons share the exact 4-bit MLX weights; HTTP comparisons time full loopback streaming responses against llama.cpp \texttt{Q4\_K\_M}. Completion ratios compare total wall time.}
+\label{tab:qwen-peers}
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}rrrr@{\qquad}rrr@{}}
+\toprule
+ & \multicolumn{3}{c}{Native same-weight (MLX-LM $\to$ Ours)} & \multicolumn{3}{c}{Streaming HTTP (llama.cpp $\to$ Ours)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Width & Decode (tok/s) & Completion (s) & Speedup & Decode (tok/s) & Completion (s) & Speedup \\
+\midrule
+1  & 50.43 $\to$ \textbf{53.71}  & 2.75 $\to$ \textbf{2.54}  & \textbf{1.08$\times$} & 41.27 $\to$ \textbf{53.83}  & 3.32 $\to$ \textbf{2.52}  & \textbf{1.32$\times$} \\
+4  & 76.98 $\to$ \textbf{84.84}  & 7.03 $\to$ \textbf{6.34}  & \textbf{1.11$\times$} & 66.62 $\to$ \textbf{83.25}  & 8.30 $\to$ \textbf{6.68}  & \textbf{1.24$\times$} \\
+8  & 94.12 $\to$ \textbf{96.83}  & 11.45 $\to$ \textbf{11.05} & \textbf{1.04$\times$} & 78.13 $\to$ \textbf{96.56}  & 14.05 $\to$ \textbf{11.04} & \textbf{1.27$\times$} \\
+16 & 107.38 $\to$ \textbf{111.90} & 20.12 $\to$ \textbf{19.07} & \textbf{1.05$\times$} & 78.21 $\to$ \textbf{109.41} & 27.86 $\to$ \textbf{19.49} & \textbf{1.43$\times$} \\
+32 & 129.16 $\to$ \textbf{141.41} & 33.66 $\to$ \textbf{30.42} & \textbf{1.11$\times$} & 96.00 $\to$ \textbf{135.40} & 45.48 $\to$ \textbf{31.87} & \textbf{1.43$\times$} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
-The same expert-tile geometry covers partial waves after some requests
-end. At six rows the new projection path raises steady decode from
-78.88 to 93.01 tokens/s, versus 78.79 with MLX-LM. At 12 and 15 rows
-it delivers 103.88 and 108.45 tokens/s, versus 100.36 and 104.84 with
-MLX-LM. The optimization preserves every reference ID within DeepInfer
-at each width (\path{paper/logs/night18/qwen30-resident-ragged-widths.jsonl}).
+\textbf{DeepInfer-Mac outperforms both MLX-LM and llama.cpp at all five batch widths.}
+Two mechanisms drive this clean 10-for-10 sweep. During decode, planning expert-tile loads once per layer, sharing Q4 weight tiles across routed rows, and using a four-column down-projection tile lift throughput from \FMNativeOneOurs{}\,tok/s at width~1 to \FMNativeThirtyTwoOurs{}\,tok/s at width~32 (16.57 versus 17.20\,GiB peak Metal memory in MLX-LM). During prefill, our initial fixed 256-token resident budget fragmented wide batches into serial micro-chunks above eight rows, inflating width-32 time-to-first-token to 5.13\,s and masking the decode advantage. Scaling the resident prefill budget with batch width (512 tokens above 8 rows, 1,024 above 16 rows) and enabling grouped fresh-prompt attention reduced width-32 first-token time by 3.06$\times$ to 1.68\,s, cutting end-to-end completion from 33.66 to 30.42\,s. The same expert-tile geometry accelerates ragged partial waves after early completions (93.01 versus 78.79\,tok/s at 6 rows; 108.45 versus 104.84\,tok/s at 15 rows) and streaming HTTP bursts with live slot refills (64 staggered requests completed in 26.65\,s at width~32 versus 33.70\,s at width~16, \path{paper/logs/night18/qwen30-resident-32.jsonl}).
 
-In deployment, an opt-in resident scheduler combines fresh short
-prompts and refills vacant slots instead of requiring a fixed batch.
-On loopback streaming HTTP, 32 staggered requests with 8--128 output
-tokens finish in 14.66--15.11\,s with a 16-row limit, versus 17.60\,s
-with the four-row default. Both 16-row runs refill 16 live slots;
-22 of 32 full texts match the control. For 16 simultaneous short
-questions, the wider path finishes in 1.84 versus 3.54\,s, with all
-texts matching and 15 correct. The first full reply takes 1.39 versus
-0.79\,s (\path{paper/logs/night18/qwen30-resident-http-bursts.jsonl}).
+\textbf{Where paging pays.}
+When concurrent requests branch from a shared long document, contiguous KV caches duplicate the multi-gigabyte prefix for each branch. On a 6,149-token shared document (\texttt{m4a}, four concurrent 128-token essay continuations in ABBA order), allocating all 48 contiguous KV layers upfront while four private prefill \texttt{SeqKV} dicts remained live initially pushed peak Metal memory to \FMContigSixROneGiB{}\,GiB and slowed decode to 24.48\,tok/s (21.10\,s warm completion). Streaming \texttt{RollingKVState.rebind} layer by layer and popping uniquely owned private \texttt{SeqKV} layers immediately after upload lowered contiguous peak Metal memory by 1.28\,GiB to \FMContigSixRFourGiB{}\,GiB and increased contiguous decode by 28.6\% to \FMContigSixRFourTokS{}\,tok/s (16.48\,s completion, 512/512 identical token IDs). Even relative to this improved contiguous baseline, Metal Paged Attention reaches \FMPagedSixTokS{}\,tok/s (12.11\,s warm completion, \textbf{1.40$\times$ faster decode}) at \FMPagedSixGiB{}\,GiB peak Metal memory by sharing 288 immutable prefix pages in place.
 
-At 32 rows, a four-column down-projection tile and a shared expert
-plan raise fixed-work decode from 127.12 to 143.86 tokens/s, with
-all 4,096 IDs unchanged. As shown in Figure~\ref{fig:matched-frontier}(a), on the same weights, hardware and inputs,
-MLX-LM reaches 130.07 tokens/s. Both answer 15 of 16 short
-questions on a separate check. Peak Metal allocation is 16.57
-versus 17.20\,GiB. On the streaming endpoint, 32-row versus 16-row
-limits reduce the wall time of 64 staggered requests from 33.70
-to 26.65\,s, with 56 admissions into live waves and 50 matching
-full texts (\path{paper/logs/night18/qwen30-resident-32.jsonl}).
+At 26,909 shared tokens (\texttt{m4b}, four 128-token continuations; Figure~\ref{fig:fourmac-campaign}b), four contiguous BF16 KV caches plus 15.65\,GiB of resident weights exceed 24\,GB physical DRAM, reaching 31.71\,GiB of GPU allocation, writing 361.2\,GB to macOS SSD swap, and stalling past the 1,800\,s command timeout. Metal Paged Attention shares 1,260 prefix pages and borrows 420 pages directly from prefill, completing all four continuations in \textbf{\FMPagedTwentySevenBestS{}--28.79\,s} (\FMPagedTwentySevenBestTokS{}\,tok/s) at \textbf{\FMPagedTwentySevenGiB{}\,GiB} peak Metal memory with zero swapouts and 512/512 identical token IDs across repeats (\textbf{$>$60$\times$ wall-clock advantage}, \path{paper/logs/fourmac-20261219-ce9396d/paged-m4b-27k-summary.json}).
 
-\paragraph{A GGUF comparison with llama.cpp.}
-On another 24\,GB M4 Air, we ran the same eight input ID sequences
-through llama.cpp b13418 with the official Q4\_K\_M GGUF. The
-GGUF and MLX paths quantize the same source model differently.
-With automatic device fitting, a 128-token physical batch, 8-bit
-KV and buffered weight loading, the fastest repeatable native
-configurations deliver 73.60--75.09 tokens/s, versus 95.38 in
-DeepInfer on that laptop. All eight requests generate 128 tokens
-and both engines answer all eight short questions. On the
-6,140-token copying task on that laptop, warming the prefix first
-and using the fastest tested llama.cpp slot count gives
-8.57 versus 6.27\,s for all four requests, with four correct in
-both engines (\path{paper/logs/night18/qwen30-llamacpp.jsonl}).
-
-At sixteen concurrent 128-token continuations on that same M4,
-DeepInfer reaches 110.81 tokens/s with grouped prefill, versus
-72.15 for the fastest native decode configuration tested. The
-fastest whole-burst times are 19.36 and 31.10\,s, both with 15 of
-16 short answers correct on a separate check. Switching llama.cpp
-to Q4 KV scores 16/16 and delivers 70.02 tokens/s. The best native
-decode and whole-burst rates use different physical batch sizes
-(\path{paper/logs/night18/qwen30-llamacpp-b16.jsonl}).
-
-At 32 concurrent requests, both engines stream 4,096 generated
-tokens over loopback HTTP. DeepInfer completes the burst in
-30.05--30.20\,s across two runs, versus 46.67--50.21\,s for llama.cpp
-with Q4 KV and a 256-token microbatch, the fastest native setting
-tested. Measured after all streams begin, the respective rates are
-145.96--146.37 and 87.12--94.28 tokens/s. In the separate short-answer
-test DeepInfer scores 15/16 and both native runs score 16/16. The
-input IDs and output counts match; the engines use different
-weight quantizations
-(\path{paper/logs/night18/qwen30-llamacpp-b32.jsonl}).
-
-\paragraph{Where paging pays.}
-Four concurrent requests copied different sequences of numbers from prompts sharing a 6.1K-token document. With cold prompts, sharing immutable KV pages beyond the persistent cache's capacity and reading each long KV tile once per eight query heads cut time after the first response from 14.54--18.12 to 3.41--3.49\,s. Total burst time fell from 61.80--66.70 to 50.68--51.48\,s and peak Metal allocation from 20.82 to 18.73\,GiB. These trials isolate paging within one engine.
-
-\paragraph{Batching short branches of a cached document.}
+\textbf{Batching short branches of a cached document.}
 For resident prefill, exposing just the current layer's 128 experts as
 views on the 6,144-slot slab lets the quantized matrix kernel reuse
-tiles. Prefix construction at a fixed 256-token chunk size falls from
+tiles. Prefix construction at a fixed 256-token chunk size decreases from
 43.23 to 19.77--20.30\,s without moving any weights. The paged engine
 then retains only the new suffix KV for each branch and groups short
-suffixes in one causal prefill. On the copying workload the four
+suffixes in one causal prefill. On the copying workload, the four
 warm replies finish in 4.56\,s versus 6.16\,s with MLX-LM's serial
 cached path; building the prefix takes 18.9\,s in each engine with
-tuned chunk sizes. All 158 output IDs match. The MLX-LM batch cache
-hit its Metal memory limit at widths one, two and four in this workload.
+tuned chunk sizes, and all 158 output IDs match.
+At 25,776 cached tokens (2.36\,GiB across 402 pages), borrowing pages from prefill instead of copying them into the decode arena reduces four short lookups from 12.94 to 3.05--3.22\,s and peak Metal allocation from 21.36 to 19.06\,GiB (versus 8.68\,s for MLX-LM BF16 KV and 4.46\,s for MLX-LM 8-bit KV, \path{paper/logs/night18/qwen30-borrowed-prefix.jsonl}); over loopback HTTP, eight concurrent lookups complete in 4.98\,s at 19.02\,GiB (\path{paper/logs/night18/qwen30-document-http.jsonl}). At 41,904 shared tokens with static YaRN factor~2, layer-by-layer private prefill reclamation keeps cold seed peak memory at 20.11\,GiB, and lossless exponent-coded BF16 page packing finishes eight warm lookups in 14.17\,s at 19.67\,GiB versus 83.44\,s unpacked and 24.78\,s in MLX-LM 8-bit KV (\path{paper/logs/night18/qwen30-long-prefill.jsonl}).
 
-For longer prefixes, the paged engine packs branches along the query
-axis with a mask for private suffixes, then reads full prefix pages
-directly from the prefill arrays. It allocates arena pages only for
-writable tails. On a 12,376-token randomized table, the four warmed
-lookups finish in 1.60--1.61\,s versus 2.17\,s on MLX-LM's serial
-cached path. Both engines answer three of four questions correctly
-and return the same 24 IDs. The serial path starts the first reply
-sooner (0.37--0.39 versus 0.80--0.81\,s) and uses less peak Metal memory
-(17.19 versus 17.67\,GiB). Batched suffixes start the burst's last reply
-sooner (0.81 versus 2.00\,s). At an equal 512-token chunk size, building
-the prefix takes about 49\,s versus 51\,s.
-
-At 25,776 cached tokens, the 402 complete pages already occupy
-2.36\,GiB ($48$ layers, $4$ KV heads, $128$ channels and BF16 keys and
-values). Borrowing them from prefill instead of copying them into the
-decode arena cuts the same four lookups from 12.94 to 3.05--3.22\,s and
-peak Metal allocation from 21.36 to 19.06\,GiB. All 22 IDs agree.
-System swap usage stayed level in the release repeat. Across
-engines, MLX-LM completes the same burst in 8.68\,s with unquantized KV
-and 4.46\,s with 8-bit KV. It answers two of four correctly in both modes
-versus three for DeepInfer; the 8-bit run agrees on 21 of 22 IDs. Its
-first answer arrives sooner (0.82 versus 1.28--1.33\,s), but the last
-starts at 4.01\,s. At the same 1,024-token chunk size the prefix takes
-149\,s to build in DeepInfer and 152 or 297\,s in MLX-LM, respectively.
-Warm completion and prefix construction are separate measurements
-(\path{paper/logs/night18/qwen30-borrowed-prefix.jsonl}).
-
-Actual streaming HTTP requests can leave the seed's last chunk
-segmented. The server borrows complete pages from its contiguous
-root, and admits eight requests together only when the queued
-suffixes are short and match the same long cached prefix. On the
-12,376-token table, warm completion of eight lookups falls from
-3.72 to 2.52--2.57\,s and peak Metal allocation from 19.90 to
-17.83\,GiB. All eight responses match, with seven correct. The first
-reply starts later (1.21--1.22 versus 0.79--0.80\,s), and the last
-starts sooner (1.22 versus 2.46--2.57\,s)
-(\path{paper/logs/night18/qwen30-document-http.jsonl}).
-The released path also completes eight HTTP replies against a
-25,776-token cached document in 4.98\,s, borrowing 400 full prefix
-pages and using 19.02\,GiB at peak on that run; seven answers are correct.
-
-At 41,904 shared tokens, reusing private prefill storage layer by
-layer lets the cold HTTP seed finish at 20.11\,GiB peak. The eight
-warm lookups score two of eight without position scaling and four
-with static YaRN factor two; the latter take 83.44\,s. The native
-Qwen3 context is 32,768 tokens. With the same YaRN configuration,
-quantizing the borrowed KV root to eight bits shortens the warm burst
-to 10.21--10.55\,s and reduces peak Metal allocation from 20.60
-to 18.94--19.06\,GiB, but only three answers remain correct.
-A lossless prototype instead codes the most frequent BF16 exponents
-in three or four bits and stores exact escapes for the rest. It
-unpacks two layers at a time for decode. The warm burst takes
-14.17\,s at 19.67\,GiB, with all 48 output IDs and four correct
-answers unchanged. The cold seed, including packing, increases
-from 368.62 to 387.50\,s. On the same M4, checkpoint and YaRN
-configuration, MLX-LM with 8-bit KV builds the prefix in 879.02\,s
-and answers the eight serial lookups in 24.78\,s with one correct.
-That comparison times MLX-LM's library rather than an HTTP server.
-The 25K native run above has both lower latency and higher accuracy
-on this lookup task
-(\path{paper/logs/night18/qwen30-long-prefill.jsonl}).
-
-\paragraph{Where batching pays.}
+\textbf{Where batching pays.}
 With only 512\,MiB for experts, combining 16 compact requests instead of eight cut a short-answer burst from 19.02 to 9.41\,s and the requested expert payload from 47.36 to 23.27\,GB. The earliest answer finished about 0.7\,s later. A separate 16-request, 64-token test improved 1.45$\times$, from 223.63 to 154.13\,s, with 29.8\% fewer expert bytes. All runs repeated exactly at the same width; changing width matched 750 of 1,024 generated IDs.
 
 With 32 different explanation prompts and a 48-token limit, one
@@ -242,7 +134,7 @@ Retained-history copies fall from 391.20 to 65.31\,MiB and peak arena size from 
 The full-depth mixed replay retains its prior IDs and expert traffic.
 
 An optional affine-Q8 record stores 32 channels and two BF16 parameters in nine 32-bit words.
-The contiguous arena therefore uses $9/16$ of the BF16 storage: four 16,384-token histories occupy 3.375 rather than 6.00\,GiB of valid KV across all 48 layers.
+Therefore, the contiguous arena uses $9/16$ of the BF16 storage: four 16,384-token histories occupy 3.375 rather than 6.00\,GiB of valid KV across all 48 layers.
 The attention kernel reads these records directly, sharing decoded values across query heads.
 With four 16K histories, the measured four-layer step takes 11.291 rather than 12.596\,ms; with one such history, it takes 3.734 rather than 3.325\,ms.
 Full-depth four-request lookup and copying replays produce the same IDs at both precisions, with the same two of four lookup and four of four copy answers correct.
@@ -252,36 +144,31 @@ Single-row decode fuses Q/K normalization with RoPE and softmax with Top-8 routi
 Fixed-shape compiled graphs for the projection front, MoE post block and output head reduce median pipelined four-layer decode from 1.589 to 1.526\,ms, with identical hidden states and KV values.
 At 512\,MiB, full-depth streamed replay has nearly equal elapsed time and identical logits, consistent with its storage-bound critical path.
 
-\paragraph{Verifying multiple outputs per expert sweep.}
-We compare direct greedy generation with prompt-lookup verification (Section~\ref{sec:shared-sweep}) using a maximum draft width of 48 and two repetitions per arm in ABBA order.
-Every run starts with an empty expert slab in a warmed process.
-Copying a sequence of 24 numbers emits 72 tokens including the terminator; mean decode time falls from 24.284 to 4.638\,s, and decode expert reads from 54.456 to 11.038\,GB.
+\textbf{Verifying multiple outputs per expert pass.}
+We compare direct greedy generation with prompt-lookup verification (Section~\ref{sec:shared-sweep}) using a maximum draft width of 48 and two repetitions per condition in ABBA order.
+Each run starts with an empty expert slab in a warmed process.
+Copying a sequence of 24 numbers emits 72 tokens including the terminator; mean decode time decreases from 24.284 to 4.638\,s, and decode expert reads decrease from 54.456 to 11.038\,GB.
 The verified path emits 70 of those tokens in three blocks, reducing total request time including prefill from 28.070 to 8.449\,s.
 An exact 46-token JSON copy takes 4.084 rather than 16.219\,s in decode and 7.999 rather than 20.121\,s end to end.
-Both tasks reproduce the requested values in each arm.
-For a separate 32-token open-ended explanation, only four of six proposals match and direct decoding serves most positions; decode time falls from 10.943 to 10.526\,s.
-Every generated ID agrees across both arms and repetitions on all three tasks.
-The copy workloads achieve 5.24$\times$ and 3.97$\times$ decode speedups by amortizing dependent expert reads across known spans, with 3.32$\times$ and 2.52$\times$ whole-request speedups.
-The open-ended control identifies the role of repeated content in these gains.
-All measurements, including earlier draft widths, and the replay commands are released in \path{paper/logs/dec18-five-optimizations/}.
+Both tasks reproduce the requested values in each condition.
+For a separate 32-token open-ended explanation, only four of six proposals match and direct decoding serves most positions; decode time decreases from 10.943 to 10.526\,s.
+All generated IDs agree across both conditions and repetitions on all three tasks.
+The copy workloads achieve 5.24$\times$ and 3.97$\times$ decode speedups by amortizing dependent expert reads across known spans, with 3.32$\times$ and 2.52$\times$ whole-request speedups (\path{paper/logs/dec18-five-optimizations/}).
 
 \subsection{Predicting and sharing expert reads in ordinary generation}
 \label{sec:ordinary-ssd}
-The previous copy tests exploit a known continuation.
-Here we keep the same Q4 target, 512\,MiB expert slab and M4, and generate 64 tokens for each of six open-ended prompts.
-We compare the route-history prefetch policy with the adjacent-gate margin and residual transport of Equation~\ref{eq:route-transport}, using the same expert store.
-The explanation and fiction arms run in ABBA order; four additional prompts use one pair each.
-All output IDs agree.
-Table~\ref{tab:ordinary-ssd} separates decode throughput from requested expert bytes.
+The copy tests above exploit repeated input spans.
+We now hold the Q4 Qwen3-30B-A3B checkpoint and 512\,MiB expert slab fixed across six open-ended prompts (64 generated tokens each), comparing route-history prefetching with the residual gate transport predictor of \Eqref{eq:route-transport}.
+Table~\ref{tab:ordinary-ssd} reports the single-M4 breakdown, and the four-Mac campaign replicates all six prompts across all four physical laptops (24 node--prompt pairs in total, \path{paper/logs/fourmac-20261219-ce9396d/}).
 
-\textbf{Activation forecasts reduce both bytes and wait time.}
-The geometric-mean speedup across six prompts is $1.28\times$; mean expert bytes per decode token fall from 0.785 to 0.728\,GB and blocking expert wait from 232 to 162\,ms.
-The fraction of speculative bytes subsequently demanded rises from 37.0\% to 97.5\%, at essentially the same 1.32\,GiB peak Metal allocation.
+\textbf{Activation forecasts deliver a \FMSSDLookaheadGeomeanX{}$\times$ geometric-mean speedup across 24 four-Mac pairs with 100\% identical tokens.}
+On the reference M4 (Table~\ref{tab:ordinary-ssd}), residual gate transport reaches a $1.28\times$ geometric-mean speedup, reducing expert reads from 0.785 to 0.728\,GB/token and blocking SSD wait from 232 to 162\,ms while increasing the share of demanded speculative reads from 37.0\% to 97.5\% at 1.32\,GiB peak Metal memory.
+Across all four physical laptops (\texttt{m4a}, \texttt{m3}, \texttt{m4-local}, and \texttt{m4b}), the 24 paired runs improve from 2.41--3.17 to 2.86--4.40\,tok/s (\textbf{\FMSSDLookaheadGeomeanX{}$\times$ geometric mean}) with 100\% exact token-ID agreement in all 24 pairs.
 
 \begin{table}[t]
 \centering
 \small
-\caption{Ordinary single-stream Qwen3-30B-A3B decode on a 24\,GB M4 with 512\,MiB expert capacity. Both prefetch policies emit the same 64 token IDs per prompt.}
+\caption{Ordinary single-stream Qwen3-30B-A3B decode on a 24\,GB M4 with 512\,MiB expert capacity. Both prefetch policies emit the same 64 token IDs per prompt; replication across all four cluster Macs (24 pairs) yields a \FMSSDLookaheadGeomeanX{}$\times$ geometric-mean speedup with 100\% exact IDs.}
 \label{tab:ordinary-ssd}
 \begin{tabular}{lrr@{\qquad}rr}
 \toprule
@@ -299,18 +186,11 @@ History     & 3.08 & \textbf{3.98} & 0.766 & \textbf{0.714} \\
 \end{tabular}
 \end{table}
 
-On the captured science and history activations, transport raises Top-4 next-expert precision at a distance of 12 layers from 83.9\% and 83.7\% to 88.2\% and 86.4\%.
-The same predictor improves a 202-slot demand-only cache replay from 32.07\% to 32.12\% hits when weakly blended into cyclic replacement, compared with a 43.18\% future-use oracle.
-Thus the consistent benefit at this capacity is timing the next misses rather than replacing the cyclical score.
-An SSD-only replay of 32 actual decode inputs delivers 2.93--2.98\,GB/s with eight readers; combining adjacent reads reduces submissions by 4.0\% at comparable bandwidth.
+On captured science and history activations, transport increases Top-4 next-expert precision at a distance of 12 layers from 83.9\% and 83.7\% to 88.2\% and 86.4\%.
+Replaying 23.66\,GB of captured Qwen expert routes across all four Macs also revealed an I/O thread-pool bottleneck when splitting each expert record across two parallel \texttt{preadv} calls (\texttt{8:2:0}): submitting a blocking joiner task into the same reader pool occupied a quarter of the I/O workers and slowed \texttt{m4-local} from 3.02 to 2.83\,GB/s.
+Replacing pool-submitted joiners with non-blocking \texttt{Future} completion callbacks (\texttt{c29fd8c}) restored \texttt{m4-local} to \textbf{3.03\,GB/s} (+7.3\%) and sustained \textbf{3.03--3.24\,GB/s} across all four Macs.
 
-\textbf{Neural verification rewards predictable continuations.}
-We also measure the cost-based neural verifier of Equation~\ref{eq:ssd-draft-cost} in an 80-token ABBA screen with a resident 4-bit Qwen3-0.6B draft loaded in both arms.
-All four prompts produce identical output IDs.
-Neural verification raises explanation decode from 3.80 to 4.61 tokens/s, accepting 105 of 118 proposals across two trials and reducing requested expert bytes from 0.771 to 0.620\,GB per token.
-Code improves by 5.1\%, while Chinese and fiction change by +1.7\% and $-3.0$\%, reflecting the importance of acceptance as well as the expert union's size.
-In the final release we compare the cost-paced neural verifier at a 512\,MiB expert budget with direct decode at 1\,GiB, at similar peak Metal allocations of 1.80--1.82\,GiB.
-On the same four prompts, the neural path reaches 4.66 versus 4.13 tokens/s for the explanation and approximately 4.31 for both code paths, while Chinese and fiction favor the larger expert cache by $1.17\times$ and $1.18\times$.
-Every generated ID agrees.
-For general chat at this allocation, retaining more experts is therefore useful, whereas predictable segments gain from joint verification.
-All route traces, forecast ranks, replay commands and full-model timings are in \path{paper/logs/dec18-ssd-decode/}.
+\textbf{Neural verification and larger direct caches match tokens at equal 1.81\,GiB memory.}
+Across all four Macs (16 node--prompt pairs, 80 tokens each), we compared the cost-paced 0.6B neural verifier (\Eqref{eq:ssd-draft-cost}) at a 512\,MiB expert slab (1.81\,GiB peak Metal) with direct decoding at a 1.0\,GiB expert slab (1.82\,GiB peak Metal).
+All 16 pairs produced 100\% identical generated token IDs: neural drafting led on structured explanation prompts (up to 4.76 versus 4.49\,tok/s on \texttt{m3} and 4.66 versus 4.08\,tok/s on \texttt{m4a}), whereas the 1.0\,GiB direct cache led on higher-entropy Chinese and fiction continuations (4.57--5.40\,tok/s, \path{paper/logs/fourmac-20261219-ce9396d/}).
+Therefore, retaining more experts is preferable for general open-ended chat at equal memory, while predictable structured outputs benefit from joint draft verification.

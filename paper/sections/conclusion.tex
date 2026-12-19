@@ -1,8 +1,8 @@
 \section{Discussion and conclusion}
 \label{sec:conclusion}
-DeepInfer-Mac uses working-set-aware execution to make large-model inference viable within laptop memory.
-Demand-first expert streaming shares required weights across decode waves, while identical live prefixes share transformer computation and retain independent sampling.
-Resident Qwen workloads benefit from expert-tile and KV-page reuse; mixed admissions and persistent KV slots reduce refill work, and packed Q8 KV uses 56.25\% of the BF16 storage.
-With a 512\,MiB expert slab, Qwen's verified numeric and JSON copies complete 3.32 and 2.52 times sooner, and ordinary single-stream decode with residual transport improves by $1.28\times$ across six prompts.
-Matched comparisons on one M4 and four physical Macs, together with the real half-million-token DeepSeek prefix and exact append, establish distinct operating regimes.
-The expert union, live-prefix fraction, and query coherence guide deployment: resident concurrency for interaction, shared prefixes for cached documents, and wide or verified waves for SSD-backed generation.
+DeepInfer-Mac makes 750B-class MoE and 30B-class serving practical within 24\,GB laptop memory by matching storage transfers, KV allocation, and cluster communication to the live working set.
+Zero-copy uncached SSD slabs, demand-first reservations, and cyclic replacement keep active experts in unified memory without OS page-cache duplication.
+These mechanisms lift 3.0\,GiB M3 cache hits from \FMMThreeSmallHitLRU{}\% to \FMMThreeSmallHitCycle{}\% (\FMMThreeSmallSpdX{}$\times$ decode) and accelerate 24-pair four-Mac SSD generation by \FMSSDLookaheadGeomeanX{}$\times$ with identical tokens.
+On a single M4 Air, Qwen3-30B-A3B outperforms MLX-LM and llama.cpp across batch widths 1 to 32, while Metal Paged Attention finishes four 26.9K shared-document continuations in \FMPagedTwentySevenBestS{}\,s without swap.
+Across four Thunderbolt Airs, Qwen3-30B-A3B scales \FMQwenBalancedMult{}$\times$ to \FMQwenBalancedFour{}\,tok/s and DeepSeek live-refill cohorts reach \FMDSLiveCohortRThree{}\,tok/s.
+Dual-wave cohorts also save \FMMillionNANDSavedTB{}\,TB of flash reads across 2.05M tokens, while Certified DoSA-Metal sustains exact long-context indexing up to two million tokens.

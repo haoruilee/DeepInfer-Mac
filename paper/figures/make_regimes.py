@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PAPER = ROOT / "paper"
 NIGHT = PAPER / "logs" / "night18"
 FIVE = PAPER / "logs" / "dec18-five-optimizations"
+FOURMAC = PAPER / "logs" / "fourmac-20261219-ce9396d"
 OUT = PAPER / "figures"
 GIB = 2**30
 
@@ -130,75 +131,108 @@ def style_legend(ax, **kwargs):
 
 
 def panel_serving() -> None:
-    """Panel (a): Matched single-M4 Qwen3-30B-A3B serving latency across four tasks."""
-    http = {r["sample"]: r for r in read_jsonl(NIGHT / "qwen30-llamacpp-b32.jsonl")}
-    http_base = http["local-h2h-native-b32-q4_0-256-0"]["completed_s"]
-    http_ours = http["local-h2h-qwen-b32-http-1"]["complete_s"]
+    """Panel (a): Full 1-32 concurrency same-M4 Qwen3-30B-A3B sweep over MLX-LM and llama.cpp."""
+    r1 = json.loads((FOURMAC / "round1-2daf7b9-summary.json").read_text())
+    r2 = json.loads((FOURMAC / "round2-ce9396d-summary.json").read_text())
+    c1 = {c["group"]: c for c in r1["comparisons"] if "group" in c}
+    c2 = {c["group"]: c for c in r2["comparisons"] if "group" in c}
 
-    res = {r["run"]: r for r in read_jsonl(NIGHT / "qwen30-resident-32.jsonl") if "run" in r}
-    res_base = res["qwen-wide-mlx-lm-32"]["seconds"]
-    res_ours = res["qwen-product32r-fixed-32"]["seconds"]
-    assert round(32 * 127 / (res_ours - res["qwen-product32r-fixed-32"]["first_all_s"]), 2) == 143.86
-    assert round(32 * 127 / (res_base - res["qwen-wide-mlx-lm-32"]["first_all_s"]), 2) == 130.07
+    widths = [1, 4, 8, 16, 32]
+    ours_native = [c2[f"native-{w}"]["tok_s"] for w in widths]
+    mlx_lm = [c2[f"native-{w}"]["baseline_tok_s"] for w in widths]
+    llamacpp = [c1[f"http-{w}"]["baseline_tok_s"] for w in widths]
+    ours_http = [c1[f"http-{w}"]["tok_s"] for w in widths]
 
-    lookup_rows = [r for r in read_jsonl(FIVE / "streamed-lookup-final.jsonl") if "arm" in r]
-    copy_base = float(np.mean([r["decode_s"] for r in lookup_rows if r["case"] == "copy" and r["arm"] == "plain"]))
-    copy_ours = float(np.mean([r["decode_s"] for r in lookup_rows if r["case"] == "copy" and r["arm"] == "lookup"]))
-    assert round(copy_base / copy_ours, 2) == 5.24
+    assert all(o > m for o, m in zip(ours_native, mlx_lm, strict=True))
+    assert all(o > l for o, l in zip(ours_http, llamacpp, strict=True))
 
-    docs = read_jsonl(NIGHT / "qwen30-borrowed-prefix.jsonl")
-    doc_base = next(r["complete_s"] for r in docs if r.get("mode") == "mlx-single" and r.get("kv_bits") == 8)
-    doc_ours = next(r["complete_s"] for r in docs if r.get("arm") == "qwen-borrowed-final-da25")
-
-    labels = ["HTTP\n(32)", "Resident\n(32)", "Copy\n(SSD)", "25.8K\nDoc."]
-    baselines = [http_base, res_base, copy_base, doc_base]
-    ours = [http_ours, res_ours, copy_ours, doc_ours]
-
-    xs = np.arange(len(labels)) * 1.08
-    w = 0.37
+    xs = np.arange(len(widths))
     fig, ax = plt.subplots(figsize=PANEL_SIZE)
-    b1 = ax.bar(
-        xs - w / 2 - 0.02,
-        baselines,
-        w,
-        color=PALETTE["blue_light"],
-        hatch="///",
-        edgecolor=PALETTE["hatch_edge"],
-        linewidth=1.0,
-        label="Baseline",
-    )
-    b2 = ax.bar(
-        xs + w / 2 + 0.02,
-        ours,
-        w,
-        color=PALETTE["blue"],
-        edgecolor=PALETTE["blue"],
-        linewidth=0.6,
-        label="DeepInfer-Mac",
-    )
-    for is_ours, bars in ((False, b1), (True, b2)):
-        for bar in bars:
-            h = bar.get_height()
-            dx = 2.0 if (is_ours and h > 25) else 0.0
-            ax.annotate(
-                f"{h:.1f}",
-                (bar.get_x() + bar.get_width() / 2, h),
-                xytext=(dx, 3.0),
-                textcoords="offset points",
-                ha="center",
-                va="bottom",
-                fontsize=11.5,
-                fontweight="bold",
-            )
 
-    ax.set_xlim(xs[0] - 0.62, xs[-1] + 0.62)
-    ax.set_ylim(0, 56)
-    ax.set_yticks([0, 14, 28, 42, 56])
+    ax.plot(
+        xs,
+        ours_native,
+        "-o",
+        color=PALETTE["blue"],
+        lw=2.8,
+        markersize=8.6,
+        markerfacecolor=PALETTE["blue"],
+        markeredgecolor="white",
+        markeredgewidth=1.2,
+        label="DeepInfer-Mac",
+        zorder=5,
+    )
+    ax.plot(
+        xs,
+        mlx_lm,
+        "--^",
+        color=PALETTE["pink"],
+        lw=2.3,
+        markersize=7.8,
+        markerfacecolor=PALETTE["pink_light"],
+        markeredgecolor=PALETTE["pink"],
+        markeredgewidth=1.4,
+        label="MLX-LM 0.32",
+        zorder=4,
+    )
+    ax.plot(
+        xs,
+        llamacpp,
+        ":s",
+        color=PALETTE["spine"],
+        lw=2.3,
+        markersize=7.4,
+        markerfacecolor="#E5E5E5",
+        markeredgecolor=PALETTE["spine"],
+        markeredgewidth=1.4,
+        label="llama.cpp HTTP",
+        zorder=3,
+    )
+    ax.fill_between(xs, llamacpp, ours_native, color=PALETTE["blue_light"], alpha=0.26, zorder=2)
+
+    ax.annotate(
+        f"{ours_native[0]:.1f}\n(1.32x)",
+        (xs[0], ours_native[0]),
+        xytext=(-4, 22),
+        textcoords="offset points",
+        ha="left",
+        va="bottom",
+        fontsize=10.4,
+        fontweight="bold",
+        color=PALETTE["blue_text"],
+        bbox={"boxstyle": "round,pad=0.10", "fc": "white", "ec": "none", "alpha": 0.85},
+    )
+    ax.annotate(
+        f"{ours_native[-1]:.1f} (1.43x HTTP)",
+        (xs[-1], ours_native[-1]),
+        xytext=(2, 8),
+        textcoords="offset points",
+        ha="right",
+        va="bottom",
+        fontsize=10.8,
+        fontweight="bold",
+        color=PALETTE["blue_text"],
+    )
+    ax.annotate(
+        f"{llamacpp[-1]:.0f}",
+        (xs[-1], llamacpp[-1]),
+        xytext=(-3, -15),
+        textcoords="offset points",
+        ha="right",
+        va="top",
+        fontsize=10.8,
+        fontweight="bold",
+        color=PALETTE["spine"],
+    )
+
+    ax.set_xlim(-0.32, len(widths) - 0.62)
+    ax.set_ylim(25, 168)
+    ax.set_yticks([40, 70, 100, 130, 160])
     ax.set_xticks(xs)
-    ax.set_xticklabels(labels, fontsize=13.0)
-    ax.set_xlabel("Matched M4 Workload")
-    ax.set_ylabel("Elapsed Time (s)")
-    style_legend(ax, loc="upper right")
+    ax.set_xticklabels([str(w) for w in widths])
+    ax.set_xlabel("Concurrent Requests (M4)")
+    ax.set_ylabel("Decode Rate (tok/s)")
+    style_legend(ax, loc="lower right")
     save_panel(fig, "regime_serving")
 
 

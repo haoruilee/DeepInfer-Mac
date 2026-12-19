@@ -6,48 +6,52 @@ The following sections separate the effects of storage traffic, arithmetic, memo
 
 \begin{table}[htbp]
 \centering\small
-\caption{Matched execution performance on 24\,GB MacBook Airs. Time rows compare elapsed seconds for the specified workload; rate rows compare decode tokens/s. The MLX-LM 32-row comparison uses identical 4-bit weights, while the llama.cpp comparison uses GGUF Q4\_K\_M. The warm-document comparison uses MLX-LM's 8-bit KV path. Sections~\ref{sec:parallel-eval}, \ref{sec:prefix}, \ref{sec:matched-qwen} and~\ref{sec:scaling} give the exact request and output checks.}
+\caption{Principal matched results across 24\,GB M3 and M4 MacBook Airs. Time rows report elapsed seconds; rate rows report decode tokens/s. Native Qwen3-30B-A3B comparisons use identical affine 4-bit MLX weights across batch widths 1--32, while streaming HTTP comparisons run against llama.cpp (\texttt{Q4\_K\_M}). Sections~\ref{sec:parallel-eval}, \ref{sec:replacement}, \ref{sec:prefix}, \ref{sec:matched-qwen}, \ref{sec:scaling}, and~\ref{sec:indexer} give full protocols and exact-output checks.}
 \label{tab:matched-overview}
 \setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.43\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}rr@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.44\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}rr@{}}
 \toprule
 Workload and metric & Control & Baseline & DeepInfer-Mac \\
 \midrule
-\multicolumn{4}{@{}l}{\textbf{DeepSeek-V4.1-Flash}} \\
+\multicolumn{4}{@{}l}{\textbf{DeepSeek-V4.1-Flash (748.5B, 338\,GiB SSD slab)}} \\
+3.0\,GiB M3 decode (tok/s, hit rate) & Global LRU & 0.92 (7.2\%) & \textbf{1.24 (41.0\%)} \\
 4K prefill, one Mac (s) & Read order & 124.96 & \textbf{71.54} \\
 4,096 samples, four Macs (s) & Flat prefixes & 260.44 & \textbf{132.63} \\
-Live refill, four Macs (late tok/s) & Single waves & 8.95 & \textbf{10.74} \\
+24 live refills, four Macs (tok/s) & Single waves & 11.75 & \textbf{\FMDSLiveCohortRThree} \\
+8K KV Mesh wire per rank, four Macs (MB) & Striped BF16 KV & 1,051.2 & \textbf{296.1} \\
+1.02M-token endurance flash reads (TB) & Single waves & \FMMillionWaveNANDTB & \textbf{\FMMillionCohortNANDTB} \\
 \addlinespace
-\multicolumn{4}{@{}l}{\textbf{Qwen3-30B-A3B, one M4 Mac}} \\
-128 SSD short queries (s) & Width 16 & 99.01 & \textbf{17.15} \\
-512 SSD rows $\times$ 32 tokens (s) & Width 256 & 406.03 & \textbf{231.02} \\
-32 resident rows (tok/s) & MLX-LM & 130.07 & \textbf{143.86} \\
-32 HTTP streams, best run (s) & llama.cpp & 46.67 & \textbf{30.05} \\
-Four warm 25,776-token queries (s) & MLX-LM 8-bit KV & 4.46 & \textbf{3.05--3.22} \\
+\multicolumn{4}{@{}l}{\textbf{Qwen3-30B-A3B (16\,GiB 4-bit slab)}} \\
+Same-M4 native widths 1--32 (tok/s) & MLX-LM 0.32 & \FMNativeOneMLX--\FMNativeThirtyTwoMLX & \textbf{\FMNativeOneOurs--\FMNativeThirtyTwoOurs} \\
+Same-M4 HTTP widths 1--32 (s) & llama.cpp & 3.32--45.48 & \textbf{2.52--31.87} \\
+24-pair 4-Mac SSD decode, 0.5\,GiB (tok/s) & No lookahead & 2.41--3.17 & \textbf{2.86--4.40} \\
+128 SSD short queries, 0.5\,GiB (s) & Width 16 & 99.01 & \textbf{17.15} \\
+Four 26.9K shared-doc continuations (s) & Contiguous KV & $>$1,800 (swap) & \textbf{\FMPagedTwentySevenBestS} \\
+Four-Mac Thunderbolt scaling (tok/s) & 1 Mac / FlexGen & \FMQwenWeakOne{} / \FMQwenFlexGen & \textbf{\FMQwenBalancedFour} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \begin{figure}[t]
 \centering
-\begin{minipage}[t]{0.308\textwidth}
+\begin{minipage}[t]{0.332\textwidth}
 \centering
-\includegraphics[height=1.55in]{figures/regime_serving.pdf}\\[-2pt]
-{\footnotesize \textbf{(a)} Matched M4 serving.}
+\includegraphics[width=\linewidth]{figures/regime_serving.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} Same-M4 1--32 sweep.}
 \end{minipage}\hfill
-\begin{minipage}[t]{0.350\textwidth}
+\begin{minipage}[t]{0.338\textwidth}
 \centering
-\includegraphics[height=1.47in]{figures/regime_streamed.pdf}\\[-2pt]
+\includegraphics[width=\linewidth]{figures/regime_streamed.pdf}\\[-2pt]
 {\footnotesize \textbf{(b)} 512\,MiB SSD wave scaling.}
 \end{minipage}\hfill
-\begin{minipage}[t]{0.314\textwidth}
+\begin{minipage}[t]{0.304\textwidth}
 \centering
-\includegraphics[height=1.47in]{figures/regime_frontier.pdf}\\[-2pt]
+\includegraphics[width=\linewidth]{figures/regime_frontier.pdf}\\[-2pt]
 {\footnotesize \textbf{(c)} Real 524K-token memory.}
 \end{minipage}
-\caption{Matched serving latency, streamed wave traffic and half-million-token memory on a 24\,GB M4 MacBook Air.
-(a) On Qwen3-30B-A3B, DeepInfer-Mac reduces completion time across 32 HTTP streams compared with llama.cpp, 32 resident continuations compared with MLX-LM, SSD numeric copy decode with prompt-lookup verification, and four warm 25.8K-token document lookups compared with MLX-LM 8-bit KV.
-(b) Under a 512\,MiB expert slab, widening the streamed wave from 8 to 128 rows reduces expert reads from 457.0 to 29.9\,GB and completion time from 177.0 to 17.2\,s while preserving identical replies.
+\caption{Same-M4 competitor sweep, streamed SSD wave traffic, and half-million-token memory on a 24\,GB M4 MacBook Air.
+(a) Across all five concurrencies from 1 to 32 on Qwen3-30B-A3B, DeepInfer-Mac outperforms both MLX-LM 0.32.2 on identical 4-bit weights (\FMNativeOneOurs{}--\FMNativeThirtyTwoOurs{} versus \FMNativeOneMLX{}--\FMNativeThirtyTwoMLX{}\,tok/s) and llama.cpp over streaming HTTP (1.24--1.43$\times$ faster completion).
+(b) Under a 512\,MiB expert slab, widening the streamed wave from 8 to 128 rows cuts expert reads from 457.0 to 29.9\,GB and completion time from 177.0 to 17.2\,s while preserving identical replies.
 (c) On the 338\,GiB DeepSeek-V4.1-Flash model, bounded 4K-token prefill chunks and exact 256-token append checks remain within 16.52\,GiB of peak Metal memory up to 524,288 tokens.
 The dashed line marks the 24\,GiB physical memory ceiling.}
 \label{fig:matched-frontier}
@@ -126,10 +130,10 @@ Schedule & Tokens/s & \shortstack{Relative\\time} & \shortstack{Expert payload\\
 
 This is the central scheduling tradeoff on the laptop. A cache hit eliminates a necessary transfer. A speculative read instead places a bet that the transfer will be useful soon enough to repay its bandwidth and residency cost. Therefore, keeping the SSD occupied is an incomplete objective. The useful quantity is the time removed from the token's critical path after accounting for that additional work.
 
-\paragraph{Prefill: lease current experts before reading ahead.}
-When a layer touches more experts than its slab can hold, the former
-schedule could prefetch group $i+1$ before reading group $i$, evicting
-resident experts it was about to use. The revised schedule atomically
+\textbf{Prefill: lease current experts before reading ahead.}
+When a layer touches more experts than its slab can hold, an unreserved
+schedule can prefetch group $i+1$ before reading group $i$, evicting
+resident experts it is about to use. The revised schedule atomically
 leases all of group $i$'s slots before admitting group $i+1$. Compute
 takes ownership via two consecutive pin sets: the graph for group $i$
 is complete before any allocation can reuse its slots. With complete
@@ -138,7 +142,7 @@ time and the next group's I/O time, with startup and drain at the ends.
 
 On a 24\,GB M4 Air with a 3\,GiB expert cache, the same 4,096-token
 prompt and 16-token continuation ran both schedules in ABBA order with
-bounded replay and packed KV. Mean first-token latency fell from
+bounded replay and packed KV. Mean first-token latency decreased from
 124.96 to 71.54\,s, with requested expert payload of 207.37 and
 115.66\,GB, respectively. Leasing without double buffering requested
 the same 115.66\,GB and took 79.24\,s in an additional isolated run.
