@@ -573,14 +573,14 @@ class Stage:
             if layer.engram is not None:
                 hid_cat = np.concatenate([hm[:, a.engram_layer_ids.index(i)] for hm in hash_list], axis=0)
                 x_cat = layer.engram(x_cat, hid_cat, None)
-            attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn")
+            attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn", decode=True)
             h_in = rms_norm(layer.hc_pre(x_cat, pm_cat), layer.attn_norm, eps)
             attn_outs = [
                 BT._attention(layer.attn, h_in[w * b_rows : (w + 1) * b_rows], positions[w], states[w], i, shs[w])
                 for w in range(w_cnt)
             ]
             x_cat = hc_post(mx.concatenate(attn_outs, axis=0), x_cat, attn_post, attn_comb)
-            ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn")
+            ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn", decode=True)
             h_ffn = rms_norm(layer.hc_pre(x_cat, attn_pre), layer.ffn_norm, eps)
             ffn = layer.ffn
             if not hasattr(ffn, "_rs_c"):
