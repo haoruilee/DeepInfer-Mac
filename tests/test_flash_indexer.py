@@ -520,6 +520,54 @@ def test_dense_block_scorer_preserves_half_open_visibility_and_score_bits(n):
                           radix_topk_sorted(expected, visible, 64)).item()
 
 
+@pytest.mark.parametrize("tail", [0, 1, 17, 31])
+def test_m5_dense_scores_match_gemm_before_and_after_selection(monkeypatch, tail):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not flash._on_m5_gpu():
+        pytest.skip("requires an M5 GPU")
+    rng = np.random.default_rng(191 + tail)
+    rows, width = flash.M5_MIN_ROWS, flash.SLC_KEY_TILE + tail
+
+    def bf16(*shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, weights, keys = bf16(rows, 32, 128), bf16(rows, 32), bf16(width, 128)
+    # A full row of ties, signed zero products, and a non-finite dot.
+    weights[0] = 0
+    q[1] = 0
+    weights[1] = -1
+    q[2, 0, 0] = mx.nan
+    visible = mx.array([width, 0, 31, 513] + [width - i for i in range(rows - 4)], mx.int32)
+    monkeypatch.delenv("DEEPINFER_M5_DENSE", raising=False)
+    reference = flash._dense_slc_scores(q, weights, keys)
+    mx.eval(reference)
+    monkeypatch.setenv("DEEPINFER_M5_DENSE", "1")
+    profile = {}
+    actual = flash._dense_slc_scores(q, weights, keys, profile=profile)
+    assert profile["m5_dense_rows"] == rows
+    assert mx.array_equal(actual.view(mx.uint16), reference.view(mx.uint16)).item()
+    assert mx.array_equal(radix_topk_sorted(actual, visible, 512),
+                          radix_topk_sorted(reference, visible, 512)).item()
+
+
+def test_m5_dense_is_opt_in_and_shape_gated(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setattr(flash, "_m5_dense_kernel", lambda: pytest.fail("unexpected M5 dispatch"))
+    q = mx.ones((flash.M5_MIN_ROWS, 32, 128), mx.bfloat16)
+    w = mx.ones(q.shape[:2], mx.bfloat16)
+    keys = mx.ones((flash.SLC_KEY_TILE, 128), mx.bfloat16)
+    monkeypatch.delenv("DEEPINFER_M5_DENSE", raising=False)
+    reference = flash._dense_slc_scores(q, w, keys)
+    monkeypatch.setenv("DEEPINFER_M5_DENSE", "1")
+    assert mx.array_equal(flash._dense_slc_scores(q[:-1], w[:-1], keys), reference[:-1]).item()
+    assert mx.array_equal(flash._dense_slc_scores(q, w, keys, kt=2048), reference).item()
+    assert mx.array_equal(flash._dense_slc_scores(q, w, keys[:-1]), reference[:, :-1]).item()
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})
+    assert mx.array_equal(flash._dense_slc_scores(q, w, keys), reference).item()
+
+
 def test_partitioned_decode_matches_dense_across_boundaries():
     from deepinfer_mac.model.flash_indexer_mlx import _dense_slc_scores
     from deepinfer_mac.model.ops import index_head_sum
