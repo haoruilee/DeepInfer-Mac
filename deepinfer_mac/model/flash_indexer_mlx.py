@@ -2128,6 +2128,26 @@ def _dense_slc_scores(q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_
     return mx.concatenate(parts, axis=-1)
 
 
+def _queued_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    """Queue two groups of queries and retain their reduced [R, T] BF16 scores."""
+    reduced = []
+    # 32 rows x 32 heads x 131072 keys occupy 256 MiB per full BF16 GEMM.
+    # Fold a singleton tail into its neighbor to avoid switching to the
+    # single-query Metal kernel on the last row of a multi-query slab.
+    start = 0
+    while start < len(q):
+        end = min(start + 32, len(q))
+        if len(q) - end == 1:
+            end += 1
+        if len(reduced) >= 2:
+            mx.eval(reduced[-2])
+        score = _dense_slc_scores(q[start:end], w[start:end], keys, kt=8 * SLC_KEY_TILE)
+        mx.async_eval(score)
+        reduced.append(score)
+        start = end
+    return mx.concatenate(reduced, axis=0)
+
+
 def _dense_slab(
     q: mx.array,
     w: mx.array,
@@ -2155,6 +2175,11 @@ def _dense_slab(
             and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
             and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]):
         scores = _dense_block_scores(q, w, k_slab, vis)
+    elif (score_bytes >= 1 << 30 and R > 33 and q.shape[1:] == (32, 128)
+          and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+          and not (is_candidate_source or uses_candidates)
+          and os.environ.get("DEEPINFER_INDEXER_QUEUE") == "1"):
+        scores = _queued_dense_scores(q, w, k_slab)
     else:
         scores = _dense_slc_scores(q, w, k_slab)
     cand_blocks = None
