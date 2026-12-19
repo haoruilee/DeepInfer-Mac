@@ -1,22 +1,22 @@
 {
-  "checked_date": "2026-12-18",
-  "source_git_commit": "1263f913dfa30947632b3638f297d7d95bc38229",
+  "checked_date": "2026-12-19",
+  "source_git_commit": "fff1e77874a2efa544f4da3636c3a38bf66c33ee",
   "compiler": "Tectonic 0.17.0 (local XeTeX)",
   "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex",
-  "pages": 52,
+  "pages": 50,
   "undefined_references": false,
   "missing_characters": false,
   "overfull_boxes": false,
   "standalone_upload_build": {
     "exit_code": 0,
-    "pages": 52,
+    "pages": 50,
     "identical_pdf_text": true,
     "undefined_references": false,
     "missing_characters": false,
     "overfull_boxes": false
   },
   "ancillary_verification": [
-    "Verified 819 files.",
+    "Verified 840 files.",
     "Historical cluster runtime SHA256 6819d34e9112ef9165e41cbbb3c7051367675eaf32264ed6464a889eb8d12757: 89 archived multi-Mac runs.",
     "v2 single-machine SHA256 716ac9570e7121133de3f9753139524b21d80c5ac569b4418d283127c2361483: M3 generation and four-schedule matched runs.",
     "v1 runtime SHA256 7c01c36ce4f694fd6f2dc2d3e31fa0611ae1abc84b788aca6ebcf4deea35cb95: M4 generation and matched runs.",
@@ -26,6 +26,7 @@
     "Matched evidence: real 524,288-token prefix and exact append, demand-first prefill, 4-Mac live IDs, resident and SSD Qwen waves, HTTP and document comparisons.",
     "Capture inventory: six reconstructable actual-model inputs.",
     "Ordinary SSD evidence: six exact 64-token forecast comparisons, 1.28x geometric-mean decode gain; four exact 80-token draft and similar-allocation controls; two real chat-path checks.",
+    "Four-Mac Thunderbolt campaign: 5/5 native & HTTP sweeps, 24 exact SSD pairs (1.355x), 26.9K Paged KV, 4.63x Qwen scaling, 15.11 tok/s live-refill cohorts, 3.55x 8K KV Mesh, and -30.0 TB 2.05M-token endurance.",
     "File integrity and saved protocol checks passed. Model inference replays use the accompanying scripts and checkpoints."
   ],
   "arxiv_preview": "Author review pending after upload."
