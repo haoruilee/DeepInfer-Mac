@@ -1,4 +1,5 @@
 """Page-table GQA for one-token Qwen decode on Apple Silicon."""
+import os
 from functools import lru_cache
 
 import mlx.core as mx
@@ -83,22 +84,24 @@ def _attention(borrowed=False):
         """)
 
 
-@lru_cache(maxsize=2)
-def _grouped_attention(borrowed=False):
-    """Reuse each page tile across the eight query heads of a KV head."""
+@lru_cache(maxsize=4)
+def _grouped_attention(borrowed=False, direct=False):
+    """Stage each page tile once, or let all eight SIMD groups read it in place."""
     return mx.fast.metal_kernel(
-        name=f"qwen_paged_gqa_grouped_{int(borrowed)}",
+        name=f"qwen_paged_gqa_grouped_{int(borrowed)}_{int(direct)}",
         input_names=["query", "keys", "values", "pages", "positions"]
                     + (["prefix_keys", "prefix_values"] if borrowed else []),
         output_names=["result", "lse"],
-        header=f"#define BORROWED {int(borrowed)}\n" + _PREFIX_ADDRESS,
+        header=f"#define BORROWED {int(borrowed)}\n#define DIRECT {int(direct)}\n" + _PREFIX_ADDRESS,
         source="""
             uint row = threadgroup_position_in_grid.z, kv = threadgroup_position_in_grid.y;
             uint part = threadgroup_position_in_grid.x, tid = thread_position_in_threadgroup.x;
             uint sg = tid >> 5, lane = tid & 31;
             uint h = kv * GROUP + sg;
             constexpr uint N = DIM / 32;
+            #if !DIRECT
             threadgroup bfloat k_tile[TILE*DIM], v_tile[TILE*DIM];
+            #endif
             float q[N], acc[N] = {};
             for (uint j = 0; j < N; ++j) q[j] = float(query[(row * HEADS+h)*DIM+lane*N+j]);
             float peak = -INFINITY, mass = 0;
@@ -107,6 +110,26 @@ def _grouped_attention(borrowed=False):
                 uint count = min(uint(PAGE_SIZE), uint(positions[row])+1 - p*PAGE_SIZE);
                 for (uint base = 0; base < count; base += TILE) {
                     uint n = min(uint(TILE), count-base);
+                    #if DIRECT
+                    // Prefix rows are [kv, token, dim], arena rows are [token, kv, dim].
+                    const device bfloat *k_tile, *v_tile;
+                    uint stride;
+                    #if BORROWED
+                    if (page < 0) {
+                        size_t off = prefix_offset(page, base, kv, 0, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                        k_tile = prefix_keys + off;
+                        v_tile = prefix_values + off;
+                        stride = DIM;
+                    } else
+                    #endif
+                    {
+                        size_t off = ((size_t(page)*PAGE_SIZE+base)*KV_HEADS+kv)*DIM;
+                        k_tile = keys + off;
+                        v_tile = values + off;
+                        stride = KV_HEADS*DIM;
+                    }
+                    #else
+                    constexpr uint stride = DIM;
                     for (uint i = tid; i < n*DIM; i += GROUP*32) {
                         size_t offset = ((size_t(page)*PAGE_SIZE+base+i/DIM)*KV_HEADS+kv)*DIM+i%DIM;
                         #if BORROWED
@@ -121,8 +144,9 @@ def _grouped_attention(borrowed=False):
                         v_tile[i] = values[offset];
                     }
                     threadgroup_barrier(mem_flags::mem_threadgroup);
+                    #endif
                     for (uint i = 0; i < n; ++i) {
-                        uint off = i*DIM+lane*N;
+                        uint off = i*stride+lane*N;
                         float dotp = 0;
                         for (uint j = 0; j < N; ++j) dotp += q[j]*float(k_tile[off+j]);
                         float score = simd_sum(dotp)*rsqrt(float(DIM));
@@ -137,7 +161,9 @@ def _grouped_attention(borrowed=False):
                             mass+=weight;
                         }
                     }
+                    #if !DIRECT
                     threadgroup_barrier(mem_flags::mem_threadgroup);
+                    #endif
                 }
             }
             uint dst=(row*HEADS+h)*PARTS+part;
@@ -175,6 +201,9 @@ class PageCursor:
         self.table = table
         self.writes = table[mx.arange(len(positions)), self.offsets // PAGE] * PAGE + self.offsets % PAGE
         self.max_pos = int(positions.max())
+        # Small batches and waves with short rows can lose more to extra loads than they save.
+        self.direct_gqa = (len(positions) >= 4 and os.environ.get("DEEPINFER_DIRECT_GQA") == "1"
+                           and int(positions.min()) >= 4096)
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
 
     def attend(self, q, k, v, keys, values, prefix=None):
@@ -188,8 +217,14 @@ class PageCursor:
                     ("PAGE_SIZE", PAGE), ("PARTS", parts), ("OUT", out_dtype)]
         grouped = self.max_pos >= 4096 and dim == 128 and heads == 8 * n_kv
         if grouped:
-            template += [("GROUP", 8), ("TILE", 32)]
-        kernel = _grouped_attention(prefix is not None) if grouped else _attention(prefix is not None)
+            # Direct loads bypass both the tile barriers and the cast into BF16 tiles.
+            direct = self.direct_gqa and keys.dtype == values.dtype == mx.bfloat16
+            if direct and prefix is not None:
+                direct = prefix[0].dtype == prefix[1].dtype == mx.bfloat16
+            template += [("GROUP", 8), ("TILE", PAGE if direct else 32)]
+            kernel = _grouped_attention(prefix is not None, direct)
+        else:
+            kernel = _attention(prefix is not None)
         inputs = [q, keys, values, self.table, self.offsets]
         if prefix is not None:
             inputs.extend(prefix)

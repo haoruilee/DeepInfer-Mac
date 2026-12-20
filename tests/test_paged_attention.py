@@ -166,3 +166,47 @@ def test_paged_attention_borrows_full_prefix_pages(dim, heads, seed_tail):
     fresh = SeqKV(9, {0: rand(1, kv_heads, 9, dim)}, {0: rand(1, kv_heads, 9, dim)})
     wave.bind([SimpleNamespace(position=9, prompt_tokens=[1]*9, kv=fresh)])
     assert wave.prefix is None
+
+
+@pytest.mark.parametrize("positions,borrowed,expected", [
+    ([4096, 4127, 4159, 4160], 0, True),
+    ([4096, 4099, 4159, 4160], 64, True),
+    ([4095, 4096, 4159, 4160], 0, False),
+    ([4096] * 3, 0, False),
+])
+def test_direct_grouped_reads(monkeypatch, positions, borrowed, expected):
+    from deepinfer_mac import paged_attention as pa
+
+    mx.random.seed(408)
+    rows, kv, dim = len(positions), 2, 128
+    width = max(positions) // PAGE + 1 - borrowed
+    ids = np.random.default_rng(41).permutation(rows * width).reshape(rows, width)
+    prefix = None
+    if borrowed:
+        # Use a non-page-aligned stride between KV heads. Write only to private tails.
+        shared = np.tile(-2 - np.arange(borrowed), (rows, 1))
+        ids = np.concatenate([shared, ids], axis=1)
+        prefix = tuple(rand(1, kv, borrowed * PAGE + 3, dim) for _ in range(2))
+    table = mx.array(ids, mx.int32)
+    q = rand(rows, 8 * kv, 1, dim)
+    k, v = (rand(rows, kv, 1, dim) for _ in range(2))
+    pool = [rand(rows * width * PAGE, kv, dim) for _ in range(2)]
+    calls = []
+    grouped = pa._grouped_attention
+
+    def record(borrowed=False, direct=False):
+        calls.append(direct)
+        return grouped(borrowed, direct)
+
+    monkeypatch.setattr(pa, "_grouped_attention", record)
+    monkeypatch.delenv("DEEPINFER_DIRECT_GQA", raising=False)
+    staged = PageCursor(np.array(positions), table)
+    monkeypatch.setenv("DEEPINFER_DIRECT_GQA", "1")
+    enabled = PageCursor(np.array(positions), table)
+
+    def attend(cursor):
+        return cursor.attend(q, k, v, mx.array(pool[0]), mx.array(pool[1]), prefix)
+
+    a, b = attend(staged), attend(enabled)
+    assert calls == [False, expected]
+    assert mx.array_equal(a.view(mx.uint16), b.view(mx.uint16)).item()
