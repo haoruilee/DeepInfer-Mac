@@ -205,6 +205,13 @@ def index_head_sum(s: mx.array, w: mx.array) -> mx.array:
     rounded q.k), w [R, H] bf16 -> [R, T] bf16. One pass instead of three over the [R, H, T]
     tensor (16x faster at 32K keys); the same per-element roundings as the elementwise form."""
     R, H, T = s.shape
+    # Full dense prefill tiles on M1 Max. Keep decode, short tails and other GPUs on the scalar path.
+    if ((R, H, T) == (256, 32, 16384) and s.dtype == w.dtype == mx.bfloat16
+            and mx.device_info().get("device_name") == "Apple M1 Max"):
+        return _index_head_sum4_kernel()(
+            inputs=[s, w], grid=(T // 4, R, 1), threadgroup=(256, 1, 1),
+            output_shapes=[(R, T)], output_dtypes=[mx.bfloat16]
+        )[0]
     return _index_head_sum_kernel()(
         inputs=[s, w], grid=(T, R, 1), threadgroup=(256, 1, 1), output_shapes=[(R, T)], output_dtypes=[mx.bfloat16]
     )[0]
@@ -224,6 +231,24 @@ def _index_head_sum_kernel():
         out[(size_t)r * T + t] = static_cast<bfloat16_t>(acc);
     """
     return mx.fast.metal_kernel(name="index_head_sum", input_names=["s", "w"], output_names=["out"], source=src)
+
+
+@lru_cache(maxsize=None)
+def _index_head_sum4_kernel():
+    # Vectorize across keys, never across heads. Scalar loads also work for a view at an odd BF16 offset.
+    src = """
+        uint r = thread_position_in_grid.y, t = 4 * thread_position_in_grid.x;
+        int T = s_shape[2];
+        float4 acc = float4(0.0f);
+        for (int h = 0; h < 32; ++h) {
+            size_t b = ((size_t)r * 32 + h) * T + t;
+            float4 x = float4(float(s[b]), float(s[b+1]), float(s[b+2]), float(s[b+3]));
+            acc += float4(bfloat4(max(x, 0.0f) * float(w[r * 32 + h])));
+        }
+        for (int lane = 0; lane < 4; ++lane)
+            out[(size_t)r * T + t + lane] = bfloat16_t(acc[lane]);
+    """
+    return mx.fast.metal_kernel(name="index_head_sum4", input_names=["s", "w"], output_names=["out"], source=src)
 
 
 def sparse_attn(q: mx.array, kv: mx.array, sink: mx.array, idxs: mx.array, scale: float, q_block: int = 128) -> mx.array:
