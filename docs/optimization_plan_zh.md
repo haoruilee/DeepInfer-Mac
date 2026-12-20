@@ -122,8 +122,8 @@ flowchart TB
 
 ## 四、实施顺序
 
-1. **阶段 1（W1）**：实现 `PagedQ8Wave`、单步页槽量化写入与寄存器分组多头 Metal GQA，接入 `qwen_shared_document_ab.py`（`extend_resident_q8`）与 `qwen_server.py`，跑通单测与 26.9K / 54.9K（`54,909` tokens，`doc_rows=4000`）真实 `Qwen3-30B-A3B` 共享长文档实验（内核微基准含 `53,818` = `2×26,909`）。
-2. **阶段 2（W2）**：实现 `deepinfer_mac/subexpert.py`（16 KiB 零填充页对齐转换器、`TileSlab`、门控能量筛选与相邻页合并 `F_NOCACHE preadv`），跑通代数精确性单测及真实 `Qwen3-30B-A3B` / `DeepSeek-V4.1` 层级冷读硬件实验。
+1. **阶段 1（W1）**：实现 `PagedQ8Wave`、单步页槽量化写入与寄存器分组多头 Metal GQA，接入 `qwen_shared_document_ab.py`（`extend_resident_q8`）与 `qwen_server.py`，跑通单测与 26.9K / 54.9K（`54,909` tokens，`doc_rows=4000`；干净无头 `m4b` 实测 `19.22 GiB` / `10.70 tok/s` / `0.00 MB` decode swap）真实 `Qwen3-30B-A3B` 共享长文档实验（内核微基准含 `53,818` = `2×26,909`）。
+2. **阶段 2（W2）**：实现 `deepinfer_mac/subexpert.py`（16 KiB 零填充页对齐转换器、`TileSlab`、门控能量筛选与相邻页合并 `F_NOCACHE preadv`），跑通代数精确性单测及真实 `Qwen3-30B-A3B` L12 / `DeepSeek-V4.1` L20（`w2.deepseek_v41_L20_real` 真实 `L00..L19` 前向与路由）层级冷读硬件实验。
 3. **阶段 3（W3 + W4）**：实现 `ExpertStore` 的 `Shadow-Cohort` 前瞻驱逐护盾与 `deepinfer_mac/remote_slab.py` 跨机 RAM 专家池，完成防死锁、断连回退单测及真实 `Qwen3-30B-A3B` 多进程 TCP 流水线与 Donor-Worker 实测。
 4. **阶段 4（W5）**：实现 Metal GPU 融合无损激活编解码器，完成全 `65,536` BF16 位模式无损测试与 `83.89 MB` DeepSeek 阶段激活张量实测对比。
 5. **阶段 5（总验收）**：运行全量 `pytest` 回归与本轮硬件验收脚本 `experiments/verify_next_gen_optimizations.py`，将全部实测数据回填至 [optimization_acceptance_zh.md](optimization_acceptance_zh.md)。

@@ -1,6 +1,6 @@
 {
   "device": "Device(gpu, 0)",
-  "timestamp_utc": "2026-12-20T16:20:07Z",
+  "timestamp_utc": "2026-12-20T17:21:03Z",
   "w5": {
     "deepseek_83_9MB_2048x4x5120": {
       "raw_mb": 83.89,
@@ -47,7 +47,7 @@
       "tile_padding_bytes": 0,
       "trials": {
         "full_12of12": {
-          "cold_elapsed_ms": 130.26,
+          "cold_elapsed_ms": 132.61,
           "total_mb": 129.17,
           "gate_mb": 35.39,
           "tile_mb": 93.78,
@@ -59,7 +59,7 @@
           "cold_speedup_x": 1.0
         },
         "gate_top8of12": {
-          "cold_elapsed_ms": 106.37,
+          "cold_elapsed_ms": 115.58,
           "total_mb": 108.82,
           "gate_mb": 35.39,
           "tile_mb": 73.43,
@@ -68,10 +68,10 @@
           "moe_delta_cosine": 0.90833,
           "layer_output_cosine": 1.0,
           "io_saved_pct": 15.8,
-          "cold_speedup_x": 1.22
+          "cold_speedup_x": 1.15
         },
         "contig_prefix8of12": {
-          "cold_elapsed_ms": 92.25,
+          "cold_elapsed_ms": 107.36,
           "total_mb": 86.11,
           "gate_mb": 35.39,
           "tile_mb": 50.72,
@@ -80,10 +80,10 @@
           "moe_delta_cosine": 0.87398,
           "layer_output_cosine": 1.0,
           "io_saved_pct": 33.3,
-          "cold_speedup_x": 1.41
+          "cold_speedup_x": 1.24
         },
         "contig_prefix6of12": {
-          "cold_elapsed_ms": 78.13,
+          "cold_elapsed_ms": 94.65,
           "total_mb": 70.78,
           "gate_mb": 35.39,
           "tile_mb": 35.39,
@@ -92,43 +92,78 @@
           "moe_delta_cosine": 0.78466,
           "layer_output_cosine": 0.99999,
           "io_saved_pct": 45.2,
-          "cold_speedup_x": 1.67
+          "cold_speedup_x": 1.4
         }
       }
     },
-    "deepseek_v41_L20_32exp": {
+    "deepseek_v41_L20_real": {
+      "hidden_source": "real_dsv41_L20_forward_0_to_19",
+      "routing_source": "real_dsv41_L20_gate",
+      "prompt_text": "Implement an asynchronous scatter-gather NVMe reader in Python for Apple Silicon unified memory.",
+      "n_tokens": 8,
+      "n_real_experts": 25,
+      "routed_expert_ids": [
+        13,
+        16,
+        25,
+        32,
+        40,
+        51,
+        70,
+        77,
+        148,
+        158,
+        186,
+        198,
+        206,
+        246,
+        259,
+        262,
+        282,
+        286,
+        337,
+        338,
+        339,
+        343,
+        344,
+        375,
+        379
+      ],
       "gate_padding_bytes": 0,
       "tile_padding_bytes": 0,
       "trials": {
         "full_18of18": {
-          "cold_elapsed_ms": 188.08,
-          "total_mb": 449.0,
+          "cold_elapsed_ms": 205.3,
+          "total_mb": 438.68,
           "active_tile_ratio": 1.0,
           "pread_calls": 55,
           "moe_delta_cosine": 1.0,
+          "moe_total_cosine": 1.0,
           "layer_output_cosine": 1.0,
           "io_saved_pct": 0.0,
           "cold_speedup_x": 1.0
         },
         "gate_top12of18": {
-          "cold_elapsed_ms": 157.54,
-          "total_mb": 338.33,
+          "cold_elapsed_ms": 181.0,
+          "total_mb": 325.14,
           "active_tile_ratio": 0.667,
-          "pread_calls": 150,
-          "moe_delta_cosine": 0.87158,
-          "layer_output_cosine": 1.0,
-          "io_saved_pct": 24.6,
-          "cold_speedup_x": 1.19
+          "pread_calls": 185,
+          "moe_delta_cosine": 0.88244,
+          "moe_total_cosine": 0.93844,
+          "layer_output_cosine": 0.99733,
+          "io_saved_pct": 25.9,
+          "cold_speedup_x": 1.13
         },
         "contig_prefix10of18": {
-          "cold_elapsed_ms": 128.88,
-          "total_mb": 262.06,
+          "cold_elapsed_ms": 156.01,
+          "total_mb": 272.38,
           "active_tile_ratio": 0.556,
-          "pread_calls": 48,
-          "moe_delta_cosine": 0.81858,
-          "layer_output_cosine": 1.0,
-          "io_saved_pct": 41.6,
-          "cold_speedup_x": 1.46
+          "pread_calls": 50,
+          "moe_delta_cosine": 0.76223,
+          "moe_total_cosine": 0.87986,
+          "layer_output_cosine": 0.99502,
+          "io_saved_pct": 37.9,
+          "cold_speedup_x": 1.32
         }
       }
     }
@@ -270,6 +305,229 @@
       "swap_before_mb": 8660.3,
       "swap_after_mb": 9217.8,
       "swap_delta_mb": 557.4
+    }
+  },
+  "w1_clean_m4b": {
+    "host": "m4b",
+    "chip": "Apple M4 24 GiB (clean headless)",
+    "commit": "91e259e",
+    "archive_dir": "experiments/results/four_mac/nextgen-wifi-20261221",
+    "shared_27k_ab": {
+      "shared_prefix_tokens": 26909,
+      "borrowed_pages": 420,
+      "shared_pages": 1260,
+      "requests": 4,
+      "decode_tokens": 128,
+      "cache_gb": 16,
+      "prefill_chunk": 256,
+      "paged_bf16": {
+        "prefix_build_s": 176.64,
+        "prefix_peak_gib": 18.39,
+        "complete_s": 27.79,
+        "decode_tok_s": 19.22,
+        "peak_mlx_gib": 19.15,
+        "first_s": 1.356,
+        "swap_before_mb": 515.56,
+        "swap_after_mb": 610.25,
+        "swap_delta_mb": 94.69
+      },
+      "paged_q8_1": {
+        "prefix_build_s": 190.49,
+        "prefix_peak_gib": 17.43,
+        "complete_s": 27.91,
+        "decode_tok_s": 19.29,
+        "peak_mlx_gib": 17.78,
+        "first_s": 1.575,
+        "swap_before_mb": 610.25,
+        "swap_after_mb": 610.25,
+        "swap_delta_mb": 0.0
+      },
+      "paged_q8_2": {
+        "prefix_build_s": 189.73,
+        "prefix_peak_gib": 17.43,
+        "complete_s": 28.16,
+        "decode_tok_s": 19.11,
+        "peak_mlx_gib": 17.78,
+        "first_s": 1.574,
+        "swap_before_mb": 610.25,
+        "swap_after_mb": 586.25,
+        "swap_delta_mb": -24.0
+      },
+      "q8_deterministic_exact_ids": true,
+      "q8_first_token_match_of_4": 4,
+      "paged_vs_q8_exact_ids": false,
+      "paged_vs_q8_first_token_match_of_4": 4,
+      "peak_gib_saved": 1.37,
+      "contiguous_bf16": {
+        "status": "swap_thrash_aborted",
+        "elapsed_s": 885,
+        "prefix_build_s": 176.8,
+        "prefix_peak_gib": 18.39,
+        "swap_before_mb": 586.25,
+        "swap_peak_mb": 12558.5,
+        "swap_total_mb": 13312.0,
+        "note": "Aborted at 14m45s to protect m4b 16 GiB free disk; matches night-20261218-185745 long-1-contiguous timeout."
+      }
+    },
+    "shared_55k_frontier": {
+      "mode": "paged_q8",
+      "shared_prefix_tokens": 54909,
+      "borrowed_pages": 857,
+      "shared_pages": 2571,
+      "requests": 4,
+      "decode_tokens": 64,
+      "generated_tokens": 256,
+      "cache_gb": 16,
+      "prefill_chunk": 256,
+      "prefix_build_s": 648.94,
+      "prefix_peak_gib": 19.04,
+      "complete_s": 26.83,
+      "decode_tok_s": 10.7,
+      "peak_mlx_gib": 19.22,
+      "first_s_min": 3.287,
+      "first_s_max": 3.29,
+      "swap_before_mb": 356.69,
+      "swap_mid_mb": 515.56,
+      "swap_after_mb": 515.56,
+      "prefill_swap_delta_mb": 158.87,
+      "decode_swap_delta_mb": 0.0,
+      "page_growth_events": 2
+    }
+  },
+  "w5_cross_chip": {
+    "commit": "91e259e",
+    "archive_dir": "experiments/results/four_mac/nextgen-wifi-20261221",
+    "m3_clang21": {
+      "host": "haoruideMacBook-Air.local",
+      "chip": "Apple M3",
+      "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "timestamp_utc": "2026-12-20T17:20:21Z",
+      "deepseek_83_9MB_2048x4x5120": {
+        "raw_mb": 83.89,
+        "packed_mb": 58.6,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 84.96,
+        "numpy_unpack_ms": 85.43,
+        "numpy_total_ms": 170.39,
+        "gcd_arm64_pack_ms": 6.27,
+        "gcd_arm64_unpack_ms": 3.86,
+        "gcd_arm64_total_ms": 10.13,
+        "gcd_arm64_gb_s": 16.56,
+        "gcd_arm64_speedup_x": 16.82,
+        "metal_mlx_pack_ms": 30.52,
+        "metal_mlx_unpack_ms": 5.28,
+        "metal_mlx_total_ms": 35.8,
+        "metal_mlx_gb_s": 4.69,
+        "metal_mlx_speedup_x": 4.76
+      },
+      "deepseek_104_9MB_2560x4x5120": {
+        "raw_mb": 104.86,
+        "packed_mb": 73.25,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 103.27,
+        "numpy_unpack_ms": 103.83,
+        "numpy_total_ms": 207.1,
+        "gcd_arm64_pack_ms": 7.45,
+        "gcd_arm64_unpack_ms": 4.75,
+        "gcd_arm64_total_ms": 12.2,
+        "gcd_arm64_gb_s": 17.19,
+        "gcd_arm64_speedup_x": 16.97,
+        "metal_mlx_pack_ms": 35.55,
+        "metal_mlx_unpack_ms": 6.34,
+        "metal_mlx_total_ms": 41.89,
+        "metal_mlx_gb_s": 5.01,
+        "metal_mlx_speedup_x": 4.94
+      }
+    },
+    "m4a_clang17": {
+      "host": "test-ds-2deMacBook-Air.local",
+      "chip": "Apple M4",
+      "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+      "timestamp_utc": "2026-12-20T17:20:30Z",
+      "deepseek_83_9MB_2048x4x5120": {
+        "raw_mb": 83.89,
+        "packed_mb": 58.6,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 83.58,
+        "numpy_unpack_ms": 85.36,
+        "numpy_total_ms": 168.95,
+        "gcd_arm64_pack_ms": 5.59,
+        "gcd_arm64_unpack_ms": 3.52,
+        "gcd_arm64_total_ms": 9.11,
+        "gcd_arm64_gb_s": 18.42,
+        "gcd_arm64_speedup_x": 18.55,
+        "metal_mlx_pack_ms": 28.14,
+        "metal_mlx_unpack_ms": 4.86,
+        "metal_mlx_total_ms": 33.01,
+        "metal_mlx_gb_s": 5.08,
+        "metal_mlx_speedup_x": 5.12
+      },
+      "deepseek_104_9MB_2560x4x5120": {
+        "raw_mb": 104.86,
+        "packed_mb": 73.25,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 104.06,
+        "numpy_unpack_ms": 102.71,
+        "numpy_total_ms": 206.77,
+        "gcd_arm64_pack_ms": 6.88,
+        "gcd_arm64_unpack_ms": 4.41,
+        "gcd_arm64_total_ms": 11.29,
+        "gcd_arm64_gb_s": 18.58,
+        "gcd_arm64_speedup_x": 18.32,
+        "metal_mlx_pack_ms": 38.32,
+        "metal_mlx_unpack_ms": 6.21,
+        "metal_mlx_total_ms": 44.53,
+        "metal_mlx_gb_s": 4.71,
+        "metal_mlx_speedup_x": 4.64
+      }
+    }
+  },
+  "w1_clean_m3": {
+    "host": "m3",
+    "device": "Apple M3 24 GiB",
+    "commit": "91e259e",
+    "archive_dir": "experiments/results/four_mac/nextgen-wifi-20261221",
+    "shared_27k_ab": {
+      "shared_prefix_tokens": 26909,
+      "borrowed_pages": 420,
+      "shared_pages": 1260,
+      "requests": 4,
+      "decode_tokens": 128,
+      "generated_tokens": 512,
+      "cache_gb": 16,
+      "prefill_chunk": 256,
+      "paged_bf16": {
+        "prefix_build_s": 181.29,
+        "prefix_peak_gib": 18.39,
+        "complete_s": 31.71,
+        "decode_tok_s": 17.86,
+        "peak_mlx_gib": 19.15,
+        "first_s_min": 3.27,
+        "first_s_max": 3.485,
+        "swap_before_mb": 518.19,
+        "swap_after_mb": 851.0,
+        "swap_delta_mb": 332.81,
+        "swap_post_exit_mb": 835.0
+      },
+      "paged_q8": {
+        "prefix_build_s": 212.39,
+        "prefix_peak_gib": 17.43,
+        "complete_s": 38.27,
+        "decode_tok_s": 13.97,
+        "peak_mlx_gib": 17.78,
+        "first_s": 1.896,
+        "swap_before_mb": 835.0,
+        "swap_after_mb": 819.0,
+        "swap_delta_mb": -16.0
+      },
+      "speedup_vs_paged_x": 0.782,
+      "peak_gib_saved": 1.37,
+      "first_token_match_of_4": 4,
+      "exact_ids": false
     }
   }
 }
