@@ -314,33 +314,118 @@ try:
         "trials": q_trials,
     }
 
-    # 2. Real DeepSeek-V4.1 Layer 20 (first 32 experts = 495 MB, D=5120, I=2304, (3,3,3), importance-sorted 0-padding)
+    # 2. Real DeepSeek-V4.1 Layer 20 (authentic forward through L00..L19 + L20 attn/HC/gate/shared)
+    from tokenizers import Tokenizer as DsTokenizer
+    from deepinfer_mac.model.engram import NgramHasher, SSDEngramTable
+    from deepinfer_mac.model.model import Args, Block, CompressorState, Growable, Ring, SeqState, Shared
+    from deepinfer_mac.model.ops import rms_norm
+    from deepinfer_mac.store import ExpertStore
+
     ds_root = Path.home() / "models" / "dsv41-mac"
-    ds_lay = F.ExpertLayout(3, 3, 3, dim=5120, inter=2304)
-    ds_sub_bin = work / "dsv41_L20_sub32_sorted.bin"
-    ds_sub = convert_layer_to_subexpert(
-        ds_root / "experts" / "L20.bin", ds_sub_bin, ds_lay, tile_inter=128, max_experts=32, sort_by_importance=True
+    ds_cfg = json.loads((ds_root / "inference_config.json").read_text())
+    ds_args = Args.from_dict(ds_cfg)
+    ds_layout_json = json.loads((ds_root / "layout.json").read_text())
+    ds_l20_meta = ds_layout_json["experts"]["L20"]
+    ds_lay = F.ExpertLayout(
+        ds_l20_meta["bits_w1"], ds_l20_meta["bits_w3"], ds_l20_meta["bits_w2"],
+        dim=ds_l20_meta["dim"], inter=ds_l20_meta["inter"],
     )
 
-    mx.random.seed(41)
-    h_ds_base = (mx.random.normal((6, 5120)) * 0.35).astype(mx.bfloat16)
-    x_ds = (h_ds_base * 0.15).astype(mx.bfloat16)
-    mx.eval(h_ds_base, x_ds)
-    ds_base_np = np.asarray(h_ds_base.astype(mx.float32))
-    rng = np.random.default_rng(41)
-    eids_ds = np.array([rng.choice(32, size=6, replace=False) for _ in range(6)], dtype=np.int32)
-    w_ds = mx.full((6, 6), 1.0 / 6.0, dtype=mx.bfloat16)
+    ds_prompt = "Implement an asynchronous scatter-gather NVMe reader in Python for Apple Silicon unified memory."
+    ds_tok = DsTokenizer.from_file(str(ds_root / "tokenizer.json"))
+    ds_pids = ds_tok.encode(ds_prompt).ids[:8]
+    n_ds_tok = len(ds_pids)
+
+    # Stream dense layers L00..L20 one at a time to keep RAM small on 24 GB Macs.
+    ds_store = ExpertStore(ds_root, budget_bytes=int(2.0 * 2**30), threads=8, max_request=ds_args.n_activated_experts)
+    ds_engram = None
+    if ds_args.engram_layer_ids:
+        eg_meta = ds_layout_json.get("engram", {})
+        ds_engram = SSDEngramTable(
+            ds_root, ds_args.engram_layer_ids,
+            dim=eg_meta.get("dim", 256), bits=eg_meta.get("bits", 4), group=eg_meta.get("group", 64),
+        )
+    ds_hasher = NgramHasher.load(ds_args, ds_root, ds_cfg["engram_vocab_size"]) if ds_args.engram_layer_ids else None
+    try:
+        ds_embed = np.memmap(ds_root / "embed.bf16", dtype=np.uint16, mode="r").reshape(-1, ds_args.dim)
+        h_emb = mx.array(np.asarray(ds_embed[np.asarray(ds_pids, dtype=np.int64)])).view(mx.bfloat16)
+        h = mx.repeat(h_emb[:, None, :], ds_args.hc_mult, axis=1)
+        pre_mix = mx.zeros((n_ds_tok, ds_args.hc_mult), dtype=mx.float32)
+        pre_mix[:, 0] = 1.0
+        positions = mx.arange(0, n_ds_tok)
+        comp = {
+            i: CompressorState(
+                ds_args.compress_ratios[i],
+                Growable(ds_args.head_dim),
+                Growable(ds_args.index_head_dim) if i in ds_args.index_source_layers else None,
+            )
+            for i in ds_args.kv_source_layers
+        }
+        st_ds = SeqState(rings=[Ring(ds_args.window_size, ds_args.head_dim) for _ in range(21)], comp=comp)
+        hash_ids = ds_hasher(st_ds, ds_pids, None) if ds_hasher is not None else None
+        st_ds.tokens.extend(ds_pids)
+        sh = Shared()
+
+        for li in range(20):
+            lay = Block(ds_args, li, mx.load(str(ds_root / "dense" / f"L{li:02d}.safetensors")), ds_store, ds_engram)
+            if lay.engram is not None:
+                h = lay.engram(h, hash_ids[:, ds_args.engram_layer_ids.index(li)], None)
+            h, pre_mix = lay(h, positions, pre_mix, st_ds, st_ds.rings[li], sh, None, start=0, floor=0)
+            mx.eval(h, pre_mix)
+            del lay
+            mx.clear_cache()
+
+        lay20 = Block(ds_args, 20, mx.load(str(ds_root / "dense" / "L20.safetensors")), ds_store, ds_engram)
+        eps = ds_args.norm_eps
+        res_attn = h
+        attn_pre, attn_post, attn_comb = lay20.hc_mixes(h, "attn")
+        h_attn = rms_norm(lay20.hc_pre(h, pre_mix), lay20.attn_norm, eps)
+        h_attn = lay20.attn(h_attn, positions, st_ds, st_ds.rings[20], sh, 0, 0)
+        h20 = lay20.hc_post(h_attn, res_attn, attn_post, attn_comb)
+
+        res_ffn = h20
+        _, ffn_post, ffn_comb = lay20.hc_mixes(h20, "ffn")
+        x_ds = rms_norm(lay20.hc_pre(h20, attn_pre), lay20.ffn_norm, eps)
+        w_raw, idx_raw, _ = lay20.ffn._route_inputs(x_ds, lay20.ffn.bias)
+        shared_ds = lay20.ffn._shared_output(x_ds)
+        mx.eval(res_ffn, ffn_post, ffn_comb, x_ds, w_raw, idx_raw, shared_ds)
+        eids_orig = np.asarray(idx_raw, dtype=np.int32)
+        w_ds = w_raw.astype(mx.bfloat16)
+        shared_np = np.asarray(shared_ds.astype(mx.float32))
+        del lay20, st_ds, sh
+        mx.clear_cache()
+    finally:
+        ds_store.close()
+        if ds_engram is not None and hasattr(ds_engram, "close"):
+            ds_engram.close()
+
+    # Extract only the exact unique real routed expert records into a compact subset file.
+    uniq_eids = sorted({int(e) for e in eids_orig.reshape(-1)})
+    eid_map = {eid: idx for idx, eid in enumerate(uniq_eids)}
+    eids_ds = np.vectorize(eid_map.get, otypes=[np.int32])(eids_orig)
+    ds_subset_raw = work / "dsv41_L20_real_subset.bin"
+    with (ds_root / "experts" / "L20.bin").open("rb") as f_in, ds_subset_raw.open("wb") as f_out:
+        for eid in uniq_eids:
+            f_in.seek(eid * ds_lay.stride)
+            f_out.write(f_in.read(ds_lay.stride))
+
+    ds_sub_bin = work / "dsv41_L20_sub_real_sorted.bin"
+    ds_sub = convert_layer_to_subexpert(
+        ds_subset_raw, ds_sub_bin, ds_lay, tile_inter=128, max_experts=len(uniq_eids), sort_by_importance=True
+    )
+    ds_subset_raw.unlink(missing_ok=True)
 
     ds_trials = {}
     y_ds_ref = None
+    m_ds_ref = None
     h_ds_ref = None
     for label, mxt, pfx in [("full_18of18", 18, False), ("gate_top12of18", 12, False), ("contig_prefix10of18", 10, True)]:
         clone_p = apfs_cold_clone(ds_sub_bin, label)
-        st = SubExpertStore({"L20": clone_p}, {"L20": ds_sub}, gate_slots=32, tile_slots=160, threads=8, nocache=True)
+        st = SubExpertStore({"L20": clone_p}, {"L20": ds_sub}, gate_slots=len(uniq_eids), tile_slots=160, threads=8, nocache=True)
         try:
             t0 = time.perf_counter()
             outs = []
-            for r in range(6):
+            for r in range(n_ds_tok):
                 outs.append(
                     st.forward_routed("L20", x_ds[r : r + 1], eids_ds[r : r + 1], w_ds[r : r + 1],
                                       energy_keep=1.0, max_tiles=mxt, prefix_only=pfx)
@@ -349,11 +434,16 @@ try:
             mx.eval(y)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             yn = np.asarray(y.astype(mx.float32))
-            hn = ds_base_np + yn
+            mn = shared_np + yn
+            hn_mx = Block._hc_post(mx.array(mn, mx.bfloat16), res_ffn, ffn_post, ffn_comb)
+            mx.eval(hn_mx)
+            hn = np.asarray(hn_mx.astype(mx.float32))
             if y_ds_ref is None:
                 y_ds_ref = yn
+                m_ds_ref = mn
                 h_ds_ref = hn
             delta_cos = float(np.dot(y_ds_ref.reshape(-1), yn.reshape(-1)) / (np.linalg.norm(y_ds_ref) * np.linalg.norm(yn)))
+            moe_tot_cos = float(np.dot(m_ds_ref.reshape(-1), mn.reshape(-1)) / (np.linalg.norm(m_ds_ref) * np.linalg.norm(mn)))
             layer_cos = float(np.dot(h_ds_ref.reshape(-1), hn.reshape(-1)) / (np.linalg.norm(h_ds_ref) * np.linalg.norm(hn)))
             ds_trials[label] = {
                 "cold_elapsed_ms": round(elapsed_ms, 2),
@@ -361,6 +451,7 @@ try:
                 "active_tile_ratio": round(st.stats["tiles_evaluated"] / max(1, st.stats["tiles_possible"]), 3),
                 "pread_calls": st.stats["pread_calls"],
                 "moe_delta_cosine": round(delta_cos, 5),
+                "moe_total_cosine": round(moe_tot_cos, 5),
                 "layer_output_cosine": round(layer_cos, 5),
             }
         finally:
@@ -371,7 +462,13 @@ try:
     for v in ds_trials.values():
         v["io_saved_pct"] = round(100.0 * (1.0 - v["total_mb"] / ds_full_mb), 1)
         v["cold_speedup_x"] = round(ds_full_ms / v["cold_elapsed_ms"], 2)
-    results["deepseek_v41_L20_32exp"] = {
+    results["deepseek_v41_L20_real"] = {
+        "hidden_source": "real_dsv41_L20_forward_0_to_19",
+        "routing_source": "real_dsv41_L20_gate",
+        "prompt_text": ds_prompt,
+        "n_tokens": n_ds_tok,
+        "n_real_experts": len(uniq_eids),
+        "routed_expert_ids": uniq_eids,
         "gate_padding_bytes": ds_sub.gate_padding,
         "tile_padding_bytes": ds_sub.tile_padding,
         "trials": ds_trials,

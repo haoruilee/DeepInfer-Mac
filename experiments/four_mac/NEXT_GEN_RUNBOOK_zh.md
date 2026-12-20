@@ -95,9 +95,12 @@ ng --case 'nextgen-paged-q8-*'
 
 - **`53.8K` vs `54.9K` 口径澄清**：`docs/optimization_acceptance_zh.md` 与内核微基准中的 `53,818`（`53.8K`）是 `26,909 × 2` 的精确翻倍长度；而实机共享文档脚本参数 `--document-rows 4000` 生成约 **`54.9K`** tokens。报告时请直接引用日志中的实际 `shared_prefix_tokens`。
 - **`--prefill-chunk` 差异说明**：`experiments/verify_next_gen_optimizations.py` 单机脚本使用默认 `--prefill-chunk 256`，而本 harness 中 `long`（2000 行）与 `frontier`（4000 行）统一采用 `--prefill-chunk 1024`（与 `paged-continuous` 对齐）且超时设为 `2400 s`（历史上 `night-20261218-185745` 中 `m4b` 的 `long-1-contiguous` 曾触发 1800 s 超时）。
-- **已测单机基线参考（`m4-local`, `docs/next_gen_acceptance_results.json`）**：
-  - `26,909` tokens（`4×128`, `16 GiB`）：`paged` BF16 `14.76 tok/s`（`19.15 GiB`）→ `paged_q8` **`18.96 tok/s`（`1.285×`）**、**`17.78 GiB`（`-1.37 GiB`）**，repeat `18.90 tok/s`、`exact_ids=True`、`first_tok=4/4`、swap `-184.1 / -56.0 MB`。
-  - `54,909` tokens（`doc_rows=4000`, `4×64`, `16 GiB`）：`extend_resident_q8()` 峰值 Metal **`19.22 GiB`（`< 21.0 GiB`）**；但在驻留 ~5 GiB 桌面应用的 `m4-local` 上触发 decode Swap（`+557.4 MB`, `0.33 tok/s`），须在干净无头 `m4a`/`m4b` 上复验零 Swap 吞吐。
+- **已测单机基线参考（归档：`experiments/results/four_mac/nextgen-wifi-20261221/` 与 `docs/next_gen_acceptance_results.json`）**：
+  - **干净无头 `m4b`（24 GiB M4, `91e259e`）**：
+    - `26,909` tokens（`4×128`, `16 GiB`）：`contiguous` BF16 触发 Swap 抖动（`586.25→12,558.50 MB / 13,312 MB`，`14m45s` 中止）；BF16 `paged` `19.22 tok/s`（`19.15 GiB`, swap `+94.69 MB`）→ `paged_q8` **`19.29 / 19.11 tok/s`（吞吐持平）**、**`17.78 GiB`（`-1.37 GiB`）**、swap **`0.00 / -24.00 MB`**，`exact_ids=True`、`first_tok=4/4`。
+    - `54,909` tokens（`doc_rows=4000`, `4×64`, `16 GiB`）：`extend_resident_q8()` 峰值 Metal **`19.22 GiB`（`< 21.0 GiB`）**、**`10.70 tok/s`**（`complete_s=26.83s`）、**decode swap `0.00 MB`**（prefill `+158.87 MB`, `356.69→515.56 MB`）。
+  - **干净无头 `m3`（24 GiB M3, `91e259e`）**：`26,909` tokens `paged` `17.86 tok/s`（`19.15 GiB`, swap `+332.81 MB`, `first_s 3.27–3.49s`）→ `paged_q8` `13.97 tok/s`（`0.782×`, `17.78 GiB`, `-1.37 GiB`, swap **`-16.00 MB`**, `first_s 1.896s`, `first_tok=4/4`）。
+  - **共享桌面 `m4-local`（~5 GiB 应用常驻）**：`26.9K` `paged` `14.76 → paged_q8 18.96 tok/s`（`1.285×`；因桌面内存竞争压迫 BF16）；`54.9K` `19.22 GiB`, `0.33 tok/s`, swap `+557.4 MB`。
   - 短文档历史参考：`m4a`（6149 tokens）`contiguous` 24.53/24.42 tok/s（21.34 GiB）vs `paged` 44.50/44.42 tok/s（17.65 GiB）。
 
 #### W2：16 KiB 零填充子专家活跃 Tile 冷读（逐节点手动）
@@ -112,13 +115,13 @@ PYTHONPATH=. .venv/bin/python experiments/verify_next_gen_optimizations.py \
 
 - **已测单机基线与验收口径澄清**（参见 `docs/next_gen_acceptance_results.json`）：
   - **Qwen3-30B L12**（`padding=0`）：
-    - `gate_top8of12`（动态门控）：I/O `-15.8%`、`1.22×`、`pread=293`（基线 `93`，碎片化 **3.15×**）、`moe_delta_cos=0.908`、`layer_out_cos=1.000`。
-    - `contig_prefix8of12`（离线静态前缀）：I/O `-33.3%`、`1.41×`、`pread=83`、`moe_delta_cos=0.874`、`layer_out_cos=1.000`。
-    - `contig_prefix6of12`：I/O `-45.2%`、`1.67×`、`pread=80`、`moe_delta_cos=0.785`、`layer_out_cos=0.99999`。
-  - **DeepSeek L20**（`padding=0`，**注意**：当前脚本使用 `mx.random.normal` 合成激活/路由，并非真实 DeepSeek 激活分布）：
-    - `gate_top12of18`：I/O `-24.6%`、`1.19×`、`pread=150`（基线 `55`）、`moe_delta_cos=0.872`、`layer_out_cos=1.000`。
-    - `contig_prefix10of18`：I/O `-41.6%`、`1.46×`、`pread=48`、`moe_delta_cos=0.819`、`layer_out_cos=1.000`。
-- 判定时**不得混淆 `layer_output_cosine` 与 `moe_delta_cosine`**，并优先排查动态 `gate_topK` 带来的 `pread` 次数膨胀。
+    - `gate_top8of12`（动态门控）：I/O `-15.8%`、`1.15×`（`115.58 ms` vs `132.61 ms`）、`pread=293`（基线 `93`，碎片化 **3.15×**）、`moe_delta_cos=0.908`、`layer_out_cos=1.000`。
+    - `contig_prefix8of12`（离线静态前缀）：I/O `-33.3%`、`1.24×`（`107.36 ms`）、`pread=83`、`moe_delta_cos=0.874`、`layer_out_cos=1.000`。
+    - `contig_prefix6of12`：I/O `-45.2%`、`1.40×`（`94.65 ms`）、`pread=80`、`moe_delta_cos=0.785`、`layer_out_cos=0.99999`。
+  - **DeepSeek L20**（`w2.deepseek_v41_L20_real`, `padding=0`, 真实 `L00..L19` + `SSDEngramTable` + `Block._hc_post` + `L20` gate, `8 tok`, `25` 专家）：
+    - `gate_top12of18`：I/O `-25.9%`（`325.14 MB` vs `438.68 MB`）、`1.13×`（`181.00 ms` vs `205.30 ms`）、`pread=185`（基线 `55`）、`moe_delta_cos=0.882`、`moe_total_cos=0.938`、`layer_out_cos=0.997`。
+    - `contig_prefix10of18`：I/O `-37.9%`（`272.38 MB`）、`1.32×`（`156.01 ms`）、`pread=50`、`moe_delta_cos=0.762`、`moe_total_cos=0.880`、`layer_out_cos=0.995`。
+- 判定时**不得混淆 `layer_output_cosine`、`moe_total_cosine` 与 `moe_delta_cosine`**，并优先排查动态 `gate_topK` 带来的 `pread` 次数膨胀。
 
 #### W3：Shadow-Cohort 预取耦合亲和双波护盾
 
@@ -175,9 +178,10 @@ ng --case 'nextgen-deepseek-wire-*'
   - `nextgen-deepseek-wire-bf16`：原始无压缩 BF16
   - `nextgen-deepseek-wire-cpu`：`PIPE_PACK_ACTIVATIONS=1 PIPE_PACK_BACKEND=cpu`（GCD/ARM64 C 动态库）
   - `nextgen-deepseek-wire-metal`：`PIPE_PACK_ACTIVATIONS=1 PIPE_PACK_BACKEND=metal`（混合路径：`pack` 使用 Metal `di_bf16_wire_pack` + CPU NumPy 直方图/逃逸表；`unpack` 使用 GCD ARM64 C `di_unpack_bf16_batch` 写入 `mx.zeros`，当前无 `di_bf16_wire_unpack` Metal 内核）
-- **实测编解码门禁区分**（来自 `docs/next_gen_acceptance_results.json`）：
-  - **`83.89 MB`（`2048×4×5120`）**：线速体积 **`-30.1%`**（`58.60 MB`），0-ULP 精确。NumPy `161.21 ms`；**GCD ARM64 `8.18 ms`（`19.71×`，`20.52 GB/s`）达标**；**Metal MLX `33.19 ms`（`4.86×`，`5.05 GB/s`）未达 `5.0×` 门禁**。
-  - **`104.86 MB`（`2560×4×5120`）**：线速体积 **`-30.1%`**（`73.25 MB`），0-ULP 精确。NumPy `201.79 ms`；**GCD ARM64 `9.92 ms`（`20.35×`，`21.15 GB/s`）达标**；**Metal MLX `43.15 ms`（`4.68×`，`4.86 GB/s`）未达 `5.0×` 门禁**。
+- **跨芯片实测编解码门禁区分**（`docs/next_gen_acceptance_results.json`；日志归档于 `experiments/results/four_mac/nextgen-wifi-20261221/`，0-ULP 精确、体积 `-30.1%`）：
+  - **`m3`（Apple M3, clang 21）**：`83.89 / 104.86 MB` — GCD ARM64 C **`10.13 / 12.20 ms`（`16.82–16.97×`, `16.56–17.19 GB/s`）达标**；混合 Metal/CPU `35.80 / 41.89 ms`（`4.76–4.94×`）未达 `5.0×`。
+  - **`m4a`（Apple M4, clang 17）**：`83.89 / 104.86 MB` — GCD ARM64 C **`9.11 / 11.29 ms`（`18.32–18.55×`, `18.42–18.58 GB/s`）达标**；混合 Metal/CPU `33.01 / 44.53 ms`（`5.12× / 4.64×`）。
+  - **`m4-local`（Apple M4, clang 21）**：`83.89 / 104.86 MB` — GCD ARM64 C **`8.18 / 9.92 ms`（`19.71–20.35×`, `20.52–21.15 GB/s`）达标**；混合 Metal/CPU `33.19 / 43.15 ms`（`4.86–4.68×`）未达 `5.0×`。
   - **历史四机基线**：`round2` 中旧编解码 `wire packed` 仅 `0.975×`（`14.04 → 13.69 tok/s`）。本轮要求 **`cpu`（GCD/ARM64）端到端快于 `bf16`**（净正收益），并与 `metal` 实测数据对比定位瓶颈。
 
 ---
