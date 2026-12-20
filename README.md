@@ -304,12 +304,21 @@ shared across active requests even beyond the persistent cache budget.
 When a warm prefix already has contiguous KV, read its full pages in
 place and keep only private tails in the growing GPU arena. Up to eight
 short branches of the same warmed long document can share a prefill pass. During decode,
-long 128-dimension GQA reuses each KV tile across its eight query heads.
-This mode changes softmax reduction order and may change tokens, so
+long 128-dimension GQA normally stages each KV tile for its eight query heads.
+Paged attention changes softmax reduction order and may change tokens, so
 contiguous decode remains the default. `/stats` reports reused page
 references as `peak_shared_pages` and full prefix pages read in place
 as `peak_borrowed_pages`. See the
 [30B shared-document replays](paper/logs/night18/#batched-suffixes-of-a-warmed-document).
+
+With `--paged-attention`, set `DEEPINFER_DIRECT_GQA=1` to try direct BF16 reads
+on batches of at least four rows with every position at or above 4096.
+This requires 128 channels per head and eight query heads per KV head.
+Each SIMD group reads the page in place, trading extra reads for fewer
+barriers and 16 KiB less threadgroup storage. Other batches keep the
+existing path. Compare both modes on your Mac with
+[`PYTHONPATH=. python experiments/bench_direct_gqa.py`](experiments/bench_direct_gqa.py).
+It measures one attention call with synthetic data.
 
 For Qwen3 deployments that routinely exceed its
 [32,768-token native context](https://huggingface.co/Qwen/Qwen3-30B-A3B#processing-long-texts),
