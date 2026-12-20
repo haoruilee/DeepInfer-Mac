@@ -2091,6 +2091,8 @@ DOSA_SCREEN_P = _screen_width("DEEPINFER_DOSA_P", "20")
 DOSA_L20_P = _screen_width("DEEPINFER_DOSA_L20_P", "18")
 SLC_KEY_TILE = 16384
 SLAB_QUERIES = 256
+# Restrict the M5 path to the measured prefill range, leaving decode and HOT anchors alone.
+M5_MIN_ROWS = 16
 
 
 def _dosa_min_keys(is_candidate_source: bool) -> int:
@@ -2106,9 +2108,82 @@ def flash_indexer_enabled() -> bool:
     return os.environ.get("DEEPINFER_FLASH_INDEXER", "1") != "0"
 
 
-def _dense_slc_scores(q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE) -> mx.array:
+def _on_m5_gpu() -> bool:
+    return (mx.metal.is_available() and mx.default_device() == mx.gpu
+            and mx.device_info()["device_name"].startswith("Apple M5"))
+
+
+@lru_cache(maxsize=1)
+def _m5_dense_kernel():
+    """Fuse a 32-head by 32-key product and its weighted reduction in one SIMD group."""
+    header = """
+        #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+        using namespace metal;
+        using namespace mpp::tensor_ops;
+    """
+    source = """
+        // Each threadgroup is exactly one 32-lane SIMD group.
+        size_t row = threadgroup_position_in_grid.y;
+        size_t first = size_t(threadgroup_position_in_grid.x) * 32;
+        uint lane = thread_position_in_threadgroup.x;
+        uint width = keys_shape[0];
+        uint count = min(32u, width - uint(first));
+
+        // MPP takes mutable pointers even for the two read-only operands.
+        // Give the last key tile its actual extent so MPP bounds its loads.
+        using Queries = extents<int, 128, 32>;
+        using Keys = extents<int, 128, dynamic_extent>;
+        tensor<device bfloat, Queries, tensor_inline> a(
+            const_cast<device bfloat*>(q + row * 32 * 128), Queries());
+        tensor<device bfloat, Keys, tensor_inline> b(
+            const_cast<device bfloat*>(keys + first * 128), Keys(count));
+        constexpr auto desc = matmul2d_descriptor(
+            32, 32, 128, false, true, false, matmul2d_descriptor::mode::multiply);
+        matmul2d<desc, execution_simdgroup> op;
+        auto acc = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+        op.run(a, b, acc);
+
+        threadgroup float dots[32 * 32];
+        using Tile = extents<int, 32, 32>;
+        tensor<threadgroup float, Tile, tensor_inline> tile(dots, Tile());
+        acc.store(tile);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Preserve both BF16 rounding points and the head order in index_head_sum.
+        if (lane < count) {
+            float sum = 0.0f;
+            #pragma clang loop unroll(full)
+            for (int h = 0; h < 32; ++h) {
+                float dot = float(bfloat(dots[h * 32 + lane]));
+                sum += float(bfloat(max(dot, 0.0f) * float(w[row * 32 + h])));
+            }
+            out[row * width + first + lane] = bfloat(sum);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_m5_dense", input_names=["q", "w", "keys"], output_names=["out"],
+        header=header, source=source,
+    )
+
+
+def _dense_slc_scores(
+    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None,
+) -> mx.array:
     """Exact BF16 scores `[R, T_slab]` computed in SLC-sized key slabs without `[R, 32, T]` DRAM spill."""
     T_s = k_slab.shape[0]
+    if (os.environ.get("DEEPINFER_M5_DENSE") == "1"
+            and kt == SLC_KEY_TILE and T_s >= kt and q.shape[0] >= M5_MIN_ROWS
+            and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+            and _on_m5_gpu()):
+        scores = _m5_dense_kernel()(
+            inputs=[q, w, k_slab],
+            grid=(((T_s + 31) // 32) * 32, q.shape[0], 1), threadgroup=(32, 1, 1),
+            output_shapes=[(q.shape[0], T_s)], output_dtypes=[mx.bfloat16],
+        )[0]
+        if profile is not None:
+            profile["m5_dense_rows"] = profile.get("m5_dense_rows", 0) + q.shape[0]
+        return scores
     if (T_s >= 32768 and q.shape == (1, 32, 128)
             and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16):
         # The candidate kernel also supports the full contiguous block range.
@@ -2139,6 +2214,7 @@ def _dense_slab(
     cand_block_size: int,
     uses_candidates: bool,
     cand_mask_slice: mx.array | None,
+    *, profile=None,
 ) -> tuple[mx.array, mx.array | None]:
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -2156,7 +2232,7 @@ def _dense_slab(
             and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]):
         scores = _dense_block_scores(q, w, k_slab, vis)
     else:
-        scores = _dense_slc_scores(q, w, k_slab)
+        scores = _dense_slc_scores(q, w, k_slab, profile=profile)
     cand_blocks = None
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
@@ -2211,7 +2287,8 @@ def _dosa_slab(
     min_common = (cand_topk_blocks + 512) * 8 if is_candidate_source else 4096
     if common_vis < min_common or R < 4:
         idx, cb = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
+            profile=profile,
         )
         return idx, cb, idx
 
@@ -2225,7 +2302,7 @@ def _dosa_slab(
         threshold = 0.60 if T_s < 524288 else 0.50
         if cosine < threshold:
             idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
+                                  cand_topk_blocks, cand_block_size, False, None, profile=profile)
             return idx, cb, None
 
     # 1. Choose HOT seed (reuse previous slab's voted Top-K IDs if available; else 4 anchor queries!)
@@ -2330,7 +2407,7 @@ def _dosa_slab(
             profile.setdefault("pilot_failed_rows", []).append(rejected)
         if rejected * 8 > R:
             idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
+                                  cand_topk_blocks, cand_block_size, False, None, profile=profile)
             return idx, cb, None
 
     screen_kt = 32768
@@ -2375,7 +2452,8 @@ def _dosa_slab(
     if ov_cnt * 8 > R:
         # >12.5% of rows exceeded the profitable scattered-gather budget -> run streaming dense slab & signal caller!
         idx_d, cb_d = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
+            profile=profile,
         )
         return idx_d, cb_d, None
 
@@ -2431,7 +2509,7 @@ def _dosa_slab(
         bad_mx = mx.array(bad_rows, dtype=mx.int32)
         idx_bad, cb_bad = _dense_slab(
             q[bad_mx], w[bad_mx], vis[bad_mx], k_slab, topk,
-            is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
+            is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile,
         )
         # Unique destinations: touch only failed rows, not an R x K mask.
         idx[bad_mx] = idx_bad
@@ -2538,6 +2616,7 @@ def run_flash_indexer(
                 a.candidate_block_size,
                 attn.uses_candidates,
                 cand_slice,
+                profile=profile,
             )
 
         if attn.is_candidate_source and cb is not None:
