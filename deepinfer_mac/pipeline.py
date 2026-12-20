@@ -39,7 +39,14 @@ import mlx.core as mx
 import numpy as np
 
 from . import batch as BT
-from .activation_wire import pack_activation, unpack_activation
+from .activation_wire import (
+    pack_activation,
+    pack_activation_mlx,
+    pack_activation_numpy,
+    unpack_activation,
+    unpack_activation_mlx,
+    unpack_activation_numpy,
+)
 from .model.model import Shared
 
 
@@ -52,6 +59,16 @@ def parse_stages(spec: str, n_layers: int) -> list[tuple[int, int]]:
 
 MARGIN = int(os.environ.get("PIPE_MARGIN", "4"))
 DYNAMIC = os.environ.get("PIPE_DYNAMIC", "0") == "1"
+SHADOW_COHORT = os.environ.get("PIPE_SHADOW_COHORT", "0") == "1"
+PACK_BACKEND = os.environ.get("PIPE_PACK_BACKEND", "auto").strip().lower()
+_VALID_PACK_BACKENDS = ("auto", "cpu", "numpy", "metal")
+
+
+def _normalize_pack_backend(backend: str | None) -> str:
+    mode = (PACK_BACKEND if backend is None else backend).strip().lower()
+    if mode not in _VALID_PACK_BACKENDS:
+        raise ValueError(f"PIPE_PACK_BACKEND must be one of {_VALID_PACK_BACKENDS}, got {mode!r}")
+    return mode
 TABU = int(os.environ.get("PIPE_TABU", "40"))  # tokens before a split that measured worse is tried again
 GAIN = float(os.environ.get("PIPE_GAIN", "0.05"))  # replan when the slowest stage would shorten by this much
 THERMAL_ALPHA = float(os.environ.get("PIPE_THERMAL_ALPHA", "1.88"))  # 0 disables duty-cycle DVFS penalty
@@ -86,12 +103,15 @@ def best_split(speed, base, fixed, bounds, skip=(), duty=None, alpha=None):
 class Stage:
     def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None,
                  ui_rank: int | None = None, ui_indices: list[int] | None = None,
-                 reserve_states=None, on_wave_step=None, *, pack_activations=False):
+                 reserve_states=None, on_wave_step=None, *, pack_activations=False,
+                 pack_backend: str | None = None, shadow_cohort: bool | None = None):
         """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
         self.reserve_states, self.on_wave_step = reserve_states, on_wave_step
         self.pack_activations = pack_activations
-        self.activation_bytes = self.activation_wire_bytes = 0
+        self.pack_backend = _normalize_pack_backend(pack_backend)
+        self.shadow_cohort = SHADOW_COHORT if shadow_cohort is None else shadow_cohort
+        self.activation_bytes = self.activation_raw_bytes = self.activation_wire_bytes = 0
         self.rank, self.n = mesh.rank, mesh.world
         self.ui_rank = ui_rank
         self.ui_indices = np.asarray(ui_indices, dtype=np.int32) if ui_indices is not None else None
@@ -153,13 +173,50 @@ class Stage:
 
     # -- transport threads: the compute thread never blocks on a socket
 
+    def _pack_hidden(self, hidden):
+        if self.pack_backend == "numpy":
+            return pack_activation_numpy(hidden)
+        if self.pack_backend == "metal":
+            arr = hidden if isinstance(hidden, mx.array) else mx.array(hidden)
+            return pack_activation_mlx(arr)
+        return pack_activation(hidden)
+
+    def _unpack_hidden(self, shape, blocks):
+        if self.pack_backend == "numpy":
+            return unpack_activation_numpy(shape, blocks)
+        if self.pack_backend == "metal":
+            return np.array(unpack_activation_mlx(shape, blocks, as_bfloat16=False), copy=True)
+        return unpack_activation(shape, blocks)
+
+    def _pack_items(self, items):
+        hidden = items[1]
+        size = hidden.nbytes
+        self.activation_bytes += size
+        self.activation_raw_bytes += size
+        blocks = self._pack_hidden(hidden) if self.pack_activations else None
+        if blocks is not None:
+            items = [("bf16_activation", items[0], hidden.shape, len(blocks)), *blocks, *items[2:]]
+            size = sum(b.nbytes for b in blocks)
+        self.activation_wire_bytes += size
+        return items
+
+    def _decode_wire_message(self, m):
+        if m[0][0] == "bf16_activation":
+            _, header, shape, count = m[0]
+            return [header, self._unpack_hidden(shape, m[1:1+count]), *m[1+count:]]
+        return m
+
+    def _enqueue_activation(self, dst, items):
+        if self.pack_backend == "metal":
+            items = self._pack_items(items)
+        self.outq[dst].put(items)
+
     def _receiver(self, r):
         try:
             while True:
                 m = self.mesh.recv(r)
-                if m[0][0] == "bf16_activation":
-                    _, header, shape, count = m[0]
-                    m = [header, unpack_activation(shape, m[1:1+count]), *m[1+count:]]
+                if m[0][0] == "bf16_activation" and self.pack_backend != "metal":
+                    m = self._decode_wire_message(m)
                 if m[0][0] == "stop":
                     # Rank 0 initiates the drain. Other stops only close
                     # their own FIFO receive streams.
@@ -177,15 +234,8 @@ class Stage:
                 items = self.outq[dst].get()
                 if items is None:
                     return
-                if items[0][0] in ("h", "fg_h", "cohort_h"):
-                    hidden = items[1]
-                    size = hidden.nbytes
-                    self.activation_bytes += size
-                    blocks = pack_activation(hidden) if self.pack_activations else None
-                    if blocks is not None:
-                        items = [("bf16_activation", items[0], hidden.shape, len(blocks)), *blocks, *items[2:]]
-                        size = sum(b.nbytes for b in blocks)
-                    self.activation_wire_bytes += size
+                if self.pack_backend != "metal" and items[0][0] in ("h", "fg_h", "cohort_h"):
+                    items = self._pack_items(items)
                 self.mesh.send(dst, items)
         except BaseException as exc:  # noqa: BLE001
             self._err.append(exc)
@@ -428,7 +478,7 @@ class Stage:
                 arrays.append(np.array(sh.candidates))
             flags["app"] = self._encode_appends(list(appends) + mine, arrays)
             flags["stats"] = stats + [{"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}]
-            self.outq[self.rank + 1].put([("h", w, k, flags)] + arrays)
+            self._enqueue_activation(self.rank + 1, [("h", w, k, flags)] + arrays)
         s = st
         self.log.append({"wave": w, "k": k, "s": time.perf_counter() - t0 + t_fixed, "idle_s": t_wait, "GB": (s["bytes"] - s0["bytes"]) / 1e9,
                          "ssd_wait_s": s["wait_s"] - s0["wait_s"], "t": time.perf_counter(), "range": (lo, hi)})
@@ -479,6 +529,7 @@ class Stage:
             dt_wait = time.perf_counter() - t0
             if self._err:
                 raise self._err[0]
+            m = self._decode_wire_message(m)
             kind = m[0][0]
             if kind == "ui_tok":
                 remaining_ui -= 1
@@ -524,6 +575,9 @@ class Stage:
             if not self._ready(w):
                 continue
             m = self.held.pop(w)
+            if self.shadow_cohort and len(self.states) > 1 and hasattr(self.model.w.experts, "set_wave_shield"):
+                nxt_w = (w ^ 1) if ((w ^ 1) < len(self.states) and (w ^ 1) in self.held) else ((w + 1) % len(self.states))
+                self.model.w.experts.set_wave_shield(self.states[nxt_w].last_ids)
             if m[0][0] == "tok":
                 self._begin(w, m[0][2], m[1].tolist(), t_idle)
             else:
@@ -629,7 +683,7 @@ class Stage:
                 fl["app"] = self._encode_appends(list(appends_list[w]) + mine, arrays)
                 w_flags.append(fl)
             header = ("cohort_h", first_wave, k, w_flags) if circulating else ("fg_h", k, w_flags)
-            self.outq[self.rank + 1].put([header] + arrays)
+            self._enqueue_activation(self.rank + 1, [header] + arrays)
         dt = time.perf_counter() - t0 + t_fixed
         gb = (st["bytes"] - s0["bytes"]) / 1e9
         wait_s = st["wait_s"] - s0["wait_s"]
@@ -668,6 +722,7 @@ class Stage:
             t_idle += time.perf_counter() - t0
             if self._err:
                 raise self._err[0]
+            m = self._decode_wire_message(m)
             kind = m[0][0]
             if kind == "stop":
                 break

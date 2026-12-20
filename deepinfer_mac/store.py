@@ -119,6 +119,9 @@ class ExpertStore:
         self.pack_gate_up = pack_gate_up
         self._needed: set = set()  # reserved by the running/next layer, not yet used (see reserve)
         self._anchors: dict[str, set[tuple[str, int]]] = {}  # per-layer loop-cut hot anchors
+        self._shield: set[tuple[str, int]] = set()  # Shadow-Cohort next-wave eviction shield
+        self.remote_client = None
+        self._own_remote = False
         self._layers_per_slab: dict[int, int] = {}
         self.plan = plan_cache(self.layouts, budget_bytes, max_request)
         self.slabs: dict[str, Slab] = {}
@@ -135,9 +138,13 @@ class ExpertStore:
         self.pool = ThreadPoolExecutor(threads, thread_name_prefix="expert-io")
         self.spec_pool = ThreadPoolExecutor(1, thread_name_prefix="expert-spec")
         self._pad = threading.local()
+        # stats["bytes"] tracks total scheduled fill bytes (ssd_bytes + remote_bytes);
+        # stats["ssd_bytes"] tracks actual local SSD preadv bytes only.
         self.stats = {"hits": 0, "misses": 0, "prefetch_hits": 0, "bytes": 0, "spec_bytes": 0,
                       "spec_skipped": 0, "spec_used_bytes": 0, "spec_wasted_bytes": 0,
-                      "far_bytes": 0, "io_requests": 0, "wait_s": 0.0}
+                      "far_bytes": 0, "io_requests": 0, "wait_s": 0.0,
+                      "ssd_bytes": 0, "remote_bytes": 0, "remote_hits": 0,
+                      "remote_fallbacks": 0, "shield_hits": 0}
         self._prefetched: set[tuple[str, int]] = set()
         self._closed = False
         if self.POLICY not in ("lru", "cycle", "lfu", "partition"):
@@ -170,9 +177,88 @@ class ExpertStore:
         """IO thread: one preadv of the whole page-aligned record, scattered into the slab."""
         self._read_records(key, [(e, slot)])
 
+    def attach_remote(self, client, *, own: bool = False) -> None:
+        """Attach an L2 `RemoteExpertClient` peer-RAM donor pool (or `None` to detach)."""
+        with self.lock:
+            self.remote_client = client
+            self._own_remote = own
+
+    def set_wave_shield(self, routes_by_key: dict | None, *, max_shield_frac: float = 0.5) -> None:
+        """Protect upcoming partner-wave experts from eviction when spare slots exist
+        (Shadow-Cohort: cross-wave reuse at 100% pipeline occupancy without deadlock).
+        Caps shielded entries per slab at `floor(slab.slots * max_shield_frac)` using
+        resident-first round-robin selection across layers so budget is not wasted on
+        already-evicted entries and no single layer starves the rest."""
+        with self.lock:
+            if not routes_by_key or max_shield_frac <= 0.0:
+                self._shield.clear()
+                return
+            per_slab_rem: dict[int, int] = {}
+            res_queues: list[tuple[int, str, list[int]]] = []
+            non_queues: list[tuple[int, str, list[int]]] = []
+            for k, ids in routes_by_key.items():
+                slab = self.slabs.get(k)
+                if slab is None or ids is None:
+                    continue
+                sid = id(slab)
+                if sid not in per_slab_rem:
+                    per_slab_rem[sid] = max(0, int(slab.slots * max_shield_frac))
+                dedup = list(dict.fromkeys(int(e) for e in ids))
+                resident = [e for e in dedup if (k, e) in slab.lru]
+                non_res = [e for e in dedup if (k, e) not in slab.lru]
+                if resident:
+                    res_queues.append((sid, k, resident))
+                if non_res:
+                    non_queues.append((sid, k, non_res))
+            new_shield: set[tuple[str, int]] = set()
+            for queues in (res_queues, non_queues):
+                idx = 0
+                while queues:
+                    next_queues = []
+                    for sid, k, lst in queues:
+                        if idx < len(lst) and per_slab_rem[sid] > 0:
+                            pair = (k, lst[idx])
+                            if pair not in new_shield:
+                                new_shield.add(pair)
+                                per_slab_rem[sid] -= 1
+                            if idx + 1 < len(lst) and per_slab_rem[sid] > 0:
+                                next_queues.append((sid, k, lst))
+                    queues = next_queues
+                    idx += 1
+            self._shield = new_shield
+
     def _read_records(self, key: str, records) -> None:
-        """Scatter one contiguous on-disk run into its separate physical slots."""
+        """Scatter one contiguous on-disk run into its separate physical slots, consulting
+        the L2 remote RAM pool first when attached."""
         slab, lay = self.slabs[key], self.layouts[key]
+        rc = self.remote_client
+        if rc is not None:
+            local_pending = []
+            for e, slot in records:
+                if rc.contains(key, e):
+                    if rc.fetch_into(key, e, slab.iovecs(slot), lay.nbytes):
+                        with self.lock:
+                            self.stats["remote_hits"] += 1
+                            self.stats["remote_bytes"] += lay.nbytes
+                        continue
+                    with self.lock:
+                        self.stats["remote_fallbacks"] += 1
+                local_pending.append((e, slot))
+            if not local_pending:
+                return
+            local_pending.sort(key=lambda pair: pair[0])
+            run = [local_pending[0]]
+            for pair in local_pending[1:]:
+                if pair[0] == run[-1][0] + 1:
+                    run.append(pair)
+                else:
+                    self._read_local_run(key, slab, lay, run)
+                    run = [pair]
+            self._read_local_run(key, slab, lay, run)
+            return
+        self._read_local_run(key, slab, lay, records)
+
+    def _read_local_run(self, key: str, slab: Slab, lay: F.ExpertLayout, records) -> None:
         pad = lay.stride - lay.nbytes
         pad_total = pad * len(records)
         if getattr(self._pad, "buf", None) is None or len(self._pad.buf) < pad_total:
@@ -193,6 +279,8 @@ class ExpertStore:
                 bufs.pop(0)
             if bufs and n:
                 bufs[0] = bufs[0][n:]
+        with self.lock:
+            self.stats["ssd_bytes"] += len(records) * lay.nbytes
 
     def _read_part(self, key: str, e: int, slot: int, i: int, n: int) -> None:
         """Bytes [i/n, (i+1)/n) of a record (16 KB-aligned cut points), into the right iovecs."""
@@ -222,6 +310,10 @@ class ExpertStore:
                 sel.pop(0)
             if sel and got:
                 sel[0] = sel[0][got:]
+        logical = max(0, min(b, lay.nbytes) - a)
+        if logical:
+            with self.lock:
+                self.stats["ssd_bytes"] += logical
 
     # -- slots
 
@@ -265,14 +357,24 @@ class ExpertStore:
                     count -= 1
                     yield slab.free.pop()
                 continue
-            if self._needed or self._anchors:
+            if self._needed or self._anchors or self._shield:
                 spare = [c for c in candidates if c[0] not in self._needed
-                         and c[0] not in self._anchors.get(c[0][0], ())]
-                if optional and not spare:
-                    return
-                if not spare and self._needed:
-                    spare = [c for c in candidates if c[0] not in self._needed]
-                candidates = spare or candidates
+                         and c[0] not in self._anchors.get(c[0][0], ())
+                         and c[0] not in self._shield]
+                if optional:
+                    # Optional prefetches must never evict needed, anchored, or shielded entries.
+                    if not spare:
+                        return
+                    candidates = spare
+                else:
+                    if len(spare) < limit and self._shield:
+                        shielded = [c for c in candidates if c[0] not in self._needed
+                                    and c[0] not in self._anchors.get(c[0][0], ())
+                                    and c[0] in self._shield]
+                        spare = spare + shielded
+                    if not spare and self._needed:
+                        spare = [c for c in candidates if c[0] not in self._needed]
+                    candidates = spare or candidates
             if not candidates:
                 raise MemoryError("expert cache too small for one layer's experts; raise --cache-gb")
 
@@ -411,6 +513,7 @@ class ExpertStore:
         with self.lock:
             self._needed.clear()
             self._anchors.clear()
+            self._shield.clear()
             self._layers_per_slab.clear()
             self.slabs.clear()
             self.plan = new_plan
@@ -646,6 +749,8 @@ class ExpertStore:
                 available = present and (fut is None or (fut.done() and not fut.cancelled() and fut.exception() is None))
                 if available:
                     self.stats["prefetch_hits" if k in self._prefetched else "hits"] += 1
+                    if k in self._shield:
+                        self.stats["shield_hits"] += 1
                 else:
                     self.stats["misses"] += 1
                 ready = ready and available
@@ -653,6 +758,7 @@ class ExpertStore:
                     self.stats["spec_used_bytes"] += self.layouts[key].nbytes
                 self._prefetched.discard(k)
                 self._needed.discard(k)
+                self._shield.discard(k)
             if ready:
                 # Pin before releasing the lock; no I/O or lease is needed.
                 for e in ids:
@@ -693,9 +799,13 @@ class ExpertStore:
         self.pool.shutdown(wait=True)
         with self.lock, self._fd_lock:
             self._closed = True
+            rc, own_rc = self.remote_client, self._own_remote
+            self.remote_client = None
             for fd in self.fds.values():
                 os.close(fd)
             self.fds.clear()
+        if rc is not None and own_rc:
+            rc.close()
 
     def clear_cache(self):
         """Cold-cache benchmark reset, from the sole compute thread after evaluating outputs.
@@ -715,6 +825,7 @@ class ExpertStore:
             self._prefetched.clear()
             self._needed.clear()
             self._anchors.clear()
+            self._shield.clear()
             if hasattr(self, "_cw_mask"):
                 self._cw_mask.clear()
                 self._cw_ema.clear()

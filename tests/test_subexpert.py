@@ -1,0 +1,156 @@
+"""Acceptance tests for 16 KiB-aligned Sub-Expert Active-Tile SwiGLU streaming (Gate G2.1)."""
+from pathlib import Path
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+import pytest
+
+from deepinfer_mac import format as F
+from deepinfer_mac.subexpert import (
+    SubExpertLayout,
+    SubExpertStore,
+    coalesce_tile_runs,
+    convert_layer_to_subexpert,
+    default_tile_inter,
+)
+
+
+def _write_synthetic_experts(path: Path, layout: F.ExpertLayout, n_experts: int = 8, seed: int = 42):
+    mx.random.seed(seed)
+    records = []
+    ref_weights = []
+    for _ in range(n_experts):
+        w1_f = (mx.random.normal((layout.inter, layout.dim)) * 0.04).astype(mx.bfloat16)
+        w3_f = (mx.random.normal((layout.inter, layout.dim)) * 0.04).astype(mx.bfloat16)
+        w2_f = (mx.random.normal((layout.dim, layout.inter)) * 0.04).astype(mx.bfloat16)
+        w1 = mx.quantize(w1_f, group_size=F.GROUP, bits=layout.bits_w1)
+        w3 = mx.quantize(w3_f, group_size=F.GROUP, bits=layout.bits_w3)
+        w2 = mx.quantize(w2_f, group_size=F.GROUP, bits=layout.bits_w2)
+        mx.eval(*w1, *w3, *w2)
+        ref_weights.append((w1, w3, w2))
+
+        buf = bytearray(layout.stride)
+        cur = 0
+        for q, s, b in (w1, w3, w2):
+            for arr in (q, s.view(mx.uint16), b.view(mx.uint16)):
+                raw = bytes(memoryview(arr).cast("B"))
+                buf[cur : cur + len(raw)] = raw
+                cur += len(raw)
+        assert cur == layout.nbytes
+        records.append(bytes(buf))
+    path.write_bytes(b"".join(records))
+    return ref_weights
+
+
+def test_flagship_zero_padding_16kib_page_alignment():
+    qwen_lay = F.ExpertLayout(4, 4, 4, dim=2048, inter=768)
+    qwen_sub = SubExpertLayout(qwen_lay, default_tile_inter(qwen_lay))
+    assert qwen_sub.tile_inter == 64 and qwen_sub.n_tiles == 12
+    assert qwen_sub.gate_padding == 0 and qwen_sub.gate_stride == 54 * F.ALIGN
+    assert qwen_sub.tile_padding == 0 and qwen_sub.tile_stride == 9 * F.ALIGN
+
+    ds_lay = F.ExpertLayout(3, 3, 3, dim=5120, inter=2304)
+    ds_sub = SubExpertLayout(ds_lay, default_tile_inter(ds_lay))
+    assert ds_sub.tile_inter == 128 and ds_sub.n_tiles == 18
+    assert ds_sub.gate_padding == 0 and ds_sub.gate_stride == 315 * F.ALIGN
+    assert ds_sub.tile_padding == 0 and ds_sub.tile_stride == 35 * F.ALIGN
+
+    assert coalesce_tile_runs([0, 1, 2, 5, 7, 8]) == [(0, 3), (5, 1), (7, 2)]
+
+
+@pytest.mark.parametrize("bits", [(4, 4, 4), (3, 3, 3), (2, 2, 3)])
+def test_subexpert_full_tile_algebraic_equivalence(tmp_path, bits):
+    layout = F.ExpertLayout(*bits, dim=256, inter=256)
+    src = tmp_path / "L00_orig.bin"
+    dst = tmp_path / "L00_sub.bin"
+    ref_weights = _write_synthetic_experts(src, layout, n_experts=6, seed=17)
+    sub = convert_layer_to_subexpert(src, dst, layout, tile_inter=64)
+
+    store = SubExpertStore({"L00": dst}, {"L00": sub}, gate_slots=8, tile_slots=32, nocache=False)
+    try:
+        mx.random.seed(99)
+        x = mx.random.normal((3, 256)).astype(mx.bfloat16)
+        eids = np.array([[0, 2, 5], [1, 2, 4], [0, 3, 5]], dtype=np.int32)
+        raw_w = mx.abs(mx.random.normal((3, 3))).astype(mx.float32)
+        weights = (raw_w / mx.sum(raw_w, axis=-1, keepdims=True)).astype(mx.bfloat16)
+
+        got = store.forward_routed("L00", x, eids, weights, energy_keep=1.0)
+        mx.eval(got)
+
+        # Reference full-expert SwiGLU evaluation
+        ref = mx.zeros((3, 256), dtype=mx.float32)
+        for r in range(3):
+            xr = x[r : r + 1]
+            acc = mx.zeros((1, 256), dtype=mx.float32)
+            for k in range(3):
+                e = int(eids[r, k])
+                w1, w3, w2 = ref_weights[e]
+                g = nn.silu(mx.quantized_matmul(xr, *w1, transpose=True, group_size=F.GROUP, bits=bits[0]))
+                u = mx.quantized_matmul(xr, *w3, transpose=True, group_size=F.GROUP, bits=bits[1])
+                h = (g * u).astype(mx.bfloat16)
+                y = mx.quantized_matmul(h, *w2, transpose=True, group_size=F.GROUP, bits=bits[2])
+                acc = acc + y.astype(mx.float32) * weights[r, k].astype(mx.float32)
+            ref[r] = acc[0]
+        ref_bf16 = ref.astype(mx.bfloat16)
+        mx.eval(ref_bf16)
+
+        a = np.asarray(got.astype(mx.float32))
+        b = np.asarray(ref_bf16.astype(mx.float32))
+        diff = float(np.max(np.abs(a - b)))
+        cos = float(np.dot(a.reshape(-1), b.reshape(-1)) / (np.linalg.norm(a) * np.linalg.norm(b)))
+        # Summing T=4 BF16 tile outputs differs from monolithic FP32->BF16 qmm by at most 1-2 BF16 ULPs
+        assert diff <= 0.004 and cos > 0.99999, f"diff={diff}, cos={cos}"
+    finally:
+        store.close()
+
+
+def test_subexpert_selective_tile_io_reduction_and_fidelity(tmp_path):
+    # Use a geometry with 0 padding so byte ratios directly reflect active tiles
+    layout = F.ExpertLayout(4, 4, 4, dim=2048, inter=768)
+    src = tmp_path / "L01_orig.bin"
+    dst = tmp_path / "L01_sub.bin"
+    mx.random.seed(123)
+    # Create experts where 4 of 12 tiles carry strong positive gate projections
+    records = []
+    for _ in range(4):
+        scale_mask = mx.concatenate([
+            mx.full((256, 2048), 0.12, dtype=mx.bfloat16),
+            mx.full((512, 2048), 0.005, dtype=mx.bfloat16),
+        ], axis=0)
+        w1_f = (mx.random.normal((768, 2048)).astype(mx.bfloat16) * scale_mask).astype(mx.bfloat16)
+        w3_f = (mx.random.normal((768, 2048)) * 0.03).astype(mx.bfloat16)
+        w2_f = (mx.random.normal((2048, 768)) * 0.03).astype(mx.bfloat16)
+        w1 = mx.quantize(w1_f, group_size=F.GROUP, bits=4)
+        w3 = mx.quantize(w3_f, group_size=F.GROUP, bits=4)
+        w2 = mx.quantize(w2_f, group_size=F.GROUP, bits=4)
+        mx.eval(*w1, *w3, *w2)
+        buf = bytearray(layout.stride)
+        cur = 0
+        for q, s, b in (w1, w3, w2):
+            for arr in (q, s.view(mx.uint16), b.view(mx.uint16)):
+                raw = bytes(memoryview(arr).cast("B"))
+                buf[cur : cur + len(raw)] = raw
+                cur += len(raw)
+        records.append(bytes(buf))
+    src.write_bytes(b"".join(records))
+    sub = convert_layer_to_subexpert(src, dst, layout, tile_inter=64)
+
+    store_full = SubExpertStore({"L01": dst}, {"L01": sub}, gate_slots=8, tile_slots=64, nocache=False)
+    store_sparse = SubExpertStore({"L01": dst}, {"L01": sub}, gate_slots=8, tile_slots=64, nocache=False)
+    try:
+        x = mx.random.normal((1, 2048)).astype(mx.bfloat16)
+        eids = np.array([[0, 1, 2, 3]], dtype=np.int32)
+        w = mx.full((1, 4), 0.25, dtype=mx.bfloat16)
+        y_full = store_full.forward_routed("L01", x, eids, w, energy_keep=1.0)
+        y_sparse = store_sparse.forward_routed("L01", x, eids, w, energy_keep=0.98)
+        mx.eval(y_full, y_sparse)
+
+        assert store_sparse.stats["total_bytes"] < 0.65 * store_full.stats["total_bytes"]
+        vf = np.asarray(y_full.astype(mx.float32)).reshape(-1)
+        vs = np.asarray(y_sparse.astype(mx.float32)).reshape(-1)
+        cos = float(np.dot(vf, vs) / (np.linalg.norm(vf) * np.linalg.norm(vs)))
+        assert cos > 0.992, f"cosine={cos}"
+    finally:
+        store_full.close()
+        store_sparse.close()

@@ -92,9 +92,9 @@ class Backend:
         if paged and (draft_tokens or not self.resident or self.model.a.head_dim not in (32, 64, 128)):
             self.model.close()
             raise ValueError("paged attention requires resident greedy Qwen with head dimension 32, 64 or 128")
-        if kv_bits == 8 and (paged or draft_tokens or not self.model.a.is_moe or self.model.a.head_dim not in (32, 64, 128)):
+        if kv_bits == 8 and (draft_tokens or not self.model.a.is_moe or self.model.a.head_dim not in (32, 64, 128)):
             self.model.close()
-            raise ValueError("8-bit KV requires contiguous greedy Qwen MoE with head dimension 32, 64 or 128")
+            raise ValueError("8-bit KV requires greedy Qwen MoE with head dimension 32, 64 or 128")
 
     def encode(self, chat):
         turns = [f"<|im_start|>{m.role}\n{m.content}<|im_end|>\n" for m in chat.messages]
@@ -284,10 +284,25 @@ class RollingBatch:
         model = self.backend.model
 
         if self.backend.paged:
+            old_session_kv = self.backend.session.kv if self.backend.session is not None else None
             if self.wave is None:
-                self.wave = PagedWave(model)
+                self.wave = PagedWave(
+                    model,
+                    kv_bits=self.backend.kv_bits,
+                    reclaim_borrowed_prefix=(self.backend.kv_bits == 8),
+                )
             self.order = list(self.rows)
             self.wave.bind(list(self.rows.values()))
+            if (
+                self.backend.kv_bits == 8
+                and self.wave.prefix is not None
+                and self.backend.session is not None
+                and old_session_kv is not None
+            ):
+                if old_session_kv.base is None and old_session_kv.length == self.wave.prefix.length:
+                    self.backend.session.kv = self.wave.prefix
+                elif old_session_kv.base is not None and old_session_kv.base.length == self.wave.prefix.length:
+                    old_session_kv.base = self.wave.prefix
             self.backend.peak_shared_pages = max(self.backend.peak_shared_pages, self.wave.shared)
             self.backend.peak_borrowed_pages = max(self.backend.peak_borrowed_pages, self.wave.borrowed)
         else:

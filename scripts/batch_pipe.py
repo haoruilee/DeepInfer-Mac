@@ -6,7 +6,9 @@ Usage: batch_pipe.py RANK HOST0,HOST1[,HOST2,...] STAGES ROWS WAVES STEPS
   env PROMPTS=16 (distinct requests per wave; default 1), PIPE_AFFINITY=1 (pack WAVES*PROMPTS
   distinct requests into affinity-matched waves from prefill routing), CACHE_GB=4, PIPE_DYNAMIC=1,
   PIPE_SCHEDULE=wave|flexgen|cohort (PIPE_COHORT=2 waves per cohort),
-  PIPE_PACK_ACTIVATIONS=1 (lossless BF16 activation transport on bandwidth-limited links)
+  PIPE_PACK_ACTIVATIONS=1 (lossless BF16 activation transport on bandwidth-limited links),
+  PIPE_PACK_BACKEND=auto|cpu|numpy|metal (wire codec backend when packing is enabled),
+  PIPE_REMOTE_DONOR=host:port (optional L2 peer-RAM expert donor pool),
   PROMPT_FILE=x.jsonl (intact prompts from experiments/datasets.py, records PROMPT_OFFSET..; implies
   ragged; PROMPT_MAX_TOKENS truncates user text), PIPE_PREFILL_CHUNK=N (ragged prefill N prompts at
   a time), PIPE_TEMP=1.0 (0 = greedy), PIPE_TOKEN_DUMP=path (rank 0 and the last rank write
@@ -17,6 +19,7 @@ Usage: batch_pipe.py RANK HOST0,HOST1[,HOST2,...] STAGES ROWS WAVES STEPS
   this many steps when larger than STEPS, to measure a long run's memory in a short one)
 """
 
+import atexit
 import gc
 import json
 import os
@@ -83,6 +86,17 @@ if ROUTE_TRACE:
 cache_gb = float(os.environ.get("CACHE_GB", "4"))
 t_boot = time.perf_counter()
 llm = LLM(expert_cache_gb=cache_gb)
+_remote_donor = os.environ.get("PIPE_REMOTE_DONOR", "").strip()
+if _remote_donor and hasattr(llm.model.w.experts, "attach_remote"):
+    from deepinfer_mac.remote_slab import RemoteExpertClient  # noqa: E402
+
+    _donor_host, _donor_port_s = _remote_donor.rsplit(":", 1)
+    _donor_client = RemoteExpertClient(_donor_host, int(_donor_port_s))
+    llm.model.w.experts.attach_remote(_donor_client, own=True)
+    print(f"rank {RANK}: attached remote donor {_donor_host}:{int(_donor_port_s)} "
+          f"({len(_donor_client._directory)} entries)", flush=True)
+if hasattr(llm.model.w.experts, "close"):
+    atexit.register(llm.model.w.experts.close)
 print(f"rank {RANK}: LLM loaded in {time.perf_counter() - t_boot:.1f}s", flush=True)
 if SPEC.startswith("auto"):
     amb = SPEC.split(":", 1)[1] if ":" in SPEC else os.environ.get("THERM_MODE", "cold")
@@ -482,7 +496,8 @@ def _on_wave_step(w, k, toks):
 stage = PL.Stage(llm.model, None, mesh, stages, ROWS, WAVES, STEPS + 2, SAMPLE,
                  make_state=_build_next_wave_state, ui_rank=UI_RANK, ui_indices=ui_indices if UI_RANK is not None else None,
                  reserve_states=reserve_states, on_wave_step=_on_wave_step if (CONTINUOUS_EOS and RANK == 0) else None,
-                 pack_activations=os.environ.get("PIPE_PACK_ACTIVATIONS", "0") == "1")
+                 pack_activations=os.environ.get("PIPE_PACK_ACTIVATIONS", "0") == "1",
+                 pack_backend=os.environ.get("PIPE_PACK_BACKEND", "auto"))
 raw_states.clear()
 gc.collect()
 mx.clear_cache()
@@ -501,6 +516,7 @@ def on_step(r):
           f"SSD wait {r['ssd_wait_s']:4.1f}s  peak {mx.get_peak_memory()/2**30:.1f} GB  compressor {BT.compressor_gb():.1f} GB", flush=True)
 
 
+st_decode0 = dict(llm.model.w.experts.stats) if hasattr(llm.model.w.experts, "stats") else {}
 t0 = time.perf_counter()
 t0_decode_wall = t0
 wall_dec = time.time()
@@ -586,6 +602,12 @@ if CONTINUOUS_EOS and POISSON_LAMBDA > 0.0:
         occ_all_emp, occ_h2_emp, swaps_executed, poisson_done_cnt = mesh.recv(0)[0][1]
 
 half = stage.log[len(stage.log) // 2:]
+st_decode1 = dict(llm.model.w.experts.stats) if hasattr(llm.model.w.experts, "stats") else {}
+_store_extra = {
+    k: int(st_decode1[k] - st_decode0.get(k, 0))
+    for k in ("shield_hits", "ssd_bytes", "remote_hits", "remote_bytes", "remote_fallbacks")
+    if k in st_decode1
+}
 out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "prompt_suite": PROMPT_SUITE,
        "prompt_offset": PROMPT_OFFSET, "schedule": SCHEDULE, "layers": f"{stages[RANK][0]}-{stages[RANK][1]-1}", "rows": ROWS,
        "prompts": NP, "waves": WAVES, "steps": STEPS,
@@ -602,8 +624,12 @@ out = {"rank": RANK, "host": HOSTS[RANK], "hosts": HOSTS, "seed": PIPE_SEED, "pr
        "stage_s": float(np.mean([r["s"] for r in half])), "idle_s": float(np.mean([r["idle_s"] for r in half])),
        "GB_per_stage": float(np.mean([r["GB"] for r in half])), "ssd_wait_s": float(np.mean([r["ssd_wait_s"] for r in half])),
        "decode_payload_bytes": mesh.sent - prefill_wire_sent, "activation_bytes": stage.activation_bytes,
+       "activation_raw_bytes": stage.activation_raw_bytes,
        "activation_wire_bytes": stage.activation_wire_bytes,
+       "pack_backend": stage.pack_backend,
        "peak_GB": mx.get_peak_memory() / 2**30}
+if _store_extra:
+    out["store_breakdown"] = _store_extra
 if RAGGED or PADDED_MAX:
     out["ragged_mode"] = "ragged_continuous_eos" if CONTINUOUS_EOS else ("ragged_static" if RAGGED else "padded_max_static")
     n_swaps_expected = WAVES * sum(1 for p in range(NP) if EOS_CYCLE[p % len(EOS_CYCLE)] < STEPS) if CONTINUOUS_EOS else 0
@@ -694,4 +720,6 @@ if trace is not None:
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     trace.save(trace_path, dump_meta)
     out["route_trace"] = str(trace_path)
+if hasattr(llm.model.w.experts, "close"):
+    llm.model.w.experts.close()
 print(json.dumps(out), flush=True)
