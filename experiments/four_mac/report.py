@@ -4,9 +4,58 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 from statistics import geometric_mean, mean
+
+
+def _swap_used_mb(swap_str):
+    if not swap_str:
+        return None
+    m = re.search(r"used\s*=\s*([0-9.]+)M", str(swap_str))
+    return float(m.group(1)) if m else None
+
+
+def _nextgen_rank_stats(rank):
+    """Extract optional W3/W4/W5 counters from a pipeline rank JSON record."""
+    if not isinstance(rank, dict):
+        return {}
+    sb = rank.get("store_breakdown") if isinstance(rank.get("store_breakdown"), dict) else {}
+    out = {}
+    for key in ("shield_hits", "ssd_bytes", "remote_hits", "remote_bytes", "remote_fallbacks",
+                "activation_wire_bytes", "activation_raw_bytes"):
+        if key in rank and rank[key] is not None:
+            out[key] = rank[key]
+        elif key in sb and sb[key] is not None:
+            out[key] = sb[key]
+    # batch_pipe.py historically emitted raw activation bytes as `activation_bytes`.
+    if "activation_raw_bytes" not in out and rank.get("activation_bytes") is not None:
+        out["activation_raw_bytes"] = rank["activation_bytes"]
+    return out
+
+
+def _aggregate_nextgen(nodes):
+    """Aggregate optional W3/W4/W5 counters across pipeline ranks; omit if absent."""
+    totals = {}
+    for key in ("shield_hits", "ssd_bytes", "remote_hits", "remote_bytes", "remote_fallbacks",
+                "activation_wire_bytes", "activation_raw_bytes"):
+        vals = []
+        for n in nodes.values():
+            st = _nextgen_rank_stats(n.get("rank"))
+            if key in st:
+                vals.append(st[key])
+        if vals:
+            totals[key] = sum(vals)
+    raw_b = totals.get("activation_raw_bytes", 0)
+    wire_b = totals.get("activation_wire_bytes", 0)
+    if raw_b > 0 and wire_b > 0:
+        totals["activation_wire_ratio"] = wire_b / raw_b
+    backends = sorted({n["rank"]["pack_backend"] for n in nodes.values()
+                       if isinstance(n.get("rank"), dict) and n["rank"].get("pack_backend")})
+    if backends:
+        totals["pack_backend"] = ",".join(backends)
+    return totals
 
 
 def records(path):
@@ -155,16 +204,38 @@ def node_metrics(case, data):
         out = []
         for size, rs in groups.items():
             ref = rs[0][1]
+            q8_runs = [r for _, r in rs if r["mode"] == "paged_q8"]
+            q8_ref = q8_runs[0] if len(q8_runs) >= 2 else None
+            paged_ref = next((r for _, r in rs if r["mode"] == "paged"), None)
             for name, r in rs:
-                out.append(dict(size=size, arm=name, mode=r["mode"], context=r["shared_prefix_tokens"],
-                                generated_tokens=r["generated_tokens"], decode_tok_s=r["decode_tok_s"],
-                                prefill_s=r["prefix_build_s"], complete_s=r["complete_s"],
-                                ttft_s=r["first_s"], peak_mlx_gib=r["peak_mlx_bytes"]/2**30,
-                                prefill_peak_gib=r["prefix_peak_mlx_bytes"]/2**30,
-                                page_growth=r["page_growth"], shared_pages=r["shared_pages"],
-                                borrowed_pages=r["borrowed_pages"],
-                                exact_ids=r["input_ids"] == ref["input_ids"] and r["ids"] == ref["ids"],
-                                swap_before=r["swap_before"], swap_after=r["swap_after"]))
+                sb = _swap_used_mb(r["swap_before"])
+                sa = _swap_used_mb(r["swap_after"])
+                swap_delta = round(sa - sb, 1) if sb is not None and sa is not None else None
+                row = dict(size=size, arm=name, mode=r["mode"], context=r["shared_prefix_tokens"],
+                           generated_tokens=r["generated_tokens"], decode_tok_s=r["decode_tok_s"],
+                           prefill_s=r["prefix_build_s"], complete_s=r["complete_s"],
+                           ttft_s=r["first_s"], peak_mlx_gib=r["peak_mlx_bytes"]/2**30,
+                           prefill_peak_gib=r["prefix_peak_mlx_bytes"]/2**30,
+                           page_growth=r["page_growth"], shared_pages=r["shared_pages"],
+                           borrowed_pages=r["borrowed_pages"],
+                           exact_ids=r["input_ids"] == ref["input_ids"] and r["ids"] == ref["ids"],
+                           swap_before=r["swap_before"], swap_after=r["swap_after"],
+                           swap_delta_mb=swap_delta)
+                if r.get("kv_bits") is not None:
+                    row["kv_bits"] = r["kv_bits"]
+                if r["mode"] == "paged_q8":
+                    row["q8_exact_repeat"] = (
+                        r["input_ids"] == q8_ref["input_ids"] and r["ids"] == q8_ref["ids"]
+                    ) if q8_ref is not None else None
+                    if paged_ref is not None:
+                        row["exact_vs_paged"] = (
+                            r["input_ids"] == paged_ref["input_ids"] and r["ids"] == paged_ref["ids"]
+                        )
+                elif r["mode"] == "paged" and paged_ref is not None:
+                    row["exact_vs_paged"] = (
+                        r["input_ids"] == paged_ref["input_ids"] and r["ids"] == paged_ref["ids"]
+                    )
+                out.append(row)
         return dict(rows=out, resources=resources)
     if kind == "io":
         return dict(rows=data["read"]["rows"], resources=resources)
@@ -292,7 +363,10 @@ def rebuild(root):
                 cache[case["id"]] = m, seq
                 result["tokens"] = len(seq)*(m["steps"])
                 result["sampled"] = m["temp"]>0
-            except (OSError, ValueError, KeyError) as exc:
+                ng = _aggregate_nextgen(result["nodes"])
+                if ng:
+                    result["nextgen"] = ng
+            except (OSError, ValueError, KeyError, TypeError) as exc:
                 result.update(status="invalid", reason=str(exc))
         cache.setdefault(case["id"], raw)
         cases.append(result)
@@ -314,6 +388,9 @@ def rebuild(root):
                 if b["matched"]:
                     item.update(compare_pipeline(cache[a["id"]], cache[b["id"]]))
                     item["pass"] = item.get("exact_ids",False) if b["strict"] else item.get("matched",False)
+                if a.get("nextgen") or b.get("nextgen"):
+                    item["baseline_nextgen"] = a.get("nextgen", {})
+                    item["nextgen"] = b.get("nextgen", {})
             elif a["kind"] == "mesh":
                 x, y = list(a["nodes"].values()), list(b["nodes"].values())
                 sa = [n["ids"] for n in x]
@@ -352,8 +429,9 @@ def rebuild(root):
             for size, rs in by_size.items():
                 contiguous = [r for r in rs if r["mode"] == "contiguous"]
                 paged = [r for r in rs if r["mode"] == "paged"]
+                paged_q8 = [r for r in rs if r["mode"] == "paged_q8"]
                 if contiguous and paged:
-                    same = all(r["exact_ids"] for r in rs)
+                    same = all(r["exact_ids"] for r in contiguous + paged)
                     comparisons.append({
                         "group": case["id"], "node": node, "context": rs[0]["context"],
                         "baseline": "contiguous", "arm": "paged", "size": size, "exact_ids": same, "pass": same,
@@ -362,6 +440,45 @@ def rebuild(root):
                         "complete_s": mean(r["complete_s"] for r in paged),
                         "speedup": mean(r["complete_s"] for r in contiguous)/mean(r["complete_s"] for r in paged),
                     })
+                for base_name, base_rows in (("contiguous", contiguous), ("paged", paged)):
+                    if base_rows and paged_q8:
+                        repeat_vals = [r.get("q8_exact_repeat") for r in paged_q8
+                                       if r.get("q8_exact_repeat") is not None]
+                        q8_det = all(repeat_vals) if repeat_vals else None
+                        raw_node = cache[case["id"]].get(node, {})
+                        pair_raw = [raw_node[r["arm"]]["rows"][-1] for r in base_rows + paged_q8
+                                    if r["arm"] in raw_node]
+                        if len(pair_raw) == len(base_rows) + len(paged_q8):
+                            ref_raw = pair_raw[0]
+                            exact_vs_base = all(
+                                pr["input_ids"] == ref_raw["input_ids"] and pr["ids"] == ref_raw["ids"]
+                                for pr in pair_raw
+                            )
+                        elif base_name == "paged" and all("exact_vs_paged" in r for r in base_rows + paged_q8):
+                            exact_vs_base = all(r["exact_vs_paged"] for r in base_rows + paged_q8)
+                        else:
+                            exact_vs_base = all(r["exact_ids"] for r in base_rows + paged_q8)
+                        base_tok_vals = [r["decode_tok_s"] for r in base_rows if r["decode_tok_s"]]
+                        q8_tok_vals = [r["decode_tok_s"] for r in paged_q8 if r["decode_tok_s"]]
+                        item = {
+                            "group": case["id"], "node": node, "context": rs[0]["context"],
+                            "baseline": base_name, "arm": "paged_q8", "size": size,
+                            "exact_ids": exact_vs_base, "q8_exact_repeat": q8_det,
+                            "pass": True if q8_det is None else q8_det,
+                            "growth_events": sum(g["before"] > 0 for r in paged_q8 for g in r["page_growth"]),
+                            "baseline_complete_s": mean(r["complete_s"] for r in base_rows),
+                            "complete_s": mean(r["complete_s"] for r in paged_q8),
+                            "speedup": mean(r["complete_s"] for r in base_rows)/mean(r["complete_s"] for r in paged_q8),
+                            "baseline_peak_mlx_gib": max(r["peak_mlx_gib"] for r in base_rows),
+                            "peak_mlx_gib": max(r["peak_mlx_gib"] for r in paged_q8),
+                            "peak_mlx_gib_saved": (max(r["peak_mlx_gib"] for r in base_rows)
+                                                   - max(r["peak_mlx_gib"] for r in paged_q8)),
+                        }
+                        if base_tok_vals and q8_tok_vals:
+                            item["baseline_tok_s"] = mean(base_tok_vals)
+                            item["tok_s"] = mean(q8_tok_vals)
+                            item["decode_speedup"] = mean(q8_tok_vals) / mean(base_tok_vals)
+                        comparisons.append(item)
     for case in cases:
         if case["kind"] != "dosa":
             continue
@@ -447,17 +564,56 @@ def write_report(root):
             evidence = c.get("exact_ids",c.get("id_agreement",c.get("same_token_budget","—")))
             lines.append(f"| {c['group']} | {c['baseline']} → {c['arm']} | "
                          f"{f'{ratio:.2f}×' if ratio is not None else '—'} | {evidence} |")
-    lines += ["", "## Paged attention", "", "| Node / context | Arm | Decode tok/s | Warm seconds | Peak MLX GiB | Expansions | Same IDs |",
-              "|---|---|---:|---:|---:|---:|---|"]
+    lines += ["", "## Paged attention", "", "| Node / context | Arm | Decode tok/s | Warm seconds | Peak MLX GiB | Expansions | Swap Δ (MiB) | Same IDs |",
+              "|---|---|---:|---:|---:|---:|---:|---|"]
     for c in data["cases"]:
         if c["kind"]=="paged":
             for node,n in c["nodes"].items():
                 for row in n.get("rows",[]):
                     t = row["decode_tok_s"]
                     growth = sum(g["before"] > 0 for g in row["page_growth"])
+                    sd = row.get("swap_delta_mb")
+                    if row["mode"] == "paged_q8":
+                        q8r = row.get("q8_exact_repeat")
+                        same_lbl = f"q8-repeat={'n/a' if q8r is None else q8r}"
+                    else:
+                        same_lbl = str(row["exact_ids"])
                     lines.append(f"| {node} / {row['context']} | {row['arm']} | "
                                  f"{f'{t:.2f}' if t is not None else '—'} | {row['complete_s']:.2f} | "
-                                 f"{row['peak_mlx_gib']:.2f} | {growth} | {row['exact_ids']} |")
+                                 f"{row['peak_mlx_gib']:.2f} | {growth} | "
+                                 f"{f'{sd:+.1f}' if sd is not None else '—'} | {same_lbl} |")
+    q8_pairs = [c for c in data["comparisons"] if c.get("arm") == "paged_q8"]
+    if q8_pairs:
+        lines += ["", "### Paged-Q8 paired comparisons", "",
+                  "| Node / context | Control → arm | Decode ratio | Peak GiB saved | Repeat exact |",
+                  "|---|---|---:|---:|---|"]
+        for c in q8_pairs:
+            dr = c.get("decode_speedup")
+            saved = c.get("peak_mlx_gib_saved")
+            q8r = c.get("q8_exact_repeat")
+            lines.append(f"| {c['node']} / {c['context']} | {c['baseline']} → {c['arm']} | "
+                         f"{f'{dr:.2f}×' if dr is not None else '—'} | "
+                         f"{f'{saved:+.2f}' if saved is not None else '—'} | {'n/a' if q8r is None else q8r} |")
+    ng_cases = [c for c in data["cases"] if c.get("nextgen")]
+    if ng_cases:
+        def _fmt_ng_mb(val):
+            return f"{val/1e6:.1f}" if val is not None else "—"
+        def _fmt_ng_int(val):
+            return f"{int(val):,}" if val is not None else "—"
+        def _fmt_ng_ratio(ng):
+            r = ng.get("activation_wire_ratio")
+            if r is None:
+                return "—"
+            return f"{r:.3f} ({(1.0 - r) * 100:+.1f}%)"
+        lines += ["", "## Next-gen telemetry (W3–W5)", "",
+                  "| Case | Shield hits | Local SSD MB | Remote hits | Remote MB | Fallbacks | Act wire/raw (Δ) |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for c in ng_cases:
+            ng = c["nextgen"]
+            lines.append(f"| {c['id']} | {_fmt_ng_int(ng.get('shield_hits'))} | "
+                         f"{_fmt_ng_mb(ng.get('ssd_bytes'))} | {_fmt_ng_int(ng.get('remote_hits'))} | "
+                         f"{_fmt_ng_mb(ng.get('remote_bytes'))} | {_fmt_ng_int(ng.get('remote_fallbacks'))} | "
+                         f"{_fmt_ng_ratio(ng)} |")
     lines += ["", "## Physical links", "", "| Pair / rank | 4 KiB exchange (ms) | 8 MiB each-way MB/s |",
               "|---|---:|---:|"]
     for c in data["cases"]:

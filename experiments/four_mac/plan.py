@@ -10,21 +10,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "experiments/four_mac.example.toml"
-PHASES = ("links", "paged", "ssd", "qwen-pipe", "deepseek-pipe", "dosa", "peers", "generality", "endurance")
+PHASES = ("links", "paged", "ssd", "qwen-pipe", "deepseek-pipe", "dosa", "peers", "generality", "endurance", "nextgen")
 PROFILES = {
     "smoke": PHASES[:6],
     "core": PHASES[:6],
-    "overnight": PHASES,
+    "overnight": PHASES[:9],
+    "nextgen": ("links", "nextgen"),
 }
 DEFAULT_WORK = {
     "ssd_tokens": 64, "draft_tokens": 80, "ssd_cache_gib": .5, "larger_cache_gib": 1.,
     "strong_rows": 256, "strong_prompts": 64, "strong_total_cache_gib": 1.2,
     "weak_rows_per_wave": 256, "weak_prompts_per_wave": 16, "weak_cache_gib": .6, "qwen_steps": 14,
     "deepseek_cache_gib": 3.9, "paged_cache_gib": 16., "paged_short_rows": 480,
-    "paged_long_rows": 2000, "paged_tokens": 128, "marathon_rows": 2560, "marathon_waves": 4,
+    "paged_long_rows": 2000, "paged_frontier_rows": 4000, "paged_tokens": 128,
+    "paged_frontier_tokens": 64, "marathon_rows": 2560, "marathon_waves": 4,
     "marathon_prompts_per_wave": 16, "marathon_steps": 100,
     "peer_widths": [1, 4, 8, 16, 32], "timeout_scale": 1.,
 }
+# W4 donor+worker runs require a persistent ExpertCacheServer lifecycle and ready
+# barrier not modeled by worker.py's sequential command runner. Launch these
+# topologies manually per experiments/four_mac/NEXT_GEN_RUNBOOK_zh.md using
+# PIPE_REMOTE_DONOR=host:port.
+REMOTE_DONOR_TOPOLOGIES = (
+    {"id": "w4-fast-link", "donor": "m4a", "worker": "m3", "worker_cache_gib": 0.5,
+     "donor_ram_gib": 5.5, "link_note": "m4a<->m3 (~3.7 GB/s)"},
+    {"id": "w4-ring-link", "donor": "m3", "worker": "m4b", "worker_cache_gib": 0.5,
+     "donor_ram_gib": 5.5, "link_note": "m3<->m4b (~1.8 GB/s)"},
+)
 SMOKE = {
     "ssd_tokens": 12, "draft_tokens": 16, "strong_rows": 16, "strong_prompts": 8,
     "weak_rows_per_wave": 8, "weak_prompts_per_wave": 2, "qwen_steps": 4,
@@ -176,13 +188,16 @@ def build_plan(config, profile):
     ]))
 
     def qpipe(name, order, split, rows, waves, prompts, cache, *, group, arm, matched,
-              schedule="wave", affinity=0, link=True, model="qwen", layers=48, phase="qwen-pipe"):
+              schedule="wave", affinity=0, link=True, model="qwen", layers=48,
+              phase="qwen-pipe", shadow_cohort=None, strict=False):
         cuts = stages(split, layers, len(order))
         args = ["--prompts", prompts, "--steps", work["qwen_steps"], "--cache-gb", cache]
         if rows % prompts or work["qwen_steps"] < 4:
             raise ValueError("Qwen rows must divide by prompts; qwen_steps must be at least four")
         env = {"PIPE_TEMP": "0", "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
                "MESH_DIRECT": direct_env(order) if link else ""}
+        if shadow_cohort is not None:
+            env["PIPE_SHADOW_COHORT"] = str(int(shadow_cohort))
         if len(order) == 1:
             jobs = local_to(order[0], command("run", "scripts/qwen_slab_engine.py",
                 ["single", f"@{model}@", "--rows", rows, *args], env=env,
@@ -193,7 +208,8 @@ def build_plan(config, profile):
                     "--port", p, "--prompts", prompts, "--cache-gb", cache, "--schedule", schedule,
                     "--distinct-waves", 1, "--affinity", affinity],
                 env=env, needs=lambda r: [{"model": model, "layers": list(cuts[r])}], timeout=1800)
-        add(phase, name, "qwen-pipe", jobs, coupled=len(order)>1, group=group, arm=arm, matched=matched)
+        add(phase, name, "qwen-pipe", jobs, coupled=len(order)>1, group=group, arm=arm,
+            matched=matched, strict=strict)
 
     # Strong scaling keeps both total rows, distinct prompts and total expert-cache GiB fixed.
     for n, order, split in ((1, [reference], "0-47"), (2, c["two_nodes"], c["qwen_two"]),
@@ -228,20 +244,26 @@ def build_plan(config, profile):
                   group="qwen-return", arm="direct", matched=True, link=True)
 
     def dpipe(name, split, rows, waves, prompts, steps, *, group, arm, schedule="wave",
-              packed=False, live=False, endurance=False):
-        phase = "endurance" if endurance else "deepseek-pipe"
+              packed=False, pack_backend=None, shadow_cohort=None, live=False,
+              endurance=False, phase=None):
+        phase = phase or ("endurance" if endurance else "deepseek-pipe")
         stages(split, 40, 4)
         if rows % prompts or steps < 4 or (schedule == "cohort" and (waves < 4 or waves % 2)):
             raise ValueError(f"{name}: rows must divide by prompts, steps >= 4, and cohorts need an even wave count >= 4")
         def env(rank, p):
-            return {"DEEPINFER_HF_MODEL_DIR": "@deepseek@", "CACHE_GB": str(work["deepseek_cache_gib"]),
-                    "PIPE_PORT": str(p), "PROMPTS": str(prompts), "PIPE_SEED": "7",
-                    "PIPE_TEMP": "1" if endurance else "0", "PIPE_DISTINCT_WAVES": "1",
-                    "PIPE_AFFINITY": "1" if endurance else "0", "PIPE_SCHEDULE": schedule,
-                    "PIPE_COHORT": "2", "PIPE_DYNAMIC": "0", "PIPE_PACK_ACTIVATIONS": str(int(packed)),
-                    "PIPE_RAGGED": str(int(live)), "PIPE_SHARDED_PREFILL": str(int(live)),
-                    "PIPE_CONTINUOUS_EOS": str(int(live)), "PIPE_FIXED_REFILLS": str(int(live)),
-                    "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek", "MESH_DIRECT": direct_env(hosts)}
+            vars_ = {"DEEPINFER_HF_MODEL_DIR": "@deepseek@", "CACHE_GB": str(work["deepseek_cache_gib"]),
+                     "PIPE_PORT": str(p), "PROMPTS": str(prompts), "PIPE_SEED": "7",
+                     "PIPE_TEMP": "1" if endurance else "0", "PIPE_DISTINCT_WAVES": "1",
+                     "PIPE_AFFINITY": "1" if endurance else "0", "PIPE_SCHEDULE": schedule,
+                     "PIPE_COHORT": "2", "PIPE_DYNAMIC": "0", "PIPE_PACK_ACTIVATIONS": str(int(packed)),
+                     "PIPE_RAGGED": str(int(live)), "PIPE_SHARDED_PREFILL": str(int(live)),
+                     "PIPE_CONTINUOUS_EOS": str(int(live)), "PIPE_FIXED_REFILLS": str(int(live)),
+                     "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek", "MESH_DIRECT": direct_env(hosts)}
+            if pack_backend is not None:
+                vars_["PIPE_PACK_BACKEND"] = pack_backend
+            if shadow_cohort is not None:
+                vars_["PIPE_SHADOW_COHORT"] = str(int(shadow_cohort))
+            return vars_
         add(phase, name, "deepseek-pipe", mesh_jobs(hosts, "scripts/batch_pipe.py",
                 lambda r, ips, p: [r, ips, split, rows, waves, steps],
                 env=env, needs=dneed, timeout=16200 if endurance else 1800),
@@ -320,6 +342,50 @@ def build_plan(config, profile):
         dpipe(f"million-{schedule}", c["marathon_stages"], work["marathon_rows"], work["marathon_waves"],
               work["marathon_prompts_per_wave"], work["marathon_steps"], group="million", arm=schedule,
               schedule=schedule, endurance=True)
+
+    # Next-generation W1/W3/W5 four-Mac campaign cases (appended last so existing
+    # profile port allocations stay unchanged). W4 donor+worker runs use manual
+    # topologies in REMOTE_DONOR_TOPOLOGIES until worker.py gains server lifecycle.
+    ng_paged_by_node = {}
+    for label, node, doc_rows, chunk, timeout_s in (
+        ("short", c["paged_short"], work["paged_short_rows"], 256, 1800),
+        ("long", c["paged_long"], work["paged_long_rows"], 1024, 2400),
+    ):
+        modes = ("contiguous", "paged", "paged_q8") if smoke else ("contiguous", "paged", "paged_q8", "paged_q8")
+        cmds = [command(f"{label}-{i}-{mode}", "experiments/qwen_shared_document_ab.py",
+                    [mode, "@qwen@", "--task", "continuation", "--document-rows", doc_rows,
+                     "--decode-tokens", work["paged_tokens"], "--requests", 4,
+                     "--prefill-chunk", chunk, "--cache-gb", work["paged_cache_gib"]],
+                    need=qneed, timeout=timeout_s)
+                for i, mode in enumerate(modes, 1)]
+        ng_paged_by_node.setdefault(node, []).extend(cmds)
+    add("nextgen", "nextgen-paged-q8-ab", "paged",
+        [{"node": node, "commands": cmds} for node, cmds in ng_paged_by_node.items()])
+    add("nextgen", "nextgen-paged-q8-frontier", "paged", local_to(c["paged_long"],
+        command("frontier-1-paged_q8", "experiments/qwen_shared_document_ab.py",
+                ["paged_q8", "@qwen@", "--task", "continuation",
+                 "--document-rows", work["paged_frontier_rows"],
+                 "--decode-tokens", work["paged_frontier_tokens"],
+                 "--requests", 4, "--prefill-chunk", 1024,
+                 "--cache-gb", work["paged_cache_gib"]],
+                need=qneed, timeout=2400)))
+
+    for arm, sched, sh in (("wave", "wave", False), ("shadow", "shadow", True), ("flexgen", "flexgen", False)):
+        qpipe(f"nextgen-qwen-schedule-{arm}", hosts, c["qwen_balanced"], wr, 4, wp, wc,
+              group="nextgen-qwen-shadow", arm=arm, matched=True, strict=True,
+              schedule=sched, shadow_cohort=sh, phase="nextgen")
+    for arm, sched, sh in (("wave", "wave", False), ("cohort", "cohort", False), ("shadow", "wave", True)):
+        dpipe(f"nextgen-deepseek-fixed-{arm}", c["deepseek_stages"], base_rows, base_waves,
+              base_prompts, base_steps, group="nextgen-deepseek-shadow-fixed", arm=arm,
+              schedule=sched, shadow_cohort=sh, phase="nextgen")
+        dpipe(f"nextgen-deepseek-live-{arm}", c["deepseek_stages"], base_rows, base_waves,
+              base_prompts, 10, group="nextgen-deepseek-shadow-live", arm=arm,
+              schedule=sched, shadow_cohort=sh, live=True, phase="nextgen")
+    for arm, packed, backend in (("bf16", False, "auto"), ("cpu", True, "cpu"), ("metal", True, "metal")):
+        dpipe(f"nextgen-deepseek-wire-{arm}", c["deepseek_stages"], base_rows, base_waves,
+              base_prompts, base_steps, group="nextgen-deepseek-wire", arm=arm,
+              schedule="cohort", packed=packed, pack_backend=backend, phase="nextgen")
+
     for case in cases:
         for job in case["jobs"]:
             for cmd in job["commands"]:

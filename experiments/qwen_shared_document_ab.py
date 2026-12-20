@@ -5,6 +5,7 @@ from copy import copy
 from pathlib import Path
 from random import Random
 import subprocess
+import sys
 from time import perf_counter
 
 import mlx.core as mx
@@ -123,9 +124,43 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
         seconds = perf_counter() - start
         shared = 0
     else:
-        from deepinfer_mac.paged_attention import PagedWave
+        from deepinfer_mac.paged_attention import PagedWave, QuantizedPrefixKV, quantize_pair
 
-        backend = Backend(root, cache_gb, 0, None, paged=(mode == "paged"))
+        def extend_resident_q8(model, slots, ids, past=None):
+            """Incrementally prefill a shared prefix directly into packed affine Q8 per layer.
+
+            Avoids materializing the full BF16 prefix KV cache (saves 43.75% of prefix KV RAM
+            during prefill on 24 GB unified-memory Macs; only one layer is dequantized at a time).
+            """
+            length = (past.length if past is not None else 0) + len(ids)
+            kv_q = past if past is not None else QuantizedPrefixKV(length, {}, {}, model.a.head_dim)
+            h = model.embed(ids)
+            eps = model.a.rms_norm_eps
+            for i, layer in model.layers.items():
+                history = past.layer(i) if past is not None else None
+                attn, key, value = layer.attn.prefill_seq(
+                    mx.fast.rms_norm(h, layer.in_norm, eps), past=history, keep_append=True
+                )
+                del history
+                nk, nv = quantize_pair(key, value)
+                del key, value
+                if past is not None:
+                    pk, pv = kv_q.qk.pop(i), kv_q.qv.pop(i)
+                    next_k = mx.concatenate([pk, nk], axis=2)
+                    next_v = mx.concatenate([pv, nv], axis=2)
+                    del pk, pv, nk, nv
+                else:
+                    next_k, next_v = nk, nv
+                h = h + attn
+                h = h + layer.resident_ffn(mx.fast.rms_norm(h, layer.post_norm, eps), slots[i])
+                mx.eval(h, next_k, next_v)
+                kv_q.qk[i], kv_q.qv[i] = next_k, next_v
+            kv_q.length = length
+            return h, kv_q
+
+        is_paged = mode in ("paged", "paged_q8")
+        eff_kv_bits = 8 if mode == "paged_q8" else (kv_bits or 16)
+        backend = Backend(root, cache_gb, 0, None, paged=is_paged, kv_bits=eff_kv_bits)
         emit = Row.emit
         grow = PagedWave._grow
 
@@ -148,9 +183,24 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             started = perf_counter()
             mx.reset_peak_memory()
             kv = None
-            for lo in range(0, len(prefix), prefill_chunk):
-                _, kv = qwen._extend_resident(backend.model, slots, prefix[lo:lo + prefill_chunk], kv)
-                mx.eval(*kv.k.values(), *kv.v.values())
+            chunks = range(0, len(prefix), prefill_chunk)
+            step_log = max(1, len(chunks) // 10)
+            for idx, lo in enumerate(chunks):
+                if eff_kv_bits == 8:
+                    _, kv = extend_resident_q8(backend.model, slots, prefix[lo:lo + prefill_chunk], kv)
+                else:
+                    reclaim = kv is not None and kv.length >= 16384
+                    _, kv = qwen._extend_resident(
+                        backend.model, slots, prefix[lo:lo + prefill_chunk], kv, reclaim_private=reclaim
+                    )
+                    mx.eval(*kv.k.values(), *kv.v.values())
+                if (idx + 1) % step_log == 0 or idx + 1 == len(chunks):
+                    print(
+                        f"[{mode}] prefill {min(lo + prefill_chunk, len(prefix))}/{len(prefix)} "
+                        f"({perf_counter() - started:.1f}s, peak={mx.get_peak_memory()/2**30:.2f} GiB)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
             backend.session.prefix = prefix.copy()
             backend.session.kv = kv
             prep_s = perf_counter() - started
@@ -158,7 +208,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             mx.clear_cache()
             mx.reset_peak_memory()
             start = perf_counter()
-            if mode == "paged" and task == "continuation":
+            if is_paged and task == "continuation":
                 PagedWave._grow = capture_growth
             if mode == "serial":
                 for row, chat in enumerate(chats):
@@ -211,7 +261,7 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=("mlx-batch", "mlx-single", "contiguous", "paged", "serial"))
+    p.add_argument("mode", choices=("mlx-batch", "mlx-single", "contiguous", "paged", "paged_q8", "serial"))
     p.add_argument("model", type=Path)
     p.add_argument("--document-rows", type=int, default=480)
     p.add_argument("--mlx-width", type=int, choices=(1, 2, 4), default=4)
