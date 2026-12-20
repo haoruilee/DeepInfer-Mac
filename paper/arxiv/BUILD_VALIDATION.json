@@ -1,15 +1,15 @@
 {
   "checked_date": "2026-12-21",
-  "source_git_commit": "d7225f8268180628142128702e4d6f7fb8ff4f36",
+  "source_git_commit": "a5ede83c92e0641de0631089ee767bba971f4d25",
   "compiler": "Tectonic 0.17.0 (local XeTeX)",
   "command": "tectonic -X compile -C --keep-intermediates --keep-logs main.tex",
-  "pages": 52,
+  "pages": 53,
   "undefined_references": false,
   "missing_characters": false,
   "overfull_boxes": false,
   "standalone_upload_build": {
     "exit_code": 0,
-    "pages": 52,
+    "pages": 53,
     "identical_pdf_text": true,
     "undefined_references": false,
     "missing_characters": false,
