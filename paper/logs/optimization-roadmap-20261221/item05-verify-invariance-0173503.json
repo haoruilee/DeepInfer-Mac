@@ -1,0 +1,935 @@
+{
+  "baseline": {
+    "scope": "local_synthetic_moe_permutation_check (does NOT substitute for physical 4-Mac TB link)",
+    "invariant": false,
+    "bits": [
+      3,
+      3,
+      3
+    ],
+    "n_experts": 16,
+    "n_rows": 16,
+    "topk": 6,
+    "ref_ms": 68.996,
+    "cases": {
+      "slot_perm": {
+        "bit_exact": false,
+        "max_abs_diff": 3.725290298461914e-09,
+        "ms": 7.462,
+        "first_divergence": {
+          "step": 0,
+          "wave": 0,
+          "layer": 0,
+          "layer_key": "L00",
+          "row": 0,
+          "field": "physical_slots",
+          "a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "b": [
+            1,
+            3,
+            2,
+            6,
+            7,
+            4
+          ],
+          "top2_logit_margin_a": 1.548633337020874,
+          "top2_logit_margin_b": 1.548633337020874,
+          "boundary_logit_margin_a": 0.05183827877044678,
+          "boundary_logit_margin_b": 0.05183827877044678,
+          "logical_experts_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "logical_experts_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_b": [
+            1,
+            3,
+            2,
+            6,
+            7,
+            4
+          ],
+          "gather_qmm_shape_a": [
+            96,
+            1,
+            512
+          ],
+          "gather_qmm_shape_b": [
+            96,
+            1,
+            512
+          ],
+          "reduction_order_a": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ],
+          "reduction_order_b": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              14,
+              4
+            ]
+          ]
+        }
+      },
+      "row_perm": {
+        "bit_exact": false,
+        "max_abs_diff": 3.725290298461914e-09,
+        "ms": 7.265,
+        "first_divergence": null
+      },
+      "group_width_1": {
+        "bit_exact": false,
+        "max_abs_diff": 0.00015163421630859375,
+        "ms": 35.232,
+        "first_divergence": {
+          "step": 0,
+          "wave": 0,
+          "layer": 0,
+          "layer_key": "L00",
+          "row": 0,
+          "field": "gather_qmm_shape",
+          "a": [
+            96,
+            1,
+            512
+          ],
+          "b": [
+            16,
+            1,
+            512
+          ],
+          "top2_logit_margin_a": 1.548633337020874,
+          "top2_logit_margin_b": 1.548633337020874,
+          "boundary_logit_margin_a": 0.05183827877044678,
+          "boundary_logit_margin_b": 0.05183827877044678,
+          "logical_experts_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "logical_experts_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "gather_qmm_shape_a": [
+            96,
+            1,
+            512
+          ],
+          "gather_qmm_shape_b": [
+            16,
+            1,
+            512
+          ],
+          "reduction_order_a": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ],
+          "reduction_order_b": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ]
+        }
+      },
+      "group_width_3": {
+        "bit_exact": false,
+        "max_abs_diff": 0.00015163421630859375,
+        "ms": 9.752,
+        "first_divergence": {
+          "step": 0,
+          "wave": 0,
+          "layer": 0,
+          "layer_key": "L00",
+          "row": 0,
+          "field": "gather_qmm_shape",
+          "a": [
+            96,
+            1,
+            512
+          ],
+          "b": [
+            47,
+            1,
+            512
+          ],
+          "top2_logit_margin_a": 1.548633337020874,
+          "top2_logit_margin_b": 1.548633337020874,
+          "boundary_logit_margin_a": 0.05183827877044678,
+          "boundary_logit_margin_b": 0.05183827877044678,
+          "logical_experts_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "logical_experts_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "gather_qmm_shape_a": [
+            96,
+            1,
+            512
+          ],
+          "gather_qmm_shape_b": [
+            47,
+            1,
+            512
+          ],
+          "reduction_order_a": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ],
+          "reduction_order_b": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ]
+        }
+      },
+      "hit_first_reverse": {
+        "bit_exact": false,
+        "max_abs_diff": 0.00015163421630859375,
+        "ms": 10.627,
+        "first_divergence": {
+          "step": 0,
+          "wave": 0,
+          "layer": 0,
+          "layer_key": "L00",
+          "row": 0,
+          "field": "gather_qmm_shape",
+          "a": [
+            96,
+            1,
+            512
+          ],
+          "b": [
+            31,
+            1,
+            512
+          ],
+          "top2_logit_margin_a": 1.548633337020874,
+          "top2_logit_margin_b": 1.548633337020874,
+          "boundary_logit_margin_a": 0.05183827877044678,
+          "boundary_logit_margin_b": 0.05183827877044678,
+          "logical_experts_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "logical_experts_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "gather_qmm_shape_a": [
+            96,
+            1,
+            512
+          ],
+          "gather_qmm_shape_b": [
+            31,
+            1,
+            512
+          ],
+          "reduction_order_a": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ],
+          "reduction_order_b": [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              0,
+              0
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ]
+        }
+      },
+      "all_combined": {
+        "bit_exact": false,
+        "max_abs_diff": 0.00015163421630859375,
+        "ms": 9.555,
+        "first_divergence": {
+          "step": 0,
+          "wave": 0,
+          "layer": 0,
+          "layer_key": "L00",
+          "row": 0,
+          "field": "physical_slots",
+          "a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "b": [
+            5,
+            13,
+            8,
+            4,
+            1,
+            0
+          ],
+          "top2_logit_margin_a": 1.548633337020874,
+          "top2_logit_margin_b": 1.548633337020874,
+          "boundary_logit_margin_a": 0.05183827877044678,
+          "boundary_logit_margin_b": 0.05183827877044678,
+          "logical_experts_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "logical_experts_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_b": [
+            5,
+            13,
+            8,
+            4,
+            1,
+            0
+          ],
+          "gather_qmm_shape_a": [
+            96,
+            1,
+            512
+          ],
+          "gather_qmm_shape_b": [
+            34,
+            1,
+            512
+          ],
+          "reduction_order_a": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ],
+          "reduction_order_b": [
+            [
+              2,
+              3
+            ],
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ]
+        }
+      }
+    },
+    "all_bit_exact": false
+  },
+  "invariant": {
+    "scope": "local_synthetic_moe_permutation_check (does NOT substitute for physical 4-Mac TB link)",
+    "invariant": true,
+    "bits": [
+      3,
+      3,
+      3
+    ],
+    "n_experts": 16,
+    "n_rows": 16,
+    "topk": 6,
+    "ref_ms": 13.208,
+    "cases": {
+      "slot_perm": {
+        "bit_exact": true,
+        "max_abs_diff": 0.0,
+        "ms": 7.549,
+        "first_divergence": {
+          "step": 0,
+          "wave": 0,
+          "layer": 0,
+          "layer_key": "L00",
+          "row": 0,
+          "field": "physical_slots",
+          "a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "b": [
+            1,
+            3,
+            2,
+            6,
+            7,
+            4
+          ],
+          "top2_logit_margin_a": 1.548633337020874,
+          "top2_logit_margin_b": 1.548633337020874,
+          "boundary_logit_margin_a": 0.05183827877044678,
+          "boundary_logit_margin_b": 0.05183827877044678,
+          "logical_experts_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "logical_experts_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_b": [
+            1,
+            3,
+            2,
+            6,
+            7,
+            4
+          ],
+          "gather_qmm_shape_a": [
+            1,
+            1,
+            512
+          ],
+          "gather_qmm_shape_b": [
+            1,
+            1,
+            512
+          ],
+          "reduction_order_a": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ],
+          "reduction_order_b": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ]
+        }
+      },
+      "row_perm": {
+        "bit_exact": true,
+        "max_abs_diff": 0.0,
+        "ms": 7.869,
+        "first_divergence": null
+      },
+      "group_width_1": {
+        "bit_exact": true,
+        "max_abs_diff": 0.0,
+        "ms": 14.515,
+        "first_divergence": null
+      },
+      "group_width_3": {
+        "bit_exact": true,
+        "max_abs_diff": 0.0,
+        "ms": 9.425,
+        "first_divergence": null
+      },
+      "hit_first_reverse": {
+        "bit_exact": true,
+        "max_abs_diff": 0.0,
+        "ms": 9.986,
+        "first_divergence": null
+      },
+      "all_combined": {
+        "bit_exact": true,
+        "max_abs_diff": 0.0,
+        "ms": 9.443,
+        "first_divergence": {
+          "step": 0,
+          "wave": 0,
+          "layer": 0,
+          "layer_key": "L00",
+          "row": 0,
+          "field": "physical_slots",
+          "a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "b": [
+            5,
+            13,
+            8,
+            4,
+            1,
+            0
+          ],
+          "top2_logit_margin_a": 1.548633337020874,
+          "top2_logit_margin_b": 1.548633337020874,
+          "boundary_logit_margin_a": 0.05183827877044678,
+          "boundary_logit_margin_b": 0.05183827877044678,
+          "logical_experts_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "logical_experts_b": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_a": [
+            0,
+            11,
+            1,
+            2,
+            14,
+            7
+          ],
+          "physical_slots_b": [
+            5,
+            13,
+            8,
+            4,
+            1,
+            0
+          ],
+          "gather_qmm_shape_a": [
+            1,
+            1,
+            512
+          ],
+          "gather_qmm_shape_b": [
+            1,
+            1,
+            512
+          ],
+          "reduction_order_a": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ],
+          "reduction_order_b": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              7,
+              5
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              14,
+              4
+            ]
+          ]
+        }
+      }
+    },
+    "all_bit_exact": true
+  }
+}
