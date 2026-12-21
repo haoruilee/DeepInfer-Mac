@@ -12,6 +12,34 @@ from test_cross_model_generality import _make_synthetic_qwen_checkpoint, convert
 import qwen_slab_engine as q
 
 
+@pytest.mark.parametrize("dim,head_dim", [(128, 32), (1024, 64)])
+def test_short_q4_prefill_matches_individual_projections(dim, head_dim, monkeypatch):
+    """PR #18: M5 short Q4 prefill matches individual prompt projections across batch shapes."""
+    monkeypatch.setattr(q, "_m5_short_prefill_limit", lambda: 32)
+    args = q.QwenArgs("qwen3", 256, dim, dim, 1, dim // head_dim, 2, head_dim, 1e-6, 1e6)
+    weights = {}
+    for key in ("q", "k"):
+        weights[f"self_attn.{key}_norm.weight"] = mx.ones((head_dim,), dtype=mx.bfloat16)
+    for seed, name in enumerate(("q", "k", "v", "o")):
+        width = 2 * head_dim if name in ("k", "v") else dim
+        w = mx.random.normal((width, dim), key=mx.random.key(seed)) * 0.03
+        packed = mx.quantize(w.astype(mx.bfloat16), group_size=64, bits=4)
+        for suffix, value in zip(("weight", "scales", "biases"), packed, strict=True):
+            weights[f"self_attn.{name}_proj.{suffix}"] = value
+    attn = q.QwenGQA(args, weights)
+    for length in (16, 30, 32):
+        x = mx.random.normal((4, length, dim), key=mx.random.key(length)).astype(mx.bfloat16)
+        together = attn.prefill_seq(x.reshape(-1, dim), rows=4)
+        separate = [attn.prefill_seq(row) for row in x]
+        for got, parts in zip(together, zip(*separate, strict=True), strict=True):
+            ref = mx.concatenate(parts, axis=0)
+            if mx.device_info().get("device_name", "").startswith("Apple M5"):
+                assert mx.array_equal(got, ref).item()
+            else:
+                # On M4 / MLX 0.32.4, batched K/V (N < 512) picks a slightly different Q4 kernel (1 BF16 ULP).
+                assert mx.allclose(got, ref, rtol=1e-2, atol=1e-2).item()
+
+
 def test_packed_qkv_decode_preserves_original_matvec_and_wide_projections(tmp_path):
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True, n_layers=1), root)

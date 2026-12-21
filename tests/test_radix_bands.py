@@ -22,6 +22,7 @@ def _expected(bits, visible, k, pad):
 
 @pytest.fixture
 def calls(monkeypatch):
+    monkeypatch.delenv("DEEPINFER_RADIX_SCAN4", raising=False)
     calls = []
     kernel = ix._radix_topk_kernel
 
@@ -76,3 +77,13 @@ def test_radix_bands_eligibility(monkeypatch, calls):
     mx.eval(ix.radix_topk_sorted(scores[:15], limits[:15], 3))
     mx.eval(ix.radix_topk_sorted(scores, limits, 3))
     assert calls == [False, False, True]
+
+
+def test_explicit_scan4_wins(monkeypatch, calls):
+    scores = mx.ones((16, 16385), mx.bfloat16)
+    limits = mx.full((16,), 16385, mx.int32)
+    monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "1")
+    monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "1")
+    got = ix.radix_topk_sorted(scores, limits, 512)
+    np.testing.assert_array_equal(np.array(got), np.tile(np.arange(512), (16, 1)))
+    assert calls == []

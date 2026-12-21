@@ -6,6 +6,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <a href="https://github.com/ml-explore/mlx"><img alt="MLX" src="https://img.shields.io/badge/backend-MLX-orange"></a>
   <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017"><img alt="Model" src="https://img.shields.io/badge/model-DeepSeek--V4.1--Flash-536af5"></a>
+  <a href="https://arxiv.org/abs/2610.36564"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2610.36564-b31b1b.svg"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="CI" src="../../actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
@@ -28,39 +29,38 @@ number of requests; many rows can reuse each expert read, although computation a
 
 ## Current measured results
 
-Real-model results on 24 GB MacBook Airs:
+Real-model results on 24 GB MacBook Airs (latest verified numbers from the [55-page paper](paper/main.pdf)):
 
 | Workload | Result | Comparison |
 | :--- | :--- | :--- |
+| Qwen3-30B, four Thunderbolt Airs (40 Gbps) | **358.13 tok/s** (**4.63×**) | **3.03×** over FlexGen (`113.87 tok/s`); **355.66 tok/s** w/ W3 shadow (+4.8% vs. wave) |
+| DeepSeek-V4.1, four Thunderbolt Airs, cohorts | **15.11 / 15.415 tok/s** | Live-refill cohorts (`3.55×` smaller 8K KV wire); **−30.0 TB (−43.7%)** flash reads over 2.05M tokens |
+| DeepSeek-V4.1, four Macs, W5 lossless wire codec | **13.858 tok/s (+1.3%)** | **−28.4%** wire bytes (0-ULP exact, 2,176/2,176 IDs); **20.4×** faster GCD ARM64 C pack+unpack vs. NumPy |
+| Qwen3-30B, four 26.9K shared continuations (clean M4) | **28.47 s (19.15 GiB)** | Contiguous BF16 stalls past **1,800 s** (31.7 GiB swap); Paged-Q8 cuts peak to **17.78 GiB (0 MB swap)** |
+| Qwen3-30B, 54,909-token frontier (clean M4, Paged-Q8) | **10.70 tok/s (19.22 GiB)** | BF16 prefill OOMs; Q8 completes `4×64` continuations with **0.00 MB decode swap** |
 | Qwen3-30B resident, 32 continuations | **143.86 tok/s** | 130.07 tok/s in MLX-LM, same weights and M4 |
 | Qwen3-30B, 32 streaming HTTP requests | **30.05–30.20 s** | 46.67–50.21 s in tuned llama.cpp, 4,096 tokens, different weight quantizations |
-| Qwen3-30B, 128 short SSD-backed requests | **17.15 s** | 99.01 s at the current 16-row default; 176.99 s at the historical eight-row limit; 512 MiB expert slab |
-| Qwen3-30B, 512 × 32 output tokens | **231.02 s** | 406.03 s at width 256; 512 MiB slab |
-| Qwen3-30B, one ordinary SSD continuation | **3.85 / 4.21 tok/s** | 2.99 / 3.18 before activation forecasts, explanation / fiction, identical IDs, 512 MiB slab |
-| Qwen3-30B, SSD explanation with a small neural draft | **4.66 tok/s** | 4.13 with a 1 GiB direct expert cache; approximately 1.8 GiB peak MLX allocation, identical IDs |
-| Qwen3-30B, SSD-backed numeric / JSON copying | **8.45 / 8.00 s** | 28.07 / 20.12 s plain; same IDs, 512 MiB slab |
-| Qwen3-30B, four warm 25,776-token document lookups | **3.05–3.22 s** | 12.94 s before borrowing full prefix pages; 4.46 s in MLX-LM with 8-bit KV |
-| DeepSeek, 4,096-token prefill | **71.54 s** to first token | 124.96 s before demand-first double buffering, same output IDs |
-| DeepSeek, real long prefix | **524,288 tokens, 16.52 GiB** | Bounded replay; peak Metal allocation; exact 256-token append audit |
-| DeepSeek, four physical Macs | **103.6 tok/s** | 1,024,000-token decode: 64 prompts × 160 samples × 100 steps; 90.6 tok/s in the last half |
-| DeepSeek, four Macs, fixed-length cohorts | **23.72 tok/s** | 12.00 tok/s individual waves; 2,048 identical IDs |
-| DeepSeek, four Macs, live replacements | **10.74 tok/s** | 8.95 tok/s individual waves, last half; 24 replacements, 1,280 identical IDs |
-| Qwen3-30B / Qwen3-14B, four Macs, SSD-backed | **188.5 / 314.0 tok/s** | Late decode at 256 rows/wave, 1,024 total rows |
+| Qwen3-30B, 128 short SSD-backed requests | **17.15 s** | 99.01 s at 16-row default; 512 MiB expert slab |
+| Qwen3-30B, one ordinary SSD continuation | **3.85 / 4.21 tok/s** | 2.99 / 3.18 before forecasts, identical IDs, 512 MiB slab; **4.66 tok/s** w/ neural draft (1 GiB) |
+| DeepSeek-V4.1, real long prefix & 2M indexing | **524K @ 16.52 GiB; 7.89×** | Exact bounded prefix replay; **Certified DoSA-Metal** accelerates 2M-token indexing by 7.89× |
+| DeepSeek-V4.1, four Macs, 1.024M-token decode | **103.6 tok/s** | 64 prompts × 160 samples × 100 steps; 90.6 tok/s steady-state |
+| Four-Mac W4 donor RAM (L00–L15, 2,048 experts) | **−34.1% local SSD** | Survives hard `kill -9` donor crash (16/16 exact IDs); 0.86–0.87× wall speed vs. local NVMe |
 
-The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads. The former shares 4-bit MLX weights, while the latter compares MLX 4-bit with GGUF Q4_K_M. The exact-answer controls and [full protocol](paper/logs/night18/) accompany the timing.
-The [Metal follow-up](paper/logs/dec18-metal-followup/) measures single-row QKV fusion, the wider SIMD router and real 48-layer streamed parity.
-The [five serving optimizations](paper/logs/dec18-five-optimizations/) measure mixed expert sweeps, rolling KV slots, packed Q8 KV, fused decode graphs and prompt-lookup verification.
-The [single-stream SSD study](paper/logs/dec18-ssd-decode/) measures adjacent-gate forecasts, residual-logit transport, expert retention and cost-adaptive neural verification on ordinary text.
+The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads (same 4-bit MLX weights vs. MLX-LM; GGUF Q4_K_M vs. llama.cpp). See [arXiv:2610.36564](https://arxiv.org/abs/2610.36564) ([PDF](paper/main.pdf)), [next-gen W1–W5 acceptance](docs/next_gen_acceptance_results.json), and the [December 17–18 benchmark dossier](paper/logs/night18/).
 
-<p align="center"><img src="docs/assets/cluster.svg" alt="Four-Mac DeepSeek million-token endurance curve and Qwen SSD-backed weak scaling" width="100%"></p>
+<p align="center">
+  <img src="paper/figures/fourmac_qwen_scale.png" alt="Four-Mac Thunderbolt Qwen3-30B scaling to 358 tok/s (4.63x, 3.03x FlexGen) and Qwen3-14B" width="49%">
+  <img src="paper/figures/fourmac_deepseek_cohort.png" alt="Four-Mac DeepSeek-V4.1 two-wave cohorts reaching 15.1 tok/s live refill and saving 30.0 TB flash reads over 2.05M tokens" width="49%">
+</p>
 
-The million-token run uses 64 prompts, 10,240 concurrent samples and 100 decode steps across three M4 and one M3 Air with fan cooling. Qwen's SSD-backed weak-scaling tests use 256 rows per wave, increasing total rows from 256 to 1,024; the 30B expert budget is 1.2 GiB on one Mac and 0.6 GiB per Mac in the cluster (14B uses 0.85 GiB per Mac). For fixed total concurrency of 256 rows, one Mac is faster for streamed Qwen3-30B (55.55 versus 50.59 late tok/s on four); the pipeline favors larger batches. See [cluster logs](paper/logs/cluster_scaling.json), [per-wave traces](paper/logs/cluster_step_traces.json.gz) and [cross-model measurements](paper/logs/cross_model_generality.json).
+Four-Mac Thunderbolt scaling (**Qwen3-30B-A3B** up to **358.13 tok/s**, **3.03× FlexGen**) and **DeepSeek-V4.1** two-wave cohorts (**15.11 tok/s** live refills, **−30.0 TB** flash reads across 2.05M tokens).
 
-The [December 17–18 benchmark dossier](paper/logs/night18/) includes matched
-controls, answer checks, all structured trial records and real indexer captures
-for reproduction. The [current paper](paper/main.pdf) explains the algorithms and
-their operating regimes. Wider batches trade first-reply latency for throughput;
-the DeepSeek long-prefix run uses bounded old-token replay and takes about 3.9 hours.
+<p align="center">
+  <img src="paper/figures/nextgen_tb_w3_ds.png" alt="Four-Mac Thunderbolt W3 DeepSeek-V4.1 schedules: cohort leads at 15.4 tok/s and cuts local SSD reads by 10.3%" width="49%">
+  <img src="paper/figures/nextgen_w5_wire.png" alt="Lossless BF16 activation wire codec: -30.1% wire payload, 0-ULP exact, 19.7-20.4x faster GCD ARM64 C" width="49%">
+</p>
+
+**W3** four-Mac Thunderbolt schedule comparison (`cohort` reaches **15.4 tok/s** live, **−10.3%** SSD, 100% exact IDs) and **W5** lossless BF16 activation wire codec (**−30.1%** payload, 0-ULP exact, **20.4×** faster GCD ARM64 C than NumPy).
 
 ## Batch generation
 
@@ -455,10 +455,11 @@ Demand-first leases reserve required expert groups before reading ahead. The exp
 
 See [architecture](docs/architecture.md), [distributed execution](docs/architecture.md#distributed-execution) and the [matched cohort replay](paper/logs/night18/#circulating-cohorts-share-reads-and-keep-the-stages-busy).
 
-The original GPU and SSD trace illustrates how read-ahead occupies idle windows. The current scheduler leases
-required expert slots first, then schedules read-ahead.
+<p align="center">
+  <img src="paper/figures/nextgen_tb_w4_wall.png" alt="W4 donor RAM offload across real Thunderbolt pairs and loopback: -34.1% local SSD traffic with hard SIGKILL recovery" width="56%">
+</p>
 
-<p align="center"><img src="docs/assets/timeline.svg" alt="Historical single-Mac GPU and SSD timing trace illustrating idle-window read-ahead" width="100%"></p>
+Cross-Mac **W4** donor RAM slabs cut local SSD traffic by **34.1%** across real Thunderbolt pairs (`2.28–2.29 GB/s` zero-copy `recv_into`) and recover cleanly from hard `kill -9` donor termination (`16/16` exact IDs).
 
 ## Weight format
 
@@ -502,19 +503,17 @@ Choose the compact width for the latency and throughput objective. The 128-reque
 
 The DeepSeek prefix replay measures Metal allocation for each 4,096-token bounded-replay chunk; the final three-arm 256-token append agrees at all eight index layers and in the logits. The Qwen comparison times warm lookups after the shared document is built; borrowing full pages reduces duplicative KV work. See the [real frontier](paper/logs/night18/#real-half-million-token-deepseek-prefix) and [shared-page replay](paper/logs/night18/#read-qwen-prefix-pages-in-place).
 
+<p align="center">
+  <img src="paper/figures/fourmac_paged_kv.png" alt="Shared-prefix Paged Attention on a 24 GiB M4 Air: 28.5s (>60x, 19.2 GiB, 0 swap) vs >1800s swap thrashing" width="49%">
+  <img src="paper/figures/nextgen_w1_q8.png" alt="Paged-Q8 and register-grouped GQA Metal kernels cutting KV footprint by 43.8% while beating legacy BF16 by 1.15x" width="49%">
+</p>
+
+**Paged Attention** finishes four 26.9K shared-prefix continuations in **28.5 s** (`19.2 GiB`, zero swap) where contiguous BF16 stalls past **1,800 s**; **W1 Paged-Q8** cuts raw KV storage by **43.75%** (`17.78 GiB` peak, zero swap) and unlocks the **54,909-token** frontier (`19.22 GiB`, `0.00 MB` decode swap) on a single 24 GiB Air.
+
 <details>
-<summary>Long-context and shared-document-page measurements</summary>
+<summary>DeepSeek 524K prefix & historical single-Mac benchmarks</summary>
 
 <p align="center"><img src="docs/assets/context.svg" alt="Real DeepSeek 524,288-token bounded prefix at 16.52 GiB peak Metal and Qwen warm 25,776-token document queries in 3.05 to 3.22 seconds" width="100%"></p>
-
-</details>
-
-<details>
-<summary>Early single-Mac performance (original figures)</summary>
-
-<p align="center"><img src="docs/assets/progress.svg" alt="Early single-stream optimization milestones and matched-block acceleration curves" width="100%"></p>
-
-<p align="center"><img src="docs/assets/speed.svg" alt="Historical single-Mac decode rate at different expert cache sizes" width="100%"></p>
 
 See [historical single-stream benchmarks](docs/benchmark_history.md) for the original machines, cache sizes and comparison protocols.
 
@@ -600,11 +599,13 @@ and the rapid-mlx quantization study. We thank their developers.
 ## Citation
 
 ```bibtex
-@misc{deepinfermac2026,
+@article{deepinfermac2026,
   title = {DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop},
   author = {Haorui Li and Taosong Fang and Ruiyan Ma},
   year = {2026},
-  publisher = {GitHub},
-  howpublished = {\url{https://github.com/haoruilee/DeepInfer-Mac}},
+  eprint = {2610.36564},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.PF},
+  url = {https://arxiv.org/abs/2610.36564},
 }
 ```
