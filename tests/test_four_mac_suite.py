@@ -124,6 +124,74 @@ def test_compare_pipeline_reports_first_step_full_and_first_divergence():
     assert same["first_divergence"] is None
 
 
+def test_measured_stage_repartition_offline_next_start():
+    """#28: offline second-half minimax planner matches exhaustive search, includes #09 remote
+    traffic + activation wire in one shared link budget, and never migrates active KV."""
+    import itertools
+    from deepinfer_mac import scaling as SC
+
+    # 3 ranks covering 12 layers where rank 1 is thermally throttled + carries heavy #09 remote traffic.
+    samples = [
+        SC.MeasuredStageSample(
+            rank=0, lo=0, hi=4,
+            layer_read_bytes=(2e8, 2e8, 2.2e8, 2.4e8),
+            layer_wait_s=(0.05, 0.05, 0.06, 0.06),
+            layer_compute_s=(0.12, 0.12, 0.13, 0.14),
+            activation_wire_bytes=60e6, remote_traffic_bytes=0.0, link_gbs=2.0, fixed_s=0.02,
+        ),
+        SC.MeasuredStageSample(
+            rank=1, lo=4, hi=8,
+            layer_read_bytes=(2.5e8, 2.5e8, 2.6e8, 2.6e8),
+            layer_wait_s=(0.18, 0.18, 0.20, 0.20),
+            layer_compute_s=(0.30, 0.30, 0.32, 0.32),
+            activation_wire_bytes=60e6, remote_traffic_bytes=180e6, link_gbs=1.8, fixed_s=0.02,
+        ),
+        SC.MeasuredStageSample(
+            rank=2, lo=8, hi=12,
+            layer_read_bytes=(2e8, 2e8, 2.1e8, 2.1e8),
+            layer_wait_s=(0.04, 0.04, 0.05, 0.05),
+            layer_compute_s=(0.10, 0.10, 0.11, 0.11),
+            activation_wire_bytes=0.0, remote_traffic_bytes=0.0, link_gbs=2.0, fixed_s=0.02,
+        ),
+    ]
+    plan = SC.plan_next_start_stages(samples)
+    assert plan["apply_mode"] == "offline_next_start"
+    assert plan["migrate_active_kv"] is False
+    assert plan["predicted_slowest_s"] < plan["baseline_slowest_s"]
+    assert plan["predicted_improvement_pct"] > 5.0
+    # Verify global optimality against exhaustive search over all contiguous splits.
+    cal = plan["calibration"]
+    profs = cal["node_profiles"]
+    brute = min(
+        max(
+            SC.measured_stage_time(profs[0], cal, 0, c1)["total_s"],
+            SC.measured_stage_time(profs[1], cal, c1, c2)["total_s"],
+            SC.measured_stage_time(profs[2], cal, c2, 12)["total_s"],
+        )
+        for c1, c2 in itertools.combinations(range(1, 12), 2)
+    )
+    assert abs(plan["predicted_slowest_s"] - brute) < 1e-6
+
+    # Adding #09 remote traffic on rank 1 strictly increases its shared_link_s and total stage time.
+    m_low = SC.measured_stage_time(profs[1], cal, 4, 6, remote_traffic_bytes=0.0)
+    m_high = SC.measured_stage_time(profs[1], cal, 4, 6, remote_traffic_bytes=360e6)
+    assert m_high["shared_link_s"] > m_low["shared_link_s"]
+    assert m_high["total_s"] - m_low["total_s"] == pytest.approx(360e6 / (1.8 * 1e9))
+
+    # Extract helper converts batch_pipe-style rank JSON + second-half logs cleanly.
+    recs = [
+        {"rank": 0, "layers": "0-5", "stage_s": 1.0, "ssd_wait_s": 0.2, "GB_per_stage": 1.2, "steps": 8, "waves": 2,
+         "activation_wire_bytes": 120e6, "store_breakdown": {"remote_bytes": 40e6}},
+        {"rank": 1, "layers": "6-11", "stage_s": 1.4, "ssd_wait_s": 0.5, "GB_per_stage": 1.5, "steps": 8, "waves": 2,
+         "activation_wire_bytes": 0.0},
+    ]
+    extracted = SC.extract_second_half_samples(recs, link_gbs_by_rank={0: 2.2, 1: 1.8})
+    assert len(extracted) == 2 and extracted[0].window == "second_half"
+    assert extracted[0].remote_traffic_bytes > 0.0
+    plan2 = SC.plan_next_start_stages(extracted)
+    assert plan2["apply_mode"] == "offline_next_start" and plan2["migrate_active_kv"] is False
+
+
 def test_worker_exits_with_controller_channel_open(tmp_path):
     node = dict(name="local", models={}, pythonpath=[])
     dest = tmp_path/"attempt"

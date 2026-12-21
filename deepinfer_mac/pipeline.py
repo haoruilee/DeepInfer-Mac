@@ -112,12 +112,17 @@ class Stage:
                  pack_backend: str | None = None, shadow_cohort: bool | None = None,
                  invariant_moe: bool | None = None, routing_recorder=None,
                  ready_coalesce_ms: float | None = None, coalesce_mode: str | None = None,
-                 ready_coalesce_max_waves: int | None = None):
+                 ready_coalesce_max_waves: int | None = None, wire_session=None):
         """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
         self.reserve_states, self.on_wave_step = reserve_states, on_wave_step
-        self.pack_activations = pack_activations
-        self.pack_backend = _normalize_pack_backend(pack_backend)
+        self.wire_session = wire_session
+        if wire_session is not None:
+            self.pack_activations = bool(wire_session.compress)
+            self.pack_backend = _normalize_pack_backend("auto" if wire_session.mode == "bf16" else wire_session.mode)
+        else:
+            self.pack_activations = pack_activations
+            self.pack_backend = _normalize_pack_backend(pack_backend)
         self.shadow_cohort = SHADOW_COHORT if shadow_cohort is None else shadow_cohort
         self.invariant_moe = (INVARIANT_MOE or BT.INVARIANT_MOE) if invariant_moe is None else bool(invariant_moe)
         self.routing_recorder = routing_recorder
@@ -213,15 +218,36 @@ class Stage:
         self.activation_raw_bytes += size
         blocks = self._pack_hidden(hidden) if self.pack_activations else None
         if blocks is not None:
-            items = [("bf16_activation", items[0], hidden.shape, len(blocks)), *blocks, *items[2:]]
+            hdr = (
+                ("bf16_activation", items[0], hidden.shape, len(blocks), self.wire_session.mode)
+                if self.wire_session is not None
+                else ("bf16_activation", items[0], hidden.shape, len(blocks))
+            )
+            items = [hdr, *blocks, *items[2:]]
             size = sum(b.nbytes for b in blocks)
+        elif self.wire_session is not None and self.wire_session.compress:
+            hdr = ("bf16_activation", items[0], hidden.shape, 0, f"{self.wire_session.mode}:raw_passthrough")
+            items = [hdr, *items[1:]]
         self.activation_wire_bytes += size
         return items
 
     def _decode_wire_message(self, m):
         if m[0][0] == "bf16_activation":
-            _, header, shape, count = m[0]
+            hdr = m[0]
+            _, header, shape, count = hdr[:4]
+            if self.wire_session is not None:
+                if len(hdr) >= 5:
+                    tag = hdr[4]
+                    if tag == f"{self.wire_session.mode}:raw_passthrough" and self.wire_session.compress:
+                        return [header, *m[1:]]
+                    self.wire_session.assert_frame_mode(tag)
+                else:
+                    self.wire_session.assert_frame_mode("cpu")
+            if count == 0:
+                return [header, *m[1:]]
             return [header, self._unpack_hidden(shape, m[1:1+count]), *m[1+count:]]
+        if self.wire_session is not None and self.wire_session.compress and m[0][0] in ("h", "fg_h", "cohort_h"):
+            self.wire_session.assert_frame_mode("bf16")
         return m
 
     def _enqueue_activation(self, dst, items):

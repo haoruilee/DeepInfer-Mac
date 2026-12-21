@@ -504,3 +504,300 @@ def group_waves_by_affinity(
                     if improved:
                         break
     return [sorted(g) for g in groups]
+
+
+# ------------------------------------------------------------------ #28 measured second-half offline re-partitioner
+
+
+@dataclass(frozen=True)
+class MeasuredStageSample:
+    """Steady-state second-half measured telemetry for one pipeline rank (#28).
+
+    All per-layer sequences cover contiguous layers `[lo, hi)` (length `hi - lo`) and represent
+    per-wave-step means from the second half of a sustained run.
+    `activation_wire_bytes` and `remote_traffic_bytes` (#09) share the SAME outgoing `link_gbs` budget.
+    """
+
+    rank: int
+    lo: int
+    hi: int
+    layer_read_bytes: tuple[float, ...]
+    layer_wait_s: tuple[float, ...]
+    layer_compute_s: tuple[float, ...]
+    activation_wire_bytes: float = 0.0
+    remote_traffic_bytes: float = 0.0
+    link_gbs: float = 1.8
+    fixed_s: float = 0.0
+    sample_count: int = 1
+    window: str = "second_half"
+
+    def __post_init__(self) -> None:
+        n = self.hi - self.lo
+        if n <= 0:
+            raise ValueError(f"rank {self.rank}: invalid layer range [{self.lo}, {self.hi})")
+        for name in ("layer_read_bytes", "layer_wait_s", "layer_compute_s"):
+            seq = getattr(self, name)
+            if len(seq) != n:
+                raise ValueError(f"rank {self.rank}: {name} length {len(seq)} != {n}")
+
+
+def extract_second_half_samples(
+    rank_records: Sequence[dict],
+    log_entries_by_rank: dict[int, Sequence[dict]] | None = None,
+    *,
+    link_gbs_by_rank: dict[int, float] | None = None,
+    remote_traffic_bytes_by_rank: dict[int, float] | None = None,
+) -> list[MeasuredStageSample]:
+    """Convert `batch_pipe.py` rank records (and optional `stage.log` entries) into second-half samples."""
+    out: list[MeasuredStageSample] = []
+    for rec in sorted(rank_records, key=lambda r: int(r["rank"])):
+        rk = int(rec["rank"])
+        lo_s, hi_s = str(rec["layers"]).split("-", 1)
+        lo, hi = int(lo_s), int(hi_s) + 1
+        n = hi - lo
+        logs = list(log_entries_by_rank.get(rk, ())) if log_entries_by_rank else []
+        half = logs[len(logs) // 2 :] if logs else []
+        if half:
+            # Prefer exact second-half log means when available.
+            if all("layer_s" in e and len(e["layer_s"]) == n for e in half):
+                comp = tuple(float(np.mean([e["layer_s"][j] for e in half])) for j in range(n))
+            else:
+                stage_mean = float(np.mean([e.get("s", 0.0) for e in half]))
+                wait_mean = float(np.mean([e.get("ssd_wait_s", 0.0) for e in half]))
+                comp = tuple(max(0.0, stage_mean - wait_mean) / n for _ in range(n))
+            wait_total = float(np.mean([e.get("ssd_wait_s", 0.0) for e in half]))
+            read_total = float(np.mean([e.get("GB", 0.0) * 1e9 for e in half]))
+            cnt = len(half)
+        else:
+            stage_mean = float(rec.get("stage_s", 0.0))
+            wait_total = float(rec.get("ssd_wait_s", 0.0))
+            read_total = float(rec.get("GB_per_stage", 0.0)) * 1e9
+            comp = tuple(max(0.0, stage_mean - wait_total) / n for _ in range(n))
+            cnt = max(1, int(rec.get("steps", 1) * rec.get("waves", 1)) // 2)
+        waits = tuple(wait_total / n for _ in range(n))
+        reads = tuple(read_total / n for _ in range(n))
+        sb = rec.get("store_breakdown") if isinstance(rec.get("store_breakdown"), dict) else {}
+        act_wire = float(rec.get("activation_wire_bytes", rec.get("activation_bytes", 0.0))) / max(1, cnt)
+        if remote_traffic_bytes_by_rank is not None and rk in remote_traffic_bytes_by_rank:
+            rem_b = float(remote_traffic_bytes_by_rank[rk])
+        else:
+            rem_b = float(sb.get("remote_bytes", 0.0)) / max(1, cnt)
+        link_gbs = float((link_gbs_by_rank or {}).get(rk, 1.8))
+        out.append(MeasuredStageSample(
+            rank=rk, lo=lo, hi=hi,
+            layer_read_bytes=reads,
+            layer_wait_s=waits,
+            layer_compute_s=comp,
+            activation_wire_bytes=act_wire,
+            remote_traffic_bytes=rem_b,
+            link_gbs=link_gbs,
+            fixed_s=float(rec.get("fixed_s", 0.0)),
+            sample_count=cnt,
+            window="second_half",
+        ))
+    return out
+
+
+def calibrate_from_second_half(
+    samples: Sequence[MeasuredStageSample],
+    *,
+    min_link_gbs: float = 0.1,
+) -> dict:
+    """Calibrate per-layer costs and per-rank thermal/IO/link profiles from second-half samples.
+
+    Explicitly enforces that `#09` remote expert traffic and activation wire traffic consume the
+    same outgoing link bandwidth budget per rank.
+    """
+    if not samples:
+        raise ValueError("at least one MeasuredStageSample is required")
+    ordered = sorted(samples, key=lambda s: s.lo)
+    n_layers = ordered[-1].hi
+    if ordered[0].lo != 0 or any(a.hi != b.lo for a, b in zip(ordered, ordered[1:])):
+        raise ValueError("measured samples must tile layers [0, L) contiguously")
+    for s in ordered:
+        if s.window != "second_half":
+            raise ValueError(f"rank {s.rank}: expected steady-state window='second_half', got {s.window!r}")
+
+    layer_read_b = np.zeros(n_layers, dtype=np.float64)
+    layer_wait_s = np.zeros(n_layers, dtype=np.float64)
+    layer_comp_s = np.zeros(n_layers, dtype=np.float64)
+    for s in ordered:
+        layer_read_b[s.lo : s.hi] = np.asarray(s.layer_read_bytes, dtype=np.float64)
+        layer_wait_s[s.lo : s.hi] = np.asarray(s.layer_wait_s, dtype=np.float64)
+        layer_comp_s[s.lo : s.hi] = np.asarray(s.layer_compute_s, dtype=np.float64)
+
+    mean_comp = max(float(np.mean(layer_comp_s)), 1e-9)
+    mean_wait = max(float(np.mean(layer_wait_s)), 1e-9)
+    mean_read = max(float(np.mean(layer_read_b)), 1.0)
+    # Relative per-layer weights normalized to mean 1.0
+    rel_comp = np.maximum(layer_comp_s / mean_comp, 1e-6)
+    rel_wait = layer_wait_s / mean_wait if float(layer_wait_s.sum()) > 0 else np.zeros(n_layers)
+    rel_read = layer_read_b / mean_read if float(layer_read_b.sum()) > 0 else np.zeros(n_layers)
+
+    node_profiles = []
+    for s in sorted(ordered, key=lambda x: x.rank):
+        lgbs = max(float(min_link_gbs), float(s.link_gbs))
+        slice_rel_comp = float(rel_comp[s.lo : s.hi].sum())
+        obs_comp = float(np.sum(s.layer_compute_s))
+        obs_wait = float(np.sum(s.layer_wait_s))
+        obs_read = float(np.sum(s.layer_read_bytes))
+        act_b = max(0.0, float(s.activation_wire_bytes))
+        rem_b = max(0.0, float(s.remote_traffic_bytes))
+        shared_link_s = (act_b + rem_b) / (lgbs * 1e9)
+        node_profiles.append({
+            "rank": s.rank,
+            "lo": s.lo,
+            "hi": s.hi,
+            "comp_s_per_unit": obs_comp / max(slice_rel_comp, 1e-9),
+            "wait_s_per_layer": obs_wait / max(1, s.hi - s.lo),
+            "ssd_gbs_eff": (obs_read / 1e9) / obs_wait if obs_wait > 1e-9 and obs_read > 0 else None,
+            "fixed_s": float(s.fixed_s),
+            "activation_wire_bytes": act_b,
+            "remote_traffic_bytes": rem_b,
+            "shared_link_bytes": act_b + rem_b,
+            "link_gbs": lgbs,
+            "shared_link_s": shared_link_s,
+            "remote_link_share": rem_b / (act_b + rem_b) if (act_b + rem_b) > 0 else 0.0,
+            "sample_count": s.sample_count,
+            "measured_stage_s": float(s.fixed_s) + obs_comp + obs_wait + shared_link_s,
+        })
+
+    return {
+        "n_layers": n_layers,
+        "layer_read_bytes": layer_read_b.tolist(),
+        "layer_wait_s": layer_wait_s.tolist(),
+        "layer_compute_s": layer_comp_s.tolist(),
+        "rel_comp": rel_comp.tolist(),
+        "rel_wait": rel_wait.tolist(),
+        "rel_read": rel_read.tolist(),
+        "mean_layer_wait_s": float(np.mean(layer_wait_s)),
+        "mean_layer_read_bytes": float(np.mean(layer_read_b)),
+        "node_profiles": node_profiles,
+    }
+
+
+def measured_stage_time(
+    node_profile: dict,
+    cal: dict,
+    lo: int,
+    hi: int,
+    *,
+    activation_wire_bytes: float | None = None,
+    remote_traffic_bytes: float | None = None,
+    link_gbs: float | None = None,
+) -> dict[str, float]:
+    """Predict stage time for layers `[lo, hi)` using calibrated steady-state second-half data
+    plus the shared outgoing link budget (`activation_wire_bytes + #09 remote_traffic_bytes`)."""
+    rel_comp = cal["rel_comp"]
+    rel_wait = cal["rel_wait"]
+    comp_s = float(node_profile["comp_s_per_unit"]) * float(sum(rel_comp[lo:hi]))
+    base_wait_mean = float(cal["mean_layer_wait_s"])
+    if base_wait_mean > 0:
+        # Scale layer wait proportionally to measured rank wait density relative to global mean.
+        rank_wait_scale = float(node_profile["wait_s_per_layer"]) / base_wait_mean
+        wait_s = base_wait_mean * rank_wait_scale * float(sum(rel_wait[lo:hi]))
+    else:
+        wait_s = 0.0
+    read_b = float(sum(cal["layer_read_bytes"][lo:hi]))
+    act_b = float(node_profile["activation_wire_bytes"] if activation_wire_bytes is None else activation_wire_bytes)
+    rem_b = float(node_profile["remote_traffic_bytes"] if remote_traffic_bytes is None else remote_traffic_bytes)
+    lgbs = max(0.1, float(node_profile["link_gbs"] if link_gbs is None else link_gbs))
+    shared_link_s = (max(0.0, act_b) + max(0.0, rem_b)) / (lgbs * 1e9)
+    fixed_s = float(node_profile["fixed_s"])
+    total_s = fixed_s + comp_s + wait_s + shared_link_s
+    return {
+        "total_s": float(total_s),
+        "cmp_s": float(comp_s),
+        "io_wait_s": float(wait_s),
+        "read_bytes": float(read_b),
+        "activation_wire_bytes": float(act_b),
+        "remote_traffic_bytes": float(rem_b),
+        "shared_link_s": float(shared_link_s),
+        "fixed_s": float(fixed_s),
+    }
+
+
+def plan_next_start_stages(
+    samples: Sequence[MeasuredStageSample],
+    *,
+    min_link_gbs: float = 0.1,
+    remote_traffic_bytes_by_rank: dict[int, float] | None = None,
+    link_gbs_by_rank: dict[int, float] | None = None,
+) -> dict:
+    """#28 offline minimax stage re-partition planner for the NEXT start.
+
+    Uses steady-state second-half layer reads, waits, compute, activation wire bytes, and `#09`
+    remote traffic inside a single shared link budget per rank.
+    NEVER migrates active KV; caller applies the returned `spec` on the next launch.
+    """
+    cal = calibrate_from_second_half(samples, min_link_gbs=min_link_gbs)
+    profs = list(cal["node_profiles"])
+    n_nodes = len(profs)
+    n_layers = int(cal["n_layers"])
+    if remote_traffic_bytes_by_rank:
+        for p in profs:
+            if p["rank"] in remote_traffic_bytes_by_rank:
+                p["remote_traffic_bytes"] = max(0.0, float(remote_traffic_bytes_by_rank[p["rank"]]))
+    if link_gbs_by_rank:
+        for p in profs:
+            if p["rank"] in link_gbs_by_rank:
+                p["link_gbs"] = max(float(min_link_gbs), float(link_gbs_by_rank[p["rank"]]))
+
+    baseline_stages = [(int(p["lo"]), int(p["hi"])) for p in profs]
+    baseline_per = [measured_stage_time(profs[s], cal, lo, hi) for s, (lo, hi) in enumerate(baseline_stages)]
+    baseline_slowest = max(m["total_s"] for m in baseline_per)
+
+    cost = np.full((n_nodes, n_layers, n_layers + 1), np.inf, dtype=np.float64)
+    for s in range(n_nodes):
+        lo_min = s
+        hi_max = n_layers - (n_nodes - 1 - s)
+        for a in range(lo_min, hi_max):
+            for b in range(a + 1, hi_max + 1):
+                cost[s, a, b] = measured_stage_time(profs[s], cal, a, b)["total_s"]
+
+    dp_max = np.full((n_nodes, n_layers + 1), np.inf, dtype=np.float64)
+    dp_sum = np.full((n_nodes, n_layers + 1), np.inf, dtype=np.float64)
+    parent = np.full((n_nodes, n_layers + 1), -1, dtype=np.int32)
+    for b in range(1, n_layers - (n_nodes - 1) + 1):
+        dp_max[0, b] = dp_sum[0, b] = cost[0, 0, b]
+        parent[0, b] = 0
+    for s in range(1, n_nodes):
+        for b in range(s + 1, n_layers - (n_nodes - 1 - s) + 1):
+            best_key = (np.inf, np.inf)
+            best_a = -1
+            for a in range(s, b):
+                c = cost[s, a, b]
+                key = (round(max(dp_max[s - 1, a], c), 9), dp_sum[s - 1, a] + c)
+                if key < best_key:
+                    best_key = key
+                    best_a = a
+            dp_max[s, b], dp_sum[s, b], parent[s, b] = best_key[0], best_key[1], best_a
+
+    stages: list[tuple[int, int]] = []
+    cur = n_layers
+    for s in range(n_nodes - 1, -1, -1):
+        prev = int(parent[s, cur])
+        stages.append((prev, cur))
+        cur = prev
+    stages.reverse()
+
+    per_stage = []
+    for s, (lo, hi) in enumerate(stages):
+        m = measured_stage_time(profs[s], cal, lo, hi)
+        m.update(rank=profs[s]["rank"], layers=f"{lo}-{hi - 1}", n_layers=hi - lo)
+        per_stage.append(m)
+    pred_slowest = max(m["total_s"] for m in per_stage)
+    improvement_pct = (baseline_slowest - pred_slowest) / baseline_slowest * 100.0 if baseline_slowest > 0 else 0.0
+    return {
+        "apply_mode": "offline_next_start",
+        "migrate_active_kv": False,
+        "baseline_stages": baseline_stages,
+        "baseline_spec": ",".join(f"{a}-{b - 1}" for a, b in baseline_stages),
+        "baseline_slowest_s": float(baseline_slowest),
+        "stages": stages,
+        "spec": ",".join(f"{a}-{b - 1}" for a, b in stages),
+        "predicted_slowest_s": float(pred_slowest),
+        "predicted_improvement_pct": float(improvement_pct),
+        "per_stage": per_stage,
+        "calibration": cal,
+    }
