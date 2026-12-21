@@ -15,9 +15,11 @@ the prefill path, which works through the layer's experts in slab-sized groups. 
 
 from __future__ import annotations
 
+import json
 import os
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import mlx.core as mx
@@ -668,7 +670,187 @@ FUSED_GATHER_QMM = os.environ.get("BT_GATHER_QMM", "1") == "1"
 HIT_FIRST = os.environ.get("BT_HIT_FIRST", "1") == "1"
 ASYNC_DB = os.environ.get("BT_ASYNC_DB", "1") == "1"
 CROSSWAVE_ANCHORS = os.environ.get("BT_CROSSWAVE_ANCHORS", "1") == "1"
+INVARIANT_MOE = os.environ.get("BT_INVARIANT_MOE", "0") == "1"
+REPLAY_SCHEMA_VERSION = 1
 _POP4 = np.array([bin(i).count("1") for i in range(16)], dtype=np.float32)
+_ACTIVE_RECORDER: "RoutingRecorder | None" = None
+_ACTIVE_REPLAY: dict | None = None
+
+
+def compute_logit_margins(scores_row: np.ndarray, topk: int) -> tuple[float | None, float | None]:
+    """Return (top2_logit_margin, boundary_logit_margin) for one row of router scores."""
+    flat = np.asarray(scores_row, dtype=np.float64).reshape(-1)
+    if flat.size < 2:
+        return None, None
+    order = np.sort(flat)[::-1]
+    top2_margin = float(order[0] - order[1])
+    boundary_margin = float(order[topk - 1] - order[topk]) if 1 <= topk < flat.size else None
+    return top2_margin, boundary_margin
+
+
+def make_replay_record(
+    *,
+    model_family: str = "deepseek",
+    mode: str = "live",
+    step: int = -1,
+    layer: int = -1,
+    layer_key: str = "",
+    row: int = 0,
+    wave: int = 0,
+    logical_experts: list[int],
+    route_weights: list[float],
+    physical_slots: list[int],
+    gather_qmm_shape: list[int] | None,
+    reduction_order: list[list[int]],
+    top2_logit_margin: float | None = None,
+    boundary_logit_margin: float | None = None,
+    token_id: int | None = None,
+) -> dict:
+    """Construct a schema-v1 #05 routing-replay JSON record."""
+    return {
+        "schema_version": REPLAY_SCHEMA_VERSION,
+        "model_family": model_family,
+        "mode": mode,
+        "step": int(step),
+        "layer": int(layer),
+        "layer_key": str(layer_key),
+        "row": int(row),
+        "wave": int(wave),
+        "logical_experts": [int(e) for e in logical_experts],
+        "route_weights": [float(v) for v in route_weights],
+        "physical_slots": [int(s) for s in physical_slots],
+        "gather_qmm_shape": None if gather_qmm_shape is None else [int(d) for d in gather_qmm_shape],
+        "reduction_order": [[int(e), int(r)] for e, r in reduction_order],
+        "top2_logit_margin": None if top2_logit_margin is None else float(top2_logit_margin),
+        "boundary_logit_margin": None if boundary_logit_margin is None else float(boundary_logit_margin),
+        "token_id": None if token_id is None else int(token_id),
+    }
+
+
+class RoutingRecorder:
+    """In-memory collector for schema-v1 #05 routing-replay records."""
+
+    def __init__(self, model_family: str = "deepseek", mode: str = "live"):
+        self.model_family = model_family
+        self.mode = mode
+        self.records: list[dict] = []
+
+    def add(self, record: dict) -> None:
+        self.records.append(record)
+
+    def attach_tokens(self, step: int, wave: int, tokens) -> None:
+        tok_list = [int(t) for t in np.asarray(tokens).reshape(-1).tolist()]
+        for rec in reversed(self.records):
+            if rec["step"] == step and rec["wave"] == wave:
+                row = rec["row"]
+                if 0 <= row < len(tok_list) and rec["token_id"] is None:
+                    rec["token_id"] = tok_list[row]
+            elif rec["step"] < step:
+                break
+
+    def clear(self) -> None:
+        self.records.clear()
+
+    def to_jsonl(self, path: str | Path) -> None:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("w", encoding="utf-8") as fp:
+            for rec in self.records:
+                fp.write(json.dumps(rec) + "\n")
+
+    @staticmethod
+    def from_jsonl(path: str | Path) -> list[dict]:
+        with Path(path).open(encoding="utf-8") as fp:
+            return [json.loads(line) for line in fp if line.strip()]
+
+
+@contextmanager
+def routing_recorder_scope(recorder: RoutingRecorder | None):
+    """Temporarily install a RoutingRecorder for _moe_rows/_block calls."""
+    global _ACTIVE_RECORDER
+    prev = _ACTIVE_RECORDER
+    _ACTIVE_RECORDER = recorder
+    try:
+        yield recorder
+    finally:
+        _ACTIVE_RECORDER = prev
+
+
+@contextmanager
+def replay_routes_scope(routes_by_key: dict | None):
+    """Temporarily force fixed routing decisions keyed by (step, layer_key, wave) or (step, layer_key)."""
+    global _ACTIVE_REPLAY
+    prev = _ACTIVE_REPLAY
+    _ACTIVE_REPLAY = routes_by_key
+    try:
+        yield routes_by_key
+    finally:
+        _ACTIVE_REPLAY = prev
+
+
+def find_first_divergence(records_a: list[dict], records_b: list[dict], *, weight_tol: float = 0.0) -> dict | None:
+    """Compare two schema-v1 routing-replay traces ordered by (step, wave, layer, layer_key, row).
+
+    Returns None when identical, or a dict naming the exact first divergence field and margins.
+    """
+    def _key(r: dict) -> tuple:
+        return (int(r.get("step", -1)), int(r.get("wave", 0)), int(r.get("layer", -1)), str(r.get("layer_key", "")), int(r.get("row", 0)))
+
+    map_a = {_key(r): r for r in records_a}
+    map_b = {_key(r): r for r in records_b}
+    all_keys = sorted(set(map_a) | set(map_b))
+    fields = ("logical_experts", "physical_slots", "gather_qmm_shape", "reduction_order", "route_weights", "token_id")
+    for k in all_keys:
+        ra, rb = map_a.get(k), map_b.get(k)
+        if ra is None or rb is None:
+            return {
+                "step": k[0], "wave": k[1], "layer": k[2], "layer_key": k[3], "row": k[4],
+                "field": "missing_record", "a": ra is not None, "b": rb is not None,
+                "top2_logit_margin_a": None if ra is None else ra.get("top2_logit_margin"),
+                "top2_logit_margin_b": None if rb is None else rb.get("top2_logit_margin"),
+                "boundary_logit_margin_a": None if ra is None else ra.get("boundary_logit_margin"),
+                "boundary_logit_margin_b": None if rb is None else rb.get("boundary_logit_margin"),
+            }
+        for f in fields:
+            va, vb = ra.get(f), rb.get(f)
+            if f == "route_weights" and va is not None and vb is not None and len(va) == len(vb):
+                if all(abs(float(x) - float(y)) <= weight_tol for x, y in zip(va, vb)):
+                    continue
+            if va != vb:
+                return {
+                    "step": k[0], "wave": k[1], "layer": k[2], "layer_key": k[3], "row": k[4],
+                    "field": f, "a": va, "b": vb,
+                    "top2_logit_margin_a": ra.get("top2_logit_margin"),
+                    "top2_logit_margin_b": rb.get("top2_logit_margin"),
+                    "boundary_logit_margin_a": ra.get("boundary_logit_margin"),
+                    "boundary_logit_margin_b": rb.get("boundary_logit_margin"),
+                    "logical_experts_a": ra.get("logical_experts"),
+                    "logical_experts_b": rb.get("logical_experts"),
+                    "physical_slots_a": ra.get("physical_slots"),
+                    "physical_slots_b": rb.get("physical_slots"),
+                    "gather_qmm_shape_a": ra.get("gather_qmm_shape"),
+                    "gather_qmm_shape_b": rb.get("gather_qmm_shape"),
+                    "reduction_order_a": ra.get("reduction_order"),
+                    "reduction_order_b": rb.get("reduction_order"),
+                }
+    return None
+
+
+def _fast_batch_ffn_invariant(xr, rhs, wk, limit, p1, p3, p2):
+    """Batch-invariant gather_qmm using sorted_indices=False (avoids row-count-dependent tiling).
+
+    Empirically verified on Apple M4 / MLX 0.32.4: sorted_indices=True switches to a tiled GEMM
+    path at higher multiplicity (max diff 0.5 vs [1, 1, D] reference), whereas sorted_indices=False
+    is bit-identical (0.0 diff) across batch sizes, row orders, and physical slot permutations.
+    """
+    from .model.model import _swiglu_c
+    from .model.ops import act_quant
+
+    g = mx.gather_qmm(xr, *p1[:3], rhs_indices=rhs, transpose=True, group_size=64, bits=p1[3], sorted_indices=False)
+    u = mx.gather_qmm(xr, *p3[:3], rhs_indices=rhs, transpose=True, group_size=64, bits=p3[3], sorted_indices=False)
+    h = act_quant((wk * _swiglu_c(g, u, limit)).astype(xr.dtype))
+    o = mx.gather_qmm(h, *p2[:3], rhs_indices=rhs, transpose=True, group_size=64, bits=p2[3], sorted_indices=False)
+    return o.reshape(-1, o.shape[-1]).astype(mx.float32)
 
 
 def _fast_batch_ffn(xr, rhs, wk, limit, p1, p3, p2):
@@ -735,9 +917,23 @@ def _update_anchors(st, key, max_eid, uniq_e, counts_arr, crosswave, *, visits=N
             st.update_anchors(key, uniq_e[anc_ord].tolist())
 
 
-def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_target: tuple[str, list[int] | None] | None = None):
+def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_target: tuple[str, list[int] | None] | None = None,
+              *, invariant: bool | None = None, step_idx: int = -1, wave_idx: int = 0,
+              layer_idx: int = -1, router_scores: mx.array | None = None,
+              replay_override: tuple[mx.array, np.ndarray] | None = None):
     """Multi-row routed experts with single-pass pair bucketing, 1D-sorted gather_qmm, and
-    continuous cross-layer / cross-wave NVMe read-ahead during tail groups."""
+    continuous cross-layer / cross-wave NVMe read-ahead during tail groups.
+
+    When `invariant=True` (or BT_INVARIANT_MOE=1), pairs run with `sorted_indices=False`
+    (shape-invariant matvec kernel) and accumulate per row in canonical ascending
+    `(logical_expert, original_route_rank)` order in float32 — invariant to physical slot
+    permutation, batch row permutation, group width, and hit-first reordering.
+    """
+    use_inv = INVARIANT_MOE if invariant is None else bool(invariant)
+    rec = _ACTIVE_RECORDER
+    if replay_override is not None:
+        w, idx_np = replay_override
+        idx_np = np.asarray(idx_np, dtype=np.int64)
     st = ffn.experts
     flat_e = idx_np.reshape(-1)
     valid_mask = flat_e >= 0
@@ -766,7 +962,8 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     _update_anchors(st, ffn.key, max_eid, uniq_e, counts_arr, CROSSWAVE_ANCHORS)
 
     # Hit-first group scheduling: execute already-resident experts on the GPU immediately while NVMe reads misses.
-    if HIT_FIRST and FUSED_GATHER_QMM and hasattr(st, "resident") and len(ids_sorted) > 1:
+    # In invariant mode, keep canonical sorted logical-expert group order.
+    if (not use_inv) and HIT_FIRST and FUSED_GATHER_QMM and hasattr(st, "resident") and len(ids_sorted) > 1:
         hits, misses = [], []
         for e in ids_sorted:
             (hits if st.resident(ffn.key, e) else misses).append(e)
@@ -782,7 +979,7 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
     n = st.batch_size(ffn.key, max(ffn.EXPERT_BATCH, BATCH_EXPERT_GROUP))
     n_exp = len(ids)
     groups = [ids[i : i + n] for i in range(0, n_exp, n)]
-    topk = idx_np.shape[1]
+    B_rows, topk = idx_np.shape
     slot_lut = np.empty(max_eid, dtype=np.uint32)
     lim_arr = mx.array(ffn.a.swiglu_limit, dtype=mx.float32)
     next_queued = False
@@ -793,6 +990,12 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
         e_start[uniq_e] = bounds[:-1]
         e_end[uniq_e] = bounds[1:]
     prev_y = None
+    pair_out = mx.zeros((B_rows, topk, y.shape[-1]), dtype=mx.float32) if use_inv else None
+    rec_slots = np.full((B_rows, topk), -1, dtype=np.int64) if rec is not None else None
+    rec_order: list[list[tuple[int, int]]] | None = ([[] for _ in range(B_rows)] if rec is not None else None)
+    rec_shape: list[int] | None = None
+    if layer_idx < 0 and ffn.key.startswith("L") and ffn.key[1:].isdigit():
+        layer_idx = int(ffn.key[1:])
 
     for gi, group in enumerate(groups):
         # Lease the current group's exact reads before any optional traffic
@@ -808,7 +1011,7 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
                 _issue_readahead(st, next_target[0], next_target[1])
                 next_queued = True
 
-            if FUSED_GATHER_QMM and hasattr(st, "get_slots"):
+            if (use_inv or FUSED_GATHER_QMM) and hasattr(st, "get_slots"):
                 slab, slots = st.get_slots(ffn.key, group)
                 slot_lut[np.asarray(group, dtype=np.int64)] = np.asarray(slots, dtype=np.uint32)
                 if not reordered:
@@ -820,22 +1023,42 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
                 else:
                     pair_pos = np.concatenate([order_all[e_start[e] : e_end[e]] for e in group])
                     pair_slots = slot_lut[flat_e[pair_pos]]
-                s_ord = np.argsort(pair_slots, kind="stable")
-                pair_pos = pair_pos[s_ord]
-                pair_slots = pair_slots[s_ord]
+                if not use_inv:
+                    s_ord = np.argsort(pair_slots, kind="stable")
+                    pair_pos = pair_pos[s_ord]
+                    pair_slots = pair_slots[s_ord]
                 rows_np = (pair_pos // topk).astype(np.int32)
                 cols_np = (pair_pos % topk).astype(np.int32)
                 r = mx.array(rows_np)
+                c = mx.array(cols_np)
                 rhs = mx.array(pair_slots)
                 xr = xq[r][:, None, :]
-                wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None, None]
+                wk = w[r, c].astype(mx.float32)[:, None, None]
                 q1, q3, q2 = slab.proj("w1"), slab.proj("w3"), slab.proj("w2")
-                o = _fast_batch_ffn(xr, rhs, wk, lim_arr, q1, q3, q2)
-                y = y.at[r].add(o)
+                if rec is not None and rec_shape is None:
+                    rec_shape = [1, 1, int(xr.shape[-1])] if use_inv else [int(xr.shape[0]), 1, int(xr.shape[-1])]
+                if rec is not None:
+                    for rr, cc, sl_v in zip(rows_np.tolist(), cols_np.tolist(), pair_slots.tolist()):
+                        rec_slots[rr, cc] = int(sl_v)
+                        if not use_inv:
+                            rec_order[rr].append((int(idx_np[rr, cc]), int(cc)))
+                if use_inv:
+                    o = _fast_batch_ffn_invariant(xr, rhs, wk, lim_arr, q1, q3, q2)
+                    pair_out = pair_out.at[r, c].add(o)
+                else:
+                    o = _fast_batch_ffn(xr, rhs, wk, lim_arr, q1, q3, q2)
+                    y = y.at[r].add(o)
             else:
                 y = ffn._experts_into(y, x, xq, w, idx_np, group)
+                if rec is not None:
+                    for e in group:
+                        rs, cs = np.nonzero(idx_np == e)
+                        for rr, cc in zip(rs.tolist(), cs.tolist()):
+                            rec_order[rr].append((int(e), int(cc)))
         if gi + 1 < len(groups):
-            if ASYNC_DB and FUSED_GATHER_QMM:
+            if use_inv:
+                mx.eval(pair_out)
+            elif ASYNC_DB and FUSED_GATHER_QMM:
                 if prev_y is not None:
                     mx.eval(prev_y)
                 mx.async_eval(y)
@@ -844,6 +1067,51 @@ def _moe_rows(ffn, x, xq, w, idx_np, y, last_ids: dict | None = None, next_targe
                 mx.eval(y)
     if prev_y is not None:
         mx.eval(y)
+    if use_inv and pair_out is not None:
+        # Canonical float32 accumulation per row: ascending (logical_expert, original_route_rank).
+        canon_cols = np.argsort(np.where(idx_np >= 0, idx_np, np.iinfo(np.int64).max), axis=1, kind="stable")
+        row_arange = mx.arange(B_rows, dtype=mx.int32)
+        acc = mx.zeros_like(y)
+        for j in range(topk):
+            c_j = canon_cols[:, j]
+            valid_j = np.take_along_axis(idx_np, c_j[:, None], axis=1)[:, 0] >= 0
+            if not valid_j.any():
+                continue
+            contrib = pair_out[row_arange, mx.array(c_j.astype(np.int32))]
+            if not valid_j.all():
+                contrib = mx.where(mx.array(valid_j)[:, None], contrib, 0.0)
+            acc = acc + contrib
+        y = y + acc
+        if rec is not None:
+            for rr in range(B_rows):
+                rec_order[rr] = [
+                    (int(idx_np[rr, cc]), int(cc))
+                    for cc in canon_cols[rr].tolist()
+                    if int(idx_np[rr, cc]) >= 0
+                ]
+    if rec is not None:
+        w_np = np.asarray(w.astype(mx.float32))
+        sc_np = np.asarray(router_scores.astype(mx.float32)) if router_scores is not None else None
+        for rr in range(B_rows):
+            t2m, bm = compute_logit_margins(sc_np[rr], topk) if sc_np is not None else (None, None)
+            rec.add(
+                make_replay_record(
+                    model_family="deepseek",
+                    mode=("invariant" if use_inv else ("replay" if replay_override is not None else rec.mode)),
+                    step=step_idx,
+                    layer=layer_idx,
+                    layer_key=ffn.key,
+                    row=rr,
+                    wave=wave_idx,
+                    logical_experts=idx_np[rr].tolist(),
+                    route_weights=w_np[rr].tolist(),
+                    physical_slots=rec_slots[rr].tolist(),
+                    gather_qmm_shape=rec_shape,
+                    reduction_order=[[e, c_idx] for e, c_idx in rec_order[rr]],
+                    top2_logit_margin=t2m,
+                    boundary_logit_margin=bm,
+                )
+            )
     return y
 
 
@@ -866,7 +1134,8 @@ def _hc_post_rows(x, residual, post, comb):
 HC_FAST = os.environ.get("BT_HC_FAST", "1") == "1"
 
 
-def _block(blk, x, pre_mix, p, bs, layer, sh, next_target=None):
+def _block(blk, x, pre_mix, p, bs, layer, sh, next_target=None, *,
+           invariant: bool | None = None, step_idx: int = -1, wave_idx: int = 0):
     eps = blk.a.norm_eps
     hc_post = _hc_post_rows if HC_FAST else blk.hc_post
     t = time.perf_counter()
@@ -884,16 +1153,29 @@ def _block(blk, x, pre_mix, p, bs, layer, sh, next_target=None):
     t = _timed("mHC mixes", t, ffn_pre, ffn_post, ffn_comb)
     h = rms_norm(blk.hc_pre(x, attn_pre), blk.ffn_norm, eps)
     t = _timed("mHC pre + norm", t, h)
+    use_inv = INVARIANT_MOE if invariant is None else bool(invariant)
+    replay_override = None
+    if _ACTIVE_REPLAY is not None:
+        replay_override = _ACTIVE_REPLAY.get((step_idx, blk.ffn.key, wave_idx))
+        if replay_override is None:
+            replay_override = _ACTIVE_REPLAY.get((step_idx, blk.ffn.key))
     if _MOE_HOOK is not None:
         h = _MOE_HOOK(blk.ffn, h, layer)
     elif ROWWISE_MOE:  # diagnostic: the single-sequence decode path, one row at a time
         h = mx.concatenate([blk.ffn(h[r:r + 1]) for r in range(h.shape[0])])
-    elif h.shape[0] == 1 or not hasattr(blk.ffn.experts, "get_slots"):
+    elif (not use_inv and _ACTIVE_RECORDER is None and replay_override is None and h.shape[0] == 1) or not hasattr(blk.ffn.experts, "get_slots"):
         h = blk.ffn(h)
     else:
-        w, idx, xq, y = blk.ffn._rs_c(h, blk.ffn._bias(h, None))
+        bias = blk.ffn._bias(h, None)
+        w, idx, xq, y = blk.ffn._rs_c(h, bias)
+        router_scores = None
+        if _ACTIVE_RECORDER is not None and hasattr(blk.ffn, "gate_w"):
+            router_scores = mx.sqrt(mx.logaddexp(h.astype(mx.float32) @ blk.ffn.gate_w.T, 0.0)) + bias
         h = _moe_rows(blk.ffn, h, xq, w, np.array(idx).astype(np.int64), y,
-                      last_ids=bs.last_ids, next_target=next_target).astype(h.dtype)
+                      last_ids=bs.last_ids, next_target=next_target,
+                      invariant=use_inv, step_idx=step_idx, wave_idx=wave_idx,
+                      layer_idx=layer, router_scores=router_scores,
+                      replay_override=replay_override).astype(h.dtype)
     t = _timed("moe (router, shared, routed + SSD)", t, h)
     x = hc_post(h, residual, ffn_post, ffn_comb)
     _timed("mHC post", t, x)
@@ -915,7 +1197,8 @@ def step_begin(model, bs: BatchState, tokens):
 
 
 def step_layers(model, bs: BatchState, h, pre_mix, sh: Shared, hash_ids, lo: int, hi: int,
-                next_target: tuple[str, list[int] | None] | None = None):
+                next_target: tuple[str, list[int] | None] | None = None, *,
+                invariant: bool | None = None, step_idx: int = -1, wave_idx: int = 0):
     """Layers [lo, hi) at position bs.pos; advances bs.pos. -> (h, pre_mix)"""
     a, p = model.a, bs.pos
     for i in range(lo, hi):
@@ -924,7 +1207,8 @@ def step_layers(model, bs: BatchState, h, pre_mix, sh: Shared, hash_ids, lo: int
             h = layer.engram(h, hash_ids[:, a.engram_layer_ids.index(i)], None)
         _readahead(layer.ffn, bs)
         nxt = (model.layers[i + 1].ffn.key, bs.last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else next_target
-        h, pre_mix = _block(layer, h, pre_mix, p, bs, i, sh, next_target=nxt)
+        h, pre_mix = _block(layer, h, pre_mix, p, bs, i, sh, next_target=nxt,
+                            invariant=invariant, step_idx=step_idx, wave_idx=wave_idx)
     bs.pos = p + 1
     return h, pre_mix
 

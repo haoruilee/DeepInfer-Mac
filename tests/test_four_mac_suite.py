@@ -102,6 +102,28 @@ def test_ssd_report_reproduces_published_matched_pairs():
     assert geometric_mean(ratios) == pytest.approx(1.275540791, rel=1e-8)
 
 
+def test_compare_pipeline_reports_first_step_full_and_first_divergence():
+    import numpy as np
+    from experiments.four_mac.report import compare_pipeline
+
+    meta = {"input_ids": [1, 2], "reserve_input_ids": [], "temp": 0.0, "seed": 7}
+    sa = {(0, 0): np.array([10, 20, 30]), (0, 1): np.array([11, 21, 31])}
+    sb = {(0, 0): np.array([10, 99, 30]), (0, 1): np.array([11, 21, 88])}
+    res = compare_pipeline((meta, sa), (meta, sb))
+    assert res["matched"] is True
+    assert res["exact_ids"] is False
+    assert res["first_step_matching_ids"] == 2
+    assert res["first_step_total_ids"] == 2
+    assert res["first_step_exact"] is True
+    assert res["matching_ids"] == 4
+    assert res["total_ids"] == 6
+    assert res["first_divergence"] == {"row_key": [0, 0], "step": 1, "a": 20, "b": 99}
+
+    same = compare_pipeline((meta, sa), (meta, sa))
+    assert same["exact_ids"] is True
+    assert same["first_divergence"] is None
+
+
 def test_worker_exits_with_controller_channel_open(tmp_path):
     node = dict(name="local", models={}, pythonpath=[])
     dest = tmp_path/"attempt"
