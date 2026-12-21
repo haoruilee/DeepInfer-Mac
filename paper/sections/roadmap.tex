@@ -36,10 +36,10 @@ Item & Mechanism & Measured M4 delta (vs.\ control) & Exactness / traffic & Defa
 \textbf{\#24} & Key-parallel short-query decode & $-$\RMShortSixFivePct{}\% / $-$\RMShortTwoSixPct{}\% p50 ($-$\RMShortSixFivePFivePct{}\% / $-$\RMShortTwoSixPFivePct{}\% p95) & Exact IDs (65\,K / 262\,K) & Enabled \\
 \textbf{\#02} & 64-tok incremental Q8 page bundle & 1.00$\times$ write amp.\ (4,608 pages, 0 COW) & 158/158 IDs, byte-eq.\ split & Opt-in \\
 \textbf{\#06} & Fused \texttt{dequant\_q8+SDPA} (54.9\,K) & $-$\RMQFiftyFourPct{}\% (\RMQSixScalarMs{}\,$\to$\,\RMQSixFusedMs{}\,ms vs.\ scalar) & \texttt{diff}=0.0, $-$\RMQFiftyFourPeakPct{}\% peak & Opt-in \\
-\textbf{\#08} & Fused cascade LSE merge (27/55\,K) & $-$\RMCascTwoSevenPct{}\% / $-$\RMCascFiftyFourPct{}\% kernel vs.\ PA & \texttt{diff}$\le 7.6\!\times\!10^{-6}$, 158/158 IDs & Opt-in \\
-\textbf{\#11} & Ragged valid-only split-KV & $-$\RMSplitBFPct{}\% BF16 ($-$\RMSplitBFNonePct{}\% vs.\ \texttt{none}), $-$\RMSplitQEightPct{}\% Q8 & \texttt{diff}$\le 7.6\!\times\!10^{-6}$ (skewed mix) & Opt-in \\
+\textbf{\#08} & Fused cascade LSE merge (27/55\,K) & $-$\RMCascTwoSevenPct{}\% / $-$\RMCascFiftyFourPct{}\% kernel vs.\ PA & \texttt{diff<=7.6e-6}, 158/158 IDs & Opt-in \\
+\textbf{\#11} & Ragged valid-only split-KV & $-$\RMSplitBFPct{}\% BF16 ($-$\RMSplitBFNonePct{}\% vs.\ \texttt{none}), $-$\RMSplitQEightPct{}\% Q8 & \texttt{diff<=7.6e-6} (skewed mix) & Opt-in \\
 \textbf{\#21} & Stable grouped MoE (32-hot, 16/32r) & $-$\RMMoESixteenPct{}\% / $-$\RMMoEThirtyTwoPct{}\% vs.\ ungrouped & \texttt{diff}=0.0; 1r $+9.3\%$ gated & Opt-in \\
-\textbf{\#05} & Canonical FP32 MoE invariance & 6/6 perms \texttt{bit\_exact} (vs.\ $1.5\!\times\!10^{-4}$ base) & Schema-v1 replay JSONL & Opt-in \\
+\textbf{\#05} & Canonical FP32 MoE invariance & 6/6 perms \texttt{bit\_exact} (vs.\ \texttt{1.5e-4} base) & Schema-v1 replay JSONL & Opt-in \\
 \textbf{\#30} & Byte-gated gap coalescing (256\,KiB) & Qwen L12 $-$\RMSubQwenGatedPct{}\%; DS L20 $-$\RMSubDSGatedPct{}\% (was $+$\RMSubDSUnguardedPct{}\%) & 0 gap B on DS L20; exact & 256\,KiB cap \\
 \midrule
 \#01 & Chunked dense Top-512 (4\,K / 8\,K) & $+$\RMChunkTwoSixPct{}\%--\RMChunkOneThreePct{}\% ($+4.6$--$6.9\%$ @ 8\,K) & $-58$--$77\%$ peak (block $-95\%$) & Off (\texttt{tiled}) \\
