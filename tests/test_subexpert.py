@@ -168,6 +168,14 @@ def test_subexpert_gap_discard_and_lossless_group_permutation(tmp_path):
         (0, 4, [0, 2, 3]),
         (6, 1, [0]),
     ]
+    # Byte gate keeps small gaps (144 KiB <= 256 KiB, e.g. Qwen L12) and splits
+    # large gaps (560 KiB > 256 KiB, e.g. DeepSeek L20) to avoid NVMe read amplification.
+    assert coalesce_tile_runs_with_gaps(
+        [0, 2, 3], max_gap_tiles=1, tile_stride_bytes=144 * 1024, max_gap_bytes=256 * 1024
+    ) == [(0, 4, [0, 2, 3])]
+    assert coalesce_tile_runs_with_gaps(
+        [0, 2, 3], max_gap_tiles=1, tile_stride_bytes=560 * 1024, max_gap_bytes=256 * 1024
+    ) == [(0, 1, [0]), (2, 2, [0, 1])]
     layout = F.ExpertLayout(4, 4, 4, dim=256, inter=256)
     src = tmp_path / "L12_orig.bin"
     dst_plain = tmp_path / "L12_plain.bin"

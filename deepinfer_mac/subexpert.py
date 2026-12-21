@@ -447,15 +447,23 @@ def coalesce_tile_runs(tiles: list[int]) -> list[tuple[int, int]]:
     return runs
 
 
+DEFAULT_MAX_GAP_BYTES = 256 * 1024
+
+
 def coalesce_tile_runs_with_gaps(
     tiles: list[int],
     *,
     max_gap_tiles: int = 0,
+    tile_stride_bytes: int = 0,
+    max_gap_bytes: int | None = None,
 ) -> list[tuple[int, int, list[int]]]:
     """Group sorted tile IDs into `(start_tile, span_length, active_offsets)` runs (#30).
 
     When `max_gap_tiles > 0`, runs separated by at most `max_gap_tiles` skipped tiles
     are merged so one `preadv` reads across the small gap into a separate discard buffer.
+    If `max_gap_bytes` is set with `tile_stride_bytes > 0`, gaps exceeding
+    `max_gap_bytes` are kept separate so large-tile layers (e.g. DeepSeek L20,
+    ~560 KiB/tile) do not amplify NVMe traffic beyond syscall savings.
     """
     if not tiles:
         return []
@@ -464,7 +472,11 @@ def coalesce_tile_runs_with_gaps(
     start = prev = ordered[0]
     active = [0]
     for t in ordered[1:]:
-        if t - prev - 1 <= max_gap_tiles:
+        gap_tiles = t - prev - 1
+        gap_ok = gap_tiles <= max_gap_tiles
+        if gap_ok and gap_tiles > 0 and max_gap_bytes is not None and tile_stride_bytes > 0:
+            gap_ok = gap_tiles * tile_stride_bytes <= max_gap_bytes
+        if gap_ok:
             active.append(t - start)
             prev = t
         else:
@@ -536,11 +548,13 @@ class SubExpertStore:
         threads: int = 8,
         nocache: bool = True,
         max_gap_tiles: int = 0,
+        max_gap_bytes: int | None = DEFAULT_MAX_GAP_BYTES,
     ):
         self.paths = {k: Path(p) for k, p in paths.items()}
         self.sub_layouts = dict(sub_layouts)
         self.nocache = nocache
         self.max_gap_tiles = max(0, int(max_gap_tiles))
+        self.max_gap_bytes = None if max_gap_bytes is None else max(0, int(max_gap_bytes))
         self.fds: dict[str, int] = {}
         self._fd_lock = threading.Lock()
         self._gap_local = threading.local()
@@ -720,7 +734,10 @@ class SubExpertStore:
                     protected.add(sl)
                     miss_tiles.append(t)
             for start_t, span_len, active_offsets in coalesce_tile_runs_with_gaps(
-                miss_tiles, max_gap_tiles=self.max_gap_tiles
+                miss_tiles,
+                max_gap_tiles=self.max_gap_tiles,
+                tile_stride_bytes=sub.tile_stride,
+                max_gap_bytes=self.max_gap_bytes,
             ):
                 offset_to_slot = {off: slot_map[(e, start_t + off)] for off in active_offsets}
                 jobs.append((e, start_t, span_len, offset_to_slot))
