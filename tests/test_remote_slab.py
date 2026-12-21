@@ -105,3 +105,88 @@ def test_remote_slab_server_close_severs_live_accepted_sockets(tmp_path):
     finally:
         donor.close()
         store.close()
+
+
+def test_parallel_split_scheduler_and_activation_priority(tmp_path):
+    """#09: split policy distributes directory hits across bounded local/remote queues
+    with byte-identical records and yields to activation traffic."""
+    store, data, lay = _build_synthetic_store(tmp_path, n_experts=24, slots=24)
+    donor = ExpertCacheServer("127.0.0.1", 0, budget_bytes=64 << 20)
+    assert donor.preload_checkpoint(tmp_path, layers=["L00"], experts_per_layer=range(24)) == 24
+    donor.start()
+    client = RemoteExpertClient("127.0.0.1", donor.port, max_conns=4, timeout_s=1.0)
+    store.attach_remote(client, own=True, remote_threads=2)
+    try:
+        store.set_remote_policy("split")
+        slab, slots = store.get_slots("L00", list(range(8)))
+        for e, sl in zip(range(8), slots, strict=True):
+            _verify_slot_bytes(slab, sl, data[e], lay)
+        assert store.stats["split_local_count"] + store.stats["split_remote_count"] == 8
+        assert store.stats["remote_bytes"] + store.stats["ssd_bytes"] == 8 * lay.nbytes
+
+        # Static 50:50 split over a coalesced run (split ahead of submission)
+        store.COALESCE_IO = True
+        store.MAX_COALESCE_RUN = 8
+        store.set_remote_policy("static", static_remote_ratio=0.5)
+        r_before = store.stats["split_remote_count"]
+        l_before = store.stats["split_local_count"]
+        slab, slots = store.get_slots("L00", list(range(8, 16)))
+        for e, sl in zip(range(8, 16), slots, strict=True):
+            _verify_slot_bytes(slab, sl, data[e], lay)
+        assert store.stats["split_remote_count"] - r_before == 4
+        assert store.stats["split_local_count"] - l_before == 4
+
+        # Activation priority forces expert reads to local NVMe
+        client.set_activation_priority(True)
+        r_before = store.stats["remote_hits"]
+        s_before = store.stats["ssd_bytes"]
+        slab, slots = store.get_slots("L00", [16, 17, 18, 19])
+        for e, sl in zip([16, 17, 18, 19], slots, strict=True):
+            _verify_slot_bytes(slab, sl, data[e], lay)
+        assert store.stats["remote_hits"] == r_before
+        assert store.stats["ssd_bytes"] - s_before == 4 * lay.nbytes
+        assert store.stats["split_activation_yields"] >= 4
+    finally:
+        donor.close()
+        store.close()
+
+
+def test_remote_partial_packet_failure_aborts_and_fully_overwrites_from_ssd(tmp_path):
+    """#09 strict correctness: if remote writer corrupts part of a slot then fails,
+    the store must abort that writer and completely overwrite the slot from local SSD."""
+    store, data, lay = _build_synthetic_store(tmp_path, n_experts=12, slots=24)
+
+    class _PartialCorruptRemote:
+        _degraded = False
+
+        def __init__(self):
+            self.aborted = 0
+
+        def contains(self, key, e):
+            return True
+
+        def allows_expert_traffic(self):
+            return True
+
+        def estimate_bw_and_fixed(self):
+            return 10.0e9, 0.0  # force split scheduler to pick remote
+
+        def fetch_into(self, key, e, iovecs, expected_bytes, offset=0, *, cancel_event=None):
+            # Simulate torn partial packet: scribble 0xAA into the first bytes then fail.
+            mv = iovecs[0]
+            mv[: min(len(mv), 32)] = b"\xAA" * min(len(mv), 32)
+            return False
+
+    fake = _PartialCorruptRemote()
+    store.attach_remote(fake, own=False, remote_threads=2)
+    store.set_remote_policy("split")
+    try:
+        slab, slots = store.get_slots("L00", [0, 1, 2, 3])
+        for e, sl in zip([0, 1, 2, 3], slots, strict=True):
+            _verify_slot_bytes(slab, sl, data[e], lay)
+        assert store.stats["remote_abort_recoveries"] == 4
+        assert store.stats["remote_fallbacks"] == 4
+        assert store.stats["ssd_bytes"] == 4 * lay.nbytes
+    finally:
+        store.close()
+
