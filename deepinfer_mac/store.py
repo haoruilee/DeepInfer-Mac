@@ -197,6 +197,18 @@ class ExpertStore:
         self._rate: dict[tuple[str, int], tuple[float, int]] = {}  # decayed use rate, its sweep
         self._lam = 0.5 ** (1 / self.CYCLE_HALF_LIFE)
         self._p0 = max_request / document.get("n_experts", 384)
+        # Per-sweep exact term cache (Issue #12 comment #14): caches n * (1 - p) / p for the
+        # current `_sweep` and per-layer cycle distances for the current `_at`, invalidated on
+        # `_touch`, `commit_routes`, `clear_cache`, `replan_for_keys`, or sweep/pos/lam changes.
+        self._cycle_term: dict[tuple[str, int], float] = {}
+        self._cycle_sweep: int = -1
+        self._cycle_n: int = -1
+        self._cycle_lam: float = self._lam
+        self._cycle_p0: float = self._p0
+        self._cycle_default_term: float = 0.0
+        self._layer_dist: dict[str, int] = {}
+        self._layer_dist_at: int | None = None
+        self._layer_dist_n: int = -1
 
     # -- IO
 
@@ -687,20 +699,160 @@ class ExpertStore:
                 "wait_saved_ms_per_gib": score,
             }
 
+    def invalidate_victim_cache(self) -> None:
+        """Invalidate cached per-sweep cycle terms and layer distances."""
+        self._cycle_term.clear()
+        self._cycle_sweep = -1
+        self._layer_dist.clear()
+        self._layer_dist_at = None
+
+    def _sync_victim_caches_locked(self):
+        """Ensure per-sweep `n * (1 - p) / p` cache and per-layer distance map match current state."""
+        n = len(self._pos)
+        sweep = self._sweep
+        lam = self._lam
+        p0 = self._p0
+        if (
+            self._cycle_sweep != sweep
+            or self._cycle_n != n
+            or self._cycle_lam != lam
+            or self._cycle_p0 != p0
+        ):
+            self._cycle_term.clear()
+            self._cycle_sweep = sweep
+            self._cycle_n = n
+            self._cycle_lam = lam
+            self._cycle_p0 = p0
+            p0_clamped = p0 if p0 > 1e-4 else 1e-4
+            self._cycle_default_term = n * (1.0 - p0_clamped) / p0_clamped
+        at = self._at
+        if self._layer_dist_at != at or self._layer_dist_n != n:
+            self._layer_dist = {k: ((pos - at) % n or n) for k, pos in self._pos.items()}
+            self._layer_dist_at = at
+            self._layer_dist_n = n
+        return n, sweep, lam, self._cycle_default_term, self._cycle_term, self._layer_dist
+
     def _cost_victims(self, candidates, limit):
-        """Evict candidates saving the fewest ms of wait per GiB of slot footprint (#23)."""
-        return heapq.nsmallest(limit, candidates, key=lambda item: self._wait_saved_per_gib_locked(item[0]))
+        """Evict candidates saving the fewest ms of wait per GiB of slot footprint (#23).
+        Reuses the per-sweep `enu` cache and hoists per-layer factors out of the scan."""
+        if not candidates or limit <= 0:
+            return []
+        n, sweep, lam, default_term, term_cache, dist_map = self._sync_victim_caches_locked()
+        rate_get = self._rate.get
+        term_get = term_cache.get
+        rc = self.remote_client
+        rc_contains = rc.contains if rc is not None else None
+        congested = self._remote_congested_locked() if rc is not None else False
+        remote_hit_factor = 0.90 if congested else 0.35
+
+        layer_meta: dict[str, tuple[int, float, float, float]] = {}
+        for item in candidates:
+            lk = item[0][0]
+            if lk not in layer_meta:
+                read_ms = self._layer_read_ms_locked(lk)
+                lead_dq = self._layer_lead_times.get(lk)
+                if lead_dq:
+                    avg_lead_ms = (sum(lead_dq) / len(lead_dq)) * 1e3
+                    timeliness = max(0.5, 1.0 - 0.5 * min(1.0, avg_lead_ms / max(read_ms, 1e-3)))
+                else:
+                    timeliness = 1.0
+                slot_gib = max(self.layouts[lk].stride / (1 << 30), 1e-9)
+                layer_meta[lk] = (dist_map[lk], read_ms, timeliness, slot_gib)
+
+        def score_item(item):
+            k = item[0]
+            lk, e = k
+            term = term_get(k)
+            if term is None:
+                entry = rate_get(k)
+                if entry is None:
+                    term = default_term
+                else:
+                    r, t = entry
+                    p = r * lam ** (sweep - t)
+                    if p < 1e-4:
+                        p = 1e-4
+                    term = n * (1.0 - p) / p
+                    term_cache[k] = term
+            dist, read_ms, timeliness, slot_gib = layer_meta[lk]
+            rf = remote_hit_factor if (rc_contains is not None and rc_contains(lk, e)) else 1.0
+            return (read_ms * rf * timeliness) / ((dist + term) * slot_gib)
+
+        if limit == 1:
+            best_item = candidates[0]
+            best_score = score_item(best_item)
+            for item in candidates[1:]:
+                s = score_item(item)
+                if s < best_score:
+                    best_score = s
+                    best_item = item
+            return [best_item]
+        return heapq.nsmallest(limit, candidates, key=score_item)
 
     def _cycle_victims(self, candidates, limit):
         """The candidate with the largest expected next use, in layers: its layer comes round in
         `dist` layers and then routes to it with probability p (a decayed use rate), so
-        E = dist + n (1 - p) / p."""
-        n = len(self._pos)
+        E = dist + n (1 - p) / p.
+
+        Reuses per-sweep probability terms and per-layer distances while preserving exact
+        floating-point scores and oldest-first tie-breaking (Issue #12 comment #14)."""
+        if not candidates or limit <= 0:
+            return []
+        n, sweep, lam, default_term, term_cache, dist_map = self._sync_victim_caches_locked()
+        rate_get = self._rate.get
+        term_get = term_cache.get
+
+        if limit == 1:
+            best_item = candidates[0]
+            bk = best_item[0]
+            bt = term_get(bk)
+            if bt is None:
+                entry = rate_get(bk)
+                if entry is None:
+                    bt = default_term
+                else:
+                    r, t = entry
+                    p = r * lam ** (sweep - t)
+                    if p < 1e-4:
+                        p = 1e-4
+                    bt = n * (1.0 - p) / p
+                    term_cache[bk] = bt
+            best_score = dist_map[bk[0]] + bt
+            for item in candidates[1:]:
+                k = item[0]
+                term = term_get(k)
+                if term is None:
+                    entry = rate_get(k)
+                    if entry is None:
+                        term = default_term
+                    else:
+                        r, t = entry
+                        p = r * lam ** (sweep - t)
+                        if p < 1e-4:
+                            p = 1e-4
+                        term = n * (1.0 - p) / p
+                        term_cache[k] = term
+                score = dist_map[k[0]] + term
+                if score > best_score:
+                    best_score = score
+                    best_item = item
+            return [best_item]
 
         def enu(item):
             k = item[0]
-            p = self._p(k)
-            return ((self._pos[k[0]] - self._at) % n or n) + n * (1 - p) / p
+            term = term_get(k)
+            if term is None:
+                entry = rate_get(k)
+                if entry is None:
+                    term = default_term
+                else:
+                    r, t = entry
+                    p = r * lam ** (sweep - t)
+                    if p < 1e-4:
+                        p = 1e-4
+                    term = n * (1.0 - p) / p
+                    term_cache[k] = term
+            return dist_map[k[0]] + term
 
         return heapq.nlargest(limit, candidates, key=enu)
 
@@ -725,9 +877,15 @@ class ExpertStore:
     def _touch(self, key: str, ids) -> None:
         """Advance the sweep clock and the use rates (lock held)."""
         self._advance(key)
+        lam = self._lam
+        one_minus_lam = 1.0 - lam
+        sweep = self._sweep
+        rate = self._rate
+        term_pop = self._cycle_term.pop
         for e in ids:
             k = (key, e)
-            self._rate[k] = (self._p(k) * self._lam + (1 - self._lam), self._sweep)
+            rate[k] = (self._p(k) * lam + one_minus_lam, sweep)
+            term_pop(k, None)
 
     def commit_routes(self, routes, count):
         """Record logical accepted inputs after a jointly verified block.
@@ -745,6 +903,8 @@ class ExpertStore:
                         k = (key, int(e))
                         self._rate[k] = (self._p_at(k, t) * self._lam + (1 - self._lam), t)
             self._sweep = base + count - 1
+            self._cycle_term.clear()
+            self._cycle_sweep = -1
 
     def release_completed(self):
         """Release lazy compute pins after the caller has evaluated the target output."""
@@ -843,6 +1003,7 @@ class ExpertStore:
             ordered = sorted(sub, key=lambda k: (not k.startswith("L"), k))
             self._pos = {k: i for i, k in enumerate(ordered)}
             self._sweep, self._at = 0, -1
+            self.invalidate_victim_cache()
         gc.collect()
         mx.clear_cache()
 
@@ -1588,6 +1749,7 @@ class ExpertStore:
                 self._cw_ema.clear()
             self._rate.clear()
             self._sweep, self._at = 0, -1
+            self.invalidate_victim_cache()
             for slab in set(self.slabs.values()):
                 slab.lru.clear()
                 slab.free = list(range(slab.slots))

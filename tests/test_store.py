@@ -569,4 +569,70 @@ def test_wait_time_saving_cost_eviction_and_hysteresis_anchors(big_store):
         s.remote_client = None
 
 
+def test_cycle_and_cost_victims_cache_matches_naive_exact(tmp_path):
+    """Issue #12 comment #14: cached per-sweep `_cycle_victims` and `_cost_victims` must match
+    naive full-sort references identically across ties, anchors, touches, and commits."""
+    import heapq
+
+    lay = F.ExpertLayout(2, 2, 3, dim=128, inter=64)
+    (tmp_path / "experts").mkdir()
+    layers = [f"L{i:02d}" for i in range(6)]
+    rng = np.random.default_rng(7)
+    for k in layers:
+        rng.integers(0, 256, size=(20, lay.stride), dtype=np.uint8).tofile(tmp_path / "experts" / f"{k}.bin")
+    (tmp_path / "layout.json").write_text(json.dumps({"experts": {k: lay.to_json() for k in layers}}))
+    s = ExpertStore(tmp_path, budget_bytes=96 * lay.stride)
+
+    class _FakeRemote:
+        _degraded = False
+        _activation_priority = False
+
+        def contains(self, key, e):
+            return (e % 3) == 0
+
+    def naive_cycle(candidates, limit):
+        n = len(s._pos)
+
+        def enu(item):
+            k = item[0]
+            p = s._p(k)
+            return ((s._pos[k[0]] - s._at) % n or n) + n * (1 - p) / p
+
+        return heapq.nlargest(limit, candidates, key=enu)
+
+    def naive_cost(candidates, limit):
+        return heapq.nsmallest(limit, candidates, key=lambda item: s._wait_saved_per_gib_locked(item[0]))
+
+    try:
+        candidates = [((layers[i % len(layers)], i // len(layers)), i) for i in range(96)]
+        # Mix seen, unseen (prior ties), and multi-sweep rates
+        s._touch("L00", [0, 1, 2])
+        s._touch("L02", [1, 3, 5])
+        s.commit_routes({"L01": [[0, 2], [4, 6]], "L03": [[1], [3]]}, 2)
+        s.update_anchors("L00", [0, 1])
+
+        for at_layer in layers:
+            s._advance(at_layer)
+            s._touch(at_layer, [0, 2, 7])
+            for limit in (1, 3, 6, 12):
+                assert s._cycle_victims(candidates, limit) == naive_cycle(candidates, limit)
+            for remote_mode in (None, False, True):
+                if remote_mode is None:
+                    s.remote_client = None
+                else:
+                    rc = _FakeRemote()
+                    rc._activation_priority = remote_mode
+                    s.remote_client = rc
+                for limit in (1, 3, 6, 12):
+                    assert s._cost_victims(candidates, limit) == naive_cost(candidates, limit)
+        # Verify clear_cache resets victim cache cleanly
+        s.clear_cache()
+        assert s._cycle_victims(candidates, 4) == naive_cycle(candidates, 4)
+        assert s._cost_victims(candidates, 4) == naive_cost(candidates, 4)
+    finally:
+        s.remote_client = None
+        s.close()
+
+
+
 
