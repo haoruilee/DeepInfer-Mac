@@ -253,11 +253,11 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     k_eff = min(k, T)
     if k_eff <= 0:
         return mx.full((R, target_w), -1, dtype=mx.int32)
-    if R <= 4 and T >= 32768 and k_eff <= 512:
-        # A single long row otherwise serializes both histogram passes and
-        # the ordered scan on one threadgroup. A global winner must survive
-        # its contiguous partition. Concatenate in position order for ties.
-        parts = min(32, (T + 8191) // 8192)
+    if R <= 8 and T >= 32768 and k_eff <= 512:
+        # Small decode batches (R <= 8) otherwise serialize histogram passes
+        # on only 1..8 threadgroups. Partition along the key axis so every
+        # global winner survives its contiguous slice in global ID order.
+        parts = min(32 if R <= 4 else 16, (T + 8191) // 8192)
         width = (T + parts - 1) // parts
         offsets = mx.arange(parts, dtype=mx.int32) * width
         limits = mx.clip(mx.minimum(visible.astype(mx.int32), T)[:, None] - offsets, 0, width)
@@ -2444,6 +2444,344 @@ def _dense_chunked_topk(
 
 
 @lru_cache(maxsize=None)
+def _fused_screen_dot_ballot_kernel():
+    """Fused `simdgroup_bfloat8x8` screen dot-product -> upper bound -> `simd_ballot` bitmap (#22).
+
+    Eliminates the `[R, P, KT]` intermediate BF16 tensor write/read by computing 8-key dot
+    tiles in registers/threadgroup memory and emitting uint32 `keep_words` directly.
+    Rounds each dot to BF16 before ReLU/weight multiplication and applies the same conservative
+    upward guard (`fabs(acc) * 3e-6 + 1e-7`) so zero keys can be false-dropped.
+    """
+    src = """
+        uint blk_x = threadgroup_position_in_grid.x; // 1 word = 32 keys per threadgroup (4 sgs * 8 keys)
+        uint r = threadgroup_position_in_grid.y;
+        uint tid = thread_position_in_threadgroup.x; // 0..127
+        uint sg = tid >> 5;                          // 0..3
+        uint lane = tid & 31;                        // 0..31
+
+        int KT = kt_param[0];
+        int t0 = t0_param[0];
+        int P = q_scr_shape[1];
+        int P_anc = P - 2;
+        int n_words = (KT + 31) >> 5;
+        if ((int)blk_x >= n_words) return;
+
+        int tg_base = t0 + (int)blk_x * 32;
+        int vis = visible[r];
+        if (tg_base >= vis) {
+            if (tid == 0) out_words[(size_t)r * n_words + blk_x] = 0u;
+            return;
+        }
+        if (admit[r] == 0) {
+            uint m = 0u;
+            if (tid == 0) {
+                int lim = min(32, min(KT - (int)blk_x * 32, vis - tg_base));
+                for (int b = 0; b < lim; b++) {
+                    if (is_hot[tg_base + b] == 0) m |= (1u << (uint)b);
+                }
+                out_words[(size_t)r * n_words + blk_x] = m;
+            }
+            return;
+        }
+
+        // Load 8 keys for this simdgroup into threadgroup memory (4 sgs * 8 keys = 32 keys = 1 uint32 word).
+        threadgroup bfloat k_sh[4][8 * 128];
+        threadgroup bfloat q_tail[4][8 * 8];
+        threadgroup float dots_sh[4][8 * 8];
+        threadgroup float acc_sh[4][8];
+        threadgroup uint sg_word[4];
+
+        int k_group_local = (int)blk_x * 32 + (int)sg * 8;
+        int k_group_global = t0 + k_group_local;
+        for (uint g = 0; g < 4; g++) {
+            uint idx_u4 = lane + g * 32;
+            uint key_sub = idx_u4 >> 4; // 0..7
+            uint col_u4 = idx_u4 & 15;  // 0..15
+            int tl_k = k_group_local + (int)key_sub;
+            int tg_k = k_group_global + (int)key_sub;
+            threadgroup uint4* dst = reinterpret_cast<threadgroup uint4*>(k_sh[sg] + key_sub * 128 + col_u4 * 8);
+            if (tl_k < KT && tg_k < vis) {
+                *dst = *reinterpret_cast<const device uint4*>(k_slab + (size_t)tl_k * 128 + col_u4 * 8);
+            } else {
+                *dst = uint4(0u);
+            }
+        }
+        if (lane < 8) {
+            acc_sh[sg][lane] = eps_floor[r] + ((k_group_global + (int)lane < vis && k_group_local + (int)lane < KT)
+                               ? (g_rho[r] * k_rho_slab[k_group_global + (int)lane]) : 0.0f);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        const device bfloat* q_row = q_scr + ((size_t)r * P) * 128;
+        const device float* we_ptr = w_exact + (size_t)r * P_anc;
+        const device float* wc_ptr = w_cone + (size_t)r * P_anc;
+        float c_sc = c_scale[r];
+        float u_sc = u_scale[r];
+        float tp = tau_pre[r];
+
+        // Process P screen rows in 8-row matrix strips using simdgroup_bfloat8x8.
+        for (int p0 = 0; p0 < P; p0 += 8) {
+            int valid_p = min(8, P - p0);
+            simdgroup_float8x8 acc_m(0.0f);
+            for (int d = 0; d < 128; d += 8) {
+                simdgroup_bfloat8x8 a_m, b_m;
+                if (valid_p == 8) {
+                    simdgroup_load(a_m, q_row + (size_t)p0 * 128 + d, 128);
+                } else {
+                    for (uint i = lane; i < 8 * 8; i += 32) {
+                        int pr = (int)(i >> 3);
+                        int dc = (int)(i & 7);
+                        q_tail[sg][pr * 8 + dc] = (pr < valid_p) ? q_row[(size_t)(p0 + pr) * 128 + d + dc] : static_cast<bfloat>(0.0f);
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    simdgroup_load(a_m, q_tail[sg], 8);
+                }
+                simdgroup_load(b_m, k_sh[sg] + d, 128, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(acc_m, a_m, b_m, acc_m);
+            }
+            simdgroup_store(acc_m, dots_sh[sg], 8);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+
+            if (lane < 8) {
+                float cur = acc_sh[sg][lane];
+                for (int pp = 0; pp < valid_p; pp++) {
+                    int p = p0 + pp;
+                    float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][pp * 8 + lane]));
+                    if (p < P_anc) {
+                        float dp = max(d_bf, 0.0f);
+                        float exact_t = static_cast<float>(static_cast<bfloat>(dp * we_ptr[p]));
+                        cur += exact_t + dp * wc_ptr[p];
+                    } else if (p == P - 2) {
+                        if (c_sc >= 0.0f) cur += c_sc * d_bf;
+                        else cur += c_sc * max(d_bf, 0.0f);
+                    } else {
+                        cur -= u_sc * max(d_bf, 0.0f);
+                    }
+                }
+                acc_sh[sg][lane] = cur;
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        if (lane < 8) {
+            int tl_k = k_group_local + (int)lane;
+            int tg_k = k_group_global + (int)lane;
+            bool keep = false;
+            if (tl_k < KT && tg_k < vis && is_hot[tg_k] == 0) {
+                float acc = acc_sh[sg][lane];
+                acc += fabs(acc) * 3e-6f + 1e-7f;
+                keep = !(acc < tp);
+            }
+            simd_vote vote = simd_ballot(keep);
+            if (lane == 0) {
+                sg_word[sg] = static_cast<uint>(simd_vote::vote_t(vote) & 0xFFu);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            out_words[(size_t)r * n_words + blk_x] =
+                sg_word[0] | (sg_word[1] << 8) | (sg_word[2] << 16) | (sg_word[3] << 24);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_fused_screen_dot_ballot_bf16",
+        input_names=[
+            "q_scr", "k_slab", "w_exact", "w_cone", "c_scale", "u_scale", "g_rho", "eps_floor",
+            "admit", "tau_pre", "k_rho_slab", "is_hot", "visible", "t0_param", "kt_param",
+        ],
+        output_names=["out_words"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
+class CandidateWorkspace:
+    """Reusable per-execution-slot candidate workspace across non-overlapping layers (#20).
+
+    Tracks live ownership so concurrent callers never alias an in-use buffer, and records
+    peak simultaneous live temporary bytes for memory-budget verification.
+    """
+
+    def __init__(self, slot_id: int = 0):
+        self.slot_id = int(slot_id)
+        self.in_use = False
+        self.owner_layer: int | None = None
+        self.pool_ids: mx.array | None = None
+        self.pool_scores: mx.array | None = None
+        self.pool_rows: int = 0
+        self.pool_cap: int = 0
+        self.peak_live_bytes: int = 0
+        self.reused_calls: int = 0
+        self.fresh_allocs: int = 0
+
+    def acquire(self, layer_id: int, rows: int, cap: int) -> tuple[bool, int]:
+        """Claim workspace for one non-overlapping layer call. Returns `(reused, pool_bytes)`."""
+        if self.in_use:
+            raise RuntimeError(f"CandidateWorkspace slot {self.slot_id} already owned by layer {self.owner_layer}")
+        self.in_use = True
+        self.owner_layer = layer_id
+        need_bytes = int(rows) * int(cap) * 6  # int32 ID + bf16 score
+        reused = (self.pool_rows >= rows and self.pool_cap >= cap and self.pool_ids is not None)
+        if reused:
+            self.reused_calls += 1
+        else:
+            self.fresh_allocs += 1
+            self.pool_rows = max(self.pool_rows, int(rows))
+            self.pool_cap = max(self.pool_cap, int(cap))
+            self.pool_ids = mx.zeros((self.pool_rows, self.pool_cap), dtype=mx.int32)
+            self.pool_scores = mx.zeros((self.pool_rows, self.pool_cap), dtype=mx.bfloat16)
+        self.peak_live_bytes = max(self.peak_live_bytes, need_bytes)
+        return reused, need_bytes
+
+    def release(self):
+        self.in_use = False
+        self.owner_layer = None
+
+    def stats(self) -> dict:
+        return {
+            "slot_id": self.slot_id,
+            "pool_rows": self.pool_rows,
+            "pool_cap": self.pool_cap,
+            "pool_bytes": int(self.pool_rows * self.pool_cap * 6),
+            "peak_live_bytes": self.peak_live_bytes,
+            "reused_calls": self.reused_calls,
+            "fresh_allocs": self.fresh_allocs,
+        }
+
+
+def _choose_physical_slab_rows(logical_rows: int) -> int:
+    """Select physical execution slab height (64/128/256) from memory headroom (#20)."""
+    override = os.environ.get("DEEPINFER_DOSA_PHYS_SLAB", "auto")
+    if override != "auto":
+        return max(16, min(logical_rows, int(override)))
+    try:
+        info = mx.device_info()
+        headroom = int(info["max_recommended_working_set_size"]) - int(mx.get_active_memory())
+    except Exception:
+        headroom = 4 << 30
+    if headroom < (2 << 30):
+        return min(logical_rows, 64)
+    if headroom < (5 << 30):
+        return min(logical_rows, 128)
+    return min(logical_rows, 256)
+
+
+def _short_query_exact_topk(
+    q: mx.array,
+    w: mx.array,
+    vis: mx.array,
+    index_k: mx.array,
+    topk: int,
+    cand_mask_slice: mx.array | None = None,
+    profile=None,
+) -> mx.array:
+    """Fast exact selection for small decode batches (R <= 8) trimmed to effective visible length (#24)."""
+    import numpy as np
+
+    R = q.shape[0]
+    T_alloc = index_k.shape[0]
+    if R == 0 or T_alloc == 0 or topk <= 0:
+        return mx.full((R, topk), -1, dtype=mx.int32)
+    t_eff = min(T_alloc, max(0, int(np.asarray(vis).max())))
+    if t_eff == 0:
+        return mx.full((R, topk), -1, dtype=mx.int32)
+    if t_eff <= topk and cand_mask_slice is None:
+        pos = mx.arange(t_eff, dtype=mx.int32)[None, :]
+        idx = mx.where(pos < vis[:, None], pos, -1)
+        if t_eff < topk:
+            idx = mx.concatenate([idx, mx.full((R, topk - t_eff), -1, dtype=mx.int32)], axis=-1)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("short_direct")
+        return idx
+    scores = _dense_slc_scores(q, w, index_k[:t_eff])
+    if cand_mask_slice is not None:
+        neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
+        scores = mx.where(cand_mask_slice[:, :t_eff], scores, neg_inf)
+    idx = radix_topk_sorted(scores, mx.minimum(vis, t_eff), topk, pad_to=topk)
+    if profile is not None:
+        profile.setdefault("dense_mode", []).append("short_query_fast")
+    return idx
+
+
+def select_distributed_index_axis(
+    rows: int,
+    visible,
+    total_keys: int,
+    world: int,
+    topk: int,
+    *,
+    is_candidate_source: bool = False,
+    uses_candidates: bool = False,
+    keys_replicated: bool = True,
+    link_bps: float = 2.0e9,
+    kv_row_bytes: int = 256,
+) -> tuple[str, dict]:
+    """Choose `"query"` vs `"key"` distributed index sharding from actual visible work & wire cost (#27)."""
+    import numpy as np
+
+    override = os.environ.get("DEEPINFER_INDEX_SHARD_AXIS", "auto")
+    vis_arr = np.maximum(0, np.minimum(total_keys, np.asarray(visible, dtype=np.int64)))
+    total_work = int(vis_arr.sum())
+    id_bytes = 2 if total_keys <= 65535 else 4
+    pair_bytes = id_bytes + 2
+
+    info = {
+        "rows": int(rows),
+        "world": int(world),
+        "total_keys": int(total_keys),
+        "total_visible_work": total_work,
+        "keys_replicated": bool(keys_replicated),
+        "is_candidate_source": bool(is_candidate_source),
+        "uses_candidates": bool(uses_candidates),
+    }
+
+    if world <= 1 or total_keys <= topk:
+        info["reason"] = "trivial"
+        return "key", info
+
+    if is_candidate_source or uses_candidates:
+        if override == "key":
+            raise ValueError("key sharding is incompatible with candidate-block layers (L20/L24..36)")
+        info["reason"] = "candidate_layer_alignment"
+        return "query", info
+
+    if override in ("key", "query"):
+        if override == "query" and (not keys_replicated or rows < world):
+            raise ValueError("query sharding requires replicated keys and rows >= world")
+        info["reason"] = f"override_{override}"
+        return override, info
+
+    if not keys_replicated or rows < world:
+        info["reason"] = "unreplicated_or_few_rows"
+        return "key", info
+
+    key_wire_bytes = int(world * (world - 1) * rows * topk * pair_bytes)
+    query_wire_bytes = int(rows * (world - 1) * topk * id_bytes)
+    query_skew = 1.0 + (float(world) / max(1.0, float(rows)))
+    avg_vis = float(total_work) / max(1.0, float(rows))
+    sec_per_key_row = 2.7e-9
+    key_cost = (total_work / float(world)) * sec_per_key_row + key_wire_bytes / max(1.0, link_bps)
+    query_cost = (total_work / float(world)) * query_skew * sec_per_key_row + query_wire_bytes / max(1.0, link_bps)
+    if rows < 8 * world and avg_vis >= 65536:
+        axis = "key"
+        reason = "short_query_long_history"
+    elif query_cost <= key_cost:
+        axis = "query"
+        reason = "cost_model_query"
+    else:
+        axis = "key"
+        reason = "cost_model_key"
+    info.update({
+        "key_wire_bytes": key_wire_bytes,
+        "query_wire_bytes": query_wire_bytes,
+        "key_est_sec": key_cost,
+        "query_est_sec": query_cost,
+        "reason": reason,
+    })
+    return axis, info
+
+
+@lru_cache(maxsize=None)
 def _chunk_block_max_kernel():
     """Chunk-local 8-key block-max preserving GLOBAL `last_blk` force-active rule (#14)."""
     src = """
@@ -3319,6 +3657,22 @@ def _dosa_slab(
         def _screen_range(t0, t1):
             kt_len = t1 - t0
             nw_chunk = (kt_len + 31) // 32
+            use_fused_scr = (
+                os.environ.get("DEEPINFER_DOSA_FUSED_SCREEN", "0") == "1"
+                and (kt_len % 32 == 0)
+            )
+            if use_fused_scr:
+                return _fused_screen_dot_ballot_kernel()(
+                    inputs=[
+                        q_scr_s, k_slab[t0:t1], we_s, wc_s, cs_s, us_s, gr_s, ef_s,
+                        ad_s, tau_pre_sub, k_rho_slab, is_hot, vis_sub,
+                        mx.array([t0], dtype=mx.int32), mx.array([kt_len], dtype=mx.int32),
+                    ],
+                    grid=(nw_chunk * 128, R_sub, 1),
+                    threadgroup=(128, 1, 1),
+                    output_shapes=[(R_sub, nw_chunk)],
+                    output_dtypes=[mx.uint32],
+                )[0]
             dots_chunk = mx.einsum("lpd,td->lpt", q_scr_s, k_slab[t0:t1])
             return _screen_bitmask_simd_kernel()(
                 inputs=[
@@ -3722,7 +4076,7 @@ def run_flash_indexer(
     index_k: mx.array,
     T: int,
     sh,
-    *, profile=None, comp_state=None,
+    *, profile=None, comp_state=None, workspace: CandidateWorkspace | None = None,
 ) -> mx.array:
     """Drop-in exact replacement for Attention._indexer's block scoring loop."""
     a = attn.a
@@ -3735,6 +4089,16 @@ def run_flash_indexer(
     is_full_shape = (
         a.index_n_heads == 32 and a.index_head_dim == 128 and a.candidate_block_size == 8 and a.index_topk <= 512
     )
+
+    # Fast path 0 (#24): short decode batches (1..8 rows) trim strictly to effective visible length.
+    if (
+        is_full_shape
+        and (not attn.is_candidate_source)
+        and (not attn.uses_candidates)
+        and 1 <= L <= 8
+        and os.environ.get("DEEPINFER_SHORT_QUERY_FAST", "1") != "0"
+    ):
+        return _short_query_exact_topk(q_bf, w_bf, vis32, index_k[:T], topk, profile=profile)
 
     # Fast path 1: `uses_candidates` (Layers 24, 28, 32, 36) with compact candidate_blocks from Layer 20!
     cand_blocks_in = getattr(sh, "candidate_blocks", None)
@@ -3787,55 +4151,81 @@ def run_flash_indexer(
         if profile is not None:
             profile["carry_vote_hit"] = carry_votes is not None
 
-    for b0 in range(0, L, SLAB_QUERIES):
-        b1 = min(L, b0 + SLAB_QUERIES)
-        vis_slab = vis32[b0:b1]
-        T_slab = min(T, max(0, int(host_vis[b1 - 1])))
-        slab_policy = _lookup_dosa_policy(b1 - b0, T_slab, attn.is_candidate_source)
+    # #20: Cross-layer shared candidate workspace & adaptive physical slab chunking.
+    ws = workspace if workspace is not None else getattr(sh, "workspace", None)
+    use_shared_ws = (ws is not None) and (os.environ.get("DEEPINFER_DOSA_SHARED_WS", "1") != "0")
+    ws_claimed = False
+    if use_shared_ws and use_dosa_call:
+        est_cap = min(max_vis_call, max(2048, ((int(max_vis_call * call_policy.cap_frac) + 255) // 256) * 256))
+        phys_rows_est = _choose_physical_slab_rows(min(L, SLAB_QUERIES))
+        if not ws.in_use:
+            reused, _ = ws.acquire(layer_id, phys_rows_est, est_cap)
+            ws_claimed = True
+            if profile is not None:
+                profile["workspace"] = {**ws.stats(), "reused_this_call": reused, "physical_slab_rows": phys_rows_est}
+    phys_step = _choose_physical_slab_rows(SLAB_QUERIES) if use_dosa_call else SLAB_QUERIES
+    try:
+        for b0 in range(0, L, SLAB_QUERIES):
+            b1 = min(L, b0 + SLAB_QUERIES)
+            vis_slab = vis32[b0:b1]
+            T_slab = min(T, max(0, int(host_vis[b1 - 1])))
+            slab_policy = _lookup_dosa_policy(b1 - b0, T_slab, attn.is_candidate_source)
 
-        if use_dosa_call and slab_policy.use_dosa and T_slab >= slab_policy.min_keys and (b1 - b0) >= 16:
-            idx, cb, carry_votes = _dosa_slab(
-                q_bf[b0:b1],
-                w_bf[b0:b1],
-                vis_slab,
-                index_k[:T_slab],
-                k_rho_all[:T_slab],
-                k_sample,
-                topk,
-                attn.is_candidate_source,
-                a.candidate_topk_blocks,
-                a.candidate_block_size,
-                carry_votes, int(host_vis[b0]), cosines.get(b0), profile,
-                policy=slab_policy,
-            )
-            # Re-evaluate coherence on the next slab. A dense decision
-            # invalidates the votes, not the remainder of this context.
-        else:
-            cand_slice = sh.candidates[b0:b1] if (attn.uses_candidates and sh.candidates is not None) else None
-            idx, cb = _dense_slab(
-                q_bf[b0:b1],
-                w_bf[b0:b1],
-                vis_slab,
-                index_k[:T_slab],
-                topk,
-                attn.is_candidate_source,
-                a.candidate_topk_blocks,
-                a.candidate_block_size,
-                attn.uses_candidates,
-                cand_slice,
-                profile=profile,
-            )
-
-        if attn.is_candidate_source and cb is not None:
-            if cb.shape[1] < max_cb_width:
-                cb = mx.concatenate(
-                    [cb, mx.full((b1 - b0, max_cb_width - cb.shape[1]), -1, dtype=mx.int32)], axis=-1
+            if use_dosa_call and slab_policy.use_dosa and T_slab >= slab_policy.min_keys and (b1 - b0) >= 16:
+                sub_outs = []
+                sub_cbs = []
+                for p0 in range(b0, b1, phys_step):
+                    p1 = min(b1, p0 + phys_step)
+                    p_vis = vis32[p0:p1]
+                    p_T = min(T, max(0, int(host_vis[p1 - 1])))
+                    p_idx, p_cb, carry_votes = _dosa_slab(
+                        q_bf[p0:p1],
+                        w_bf[p0:p1],
+                        p_vis,
+                        index_k[:p_T],
+                        k_rho_all[:p_T],
+                        k_sample,
+                        topk,
+                        attn.is_candidate_source,
+                        a.candidate_topk_blocks,
+                        a.candidate_block_size,
+                        carry_votes, int(host_vis[p0]), cosines.get(b0), profile,
+                        policy=slab_policy,
+                    )
+                    sub_outs.append(p_idx)
+                    if attn.is_candidate_source and p_cb is not None:
+                        sub_cbs.append(p_cb)
+                idx = sub_outs[0] if len(sub_outs) == 1 else mx.concatenate(sub_outs, axis=0)
+                cb = (sub_cbs[0] if len(sub_cbs) == 1 else mx.concatenate(sub_cbs, axis=0)) if sub_cbs else None
+            else:
+                cand_slice = sh.candidates[b0:b1] if (attn.uses_candidates and sh.candidates is not None) else None
+                idx, cb = _dense_slab(
+                    q_bf[b0:b1],
+                    w_bf[b0:b1],
+                    vis_slab,
+                    index_k[:T_slab],
+                    topk,
+                    attn.is_candidate_source,
+                    a.candidate_topk_blocks,
+                    a.candidate_block_size,
+                    attn.uses_candidates,
+                    cand_slice,
+                    profile=profile,
                 )
-            cand_blks_list.append(cb)
-            mx.eval(idx, cb)
-        else:
-            mx.eval(idx)
-        outs.append(idx)
+
+            if attn.is_candidate_source and cb is not None:
+                if cb.shape[1] < max_cb_width:
+                    cb = mx.concatenate(
+                        [cb, mx.full((b1 - b0, max_cb_width - cb.shape[1]), -1, dtype=mx.int32)], axis=-1
+                    )
+                cand_blks_list.append(cb)
+                mx.eval(idx, cb)
+            else:
+                mx.eval(idx)
+            outs.append(idx)
+    finally:
+        if ws_claimed and ws is not None:
+            ws.release()
 
     if use_carry_votes and hasattr(c_state, "set_hot_votes"):
         if attn.is_candidate_source and cand_blks_list:
@@ -3919,33 +4309,32 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     vis = mx.clip(visible.astype(mx.int32) - start, 0, local_keys.shape[0])
     q, w = q.astype(mx.bfloat16), w.astype(mx.bfloat16)
     begin = time.perf_counter()
-    if rows == 1:
-        # Single-token scans already have exact BF16 scores. Keep them on
-        # device until the winners are gathered instead of refining twice.
-        dense = _dense_slc_scores(q, w, local_keys)
-        idx = radix_topk_sorted(dense, vis, k, pad_to=k)
-        scores = mx.where(idx < 0, mx.array(-mx.inf, mx.bfloat16),
-                          mx.take_along_axis(dense, mx.maximum(idx, 0), axis=1))
-    else:
-        idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
-        # Score the compact selection, not the full local index. This keeps
-        # certified screening on the same path as unsharded index calls.
-        scores = _compact_refine_kernel(False)(
-            inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
-                    mx.zeros((rows,), mx.int32), vis],
-            grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
-            output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
-    # Local ID + 1 leaves zero for padding, including fully invisible rows.
-    # Large shards retain the 32-bit path; never truncate a global position.
-    width = min(k, local_keys.shape[0])
-    dtype = mx.uint16 if local_keys.shape[0] <= 65535 else mx.int32
-    ids = (idx[:, :width] + 1).astype(dtype)
-    bits = scores[:, :width].view(mx.uint16)
-    mx.eval(ids, bits)
     import numpy as np
 
-    elapsed = time.perf_counter() - begin
-    rate = local_keys.shape[0] / elapsed
+    width = min(k, local_keys.shape[0])
+    dtype = mx.uint16 if local_keys.shape[0] <= 65535 else mx.int32
+    if width == 0:
+        ids = mx.zeros((rows, 0), dtype=dtype)
+        bits = mx.zeros((rows, 0), dtype=mx.uint16)
+        rate = 0.0
+    else:
+        if rows == 1:
+            dense = _dense_slc_scores(q, w, local_keys)
+            idx = radix_topk_sorted(dense, vis, k, pad_to=k)
+            scores = mx.where(idx < 0, mx.array(-mx.inf, mx.bfloat16),
+                              mx.take_along_axis(dense, mx.maximum(idx, 0), axis=1))
+        else:
+            idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
+            scores = _compact_refine_kernel(False)(
+                inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
+                        mx.zeros((rows,), mx.int32), vis],
+                grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
+        ids = (idx[:, :width] + 1).astype(dtype)
+        bits = scores[:, :width].view(mx.uint16)
+        mx.eval(ids, bits)
+        elapsed = max(1e-9, time.perf_counter() - begin)
+        rate = local_keys.shape[0] / elapsed
     packet = [start, np.asarray(ids), np.asarray(bits), rate, local_keys.shape[0]]
     received = mesh.exchange({r: packet for r in mesh.peers})
     shards = [packet, *received.values()]
@@ -3957,10 +4346,16 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     # global offset preserves the earlier-key tie rule for equal scores.
     shards.sort(key=lambda x: x[0])
     global_ids = []
-    for offset, local, _, _, _ in shards:
+    global_scores = []
+    for offset, local, sc_bits, _, _ in shards:
+        if local.shape[1] == 0:
+            continue
         encoded = mx.array(local).astype(mx.int32)
         global_ids.append(mx.where(encoded == 0, -1, encoded + offset - 1))
+        global_scores.append(mx.array(sc_bits))
+    if not global_ids:
+        return mx.full((rows, k), -1, dtype=mx.int32)
     all_ids = mx.concatenate(global_ids, axis=1)
-    all_scores = mx.concatenate([mx.array(s[2]) for s in shards], axis=1).view(mx.bfloat16)
+    all_scores = mx.concatenate(global_scores, axis=1).view(mx.bfloat16)
     positions = radix_topk_sorted(all_scores, mx.full((rows,), all_scores.shape[1], mx.int32), k)
     return mx.where(positions < 0, -1, mx.take_along_axis(all_ids, mx.maximum(positions, 0), axis=1))
