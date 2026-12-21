@@ -8,15 +8,15 @@ Figure~\ref{fig:roadmap} and Table~\ref{tab:roadmap-ablation} report both verifi
 \centering
 \begin{minipage}[t]{0.485\textwidth}
 \vspace{0pt}\centering
-\includegraphics[height=1.78in]{figures/roadmap_indexer_ablation.pdf}\\[-2pt]
+\includegraphics[height=1.68in]{figures/roadmap_indexer_ablation.pdf}\\[-2pt]
 {\footnotesize \textbf{(a)} Exact indexing vs.\ \texttt{dense\_tiled} (M4 L2).}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.485\textwidth}
 \vspace{0pt}\centering
-\includegraphics[height=1.78in]{figures/roadmap_kv_moe_subexpert.pdf}\\[-2pt]
+\includegraphics[height=1.68in]{figures/roadmap_kv_moe_subexpert.pdf}\\[-2pt]
 {\footnotesize \textbf{(b)} Kernel, MoE, and byte-gated sub-expert deltas.}
 \end{minipage}
-\caption{Serialized Apple M4 ablations from the 30-item optimization roadmap (\path{paper/logs/optimization-roadmap-20261221/}, negative = faster).
+\caption{Serialized Apple M4 ablations from the 30-item optimization roadmap (\texttt{paper/logs/optimization-roadmap-20261221/}, negative = faster).
 (a) Chunked dense Top-512 (4\,K keys) reduces peak memory by 58--77\% yet trails fused \texttt{dense\_tiled} by 2--16\% on every capture, whereas exact DoSA screening at certificate width $P=22$ beats \texttt{dense\_tiled} by \RMDoSAOneThreePct{}\%--\RMDoSATwoSixPct{}\% on the three 256-row long captures (131\,K--262\,K keys) while short (16\,K) and narrow (16-row) calls remain faster dense.
 (b) Verified single-operator and I/O gains across Q8 prefill (\#06), fused cascade LSE (\#08), ragged split-KV (\#11), grouped MoE (\#21), short-query decode (\#24), and byte-gated sub-expert gap coalescing (\#30). Bounding skipped gaps at 256\,KiB preserves Qwen3-30B L12's $-$\RMSubQwenGatedPct{}\% speedup while removing DeepSeek-V4.1 L20's $+$\RMSubDSUnguardedPct{}\% amplification.}
 \label{fig:roadmap}
@@ -25,7 +25,7 @@ Figure~\ref{fig:roadmap} and Table~\ref{tab:roadmap-ablation} report both verifi
 \begin{table}[htbp]
 \centering\footnotesize
 \setlength{\tabcolsep}{2.8pt}
-\caption{Verified Apple M4 optimization-roadmap outcomes (\#01--\#30, \path{docs/optimization_roadmap_results.json}). All accepted wins preserve exact output or bounded BF16 tolerance; negative results stay off by default.}
+\caption{Verified Apple M4 optimization-roadmap outcomes (\#01--\#30, \texttt{docs/optimization\_roadmap\_results.json}). All accepted wins preserve exact output or bounded BF16 tolerance; negative results stay off by default.}
 \label{tab:roadmap-ablation}
 \resizebox{\linewidth}{!}{%
 \begin{tabular}{@{}lllll@{}}
