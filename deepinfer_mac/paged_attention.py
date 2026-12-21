@@ -929,7 +929,7 @@ def adaptive_row_parts(
     n_rows: int,
     heads: int,
     *,
-    chip: str = "m4",
+    chip: str | None = None,
     allow_64: bool = False,
 ) -> int:
     """Pick per-row split-KV count in `{1, 2, 4, 8, 16, 32}` (or `64` if `allow_64=True`).
@@ -940,7 +940,7 @@ def adaptive_row_parts(
     vp = max(1, int(valid_pages))
     cap = 64 if (allow_64 and n_rows <= 2 and vp >= 256) else 32
     # Target enough threadgroups to saturate GPU cores without over-splitting wide batches.
-    chip_key = chip.lower()
+    chip_key = (chip or "m4").lower()
     target_groups = 128 if chip_key == "m3" else 160
     base_groups = max(1, n_rows * max(1, heads // 4))
     if vp <= 4:
@@ -988,7 +988,7 @@ def build_ragged_split_plan(
     positions: np.ndarray,
     *,
     heads: int,
-    chip: str = "m4",
+    chip: str | None = None,
     allow_64: bool = False,
 ) -> RaggedSplitPlan:
     """Build either a rectangular uniform split plan or a compact `(row, part)` task table.
@@ -1956,7 +1956,7 @@ class PageCursor:
         cascade_groups: list[dict] | None = None,
         adaptive_split: bool = False,
         allow_split_64: bool = False,
-        chip: str = "m4",
+        chip: str | None = None,
         qgroup_override: int | None = None,
         simds_override: int | None = None,
         fused_slot_write: bool = False,
@@ -2236,7 +2236,7 @@ class PagedWave:
         min_cascade_pages: int = 4,
         adaptive_split: bool = False,
         allow_split_64: bool = False,
-        chip: str = "m4",
+        chip: str | None = None,
         qgroup_override: int | None = None,
         simds_override: int | None = None,
         fused_slot_write: bool = False,
@@ -2534,7 +2534,7 @@ class PagedQ8Wave(PagedWave):
         min_cascade_pages: int = 4,
         adaptive_split: bool = False,
         allow_split_64: bool = False,
-        chip: str = "m4",
+        chip: str | None = None,
         qgroup_override: int | None = None,
         simds_override: int | None = None,
         fused_slot_write: bool = False,

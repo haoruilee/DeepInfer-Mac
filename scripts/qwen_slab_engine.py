@@ -1024,7 +1024,137 @@ def _route_sorted_eight(logits, slots, normalize):
         output_dtypes=[mx.float32, mx.uint32, mx.uint32, mx.uint32])
 
 
-def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *, decode=False):
+def _qwen_env_flag(name: str) -> bool:
+    import os
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def make_qwen_replay_record(
+    *,
+    mode: str,
+    step: int,
+    layer: int,
+    layer_key: str,
+    row: int,
+    logical_experts: list[int],
+    route_weights: list[float],
+    physical_slots: list[int],
+    gather_qmm_shape: list[int] | None,
+    reduction_order: list[list[int]],
+    top2_logit_margin: float | None = None,
+    boundary_logit_margin: float | None = None,
+    wave: int = 0,
+    token_id: int | None = None,
+) -> dict:
+    """Build schema-v1 #05 routing-replay JSONL record matching DeepSeek `batch.py`."""
+    return {
+        "schema_version": 1,
+        "model_family": "qwen",
+        "mode": mode,
+        "step": int(step),
+        "layer": int(layer),
+        "layer_key": str(layer_key),
+        "row": int(row),
+        "wave": int(wave),
+        "logical_experts": [int(x) for x in logical_experts],
+        "route_weights": [float(x) for x in route_weights],
+        "physical_slots": [int(x) for x in physical_slots],
+        "gather_qmm_shape": [int(x) for x in gather_qmm_shape] if gather_qmm_shape is not None else None,
+        "reduction_order": [[int(e), int(rk)] for e, rk in reduction_order],
+        "top2_logit_margin": float(top2_logit_margin) if top2_logit_margin is not None else None,
+        "boundary_logit_margin": float(boundary_logit_margin) if boundary_logit_margin is not None else None,
+        "token_id": int(token_id) if token_id is not None else None,
+    }
+
+
+def _resident_ffn_invariant(h, logits, slots, k, normalize, projections, residual=None,
+                            *, recorder=None, step=0, layer=0, layer_key="L00", wave=0):
+    """Batch-invariant resident MoE (#05): `sorted_indices=False` + canonical `(expert, rank)` f32 sum."""
+    w, idx = _route_topk(logits, k, normalize)
+    rows = h.shape[0]
+    gate, up, down = projections
+    # Run unsorted physical-slot gather_qmm so batch size/order/slot layout cannot alter tiling.
+    rhs = slots[idx]
+    xr = h[:, None, None, :]
+    if up is None:
+        gu = mx.gather_qmm(
+            xr, *gate[:3], rhs_indices=rhs, transpose=True,
+            group_size=F.GROUP, bits=gate[3], sorted_indices=False,
+        )
+        g, u = mx.split(gu, 2, axis=-1)
+        act = (mx.sigmoid(g) * g * u).astype(h.dtype)
+    else:
+        g = mx.gather_qmm(
+            xr, *gate[:3], rhs_indices=rhs, transpose=True,
+            group_size=F.GROUP, bits=gate[3], sorted_indices=False,
+        )
+        u = mx.gather_qmm(
+            xr, *up[:3], rhs_indices=rhs, transpose=True,
+            group_size=F.GROUP, bits=up[3], sorted_indices=False,
+        )
+        act = (mx.sigmoid(g) * g * u).astype(h.dtype)
+    pair_out = mx.gather_qmm(
+        act, *down[:3], rhs_indices=rhs, transpose=True,
+        group_size=F.GROUP, bits=down[3], sorted_indices=False,
+    ).squeeze(2).astype(mx.float32)
+
+    idx_np = np.asarray(idx, dtype=np.int32)
+    w_np = np.asarray(w.astype(mx.float32), dtype=np.float32)
+    rhs_np = np.asarray(rhs, dtype=np.int32)
+    p_np = np.asarray(pair_out, dtype=np.float32)
+    out_np = np.zeros((rows, h.shape[-1]), dtype=np.float32)
+    logits_np = np.asarray(logits.astype(mx.float32), dtype=np.float32) if recorder is not None else None
+    for r in range(rows):
+        # Canonical ascending (logical_expert, original_route_rank) accumulation order.
+        order = sorted(range(k), key=lambda rk: (int(idx_np[r, rk]), rk))
+        acc = out_np[r]
+        for rk in order:
+            acc += p_np[r, rk] * w_np[r, rk]
+        if recorder is not None:
+            sorted_l = np.sort(logits_np[r])[::-1]
+            top2_m = float(sorted_l[0] - sorted_l[1]) if len(sorted_l) >= 2 else None
+            bnd_m = float(sorted_l[k - 1] - sorted_l[k]) if len(sorted_l) > k else None
+            recorder(make_qwen_replay_record(
+                mode="invariant",
+                step=step,
+                layer=layer,
+                layer_key=layer_key,
+                row=r,
+                wave=wave,
+                logical_experts=idx_np[r].tolist(),
+                route_weights=w_np[r].tolist(),
+                physical_slots=rhs_np[r].tolist(),
+                gather_qmm_shape=[rows * k, 1, int(h.shape[-1])],
+                reduction_order=[[int(idx_np[r, rk]), rk] for rk in order],
+                top2_logit_margin=top2_m,
+                boundary_logit_margin=bnd_m,
+            ))
+    out = mx.array(out_np, dtype=mx.float32)
+    if residual is not None:
+        out = out + residual.astype(mx.float32)
+    return out.astype(h.dtype)
+
+
+def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *, decode=False,
+                  invariant: bool | None = None, grouped_helper: bool | None = None,
+                  recorder=None, step: int = 0, layer: int = 0, layer_key: str = "L00", wave: int = 0):
+    use_inv = _qwen_env_flag("QWEN_INVARIANT_MOE") if invariant is None else bool(invariant)
+    if use_inv:
+        return _resident_ffn_invariant(
+            h, logits, slots, k, normalize, projections, residual=residual,
+            recorder=recorder, step=step, layer=layer, layer_key=layer_key, wave=wave,
+        )
+    use_grp = _qwen_env_flag("DEEPINFER_QWEN_GROUPED_FFN") if grouped_helper is None else bool(grouped_helper)
+    if use_grp and h.shape[0] >= 8:
+        from deepinfer_mac.expert_control import resident_moe_grouped_ffn
+
+        w, idx = _route_topk(logits, k, normalize)
+        gate, up, down = projections
+        rhs = slots[idx]
+        out, _info = resident_moe_grouped_ffn(
+            h, rhs, w, gate, down, p_up=up, residual=residual, group_size=F.GROUP
+        )
+        return out
     if ((h.shape[0] == 16 or (decode and 9 <= h.shape[0] <= 32))
             and h.shape[1] == 2048 and h.dtype == mx.bfloat16 and k == 8 and logits.shape[-1] == 128):
         gate, up, down = projections
@@ -1136,14 +1266,28 @@ def _projection_window(projections, lo, hi):
 
 
 class _ActivationForecast:
-    """Calibrate a next-layer router's score margin using its actual routes."""
+    """Calibrate a next-layer router's score margin using its actual routes.
 
-    def __init__(self):
+    Opt-in Phase 4 hook (`use_adaptive=True` or `DEEPINFER_ADAPTIVE_PREFETCH=1`)
+    delegates to `deepinfer_mac.expert_control.AdaptiveForecastController` (#04).
+    """
+
+    def __init__(self, *, use_adaptive: bool | None = None, layer_key: str = "L00", controller=None):
         self.margin = 0.15
         self.pending = None
         self.predicted = self.matched = 0
+        self.layer_key = layer_key
+        self.use_adaptive = _qwen_env_flag("DEEPINFER_ADAPTIVE_PREFETCH") if use_adaptive is None else bool(use_adaptive)
+        self._controller = controller
+        if self.use_adaptive and self._controller is None:
+            from deepinfer_mac.expert_control import AdaptiveForecastController
 
-    def propose(self, scores, topk, limit):
+            self._controller = AdaptiveForecastController()
+
+    def propose(self, scores, topk, limit, *, store=None, ahead: int = 1):
+        if self.use_adaptive and self._controller is not None:
+            plan = self._controller.propose(self.layer_key, scores, topk, limit, store=store, ahead=ahead)
+            return plan.ids, plan.all_ranked
         order = np.argsort(-scores, kind="stable")
         rank = order[:topk]
         if topk == len(order):
@@ -1154,7 +1298,20 @@ class _ActivationForecast:
         self.pending = rank, gaps, width
         return rank[:width].tolist(), rank.tolist()
 
-    def observe(self, actual):
+    def observe(self, actual, *, wait_s: float = 0.0, lead_s: float = 0.0,
+                absorbed_bytes: int = 0, wasted_bytes: int = 0):
+        if self.use_adaptive and self._controller is not None:
+            self._controller.observe(
+                self.layer_key, actual,
+                wait_s=wait_s, lead_s=lead_s,
+                absorbed_bytes=absorbed_bytes, wasted_bytes=wasted_bytes,
+            )
+            st = self._controller.snapshot()["layers"].get(self.layer_key)
+            if st is not None:
+                self.predicted = st["predicted"]
+                self.matched = st["matched"]
+                self.margin = st["margin"]
+            return
         if self.pending is None:
             return
         rank, gaps, width = self.pending
@@ -2606,22 +2763,33 @@ class StreamLookupStats:
 class _SSDProposalCost:
     """Choose a neural proposal by useful tokens per streamed expert sweep.
 
-    Expert unions grow sublinearly with the number of tentative inputs.
-    Fit their marginal time cost online, and calibrate the draft's token
-    confidence against the target's observed matching prefix.
+    Opt-in Phase 4 hook (`use_controller=True` or `DEEPINFER_SPEC_COST_CONTROLLER=1`)
+    delegates to `deepinfer_mac.expert_control.SpeculativeCostController` (#17).
     """
 
-    def __init__(self, moe=True):
+    def __init__(self, moe=True, *, use_controller: bool | None = None, controller=None):
         self.alpha = 0.55 if moe else 0.1
         self.draft_cost = 0.04
         self.seen = np.zeros(10, dtype=np.int64)
         self.hits = np.zeros(10, dtype=np.int64)
+        self.use_controller = (
+            _qwen_env_flag("DEEPINFER_SPEC_COST_CONTROLLER")
+            if use_controller is None
+            else bool(use_controller)
+        )
+        self._controller = controller
+        if self.use_controller and self._controller is None:
+            from deepinfer_mac.expert_control import SpeculativeCostController
+
+            self._controller = SpeculativeCostController(moe=moe)
 
     @staticmethod
     def _bin(probability):
         return min(9, int(probability * 10))
 
     def probability(self, confidence):
+        if self._controller is not None:
+            return self._controller.probability(confidence)
         i = self._bin(confidence)
         return (4 * confidence + self.hits[i]) / (4 + self.seen[i])
 
@@ -2629,7 +2797,9 @@ class _SSDProposalCost:
     def _union_increment(index):
         return 1 / (1 + 0.18 * index)
 
-    def permits(self, confidence, previous):
+    def permits(self, confidence, previous, *, mode: str = "neural"):
+        if self._controller is not None:
+            return self._controller.permits(confidence, previous, mode=mode)
         useful, survival, cost = 1.0, 1.0, 1.0
         for i, p in enumerate(previous):
             survival *= self.probability(p)
@@ -2641,6 +2811,11 @@ class _SSDProposalCost:
         return (useful + extra) / next_cost > margin * useful / cost
 
     def observe(self, probabilities, matched, verify_seconds, draft_seconds, direct_seconds):
+        if self._controller is not None:
+            self._controller.observe(probabilities, matched, verify_seconds, draft_seconds, direct_seconds)
+            self.alpha = self._controller.alpha
+            self.draft_cost = self._controller.draft_cost
+            return
         for i, p in enumerate(probabilities[:matched+1]):
             b = self._bin(p)
             self.seen[b] += 1
@@ -2650,6 +2825,17 @@ class _SSDProposalCost:
         draft = draft_seconds / (len(probabilities) * direct_seconds)
         self.alpha = 0.75 * self.alpha + 0.25 * alpha
         self.draft_cost = 0.75 * self.draft_cost + 0.25 * draft
+
+    def observe_round(self, acct):
+        if self._controller is not None:
+            self._controller.observe_round(acct)
+            self.alpha = self._controller.alpha
+            self.draft_cost = self._controller.draft_cost
+
+    def summary(self):
+        if self._controller is not None:
+            return self._controller.summary()
+        return {"alpha": self.alpha, "draft_cost": self.draft_cost}
 
 
 def _verify_streamed_block(model, ws, ids):
