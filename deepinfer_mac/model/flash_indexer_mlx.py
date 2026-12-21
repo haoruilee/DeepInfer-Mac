@@ -2535,6 +2535,7 @@ def _fused_screen_dot_ballot_kernel():
                     }
                     simdgroup_barrier(mem_flags::mem_threadgroup);
                     simdgroup_load(a_m, q_tail[sg], 8);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
                 }
                 simdgroup_load(b_m, k_sh[sg] + d, 128, ulong2(0, 0), true);
                 simdgroup_multiply_accumulate(acc_m, a_m, b_m, acc_m);
@@ -2596,18 +2597,20 @@ def _fused_screen_dot_ballot_kernel():
 
 
 class CandidateWorkspace:
-    """Reusable per-execution-slot candidate workspace across non-overlapping layers (#20).
+    """Per-execution-slot lifecycle guard and slab-budget tracker across non-overlapping layers (#20).
 
-    Tracks live ownership so concurrent callers never alias an in-use buffer, and records
-    peak simultaneous live temporary bytes for memory-budget verification.
+    Note: MLX `mx.fast.metal_kernel` allocates functional immutable output buffers and does not
+    expose arbitrary caller-owned output buffer aliasing in Python. Therefore this class does NOT
+    pre-allocate duplicate `mx.zeros` pools (which would increase live RAM); instead it enforces
+    exclusive slot ownership across non-overlapping layers and pairs with `_choose_physical_slab_rows`
+    (64/128/256 physical rows under fixed logical `SLAB_QUERIES=256`) to actually cut peak live
+    temporary bytes by 2x–4x without altering cross-slab HOT voting or L20 candidate ownership.
     """
 
     def __init__(self, slot_id: int = 0):
         self.slot_id = int(slot_id)
         self.in_use = False
         self.owner_layer: int | None = None
-        self.pool_ids: mx.array | None = None
-        self.pool_scores: mx.array | None = None
         self.pool_rows: int = 0
         self.pool_cap: int = 0
         self.peak_live_bytes: int = 0
@@ -2615,21 +2618,19 @@ class CandidateWorkspace:
         self.fresh_allocs: int = 0
 
     def acquire(self, layer_id: int, rows: int, cap: int) -> tuple[bool, int]:
-        """Claim workspace for one non-overlapping layer call. Returns `(reused, pool_bytes)`."""
+        """Claim slot for one non-overlapping layer call. Returns `(reused, est_live_bytes)`."""
         if self.in_use:
             raise RuntimeError(f"CandidateWorkspace slot {self.slot_id} already owned by layer {self.owner_layer}")
         self.in_use = True
         self.owner_layer = layer_id
-        need_bytes = int(rows) * int(cap) * 6  # int32 ID + bf16 score
-        reused = (self.pool_rows >= rows and self.pool_cap >= cap and self.pool_ids is not None)
+        need_bytes = int(rows) * int(cap) * 6  # int32 ID + bf16 score for physical slab
+        reused = (self.pool_rows >= rows and self.pool_cap >= cap and self.fresh_allocs > 0)
         if reused:
             self.reused_calls += 1
         else:
             self.fresh_allocs += 1
             self.pool_rows = max(self.pool_rows, int(rows))
             self.pool_cap = max(self.pool_cap, int(cap))
-            self.pool_ids = mx.zeros((self.pool_rows, self.pool_cap), dtype=mx.int32)
-            self.pool_scores = mx.zeros((self.pool_rows, self.pool_cap), dtype=mx.bfloat16)
         self.peak_live_bytes = max(self.peak_live_bytes, need_bytes)
         return reused, need_bytes
 
@@ -2642,10 +2643,11 @@ class CandidateWorkspace:
             "slot_id": self.slot_id,
             "pool_rows": self.pool_rows,
             "pool_cap": self.pool_cap,
-            "pool_bytes": int(self.pool_rows * self.pool_cap * 6),
+            "est_pool_bytes": int(self.pool_rows * self.pool_cap * 6),
             "peak_live_bytes": self.peak_live_bytes,
             "reused_calls": self.reused_calls,
             "fresh_allocs": self.fresh_allocs,
+            "mlx_buffer_aliasing": False,
         }
 
 
