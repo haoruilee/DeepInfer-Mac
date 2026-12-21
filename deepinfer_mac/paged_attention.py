@@ -866,21 +866,464 @@ def _merge_parts():
         """)
 
 
-from .qwen_quantized_kv import GROUP as Q8_GROUP, WORDS as Q8_WORDS, quantize_pair, unpack as unpack_q8  # noqa: E402
+from .qwen_quantized_kv import (  # noqa: E402
+    GROUP as Q8_GROUP,
+    WORDS as Q8_WORDS,
+    quantize_pair,
+    quantize_pair_for_slots,
+    unpack as unpack_q8,
+)
 
 
-def _choose_qgroup_simds(heads: int, n_kv: int, dim: int) -> tuple[int, int]:
+_QGROUP_SIMDS_TABLE: dict[str, tuple[int, int]] = {
+    # Verified M3/M4 safe configs (QGROUP=8 spills registers on M3/M4 -> ~3.6-4.2x slower).
+    "m4": (4, 8),
+    "m3": (4, 4),
+}
+
+
+def _choose_qgroup_simds(
+    heads: int,
+    n_kv: int,
+    dim: int,
+    *,
+    qgroup_override: int | None = None,
+    simds_override: int | None = None,
+    chip: str | None = None,
+) -> tuple[int, int]:
     """Choose (QGROUP, SIMDS) within Apple Metal's 32 KiB threadgroup budget so every thread
     participates in the final DIM-wide reduction (`SIMDS * 32 >= DIM`).
 
     Cap QGROUP at 4: QGROUP=8 spills per-thread accumulators (`qr[8][4] + acc[8][4]`) to
-    local memory on M4 (~3.6-4.2x slower than QGROUP=4)."""
+    local memory on M3/M4 (~3.6-4.2x slower than QGROUP=4)."""
+    if qgroup_override is not None and qgroup_override not in (1, 2, 4):
+        raise ValueError(f"QGROUP must be 1, 2, or 4 (got {qgroup_override}); QGROUP=8 regresses on M3/M4")
+    if simds_override is not None and simds_override not in (4, 8):
+        raise ValueError(f"SIMDS must be 4 or 8 (got {simds_override})")
     repeats = heads // n_kv
-    simds = max(4, dim // 32)  # >= 4 simdgroups (128 threads >= DIM)
+    min_simds = max(4, dim // 32)  # >= 4 simdgroups (128 threads >= DIM)
+    chip_key = (chip or "").lower()
+    if simds_override is not None:
+        simds = max(min_simds, simds_override)
+    elif chip_key in _QGROUP_SIMDS_TABLE:
+        simds = max(min_simds, _QGROUP_SIMDS_TABLE[chip_key][1])
+    else:
+        simds = min_simds
+    if qgroup_override is not None:
+        if repeats % qgroup_override == 0 and (qgroup_override * simds * dim * 4 + 2 * qgroup_override * simds * 4) <= 24576:
+            return qgroup_override, simds
     for g in (4, 2, 1):
         if repeats % g == 0 and (g * simds * dim * 4 + 2 * g * simds * 4) <= 24576:
             return g, simds
     return 1, simds
+
+
+# ---------------------------------------------------------------------------
+# Roadmap #11: Adaptive split-KV (1..32, optional two-level LSE up to 64)
+#              & compact ragged valid (row, part) task table
+# ---------------------------------------------------------------------------
+
+def adaptive_row_parts(
+    valid_pages: int,
+    n_rows: int,
+    heads: int,
+    *,
+    chip: str = "m4",
+    allow_64: bool = False,
+) -> int:
+    """Pick per-row split-KV count in `{1, 2, 4, 8, 16, 32}` (or `64` if `allow_64=True`).
+
+    Scales split count by valid pages, query batch width, head parallelism, and chip.
+    Never returns more parts than `valid_pages` so no empty slice is created.
+    """
+    vp = max(1, int(valid_pages))
+    cap = 64 if (allow_64 and n_rows <= 2 and vp >= 256) else 32
+    # Target enough threadgroups to saturate GPU cores without over-splitting wide batches.
+    chip_key = chip.lower()
+    target_groups = 128 if chip_key == "m3" else 160
+    base_groups = max(1, n_rows * max(1, heads // 4))
+    if vp <= 4:
+        desired = 1
+    elif vp <= 8:
+        desired = 2
+    elif vp <= 32:
+        desired = 4
+    elif vp <= 128:
+        desired = 8
+    elif vp <= 256:
+        desired = 16
+    elif vp <= 512:
+        desired = 32
+    else:
+        desired = cap
+    # Scale down when batch already has plenty of (row, head) parallelism.
+    if base_groups >= target_groups:
+        desired = min(desired, 4)
+    elif base_groups * 2 >= target_groups:
+        desired = min(desired, 8)
+    # Clamp to power of two <= min(cap, vp).
+    limit = min(cap, vp)
+    parts = 1
+    while parts * 2 <= min(desired, limit):
+        parts *= 2
+    return parts
+
+
+@dataclass
+class RaggedSplitPlan:
+    """Shared per-step split-KV task table reused across all transformer layers."""
+
+    row_parts: tuple[int, ...]
+    is_ragged: bool
+    uniform_parts: int
+    task_rows: mx.array | None
+    task_parts: mx.array | None
+    row_offsets: mx.array | None
+    num_tasks: int
+    max_parts: int
+
+
+def build_ragged_split_plan(
+    positions: np.ndarray,
+    *,
+    heads: int,
+    chip: str = "m4",
+    allow_64: bool = False,
+) -> RaggedSplitPlan:
+    """Build either a rectangular uniform split plan or a compact `(row, part)` task table.
+
+    Equal/near-equal batches stay on the fast rectangular grid with zero task-table
+    indirection; skewed mixed-length batches (e.g. 64 / 4K / 27K / 55K) pack only valid
+    `(row, part)` tasks so short rows never schedule or reduce empty slices.
+    """
+    pos_np = np.asarray(positions, dtype=np.int32)
+    n_rows = len(pos_np)
+    row_parts = tuple(
+        adaptive_row_parts(int(p) // PAGE + 1, n_rows, heads, chip=chip, allow_64=allow_64)
+        for p in pos_np
+    )
+    max_p = max(row_parts)
+    min_p = min(row_parts)
+    total_tasks = sum(row_parts)
+    rect_tasks = n_rows * max_p
+    use_ragged = (n_rows > 1) and (max_p > min_p) and (total_tasks <= 0.75 * rect_tasks or max_p >= 2 * min_p)
+    if not use_ragged:
+        return RaggedSplitPlan(
+            row_parts=row_parts,
+            is_ragged=False,
+            uniform_parts=max_p,
+            task_rows=None,
+            task_parts=None,
+            row_offsets=None,
+            num_tasks=rect_tasks,
+            max_parts=max_p,
+        )
+    t_rows, t_parts, offsets = [], [], [0]
+    for r, cnt in enumerate(row_parts):
+        for part in range(cnt):
+            t_rows.append(r)
+            t_parts.append(part)
+        offsets.append(len(t_rows))
+    return RaggedSplitPlan(
+        row_parts=row_parts,
+        is_ragged=True,
+        uniform_parts=0,
+        task_rows=mx.array(t_rows, mx.int32),
+        task_parts=mx.array(t_parts, mx.int32),
+        row_offsets=mx.array(offsets, mx.int32),
+        num_tasks=len(t_rows),
+        max_parts=max_p,
+    )
+
+
+@lru_cache(maxsize=1)
+def _merge_parts_two_level():
+    """Two-level SIMD LSE reduction supporting up to `PARTS = 64` without breaking 32-lane shuffle."""
+    return mx.fast.metal_kernel(
+        name="qwen_merge_parts_2lvl",
+        input_names=["partial", "lse"],
+        output_names=["result"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            // Level 1: split 0..31 and 32..63 into two 32-lane summaries.
+            float z0 = lane < PARTS ? lse[row * PARTS + lane] : -INFINITY;
+            uint i1 = lane + 32;
+            float z1 = i1 < PARTS ? lse[row * PARTS + i1] : -INFINITY;
+            float top0 = simd_max(z0);
+            float top1 = simd_max(z1);
+            float top = max(top0, top1);
+            float w0 = (top > -INFINITY && lane < PARTS) ? exp(z0 - top) : 0.0f;
+            float w1 = (top > -INFINITY && i1 < PARTS) ? exp(z1 - top) : 0.0f;
+            float denom = simd_sum(w0) + simd_sum(w1);
+            float inv_d = denom > 0.0f ? (1.0f / denom) : 0.0f;
+            w0 *= inv_d;
+            w1 *= inv_d;
+            float acc = 0.0f;
+            uint n0 = min(uint(PARTS), 32u);
+            for (uint i = 0; i < n0; ++i)
+                acc += simd_shuffle(w0, ushort(i)) * float(partial[(row * PARTS + i) * DIM + d]);
+            for (uint i = 32; i < PARTS; ++i)
+                acc += simd_shuffle(w1, ushort(i - 32)) * float(partial[(row * PARTS + i) * DIM + d]);
+            result[row * DIM + d] = OUT(acc);
+        """,
+    )
+
+
+@lru_cache(maxsize=2)
+def _ragged_q8_attention(borrowed: bool = False):
+    """Ragged split-KV Q8 kernel dispatched over compact `(row, part)` task table."""
+    input_names = ["query", "keys", "values", "pages", "positions", "task_rows", "task_parts", "row_offsets"]
+    if borrowed:
+        input_names.extend(["prefix_keys", "prefix_values"])
+    return mx.fast.metal_kernel(
+        name=f"qwen_ragged_q8_gqa_{int(borrowed)}",
+        input_names=input_names,
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _Q8_HELPERS,
+        source="""
+            uint task = threadgroup_position_in_grid.z;
+            uint base_h = threadgroup_position_in_grid.y * QGROUP;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint row = uint(task_rows[task]);
+            uint part = uint(task_parts[task]);
+            uint count_parts = uint(row_offsets[row + 1] - row_offsets[row]);
+            uint kv = base_h / (HEADS / KV_HEADS);
+            constexpr uint N = DIM / 32;
+            constexpr uint WORDS_PER_HEAD = (DIM / 32) * 9;
+            float qr[QGROUP][N], acc[QGROUP][N] = {};
+            float peak[QGROUP], mass[QGROUP] = {};
+            for (uint g = 0; g < QGROUP; ++g) {
+                peak[g] = -INFINITY;
+                uint q0 = (row * HEADS + base_h + g) * DIM + lane * N;
+                for (uint j = 0; j < N; ++j) qr[g][j] = float(query[q0 + j]);
+            }
+            uint row_base = row * pages_shape[1];
+            uint max_p = uint(positions[row]) / PAGE_SIZE;
+            uint total_tok = uint(positions[row]) + 1;
+            uint grp_off = (lane >> 3) * 9;
+            uint sub = lane & 7;
+            for (uint p = part; p <= max_p; p += count_parts) {
+                int page = pages[row_base + p];
+                uint count = min(uint(PAGE_SIZE), total_tok - p * PAGE_SIZE);
+                for (uint t = sg; t < count; t += SIMDS) {
+                    size_t word = ((size_t(page) * PAGE_SIZE + t) * KV_HEADS + kv) * WORDS_PER_HEAD;
+                    const device uint* rk = keys;
+                    const device uint* rv = values;
+                    #if BORROWED
+                    if (page < 0) {
+                        word = prefix_q8_offset(page, t, kv, prefix_keys_shape[2], PAGE_SIZE, WORDS_PER_HEAD);
+                        rk = prefix_keys;
+                        rv = prefix_values;
+                    }
+                    #endif
+                    if (DIM == 128) {
+                        size_t grp = word + grp_off;
+                        uchar4 ck = as_type<uchar4>(rk[grp + sub]);
+                        uint mk = rk[grp + 8];
+                        float4 kv4 = fma(float4(ck), pq8_scale(mk), pq8_bias(mk));
+                        uchar4 cv = as_type<uchar4>(rv[grp + sub]);
+                        uint mv = rv[grp + 8];
+                        float4 vv4 = fma(float4(cv), pq8_scale(mv), pq8_bias(mv));
+                        for (uint g = 0; g < QGROUP; ++g) {
+                            float dotp = dot(float4(qr[g][0], qr[g][1], qr[g][2], qr[g][3]), kv4);
+                            float score = simd_sum(dotp) * rsqrt(float(DIM));
+                            if (score > peak[g]) {
+                                float decay = fast::exp(peak[g] - score);
+                                for (uint j = 0; j < N; ++j) acc[g][j] = fma(acc[g][j], decay, vv4[j]);
+                                mass[g] = fma(mass[g], decay, 1.0f);
+                                peak[g] = score;
+                            } else {
+                                float weight = fast::exp(score - peak[g]);
+                                for (uint j = 0; j < N; ++j) acc[g][j] = fma(weight, vv4[j], acc[g][j]);
+                                mass[g] += weight;
+                            }
+                        }
+                    } else {
+                        float key[N], val[N];
+                        for (uint j = 0; j < N; ++j) {
+                            uint d = lane * N + j;
+                            key[j] = pq8_value(rk, word, d);
+                            val[j] = pq8_value(rv, word, d);
+                        }
+                        for (uint g = 0; g < QGROUP; ++g) {
+                            float dotp = 0;
+                            for (uint j = 0; j < N; ++j) dotp += qr[g][j] * key[j];
+                            float score = simd_sum(dotp) * rsqrt(float(DIM));
+                            if (score > peak[g]) {
+                                float decay = fast::exp(peak[g] - score);
+                                for (uint j = 0; j < N; ++j) acc[g][j] = acc[g][j] * decay + val[j];
+                                mass[g] = mass[g] * decay + 1.0f;
+                                peak[g] = score;
+                            } else {
+                                float weight = fast::exp(score - peak[g]);
+                                for (uint j = 0; j < N; ++j) acc[g][j] += weight * val[j];
+                                mass[g] += weight;
+                            }
+                        }
+                    }
+                }
+            }
+            threadgroup float sums[QGROUP][SIMDS][DIM];
+            threadgroup float peaks[QGROUP][SIMDS], masses[QGROUP][SIMDS];
+            for (uint g = 0; g < QGROUP; ++g) {
+                if (!lane) { peaks[g][sg] = peak[g]; masses[g][sg] = mass[g]; }
+                for (uint j = 0; j < N; ++j) sums[g][sg][lane * N + j] = acc[g][j];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < DIM) {
+                for (uint g = 0; g < QGROUP; ++g) {
+                    float top = peaks[g][0];
+                    for (uint i = 1; i < SIMDS; ++i) top = max(top, peaks[g][i]);
+                    float total = 0.0f, denom = 0.0f;
+                    for (uint i = 0; i < SIMDS; ++i) {
+                        float factor = masses[g][i] > 0 ? fast::exp(peaks[g][i] - top) : 0.0f;
+                        total += sums[g][i][tid] * factor;
+                        denom += masses[g][i] * factor;
+                    }
+                    size_t dst = size_t(task) * HEADS + base_h + g;
+                    result[dst * DIM + tid] = denom > 0 ? (total / denom) : 0.0f;
+                    if (!tid) lse[dst] = denom > 0 ? (top + log(denom)) : -INFINITY;
+                }
+            }
+        """,
+    )
+
+
+@lru_cache(maxsize=2)
+def _ragged_bf16_attention(borrowed: bool = False):
+    """Ragged split-KV BF16 kernel dispatched over compact `(row, part)` task table."""
+    input_names = ["query", "keys", "values", "pages", "positions", "task_rows", "task_parts", "row_offsets"]
+    if borrowed:
+        input_names.extend(["prefix_keys", "prefix_values"])
+    return mx.fast.metal_kernel(
+        name=f"qwen_ragged_bf16_gqa_{int(borrowed)}",
+        input_names=input_names,
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _PREFIX_ADDRESS,
+        source="""
+            uint task = threadgroup_position_in_grid.z;
+            uint base_h = threadgroup_position_in_grid.y * QGROUP;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint row = uint(task_rows[task]);
+            uint part = uint(task_parts[task]);
+            uint count_parts = uint(row_offsets[row + 1] - row_offsets[row]);
+            uint kv = base_h / (HEADS / KV_HEADS);
+            constexpr uint N = DIM / 32;
+            float qr[QGROUP][N], acc[QGROUP][N] = {};
+            float peak[QGROUP], mass[QGROUP] = {};
+            for (uint g = 0; g < QGROUP; ++g) {
+                peak[g] = -INFINITY;
+                uint q0 = (row * HEADS + base_h + g) * DIM + lane * N;
+                for (uint j = 0; j < N; ++j) qr[g][j] = float(query[q0 + j]);
+            }
+            uint row_base = row * pages_shape[1];
+            uint max_p = uint(positions[row]) / PAGE_SIZE;
+            uint total_tok = uint(positions[row]) + 1;
+            for (uint p = part; p <= max_p; p += count_parts) {
+                int page = pages[row_base + p];
+                uint count = min(uint(PAGE_SIZE), total_tok - p * PAGE_SIZE);
+                for (uint t = sg; t < count; t += SIMDS) {
+                    size_t offset = (((size_t(page) * PAGE_SIZE + t) * KV_HEADS + kv) * DIM) + lane * N;
+                    const device bfloat* rk = keys;
+                    const device bfloat* rv = values;
+                    #if BORROWED
+                    if (page < 0) {
+                        offset = prefix_offset(page, t, kv, lane * N, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                        rk = prefix_keys;
+                        rv = prefix_values;
+                    }
+                    #endif
+                    float key[N], val[N];
+                    for (uint j = 0; j < N; ++j) {
+                        key[j] = float(rk[offset + j]);
+                        val[j] = float(rv[offset + j]);
+                    }
+                    for (uint g = 0; g < QGROUP; ++g) {
+                        float dotp = 0;
+                        for (uint j = 0; j < N; ++j) dotp += qr[g][j] * key[j];
+                        float score = simd_sum(dotp) * rsqrt(float(DIM));
+                        if (score > peak[g]) {
+                            float decay = fast::exp(peak[g] - score);
+                            for (uint j = 0; j < N; ++j) acc[g][j] = acc[g][j] * decay + val[j];
+                            mass[g] = mass[g] * decay + 1.0f;
+                            peak[g] = score;
+                        } else {
+                            float weight = fast::exp(score - peak[g]);
+                            for (uint j = 0; j < N; ++j) acc[g][j] += weight * val[j];
+                            mass[g] += weight;
+                        }
+                    }
+                }
+            }
+            threadgroup float sums[QGROUP][SIMDS][DIM];
+            threadgroup float peaks[QGROUP][SIMDS], masses[QGROUP][SIMDS];
+            for (uint g = 0; g < QGROUP; ++g) {
+                if (!lane) { peaks[g][sg] = peak[g]; masses[g][sg] = mass[g]; }
+                for (uint j = 0; j < N; ++j) sums[g][sg][lane * N + j] = acc[g][j];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < DIM) {
+                for (uint g = 0; g < QGROUP; ++g) {
+                    float top = peaks[g][0];
+                    for (uint i = 1; i < SIMDS; ++i) top = max(top, peaks[g][i]);
+                    float total = 0.0f, denom = 0.0f;
+                    for (uint i = 0; i < SIMDS; ++i) {
+                        float factor = masses[g][i] > 0 ? fast::exp(peaks[g][i] - top) : 0.0f;
+                        total += sums[g][i][tid] * factor;
+                        denom += masses[g][i] * factor;
+                    }
+                    size_t dst = size_t(task) * HEADS + base_h + g;
+                    result[dst * DIM + tid] = denom > 0 ? (total / denom) : 0.0f;
+                    if (!tid) lse[dst] = denom > 0 ? (top + log(denom)) : -INFINITY;
+                }
+            }
+        """,
+    )
+
+
+@lru_cache(maxsize=1)
+def _merge_ragged_parts():
+    """Reduce ONLY valid `(row, part)` slices listed by `row_offsets` (two-level up to 64)."""
+    return mx.fast.metal_kernel(
+        name="qwen_merge_ragged_parts",
+        input_names=["partial", "lse", "row_offsets"],
+        output_names=["result"],
+        source="""
+            uint rh = threadgroup_position_in_grid.y;
+            uint row = rh / HEADS;
+            uint h = rh % HEADS;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            uint lo = uint(row_offsets[row]);
+            uint hi = uint(row_offsets[row + 1]);
+            uint cnt = hi - lo;
+            if (cnt == 1) {
+                result[rh * DIM + d] = OUT(partial[(lo * HEADS + h) * DIM + d]);
+                return;
+            }
+            float z0 = lane < cnt ? lse[(lo + lane) * HEADS + h] : -INFINITY;
+            uint i1 = lane + 32;
+            float z1 = i1 < cnt ? lse[(lo + i1) * HEADS + h] : -INFINITY;
+            float top = max(simd_max(z0), simd_max(z1));
+            float w0 = (top > -INFINITY && lane < cnt) ? exp(z0 - top) : 0.0f;
+            float w1 = (top > -INFINITY && i1 < cnt) ? exp(z1 - top) : 0.0f;
+            float denom = simd_sum(w0) + simd_sum(w1);
+            float inv_d = denom > 0.0f ? (1.0f / denom) : 0.0f;
+            w0 *= inv_d;
+            w1 *= inv_d;
+            float acc = 0.0f;
+            uint n0 = min(cnt, 32u);
+            for (uint i = 0; i < n0; ++i)
+                acc += simd_shuffle(w0, ushort(i)) * partial[((lo + i) * HEADS + h) * DIM + d];
+            for (uint i = 32; i < cnt; ++i)
+                acc += simd_shuffle(w1, ushort(i - 32)) * partial[((lo + i) * HEADS + h) * DIM + d];
+            result[rh * DIM + d] = OUT(acc);
+        """,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -1504,7 +1947,19 @@ def find_cascade_groups(blocks_per_row: list[list[int]], positions: np.ndarray, 
 class PageCursor:
     """Shared per-step RoPE offsets, physical write locations and read table."""
 
-    def __init__(self, positions, table, *, cascade_groups: list[dict] | None = None):
+    def __init__(
+        self,
+        positions,
+        table,
+        *,
+        cascade_groups: list[dict] | None = None,
+        adaptive_split: bool = False,
+        allow_split_64: bool = False,
+        chip: str = "m4",
+        qgroup_override: int | None = None,
+        simds_override: int | None = None,
+        fused_slot_write: bool = False,
+    ):
         self.positions_np = np.asarray(positions, dtype=np.int32)
         self.offsets = mx.array(self.positions_np, mx.int32)
         self.table = table
@@ -1512,6 +1967,60 @@ class PageCursor:
         self.max_pos = int(self.positions_np.max())
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
         self.cascade_groups = cascade_groups or []
+        self.adaptive_split = adaptive_split
+        self.allow_split_64 = allow_split_64
+        self.chip = chip
+        self.qgroup_override = qgroup_override
+        self.simds_override = simds_override
+        self.fused_slot_write = fused_slot_write
+        self._split_plans: dict[int, RaggedSplitPlan] = {}
+
+    def _get_split_plan(self, heads: int) -> RaggedSplitPlan:
+        plan = self._split_plans.get(heads)
+        if plan is None:
+            plan = build_ragged_split_plan(
+                self.positions_np, heads=heads, chip=self.chip, allow_64=self.allow_split_64
+            )
+            self._split_plans[heads] = plan
+        return plan
+
+    def _attend_ragged(self, q, keys, values, prefix, plan: RaggedSplitPlan):
+        """Dispatch compact valid `(row, part)` tasks (#11) and reduce only valid slices."""
+        rows, heads, _, dim = q.shape
+        n_kv = keys.shape[1]
+        is_q8 = keys.dtype == mx.uint32
+        qgroup, simds = _choose_qgroup_simds(
+            heads, n_kv, dim,
+            qgroup_override=self.qgroup_override,
+            simds_override=self.simds_override,
+            chip=self.chip,
+        )
+        tg = 32 * simds
+        inputs = [q, keys, values, self.table, self.offsets, plan.task_rows, plan.task_parts, plan.row_offsets]
+        if prefix is not None:
+            inputs.extend(prefix)
+        template = [
+            ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
+            ("PAGE_SIZE", PAGE), ("QGROUP", qgroup), ("SIMDS", simds),
+        ]
+        kernel = (_ragged_q8_attention if is_q8 else _ragged_bf16_attention)(prefix is not None)
+        partial, lse = kernel(
+            inputs=inputs,
+            template=template,
+            grid=(tg, heads // qgroup, plan.num_tasks),
+            threadgroup=(tg, 1, 1),
+            output_shapes=[(plan.num_tasks, heads, dim), (plan.num_tasks, heads)],
+            output_dtypes=[mx.float32, mx.float32],
+        )
+        merged = _merge_ragged_parts()(
+            inputs=[partial, lse, plan.row_offsets],
+            template=[("HEADS", heads), ("DIM", dim), ("OUT", q.dtype)],
+            grid=(dim, rows * heads, 1),
+            threadgroup=(dim, 1, 1),
+            output_shapes=[q.shape],
+            output_dtypes=[q.dtype],
+        )[0]
+        return merged
 
     def _attend_single_rows(self, q, keys, values, prefix, row_indices=None):
         """Standard single-row paged attention for all rows or a subset `row_indices`."""
@@ -1522,16 +2031,33 @@ class PageCursor:
             off_sub = self.offsets[r_idx]
             pos_sub = self.positions_np[row_indices]
             max_pos = int(pos_sub.max())
-            parts = min(32, max_pos // (PAGE * 4) + 1)
+            if self.adaptive_split:
+                parts = build_ragged_split_plan(
+                    pos_sub, heads=q_sub.shape[1], chip=self.chip, allow_64=self.allow_split_64
+                ).max_parts
+            else:
+                parts = min(32, max_pos // (PAGE * 4) + 1)
         else:
             q_sub, table_sub, off_sub = q, self.table, self.offsets
-            max_pos, parts = self.max_pos, self.parts
+            max_pos = self.max_pos
+            if self.adaptive_split:
+                plan = self._get_split_plan(q_sub.shape[1])
+                if plan.is_ragged:
+                    return self._attend_ragged(q_sub, keys, values, prefix, plan)
+                parts = plan.uniform_parts
+            else:
+                parts = self.parts
         rows, heads, _, dim = q_sub.shape
         n_kv = keys.shape[1]
         out_dtype = mx.float32 if parts > 1 else q.dtype
         is_q8 = keys.dtype == mx.uint32
+        qgroup, simds = _choose_qgroup_simds(
+            heads, n_kv, dim,
+            qgroup_override=self.qgroup_override,
+            simds_override=self.simds_override,
+            chip=self.chip,
+        )
         if is_q8:
-            qgroup, simds = _choose_qgroup_simds(heads, n_kv, dim)
             template = [
                 ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
                 ("PAGE_SIZE", PAGE), ("PARTS", parts), ("QGROUP", qgroup),
@@ -1547,7 +2073,6 @@ class PageCursor:
                 output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
                 output_dtypes=[out_dtype, mx.float32])
         else:
-            qgroup, simds = _choose_qgroup_simds(heads, n_kv, dim)
             use_reggroup = qgroup > 1 and max_pos >= 512
             if use_reggroup:
                 template = [
@@ -1579,7 +2104,8 @@ class PageCursor:
                     output_dtypes=[out_dtype, mx.float32])
         if parts == 1:
             return out
-        return _merge_parts()(
+        merger = _merge_parts_two_level() if parts > 32 else _merge_parts()
+        return merger(
             inputs=[out, lse], template=[("PARTS", parts), ("DIM", dim), ("OUT", q.dtype)],
             grid=(dim, rows * heads, 1), threadgroup=(dim, 1, 1),
             output_shapes=[q_sub.shape], output_dtypes=[q.dtype])[0]
@@ -1680,9 +2206,14 @@ class PageCursor:
     def attend(self, q, k, v, keys, values, prefix=None):
         is_q8 = keys.dtype == mx.uint32
         if is_q8:
-            pk, pv = quantize_pair(k, v)
-            keys[self.writes] = pk.squeeze(2)
-            values[self.writes] = pv.squeeze(2)
+            if self.fused_slot_write:
+                pk, pv = quantize_pair_for_slots(k, v)
+                keys[self.writes] = pk
+                values[self.writes] = pv
+            else:
+                pk, pv = quantize_pair(k, v)
+                keys[self.writes] = pk.squeeze(2)
+                values[self.writes] = pv.squeeze(2)
         else:
             keys[self.writes] = k.squeeze(2).astype(keys.dtype)
             values[self.writes] = v.squeeze(2).astype(values.dtype)
@@ -1702,6 +2233,12 @@ class PagedWave:
         reclaim_borrowed_prefix: bool = False,
         cascade: bool = False,
         min_cascade_pages: int = 4,
+        adaptive_split: bool = False,
+        allow_split_64: bool = False,
+        chip: str = "m4",
+        qgroup_override: int | None = None,
+        simds_override: int | None = None,
+        fused_slot_write: bool = False,
     ):
         if kv_bits not in (8, 16):
             raise ValueError(f"PagedWave supports kv_bits in (8, 16), got {kv_bits}")
@@ -1712,6 +2249,12 @@ class PagedWave:
         self.reclaim_borrowed_prefix = reclaim_borrowed_prefix
         self.cascade = cascade
         self.min_cascade_pages = min_cascade_pages
+        self.adaptive_split = adaptive_split
+        self.allow_split_64 = allow_split_64
+        self.chip = chip
+        self.qgroup_override = qgroup_override
+        self.simds_override = simds_override
+        self.fused_slot_write = fused_slot_write
         if kv_bits == 8:
             if self.head_dim % Q8_GROUP != 0:
                 raise ValueError(f"Paged-Q8 requires head_dim divisible by {Q8_GROUP}")
@@ -1891,7 +2434,17 @@ class PagedWave:
                 if self.cascade
                 else None
             )
-            self._cursor = PageCursor(self.positions, self.table, cascade_groups=cascade_groups)
+            self._cursor = PageCursor(
+                self.positions,
+                self.table,
+                cascade_groups=cascade_groups,
+                adaptive_split=self.adaptive_split,
+                allow_split_64=self.allow_split_64,
+                chip=self.chip,
+                qgroup_override=self.qgroup_override,
+                simds_override=self.simds_override,
+                fused_slot_write=self.fused_slot_write,
+            )
         return self._cursor
 
     def advance(self):
@@ -1909,6 +2462,12 @@ class PagedQ8Wave(PagedWave):
         reclaim_borrowed_prefix: bool = False,
         cascade: bool = False,
         min_cascade_pages: int = 4,
+        adaptive_split: bool = False,
+        allow_split_64: bool = False,
+        chip: str = "m4",
+        qgroup_override: int | None = None,
+        simds_override: int | None = None,
+        fused_slot_write: bool = False,
     ):
         super().__init__(
             model,
@@ -1916,4 +2475,10 @@ class PagedQ8Wave(PagedWave):
             reclaim_borrowed_prefix=reclaim_borrowed_prefix,
             cascade=cascade,
             min_cascade_pages=min_cascade_pages,
+            adaptive_split=adaptive_split,
+            allow_split_64=allow_split_64,
+            chip=chip,
+            qgroup_override=qgroup_override,
+            simds_override=simds_override,
+            fused_slot_write=fused_slot_write,
         )

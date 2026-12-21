@@ -59,7 +59,10 @@ class ReplyQueue(asyncio.Queue):
 
 class Backend:
     def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False, *, prefill_chunk=None, kv_bits=16,
-                 q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False):
+                 q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False,
+                 adaptive_split: bool = False, allow_split_64: bool = False,
+                 fused_slot_write: bool = False, qgroup_override: int | None = None,
+                 simds_override: int | None = None, chip: str = "m4"):
         self.paged = paged
         self.kv_bits = kv_bits
         if kv_bits not in (8, 16):
@@ -69,6 +72,12 @@ class Backend:
         self.q8_prefill_mode = q8_prefill_mode
         self.q8_q_tile = q8_q_tile
         self.cascade = cascade
+        self.adaptive_split = adaptive_split
+        self.allow_split_64 = allow_split_64
+        self.fused_slot_write = fused_slot_write
+        self.qgroup_override = qgroup_override
+        self.simds_override = simds_override
+        self.chip = chip
         self.prefill_chunk = prefill_chunk
         self.peak_shared_pages = 0
         self.peak_borrowed_pages = 0
@@ -297,6 +306,12 @@ class RollingBatch:
                     kv_bits=self.backend.kv_bits,
                     reclaim_borrowed_prefix=(self.backend.kv_bits == 8),
                     cascade=self.backend.cascade,
+                    adaptive_split=self.backend.adaptive_split,
+                    allow_split_64=self.backend.allow_split_64,
+                    chip=self.backend.chip,
+                    qgroup_override=self.backend.qgroup_override,
+                    simds_override=self.backend.simds_override,
+                    fused_slot_write=self.backend.fused_slot_write,
                 )
             self.order = list(self.rows)
             self.wave.bind(list(self.rows.values()))
