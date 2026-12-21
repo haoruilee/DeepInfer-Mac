@@ -638,6 +638,7 @@ def calibrate_from_second_half(
     for s in sorted(ordered, key=lambda x: x.rank):
         lgbs = max(float(min_link_gbs), float(s.link_gbs))
         slice_rel_comp = float(rel_comp[s.lo : s.hi].sum())
+        slice_rel_wait = float(rel_wait[s.lo : s.hi].sum())
         obs_comp = float(np.sum(s.layer_compute_s))
         obs_wait = float(np.sum(s.layer_wait_s))
         obs_read = float(np.sum(s.layer_read_bytes))
@@ -649,6 +650,7 @@ def calibrate_from_second_half(
             "lo": s.lo,
             "hi": s.hi,
             "comp_s_per_unit": obs_comp / max(slice_rel_comp, 1e-9),
+            "wait_s_per_unit": (obs_wait / slice_rel_wait) if slice_rel_wait > 1e-12 else 0.0,
             "wait_s_per_layer": obs_wait / max(1, s.hi - s.lo),
             "ssd_gbs_eff": (obs_read / 1e9) / obs_wait if obs_wait > 1e-9 and obs_read > 0 else None,
             "fixed_s": float(s.fixed_s),
@@ -691,13 +693,7 @@ def measured_stage_time(
     rel_comp = cal["rel_comp"]
     rel_wait = cal["rel_wait"]
     comp_s = float(node_profile["comp_s_per_unit"]) * float(sum(rel_comp[lo:hi]))
-    base_wait_mean = float(cal["mean_layer_wait_s"])
-    if base_wait_mean > 0:
-        # Scale layer wait proportionally to measured rank wait density relative to global mean.
-        rank_wait_scale = float(node_profile["wait_s_per_layer"]) / base_wait_mean
-        wait_s = base_wait_mean * rank_wait_scale * float(sum(rel_wait[lo:hi]))
-    else:
-        wait_s = 0.0
+    wait_s = float(node_profile["wait_s_per_unit"]) * float(sum(rel_wait[lo:hi]))
     read_b = float(sum(cal["layer_read_bytes"][lo:hi]))
     act_b = float(node_profile["activation_wire_bytes"] if activation_wire_bytes is None else activation_wire_bytes)
     rem_b = float(node_profile["remote_traffic_bytes"] if remote_traffic_bytes is None else remote_traffic_bytes)

@@ -582,11 +582,9 @@ class WireSession:
     def encode_frame(self, values: np.ndarray, *, frame_mode: str | None = None):
         """Encode one uint16 BF16-bit activation using the locked session mode.
 
-        Returns `(wire_mode, payload)` where `payload` is `values` for `"bf16"` or packed blocks
-        (or raw `values` with `"bf16_raw_fallback"`? No — protocol stays strictly locked: if a
-        specific incompressible tensor cannot compress, the session reports `("bf16", values)`
-        only when `self.mode == "bf16"`, otherwise returns `("packed", blocks)` or raises if a
-        caller requests a different mode mid-frame).
+        Returns `(tag, payload)` where `payload` is raw `values` under `"bf16"`, packed blocks
+        under a compressed mode, or `(f"{self.mode}:raw_passthrough", values)` when a single
+        incompressible tensor must pass raw inside the negotiated compressed session envelope.
         """
         if frame_mode is not None:
             self.assert_frame_mode(frame_mode)

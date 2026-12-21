@@ -159,6 +159,16 @@ def test_measured_stage_repartition_offline_next_start():
     assert plan["migrate_active_kv"] is False
     assert plan["predicted_slowest_s"] < plan["baseline_slowest_s"]
     assert plan["predicted_improvement_pct"] > 5.0
+    # Verify exact reproduction of measured baseline per-rank compute, wait, and slowest stage.
+    cal = plan["calibration"]
+    profs = cal["node_profiles"]
+    for s_idx, s in enumerate(samples):
+        m_obs = SC.measured_stage_time(profs[s_idx], cal, s.lo, s.hi)
+        assert m_obs["cmp_s"] == pytest.approx(sum(s.layer_compute_s))
+        assert m_obs["io_wait_s"] == pytest.approx(sum(s.layer_wait_s))
+        assert m_obs["total_s"] == pytest.approx(profs[s_idx]["measured_stage_s"])
+    assert plan["baseline_slowest_s"] == pytest.approx(max(p["measured_stage_s"] for p in profs))
+
     # Verify global optimality against exhaustive search over all contiguous splits.
     cal = plan["calibration"]
     profs = cal["node_profiles"]
