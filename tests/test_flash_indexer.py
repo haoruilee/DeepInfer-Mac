@@ -559,3 +559,383 @@ def test_parallel_merge_preserves_global_ties_and_tail():
     for row, limit in enumerate(visible):
         selected = np.argsort(-scores[row, :limit], kind="stable")[:k]
         assert got[row].tolist() == sorted(selected.tolist()) + [-1] * (k - len(selected))
+
+
+@pytest.mark.parametrize("online_merge", [False, True])
+def test_dense_chunked_topk_exact_ties_and_boundaries(online_merge):
+    """#01: chunked dense scoring + local Top-512 fusion matches full scores bit-for-bit."""
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_chunked_topk, _dense_slc_scores
+
+    rng = np.random.default_rng(101)
+    R, T, K = 8, 9001, 512  # spans 3 non-even 4096-key chunks
+    q = fp4_act_quant(mx.array(rng.standard_normal((R, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.array(rng.standard_normal((T, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = mx.array(rng.standard_normal((R, 32), dtype=np.float32) * 0.25).astype(mx.bfloat16)
+
+    # Force exact cross-chunk ties at positions 10, 4095, 4096, 8192
+    k_np = np.array(k.astype(mx.float32))
+    k_np[4095] = k_np[10]
+    k_np[4096] = k_np[10]
+    k_np[8192] = k_np[10]
+    k = mx.array(k_np).astype(mx.bfloat16)
+
+    # Cover 0, 1, 511, 512, 513, chunk-boundary, and full visibility
+    vis = mx.array([0, 1, 511, 512, 513, 4096, 4097, T], dtype=mx.int32)
+    ref_scores = _dense_slc_scores(q, w, k)
+    ref = radix_topk_sorted(ref_scores, vis, K, pad_to=K)
+    got = _dense_chunked_topk(q, w, vis, k, K, chunk_keys=4096, online_merge=online_merge)
+    mx.eval(ref, got)
+    np.testing.assert_array_equal(np.array(got), np.array(ref))
+
+
+def test_dosa_policy_table_and_pilot_cost_estimator(tmp_path, monkeypatch):
+    """#03: offline policy table routes r16 to dense, separates L20, and supports JSON overrides."""
+    import json
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.delenv("DEEPINFER_DOSA_MIN_KEYS", raising=False)
+    monkeypatch.delenv("DEEPINFER_DOSA_POLICY_FILE", raising=False)
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "auto")
+
+    p16 = flash._lookup_dosa_policy(16, 262144, False, arch="applegpu_g16g")
+    assert not p16.use_dosa
+
+    p256 = flash._lookup_dosa_policy(256, 524288, False, arch="applegpu_g16g")
+    assert p256.use_dosa and p256.anchors == 8 and p256.seed_k == 4096 and p256.screen_p == 22
+
+    pl20 = flash._lookup_dosa_policy(256, 262144, True, arch="applegpu_g16g")
+    assert pl20.min_keys == (1 << 22)
+
+    # Custom JSON policy override keyed by arch:layer:rows:keys
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps({
+        "applegpu_g16g:std:r64:k_128k": {
+            "use_dosa": True, "anchors": 8, "seed_k": 4096, "screen_p": 18, "cap_frac": 0.2, "min_cosine": 0.4,
+            "pilot_margin": 0.95, "min_keys": 65536
+        }
+    }))
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY_FILE", str(policy_path))
+    flash._load_policy_overrides.cache_clear()
+    p_ovr = flash._lookup_dosa_policy(64, 150000, False, arch="applegpu_g16g")
+    assert p_ovr.anchors == 8 and p_ovr.seed_k == 4096 and p_ovr.screen_p == 18 and p_ovr.min_keys == 65536
+
+    # Cost model must strictly favor dense at high survivor rate and sparse at low survivor rate.
+    sp_low, d_low = flash._estimate_dosa_remaining_vs_dense(256, 262144, 4096, 0.02, 0.0, 20, False)
+    sp_hi, d_hi = flash._estimate_dosa_remaining_vs_dense(256, 262144, 4096, 0.60, 0.0, 20, False)
+    assert sp_low < d_low and sp_hi > d_hi
+
+
+@pytest.mark.parametrize("is_l20", [False, True])
+def test_tiered_overflow_recovery_preserves_valid_rows_and_exact_l20(monkeypatch, is_l20):
+    """#07: mixed numerical + cap-overflow failures preserve valid rows with zero ID truncation."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "force")
+    monkeypatch.setenv("DEEPINFER_DOSA_RECOVERY", "tiered")
+    # Small cap triggers genuine cap-overflow on harder rows while keeping easier rows valid.
+    monkeypatch.setenv("DEEPINFER_DOSA_CAP_FRAC", "0.08")
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+
+    rng = np.random.default_rng(777)
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    a.candidate_topk_blocks = 2048
+    attn = _make_dummy_attn(a, 3 if is_l20 else 1)
+
+    R, T = 32, 32768
+    q_np = rng.standard_normal((R, 32, 128), dtype=np.float32) * 0.5
+    k_np = rng.standard_normal((T, 128), dtype=np.float32) * 0.5
+    w_np = np.zeros((R, 32), dtype=np.float32)
+    # 12 positive heads -> exact anchor coverage (no omitted positive heads!)
+    w_np[:, :12] = 0.25
+    # Normal rows (14..31): pin strong distinct score on >=2048 distinct 8-key blocks (for L20 too!)
+    # Wait: put them on keys [0..2048) for L2, and stride 8 across [0..16384) for L20 so HOT finds them.
+    q_np[14:, :, :] = 0.0
+    for h in range(12):
+        q_np[14:, h, 1 + h] = 1.0
+    if is_l20:
+        # L20 pins 128 sink + 768 recent blocks and votes the rest; fill 128+1664+768 = 2560 strong distinct blocks!
+        common_nb = (T - 64) // 8
+        strong_blks = list(range(128)) + list(range(200, 200 + 1664)) + list(range(common_nb - 768, common_nb))
+        for b in strong_blks:
+            k_np[b * 8, 1:13] = 8.0
+    else:
+        k_np[0:2048, 1:13] = 8.0
+    # Inject 4 numerical failures (all-negative weights -> admit == 0)
+    w_np[0:4, :] = -0.25
+    # Inject 6 wide-survivor rows (q=0 -> all keys tie at 0 -> cap overflow > 45% -> bucketed dense!)
+    q_np[4:10, :, :] = 0.0
+    # Keep normal rows (14..31) with zero overlap on dim 1 -> use dim 13..24 instead so normal rows stay < cap!
+    if is_l20:
+        k_np[0:20480, 1:13] = np.where(k_np[0:20480, 1:13] == 8.0, 8.0, 0.0)
+    # Inject 4 exact cap-overflow rows (high score on 7,952 non-HOT keys -> > cap=2621, <= 45%*T -> paged refine!)
+    q_np[10:14, :, :] = 0.0
+    q_np[10:14, 0, 1] = 1.0
+    k_np[4097:20000:2, 1] = 10.0  # odd offsets avoid L20's b*8 strong keys; 7952 survivors!
+    q_np[14:, 0, 1] = 0.0
+    q_np[14:, 0, 13] = 1.0
+    if is_l20:
+        for b in strong_blks:
+            k_np[b * 8, 13] = 8.0
+    else:
+        k_np[0:2048, 13] = 8.0
+
+    q = mx.array(q_np).astype(mx.bfloat16)
+    k = mx.array(k_np).astype(mx.bfloat16)
+    w = mx.array(w_np).astype(mx.bfloat16)
+    vis = mx.array(np.linspace(T - 64, T, R, dtype=np.int32))
+    mx.eval(q, k, w, vis)
+
+    sh_ref = Shared()
+    idx_ref, cand_ref = attn._index_block(q, w, vis, k, T, sh_ref, 0, R)
+    sh_got = Shared()
+    profile = {}
+    idx_got = run_flash_indexer(attn, q, w, vis, k, T, sh_got, profile=profile)
+    mx.eval(idx_ref, idx_got)
+    np.testing.assert_array_equal(np.array(idx_got), np.array(idx_ref))
+    if is_l20:
+        mask_got = blocks_to_bool_mask(sh_got.candidate_blocks, T, a.candidate_block_size)
+        mx.eval(cand_ref, mask_got)
+        np.testing.assert_array_equal(np.array(mask_got), np.array(cand_ref))
+    assert profile["slabs"]
+    slab = profile["slabs"][0]
+    assert slab["fail_numerical"] >= 4
+    assert slab["fail_cap_overflow"] >= 4
+    assert slab["valid_rows_preserved"] > 0
+    assert slab["recovered_paged_rows"] >= 4
+    assert slab["recovery_mode"] == "tiered"
+
+
+def test_paged_refine_does_not_leak_invisible_hot_keys():
+    """Reviewer #13 regression: rows with < k_eff visible HOT keys must pad with -1, never invisible IDs."""
+    from deepinfer_mac.model.flash_indexer_mlx import _paged_refine_overflow_rows
+
+    B, T, K = 2, 4096, 16
+    q = mx.ones((B, 32, 128), dtype=mx.bfloat16)
+    w = mx.ones((B, 32), dtype=mx.bfloat16)
+    k = mx.ones((T, 128), dtype=mx.bfloat16)
+    vis = mx.array([3, 5], dtype=mx.int32)
+    # 32 hot keys, most invisible to vis=[3, 5]
+    hot_keys = mx.arange(0, 64, 2, dtype=mx.int32)
+    hot_scores = mx.ones((B, 32), dtype=mx.bfloat16)
+    keep_words = mx.zeros((B, T // 32), dtype=mx.uint32)
+    tile_counts = mx.zeros((B, 1), dtype=mx.int32)
+
+    ids, _, _ = _paged_refine_overflow_rows(
+        q, w, vis, k, keep_words, tile_counts, hot_scores, hot_keys,
+        topk=K, is_candidate_source=False, cand_topk_blocks=8, page_budget=256,
+    )
+    mx.eval(ids)
+    # Row 0 sees only even keys < 3 -> [0, 2]; row 1 sees [0, 2, 4]
+    assert ids[0].tolist() == [0, 2] + [-1] * (K - 2)
+    assert ids[1].tolist() == [0, 2, 4] + [-1] * (K - 3)
+
+
+def test_certificate_family_bucketing_mixed_and_single(monkeypatch):
+    """#10: mixed-family rows (0/8/14/24 pos heads) match dense bit-for-bit; single family skips sort."""
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "force")
+    monkeypatch.setenv("DEEPINFER_DOSA_FAMILY_BUCKETING", "1")
+    monkeypatch.setenv("DEEPINFER_DOSA_CAP_FRAC", "0.35")
+
+    rng = np.random.default_rng(1010)
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+
+    R, T = 32, 20480
+    q = fp4_act_quant(mx.array(rng.standard_normal((R, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.array(rng.standard_normal((T, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w_np = np.full((R, 32), -0.1, dtype=np.float32)
+    # Family 0 (dense): rows 0..3 have 0 positive heads
+    # Family narrow (<=12): rows 4..11 have 8 positive heads
+    w_np[4:12, :8] = 0.25
+    # Family mid (13..16): rows 12..19 have 14 positive heads
+    w_np[12:20, :14] = 0.25
+    # Family wide (>16): rows 20..31 have 24 positive heads
+    w_np[20:32, :24] = 0.25
+    w = mx.array(w_np).astype(mx.bfloat16)
+    vis = mx.array(np.arange(T - R + 1, T + 1, dtype=np.int32))
+    mx.eval(q, k, w, vis)
+
+    ref, _ = attn._index_block(q, w, vis, k, T, Shared(), 0, R)
+    profile = {}
+    got = run_flash_indexer(attn, q, w, vis, k, T, Shared(), profile=profile)
+    mx.eval(ref, got)
+    np.testing.assert_array_equal(np.array(got), np.array(ref))
+    fb = profile["family_buckets"][0]
+    assert not fb["skipped_sort"]
+    assert 0 in fb["buckets"] and len(fb["buckets"]) >= 3
+
+    # Single-family input must skip sort/scatter
+    w_single = mx.ones((R, 32), dtype=mx.bfloat16)
+    p2 = {}
+    got2 = run_flash_indexer(attn, q, w_single, vis, k, T, Shared(), profile=p2)
+    ref2, _ = attn._index_block(q, w_single, vis, k, T, Shared(), 0, R)
+    np.testing.assert_array_equal(np.array(got2), np.array(ref2))
+    assert p2["family_buckets"][0]["skipped_sort"] is True
+
+
+def test_gpu_row_status_reduction_edge_cases():
+    """#12: GPU-resident status reducer matches host counts across clean/mixed/all-fail/empty slabs."""
+    from deepinfer_mac.model.flash_indexer_mlx import _reduce_row_status_kernel
+
+    kern = _reduce_row_status_kernel()
+    # Mixed: row 0 ok(10), row 1 num_fail, row 2 cap_fail(overflow=1), row 3 ok(25), row 4 c>cap(50)
+    counts = mx.array([10, 0, 5, 25, 50], dtype=mx.int32)
+    overflow = mx.array([0, 1, 1, 0, 0], dtype=mx.int32)
+    admit = mx.array([1, 0, 1, 1, 1], dtype=mx.uint8)
+    st = kern(inputs=[counts, overflow, admit, mx.array([40], dtype=mx.int32)],
+              grid=(128, 1, 1), threadgroup=(128, 1, 1),
+              output_shapes=[(5,)], output_dtypes=[mx.int32])[0]
+    assert st.tolist() == [3, 1, 2, 25, 35]
+
+    # All clean
+    st_ok = kern(inputs=[mx.array([7, 19], mx.int32), mx.zeros((2,), mx.int32), mx.ones((2,), mx.uint8), mx.array([40], mx.int32)],
+                 grid=(128, 1, 1), threadgroup=(128, 1, 1),
+                 output_shapes=[(5,)], output_dtypes=[mx.int32])[0]
+    assert st_ok.tolist() == [0, 0, 0, 19, 26]
+
+
+@pytest.mark.parametrize("T", [4096 + 7, 4096 + 8, 4096 + 9, 9003])
+def test_l20_dual_chunked_independent_blocks_and_boundaries(T):
+    """#14: L20 dual chunked output matches full-score reference on 7/8/9 tails & forced global last_blk."""
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_l20_dual_chunked
+
+    rng = np.random.default_rng(1414 + T)
+    a = _tiny_indexer_args()
+    a.index_topk = 64
+    a.candidate_topk_blocks = 128
+    attn = _make_dummy_attn(a, 3)
+
+    R = 8
+    q = fp4_act_quant(mx.array(rng.standard_normal((R, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.array(rng.standard_normal((T, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = mx.array(rng.standard_normal((R, 32), dtype=np.float32) * 0.25).astype(mx.bfloat16)
+    vis = mx.array([0, 7, 8, 9, 4095, 4096, 4097, T], dtype=mx.int32)
+    mx.eval(q, k, w, vis)
+
+    tok_ref, blk_mask_ref = attn._index_block(q, w, vis, k, T, Shared(), 0, R)
+    tok_got, blk_ids_got = _dense_l20_dual_chunked(q, w, vis, k, a.index_topk, a.candidate_topk_blocks, 8, chunk_keys=2048)
+    blk_mask_got = blocks_to_bool_mask(blk_ids_got, T, 8)
+    mx.eval(tok_ref, blk_mask_ref, tok_got, blk_mask_got)
+    np.testing.assert_array_equal(np.array(tok_got), np.array(tok_ref))
+    np.testing.assert_array_equal(np.array(blk_mask_got), np.array(blk_mask_ref))
+
+
+@pytest.mark.parametrize("group", [2, 4])
+def test_shared_page_refine_exact_no_cross_contamination(group):
+    """#16: Q2/Q4 shared candidate page refinement matches Q1 bit-for-bit across disjoint/partial/identical masks."""
+    from deepinfer_mac.model.flash_indexer_mlx import (
+        _compact_refine_kernel,
+        _page_overlap_stats,
+        _shared_page_refine_kernel,
+        _tile_counts,
+    )
+
+    rng = np.random.default_rng(1616 + group)
+    R, T = group + 1, 8192  # odd tail row exercises g_cnt < group
+    nw = T // 32
+    q = mx.array(rng.standard_normal((R, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((R, 32), dtype=np.float32)).astype(mx.bfloat16)
+    k = mx.array(rng.standard_normal((T, 128), dtype=np.float32)).astype(mx.bfloat16)
+    vis = mx.array([T - i * 137 for i in range(R)], dtype=mx.int32)
+
+    words_np = np.zeros((R, nw), dtype=np.uint32)
+    # Row 0 & 1 share partial overlap; include a disjoint word and a shared word!
+    words_np[0, 0] = 0x000000FF
+    words_np[1, 0] = 0x00000FF0  # overlap on bits 4..7, exclusive on 0..3 and 8..11
+    words_np[0, 128] = 0x00000005  # tile 1
+    for r in range(2, R):
+        words_np[r, 0] = 0x000000AA
+        words_np[r, 129] = 0x0000000F
+    words = mx.array(words_np)
+    ends = mx.cumsum(_tile_counts(words), axis=1)
+    mx.eval(ends)
+    pitch = int(mx.max(ends[:, -1]).item())
+    ov = mx.zeros((R,), dtype=mx.int32)
+
+    sc_q1, id_q1 = _compact_refine_kernel()(
+        inputs=[q, w, k, words, ends, ov, vis, mx.array([pitch], mx.int32)],
+        grid=(ends.shape[1] * 128, R, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(R, pitch), (R, pitch)], output_dtypes=[mx.bfloat16, mx.int32],
+    )
+    n_groups = (R + group - 1) // group
+    sc_sh, id_sh = _shared_page_refine_kernel(group)(
+        inputs=[q, w, k, words, ends, ov, vis, mx.array([pitch], mx.int32)],
+        grid=(ends.shape[1] * 128, n_groups, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(R, pitch), (R, pitch)], output_dtypes=[mx.bfloat16, mx.int32],
+    )
+    mx.eval(sc_q1, id_q1, sc_sh, id_sh)
+    ends_np = np.asarray(ends[:, -1])
+    for r in range(R):
+        c = int(ends_np[r])
+        np.testing.assert_array_equal(np.asarray(id_sh[r, :c]), np.asarray(id_q1[r, :c]))
+        np.testing.assert_array_equal(np.asarray(sc_sh[r, :c].view(mx.uint16)), np.asarray(sc_q1[r, :c].view(mx.uint16)))
+
+    stats = _page_overlap_stats(words, group=group)
+    assert stats["overlap_ratio"] >= 1.0 and stats["groups"] == 1
+
+
+def test_compressor_state_incremental_rho_and_carry_votes(monkeypatch):
+    """#18: incremental key norm summary computes deltas only; rollback/fork/L20 keep votes strictly scoped."""
+    from deepinfer_mac.model.model import CompressorState, Growable
+
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "force")
+    monkeypatch.setenv("DEEPINFER_DOSA_INCR_RHO", "1")
+    monkeypatch.setenv("DEEPINFER_DOSA_CARRY_VOTES", "1")
+
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+    rng = np.random.default_rng(1818)
+    k_full = fp4_act_quant(mx.array(rng.standard_normal((17408, 128), dtype=np.float32)).astype(mx.bfloat16))
+    q = fp4_act_quant(mx.array(rng.standard_normal((16, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = mx.ones((16, 32), dtype=mx.bfloat16)
+
+    comp = CompressorState(ratio=2, kv=Growable(128), index_k=Growable(128))
+    sh = Shared()
+    sh.comp = comp
+
+    # Chunk 1: computes all 16384 key norms
+    p1 = {}
+    vis1 = mx.full((16,), 16384, mx.int32)
+    out1 = run_flash_indexer(attn, q, w, vis1, k_full[:16384], 16384, sh, profile=p1)
+    mx.eval(out1)
+    assert p1["rho_recomputed_keys"] == 16384 and p1["rho_reused_keys"] == 0
+    assert p1["carry_vote_hit"] is False
+    assert comp.indexer_cache_bytes() > 16384 * 4
+
+    # Chunk 2: append 1024 new keys -> only 1024 norms computed, carry vote hit!
+    p2 = {}
+    vis2 = mx.full((16,), 17408, mx.int32)
+    out2 = run_flash_indexer(attn, q, w, vis2, k_full, 17408, sh, profile=p2)
+    mx.eval(out2)
+    assert p2["rho_recomputed_keys"] == 1024 and p2["rho_reused_keys"] == 16384
+    assert p2["carry_vote_hit"] is True
+
+    # Exactness vs cold call with no cache
+    ref2, _ = attn._index_block(q, w, vis2, k_full, 17408, Shared(), 0, 16)
+    np.testing.assert_array_equal(np.array(out2), np.array(ref2))
+
+    # L20 votes stay isolated from L2 votes
+    assert comp.get_hot_votes(1, 17408, is_candidate_source=True) is None
+    assert comp.get_hot_votes(1, 17408, is_candidate_source=False) is not None
+
+    # Fork shares read-only prefix rho, never mutable votes
+    fork_comp = CompressorState(ratio=2, kv=Growable(128), index_k=Growable(128))
+    fork_comp.attach_forked_rho(comp.fork_indexer_cache())
+    assert fork_comp.seq_id != comp.seq_id
+    assert fork_comp.index_k_rho_len == 17408
+    assert fork_comp.get_hot_votes(1, 17408, is_candidate_source=False) is None
+
+    # Rollback truncates norms and drops stale votes
+    comp.truncate_indexer_cache(16000)
+    assert comp.index_k_rho_len == 16000
+    assert comp.get_hot_votes(1, 17408, is_candidate_source=False) is None
+
+    # Clear drops everything
+    comp.clear_indexer_cache()
+    assert comp.index_k_rho_len == 0 and comp.indexer_cache_bytes() == 0

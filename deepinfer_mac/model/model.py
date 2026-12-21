@@ -362,6 +362,11 @@ class StripedKV:
         return rows, mx.array(remap.reshape(ci.shape))
 
 
+import itertools
+
+_COMP_SEQ_IDS = itertools.count(1)
+
+
 @dataclass
 class CompressorState:
     ratio: int
@@ -369,6 +374,75 @@ class CompressorState:
     index_k: Growable | None  # indexer keys derived from the same latents
     tail_kv: mx.array | None = None  # incomplete group carried over (fp32, pre-pool)
     tail_score: mx.array | None = None
+    # #18: Incremental key L2-norm summary and layer-scoped HOT vote carry cache.
+    index_k_rho: mx.array | None = None  # float32 [<= index_k.n], upward-rounded ||k_t||_2
+    index_k_rho_len: int = 0
+    history_version: int = 0
+    seq_id: int = field(default_factory=lambda: next(_COMP_SEQ_IDS))
+    hot_votes_by_layer: dict[tuple[int, bool], tuple[int, int, int, mx.array]] = field(default_factory=dict)
+
+    def truncate_indexer_cache(self, new_len: int):
+        """Truncate cached key norms and drop any votes invalidated by rollback."""
+        new_len = max(0, int(new_len))
+        if new_len < self.index_k_rho_len:
+            self.index_k_rho_len = new_len
+            self.index_k_rho = self.index_k_rho[:new_len] if (self.index_k_rho is not None and new_len > 0) else None
+            self.history_version += 1
+        stale = [
+            key for key, (sid, ver, vlen, _) in self.hot_votes_by_layer.items()
+            if sid != self.seq_id or ver != self.history_version or vlen > new_len
+        ]
+        for key in stale:
+            del self.hot_votes_by_layer[key]
+
+    def clear_indexer_cache(self):
+        """Drop all cached key norms and HOT votes (e.g. prefix replacement or reset)."""
+        self.index_k_rho = None
+        self.index_k_rho_len = 0
+        self.hot_votes_by_layer.clear()
+        self.history_version += 1
+
+    def fork_indexer_cache(self) -> dict:
+        """Read-only snapshot descriptor for forked sequences; never aliases mutable vote state."""
+        return {
+            "parent_seq_id": self.seq_id,
+            "history_version": self.history_version,
+            "rho_len": self.index_k_rho_len,
+            "rho_buf": self.index_k_rho[:self.index_k_rho_len] if (self.index_k_rho is not None and self.index_k_rho_len > 0) else None,
+        }
+
+    def attach_forked_rho(self, desc: dict):
+        """Seed a newly forked CompressorState with read-only prefix norms from parent."""
+        buf = desc.get("rho_buf")
+        rlen = int(desc.get("rho_len", 0))
+        self.index_k_rho = buf
+        self.index_k_rho_len = rlen if buf is not None else 0
+        self.hot_votes_by_layer.clear()
+        self.history_version += 1
+
+    def get_hot_votes(self, layer_id: int, common_vis: int, is_candidate_source: bool = False) -> mx.array | None:
+        entry = self.hot_votes_by_layer.get((int(layer_id), bool(is_candidate_source)))
+        if entry is None:
+            return None
+        sid, ver, valid_len, vote_ids = entry
+        if sid != self.seq_id or ver != self.history_version or valid_len > common_vis:
+            return None
+        return vote_ids
+
+    def set_hot_votes(self, layer_id: int, valid_len: int, vote_ids: mx.array | None, is_candidate_source: bool = False):
+        key = (int(layer_id), bool(is_candidate_source))
+        if vote_ids is None:
+            self.hot_votes_by_layer.pop(key, None)
+        else:
+            self.hot_votes_by_layer[key] = (self.seq_id, self.history_version, int(valid_len), vote_ids)
+
+    def indexer_cache_bytes(self) -> int:
+        total = 0
+        if self.index_k_rho is not None and self.index_k_rho_len > 0:
+            total += int(self.index_k_rho_len) * int(self.index_k_rho.itemsize)
+        for _, _, _, v in self.hot_votes_by_layer.values():
+            total += int(v.nbytes)
+        return total
 
 
 @dataclass
@@ -388,6 +462,7 @@ class SeqState:
             "rings": [r.copy() for r in self.rings],
             "mtp_rings": [r.copy() for r in self.mtp_rings],
             "comp": {k: (c.kv.n, None if c.index_k is None else c.index_k.n, c.tail_kv, c.tail_score) for k, c in self.comp.items()},
+            "comp_rho": {k: (c.index_k_rho_len, c.history_version) for k, c in self.comp.items()},
             "tokens": len(self.tokens),
             "compressed": len(self.compressed_ids),
             "pos": self.pos,
@@ -398,12 +473,22 @@ class SeqState:
         # mutable even though their MLX arrays are values.
         self.rings = [r.copy() for r in snap["rings"]]
         self.mtp_rings = [r.copy() for r in snap["mtp_rings"]]
+        comp_rho = snap.get("comp_rho", {})
         for k, (n, nk, tk, ts) in snap["comp"].items():
             c = self.comp[k]
             c.kv.truncate(n)
             if c.index_k is not None:
                 c.index_k.truncate(nk)
             c.tail_kv, c.tail_score = tk, ts
+            if k in comp_rho:
+                saved_len, saved_ver = comp_rho[k]
+                if c.history_version != saved_ver:
+                    c.hot_votes_by_layer.clear()
+                c.truncate_indexer_cache(min(saved_len, nk if nk is not None else 0))
+            elif nk is not None:
+                c.truncate_indexer_cache(nk)
+            else:
+                c.clear_indexer_cache()
         del self.tokens[snap["tokens"] :]
         del self.compressed_ids[snap["compressed"] :]
         self.pos = snap["pos"]
