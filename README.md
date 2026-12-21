@@ -6,6 +6,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <a href="https://github.com/ml-explore/mlx"><img alt="MLX" src="https://img.shields.io/badge/backend-MLX-orange"></a>
   <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017"><img alt="Model" src="https://img.shields.io/badge/model-DeepSeek--V4.1--Flash-536af5"></a>
+  <a href="https://arxiv.org/abs/2610.36564"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2610.36564-b31b1b.svg"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="CI" src="../../actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
@@ -45,7 +46,7 @@ Real-model results on 24 GB MacBook Airs (latest verified numbers from the [55-p
 | DeepSeek-V4.1, four Macs, 1.024M-token decode | **103.6 tok/s** | 64 prompts × 160 samples × 100 steps; 90.6 tok/s steady-state |
 | Four-Mac W4 donor RAM (L00–L15, 2,048 experts) | **−34.1% local SSD** | Survives hard `kill -9` donor crash (16/16 exact IDs); 0.86–0.87× wall speed vs. local NVMe |
 
-The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads (same 4-bit MLX weights vs. MLX-LM; GGUF Q4_K_M vs. llama.cpp). See [paper/main.pdf](paper/main.pdf), [next-gen W1–W5 acceptance](docs/next_gen_acceptance_results.json), and the [December 17–18 benchmark dossier](paper/logs/night18/).
+The native MLX-LM and HTTP llama.cpp comparisons use separate matched workloads (same 4-bit MLX weights vs. MLX-LM; GGUF Q4_K_M vs. llama.cpp). See [arXiv:2610.36564](https://arxiv.org/abs/2610.36564) ([PDF](paper/main.pdf)), [next-gen W1–W5 acceptance](docs/next_gen_acceptance_results.json), and the [December 17–18 benchmark dossier](paper/logs/night18/).
 
 <p align="center">
   <img src="paper/figures/fourmac_qwen_scale.png" alt="Four-Mac Thunderbolt Qwen3-30B scaling to 358 tok/s (4.63x, 3.03x FlexGen) and Qwen3-14B" width="49%">
@@ -598,11 +599,13 @@ and the rapid-mlx quantization study. We thank their developers.
 ## Citation
 
 ```bibtex
-@misc{deepinfermac2026,
+@article{deepinfermac2026,
   title = {DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop},
   author = {Haorui Li and Taosong Fang and Ruiyan Ma},
   year = {2026},
-  publisher = {GitHub},
-  howpublished = {\url{https://github.com/haoruilee/DeepInfer-Mac}},
+  eprint = {2610.36564},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.PF},
+  url = {https://arxiv.org/abs/2610.36564},
 }
 ```

@@ -6,6 +6,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <a href="https://github.com/ml-explore/mlx"><img alt="MLX" src="https://img.shields.io/badge/backend-MLX-orange"></a>
   <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017"><img alt="Model" src="https://img.shields.io/badge/model-DeepSeek--V4.1--Flash-536af5"></a>
+  <a href="https://arxiv.org/abs/2610.36564"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2610.36564-b31b1b.svg"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="CI" src="../../actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
@@ -43,7 +44,7 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 | DeepSeek-V4.1，四机百万 token 连续解码 | **103.6 tok/s** | 64 prompt × 160 采样 × 100 步（共 1,024,000 token）；后半段 90.6 tok/s |
 | 四机 W4 远端供体 RAM（L00–L15，2,048 专家） | **−34.1% 本地 SSD** | 硬杀 `kill -9` 供体仍零崩溃完成（16/16 精确 ID）；单供体墙钟相对本地 NVMe 为 0.86–0.87× |
 
-MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用 GGUF Q4_K_M。详见 [paper/main.pdf](paper/main.pdf)、[W1–W5 验收数据](docs/next_gen_acceptance_results.json) 以及 [12 月 17–18 日实验档案](paper/logs/night18/)。
+MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用 GGUF Q4_K_M。详见 [arXiv:2610.36564](https://arxiv.org/abs/2610.36564)（[PDF](paper/main.pdf)）、[W1–W5 验收数据](docs/next_gen_acceptance_results.json) 以及 [12 月 17–18 日实验档案](paper/logs/night18/)。
 
 <p align="center">
   <img src="paper/figures/fourmac_qwen_scale.png" alt="四机 Thunderbolt Qwen3-30B 扩展至 358 tok/s（4.63x，FlexGen 的 3.03x）及 Qwen3-14B" width="49%">
@@ -446,11 +447,13 @@ DeepInfer-Mac 参照 DeepSeek 的 [DeepInfer](https://github.com/deepseek-ai/Dee
 ## 引用
 
 ```bibtex
-@misc{deepinfermac2026,
+@article{deepinfermac2026,
   title = {DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop},
   author = {Haorui Li and Taosong Fang and Ruiyan Ma},
   year = {2026},
-  publisher = {GitHub},
-  howpublished = {\url{https://github.com/haoruilee/DeepInfer-Mac}},
+  eprint = {2610.36564},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.PF},
+  url = {https://arxiv.org/abs/2610.36564},
 }
 ```
