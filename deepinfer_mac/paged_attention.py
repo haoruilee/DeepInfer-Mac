@@ -1,4 +1,5 @@
 """Page-table GQA (BF16 and packed affine Q8) for Qwen decode on Apple Silicon."""
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 import mlx.core as mx
@@ -115,6 +116,459 @@ class QuantizedPrefixKV:
                 else {i: mx.concatenate([s[i] for s in slices], axis=2) for i in slices[0]}
             )
         return QuantizedPrefixKV(stop - start, caches[0], caches[1], self.dim)
+
+
+# ---------------------------------------------------------------------------
+# Roadmap #02: Incremental 64-token Q8 page bundle with COW tail & ledger
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Q8PageLedger:
+    """Accounting ledger tracking live pages, allocation trace, and write amplification."""
+
+    live_pages: int = 0
+    live_bytes: int = 0
+    peak_pages: int = 0
+    peak_bytes: int = 0
+    alloc_pages: int = 0
+    free_pages: int = 0
+    alloc_bytes: int = 0
+    written_bytes: int = 0
+    cow_bytes: int = 0
+    seal_copy_bytes: int = 0
+    record_trace: bool = False
+    trace_limit: int = 2048
+    trace: list[tuple[str, int, int, int]] = field(default_factory=list)
+    _next_id: int = 1
+
+    def new_id(self) -> int:
+        pid = self._next_id
+        self._next_id += 1
+        return pid
+
+    def _log(self, event: str, layer: int, page_id: int, nbytes: int) -> None:
+        if self.record_trace and len(self.trace) < self.trace_limit:
+            self.trace.append((event, layer, page_id, nbytes))
+
+    def on_alloc(self, layer: int, page_id: int, nbytes: int) -> None:
+        self.live_pages += 1
+        self.live_bytes += nbytes
+        self.alloc_pages += 1
+        self.alloc_bytes += nbytes
+        if self.live_pages > self.peak_pages:
+            self.peak_pages = self.live_pages
+        if self.live_bytes > self.peak_bytes:
+            self.peak_bytes = self.live_bytes
+        self._log("alloc", layer, page_id, nbytes)
+
+    def on_grow(self, layer: int, page_id: int, delta_bytes: int) -> None:
+        self.live_bytes += delta_bytes
+        self.alloc_bytes += delta_bytes
+        if self.live_bytes > self.peak_bytes:
+            self.peak_bytes = self.live_bytes
+        self._log("grow", layer, page_id, delta_bytes)
+
+    def on_write(self, layer: int, page_id: int, nbytes: int) -> None:
+        self.written_bytes += nbytes
+        self._log("write", layer, page_id, nbytes)
+
+    def on_cow(self, layer: int, page_id: int, nbytes: int) -> None:
+        self.cow_bytes += nbytes
+        self._log("cow", layer, page_id, nbytes)
+
+    def on_seal_copy(self, layer: int, page_id: int, nbytes: int) -> None:
+        self.seal_copy_bytes += nbytes
+        self._log("seal", layer, page_id, nbytes)
+
+    def on_free(self, layer: int, page_id: int, nbytes: int) -> None:
+        self.live_pages -= 1
+        self.live_bytes -= nbytes
+        self.free_pages += 1
+        self._log("free", layer, page_id, nbytes)
+
+    def snapshot(self) -> dict[str, int]:
+        return {
+            "live_pages": self.live_pages,
+            "live_bytes": self.live_bytes,
+            "peak_pages": self.peak_pages,
+            "peak_bytes": self.peak_bytes,
+            "alloc_pages": self.alloc_pages,
+            "free_pages": self.free_pages,
+            "alloc_bytes": self.alloc_bytes,
+            "written_bytes": self.written_bytes,
+            "cow_bytes": self.cow_bytes,
+            "seal_copy_bytes": self.seal_copy_bytes,
+        }
+
+
+class _Q8Page:
+    """Single 64-token packed affine Q8 KV page with refcounted COW support."""
+
+    __slots__ = (
+        "page_id",
+        "layer",
+        "filled",
+        "sealed",
+        "refcount",
+        "_k",
+        "_v",
+        "_segs_k",
+        "_segs_v",
+        "nbytes",
+    )
+
+    def __init__(self, page_id: int, layer: int, k: mx.array, v: mx.array, *, sealed: bool):
+        self.page_id = page_id
+        self.layer = layer
+        self.filled = int(k.shape[2])
+        self.sealed = sealed
+        self.refcount = 1
+        if sealed:
+            self._k = k
+            self._v = v
+            self._segs_k = None
+            self._segs_v = None
+        else:
+            self._k = None
+            self._v = None
+            self._segs_k = [k]
+            self._segs_v = [v]
+        self.nbytes = int(k.nbytes + v.nbytes)
+
+    def append_private(self, k: mx.array, v: mx.array, ledger: Q8PageLedger) -> None:
+        """Append directly into an exclusive unsealed tail page without full-pool copies."""
+        if self.sealed or self.refcount != 1:
+            raise RuntimeError("Cannot mutate a sealed or shared Q8 page")
+        added = int(k.shape[2])
+        if self.filled + added > PAGE:
+            raise ValueError(f"Q8 page overflow: {self.filled} + {added} > {PAGE}")
+        delta = int(k.nbytes + v.nbytes)
+        self._segs_k.append(k)
+        self._segs_v.append(v)
+        self._k = None
+        self._v = None
+        self.filled += added
+        self.nbytes += delta
+        ledger.on_grow(self.layer, self.page_id, delta)
+        if self.filled == PAGE:
+            self.seal(ledger)
+
+    def seal(self, ledger: Q8PageLedger) -> None:
+        """Compact a full 64-token tail page once into an immutable contiguous tensor pair."""
+        if self.sealed:
+            return
+        if len(self._segs_k) == 1:
+            self._k = self._segs_k[0]
+            self._v = self._segs_v[0]
+        else:
+            self._k = mx.concatenate(self._segs_k, axis=2)
+            self._v = mx.concatenate(self._segs_v, axis=2)
+            ledger.on_seal_copy(self.layer, self.page_id, int(self._k.nbytes + self._v.nbytes))
+        self._segs_k = None
+        self._segs_v = None
+        self.sealed = True
+
+    def tensors(self, stop: int | None = None) -> tuple[mx.array, mx.array]:
+        """Return contiguous `[1, Hkv, T, W]` views up to `stop` (default: `filled`)."""
+        if self._k is None:
+            if len(self._segs_k) == 1:
+                self._k = self._segs_k[0]
+                self._v = self._segs_v[0]
+            else:
+                self._k = mx.concatenate(self._segs_k, axis=2)
+                self._v = mx.concatenate(self._segs_v, axis=2)
+        if stop is not None and stop < self.filled:
+            return self._k[:, :, :stop], self._v[:, :, :stop]
+        return self._k, self._v
+
+    def release_storage(self) -> None:
+        self._k = None
+        self._v = None
+        self._segs_k = None
+        self._segs_v = None
+
+
+class PagedQ8PrefixKV:
+    """Incremental 64-token packed affine Q8 prefix KV cache with COW tail & zero-leak accounting.
+
+    Compatible with `QuantizedPrefixKV` (`length`, `dim`, `base`, `q8_layer(i)`, `layer(i)`,
+    `prefix(n)`, `segments()`, `span(lo, hi)`) plus incremental `append_layer`, `commit`,
+    `fork`, `release`, and `q8_slab_chunks` for direct-read Metal prefill (#06).
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        *,
+        length: int = 0,
+        pages_k_v: dict[int, list[_Q8Page]] | None = None,
+        ledger: Q8PageLedger | None = None,
+        slab_tokens: int = 4096,
+    ):
+        self.dim = dim
+        self.length = length
+        self.base = None
+        self.ledger = ledger if ledger is not None else Q8PageLedger()
+        self.slab_tokens = max(PAGE, (slab_tokens // PAGE) * PAGE)
+        self._pages: dict[int, list[_Q8Page]] = pages_k_v if pages_k_v is not None else {}
+        self._slab_cache: dict[int, tuple[int, list[tuple[mx.array, mx.array]]]] = {}
+        self._full_cache: dict[int, tuple[int, mx.array, mx.array]] = {}
+        self._released = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.release()
+
+    def _invalidate(self, layer: int) -> None:
+        self._slab_cache.pop(layer, None)
+        self._full_cache.pop(layer, None)
+
+    def page_count(self, layer: int | None = None) -> int:
+        if layer is not None:
+            return len(self._pages.get(layer, ()))
+        return sum(len(plist) for plist in self._pages.values())
+
+    def append_q8_layer(self, layer: int, nk: mx.array, nv: mx.array, *, eval_new: bool = False) -> None:
+        """Append pre-quantized `[1, Hkv, T, W]` uint32 K/V to `layer`.
+
+        Does NOT update `self.length`; call `commit(new_length)` after all layers succeed.
+        Shared tail pages are copied on write (COW); sealed full pages are never mutated.
+        """
+        if self._released:
+            raise RuntimeError("Cannot append to a released PagedQ8PrefixKV")
+        total = int(nk.shape[2])
+        if total == 0:
+            return
+        if eval_new:
+            mx.eval(nk, nv)
+        plist = self._pages.setdefault(layer, [])
+        visible = self.length
+        full_before = visible // PAGE
+        tail_vis = visible % PAGE
+        needed_pages = (visible + PAGE - 1) // PAGE if visible > 0 else 0
+        while len(plist) > needed_pages:
+            old = plist.pop()
+            old.refcount -= 1
+            if old.refcount == 0:
+                nbytes = old.nbytes
+                old.release_storage()
+                self.ledger.on_free(layer, old.page_id, nbytes)
+
+        offset = 0
+        if tail_vis > 0:
+            tail = plist[full_before]
+            take = min(PAGE - tail_vis, total)
+            if take == total:
+                sk, sv = nk, nv
+            else:
+                sk = mx.contiguous(nk[:, :, offset:offset + take])
+                sv = mx.contiguous(nv[:, :, offset:offset + take])
+            if tail.refcount == 1 and not tail.sealed and tail.filled == tail_vis:
+                tail.append_private(sk, sv, self.ledger)
+                self.ledger.on_write(layer, tail.page_id, int(sk.nbytes + sv.nbytes))
+            else:
+                ck, cv = tail.tensors(stop=tail_vis)
+                cow_k = mx.contiguous(ck)
+                cow_v = mx.contiguous(cv)
+                cow_bytes = int(cow_k.nbytes + cow_v.nbytes)
+                tail.refcount -= 1
+                if tail.refcount == 0:
+                    old_bytes = tail.nbytes
+                    tail.release_storage()
+                    self.ledger.on_free(layer, tail.page_id, old_bytes)
+                pid = self.ledger.new_id()
+                new_tail = _Q8Page(pid, layer, cow_k, cow_v, sealed=False)
+                self.ledger.on_alloc(layer, pid, new_tail.nbytes)
+                self.ledger.on_cow(layer, pid, cow_bytes)
+                new_tail.append_private(sk, sv, self.ledger)
+                self.ledger.on_write(layer, pid, int(sk.nbytes + sv.nbytes))
+                plist[full_before] = new_tail
+            offset += take
+
+        while offset < total:
+            take = min(PAGE, total - offset)
+            if offset == 0 and take == total:
+                sk, sv = nk, nv
+            else:
+                sk = mx.contiguous(nk[:, :, offset:offset + take])
+                sv = mx.contiguous(nv[:, :, offset:offset + take])
+            pid = self.ledger.new_id()
+            page = _Q8Page(pid, layer, sk, sv, sealed=(take == PAGE))
+            self.ledger.on_alloc(layer, pid, page.nbytes)
+            self.ledger.on_write(layer, pid, page.nbytes)
+            plist.append(page)
+            offset += take
+
+        self._invalidate(layer)
+
+    def append_bf16_layer(self, layer: int, key: mx.array, value: mx.array, *, eval_new: bool = False):
+        """Quantize a BF16 `[1, Hkv, T, D]` chunk once and append into 64-token Q8 pages."""
+        nk, nv = quantize_pair(key, value)
+        self.append_q8_layer(layer, nk, nv, eval_new=eval_new)
+        return nk, nv
+
+    def commit(self, new_length: int) -> None:
+        """Atomically publish the new visible token length after all layers finish appending."""
+        if self._released:
+            raise RuntimeError("Cannot commit a released PagedQ8PrefixKV")
+        if new_length < self.length:
+            raise ValueError(f"commit cannot shrink visible length ({new_length} < {self.length})")
+        self.length = new_length
+
+    def fork(self) -> "PagedQ8PrefixKV":
+        """Create an independent view sharing all existing pages (COW on tail append)."""
+        if self._released:
+            raise RuntimeError("Cannot fork a released PagedQ8PrefixKV")
+        copied: dict[int, list[_Q8Page]] = {}
+        needed = (self.length + PAGE - 1) // PAGE if self.length > 0 else 0
+        for layer, plist in self._pages.items():
+            sub = plist[:needed]
+            for page in sub:
+                page.refcount += 1
+            copied[layer] = list(sub)
+        return PagedQ8PrefixKV(
+            self.dim,
+            length=self.length,
+            pages_k_v=copied,
+            ledger=self.ledger,
+            slab_tokens=self.slab_tokens,
+        )
+
+    def prefix(self, length: int) -> "PagedQ8PrefixKV":
+        """Return a refcounted view truncated to `length` tokens without mutating pages."""
+        if length == self.length:
+            return self.fork()
+        if length < 0 or length > self.length:
+            raise ValueError(f"Invalid prefix length {length} for cache length {self.length}")
+        copied: dict[int, list[_Q8Page]] = {}
+        needed = (length + PAGE - 1) // PAGE if length > 0 else 0
+        for layer, plist in self._pages.items():
+            sub = plist[:needed]
+            for page in sub:
+                page.refcount += 1
+            copied[layer] = list(sub)
+        return PagedQ8PrefixKV(
+            self.dim,
+            length=length,
+            pages_k_v=copied,
+            ledger=self.ledger,
+            slab_tokens=self.slab_tokens,
+        )
+
+    def release(self) -> None:
+        """Idempotently release all page references; frees storage when refcount hits zero."""
+        if self._released:
+            return
+        self._released = True
+        for layer, plist in self._pages.items():
+            for page in plist:
+                page.refcount -= 1
+                if page.refcount == 0:
+                    nbytes = page.nbytes
+                    page.release_storage()
+                    self.ledger.on_free(layer, page.page_id, nbytes)
+        self._pages.clear()
+        self._slab_cache.clear()
+        self._full_cache.clear()
+        self.length = 0
+
+    def cancel(self) -> None:
+        """Alias for `release()` used on cancelled prefill/decode requests."""
+        self.release()
+
+    def _collect_slices(self, layer: int, start: int = 0, stop: int | None = None) -> tuple[list[mx.array], list[mx.array]]:
+        end = self.length if stop is None else min(stop, self.length)
+        if start >= end:
+            return [], []
+        plist = self._pages[layer]
+        ks, vs = [], []
+        p_lo = start // PAGE
+        p_hi = (end + PAGE - 1) // PAGE
+        for p in range(p_lo, p_hi):
+            page = plist[p]
+            base_pos = p * PAGE
+            lo = max(0, start - base_pos)
+            hi = min(page.filled, end - base_pos)
+            pk, pv = page.tensors(stop=hi)
+            if lo > 0:
+                pk = pk[:, :, lo:]
+                pv = pv[:, :, lo:]
+            ks.append(pk)
+            vs.append(pv)
+        return ks, vs
+
+    def q8_slab_chunks(self, layer: int, *, max_tokens: int | None = None) -> list[tuple[mx.array, mx.array]]:
+        """Group consecutive 64-token pages into cached immutable slabs for direct-read prefill (#06)."""
+        if self.length == 0 or layer not in self._pages:
+            return []
+        cached = self._slab_cache.get(layer)
+        if cached is not None and cached[0] == self.length and max_tokens is None:
+            return cached[1]
+        slab_cap = self.slab_tokens if max_tokens is None else max(PAGE, (max_tokens // PAGE) * PAGE)
+        pages_per_slab = slab_cap // PAGE
+        plist = self._pages[layer]
+        needed = (self.length + PAGE - 1) // PAGE
+        slabs: list[tuple[mx.array, mx.array]] = []
+        for s_lo in range(0, needed, pages_per_slab):
+            s_hi = min(needed, s_lo + pages_per_slab)
+            ks, vs = [], []
+            for p in range(s_lo, s_hi):
+                base_pos = p * PAGE
+                vis = min(PAGE, self.length - base_pos)
+                pk, pv = plist[p].tensors(stop=vis)
+                ks.append(pk)
+                vs.append(pv)
+            sk = ks[0] if len(ks) == 1 else mx.concatenate(ks, axis=2)
+            sv = vs[0] if len(vs) == 1 else mx.concatenate(vs, axis=2)
+            slabs.append((sk, sv))
+        if max_tokens is None:
+            self._slab_cache[layer] = (self.length, slabs)
+        return slabs
+
+    def q8_layer(self, i: int) -> tuple[mx.array, mx.array]:
+        cached = self._full_cache.get(i)
+        if cached is not None and cached[0] == self.length:
+            return cached[1], cached[2]
+        ks, vs = self._collect_slices(i, 0, self.length)
+        if not ks:
+            raise KeyError(f"Layer {i} has no visible tokens")
+        qk = ks[0] if len(ks) == 1 else mx.concatenate(ks, axis=2)
+        qv = vs[0] if len(vs) == 1 else mx.concatenate(vs, axis=2)
+        self._full_cache[i] = (self.length, qk, qv)
+        return qk, qv
+
+    def layer(self, i: int) -> tuple[mx.array, mx.array]:
+        qk, qv = self.q8_layer(i)
+        return dequantize_q8(qk, self.dim), dequantize_q8(qv, self.dim)
+
+    def segments(self):
+        qk = {i: self.q8_layer(i)[0] for i in self._pages}
+        qv = {i: self.q8_layer(i)[1] for i in self._pages}
+        yield 0, self.length, qk, qv
+
+    def span(self, start: int, stop: int) -> QuantizedPrefixKV:
+        qk, qv = {}, {}
+        for i in self._pages:
+            ks, vs = self._collect_slices(i, start, stop)
+            qk[i] = mx.contiguous(ks[0] if len(ks) == 1 else mx.concatenate(ks, axis=2))
+            qv[i] = mx.contiguous(vs[0] if len(vs) == 1 else mx.concatenate(vs, axis=2))
+        return QuantizedPrefixKV(stop - start, qk, qv, self.dim)
+
+    @property
+    def nbytes(self) -> int:
+        total = 0
+        for plist in self._pages.values():
+            for page in plist:
+                total += page.nbytes
+        return total
+
+    def stats(self) -> dict[str, int]:
+        snap = self.ledger.snapshot()
+        snap["view_length"] = self.length
+        snap["view_pages"] = self.page_count()
+        return snap
 
 
 @lru_cache(maxsize=2)
@@ -429,33 +883,661 @@ def _choose_qgroup_simds(heads: int, n_kv: int, dim: int) -> tuple[int, int]:
     return 1, simds
 
 
+@lru_cache(maxsize=1)
+def _merge_parts_lse():
+    """Merge split-KV partial outputs returning both normalized float32 output and float32 LSE."""
+    return mx.fast.metal_kernel(
+        name="qwen_merge_parts_lse",
+        input_names=["partial", "lse"],
+        output_names=["result", "merged_lse"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            float z = lane < PARTS ? lse[row * PARTS + lane] : -INFINITY;
+            float top = simd_max(z);
+            float w = (top > -INFINITY && lane < PARTS) ? exp(z - top) : 0.0f;
+            float denom = simd_sum(w);
+            float norm_w = denom > 0.0f ? (w / denom) : 0.0f;
+            float acc = 0.0f;
+            for (uint i = 0; i < PARTS; ++i)
+                acc += simd_shuffle(norm_w, ushort(i)) * float(partial[(row * PARTS + i) * DIM + d]);
+            result[row * DIM + d] = acc;
+            if (d == 0) merged_lse[row] = denom > 0.0f ? (top + log(denom)) : -INFINITY;
+        """)
+
+
+# ---------------------------------------------------------------------------
+# Roadmap #08: Shared-prefix Cascade Attention (Q2/Q4 threadgroups + LSE merge)
+# ---------------------------------------------------------------------------
+
+def _choose_cascade_config(group_rows: int, repeats: int, dim: int) -> tuple[int, int, int]:
+    """Select `(ROW_TILE, QGROUP, SIMDS)` keeping `ROW_TILE * QGROUP <= 8` (no register spill)."""
+    simds = max(4, dim // 32)
+    row_tile = 4 if group_rows >= 4 else 2 if group_rows >= 2 else 1
+    if row_tile == 1:
+        return 1, 1, simds
+    max_g = max(1, 8 // row_tile)
+    for g in (max_g, 2, 1):
+        if g <= max_g and repeats % g == 0:
+            tg_bytes = row_tile * g * simds * dim * 4 + 2 * row_tile * g * simds * 4
+            if tg_bytes <= 24576:
+                return row_tile, g, simds
+    return row_tile, 1, simds
+
+
+@lru_cache(maxsize=2)
+def _cascade_shared_q8_kernel(borrowed: bool = False):
+    """Q2/Q4 threadgroup shared-prefix Q8 kernel.
+
+    Each SIMD group loads and dequantizes a shared K/V token ONCE and scores all
+    `ROW_TILE * QGROUP` independent (query_row, query_head) pairs in registers.
+    Different query rows never share scores or softmax denominators.
+    """
+    input_names = ["query", "keys", "values", "shared_pages", "row_ids"]
+    if borrowed:
+        input_names.extend(["prefix_keys", "prefix_values"])
+    return mx.fast.metal_kernel(
+        name=f"qwen_cascade_shared_q8_{int(borrowed)}",
+        input_names=input_names,
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _Q8_HELPERS,
+        source="""
+            uint part = threadgroup_position_in_grid.x;
+            uint h_sub = threadgroup_position_in_grid.y;
+            uint row_blk = threadgroup_position_in_grid.z;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+
+            uint n_rows = uint(row_ids_shape[0]);
+            uint base_r = row_blk * ROW_TILE;
+            uint repeats = HEADS / KV_HEADS;
+            uint h_subs = repeats / QGROUP;
+            uint kv = h_sub / h_subs;
+            uint base_h = kv * repeats + (h_sub % h_subs) * QGROUP;
+            constexpr uint N = DIM / 32;
+            constexpr uint WORDS_PER_HEAD = (DIM / 32) * 9;
+            uint n_pages = uint(shared_pages_shape[0]);
+            float scale = rsqrt(float(DIM));
+
+            float qr[ROW_TILE][QGROUP][N];
+            float acc[ROW_TILE][QGROUP][N];
+            float peak[ROW_TILE][QGROUP];
+            float mass[ROW_TILE][QGROUP];
+
+            for (uint r = 0; r < ROW_TILE; ++r) {
+                bool valid_r = (base_r + r) < n_rows;
+                uint row = valid_r ? uint(row_ids[base_r + r]) : 0u;
+                for (uint g = 0; g < QGROUP; ++g) {
+                    peak[r][g] = -INFINITY;
+                    mass[r][g] = 0.0f;
+                    uint q0 = (row * HEADS + base_h + g) * DIM + lane * N;
+                    for (uint j = 0; j < N; ++j) {
+                        qr[r][g][j] = valid_r ? float(query[q0 + j]) : 0.0f;
+                        acc[r][g][j] = 0.0f;
+                    }
+                }
+            }
+
+            uint grp_off = (lane >> 3) * 9;
+            uint sub = lane & 7;
+            for (uint p = part; p < n_pages; p += PARTS) {
+                int page = shared_pages[p];
+                for (uint t = sg; t < uint(PAGE_SIZE); t += SIMDS) {
+                    size_t word = ((size_t(page) * PAGE_SIZE + t) * KV_HEADS + kv) * WORDS_PER_HEAD;
+                    const device uint* rk = keys;
+                    const device uint* rv = values;
+                    #if BORROWED
+                    if (page < 0) {
+                        word = prefix_q8_offset(page, t, kv, prefix_keys_shape[2], PAGE_SIZE, WORDS_PER_HEAD);
+                        rk = prefix_keys;
+                        rv = prefix_values;
+                    }
+                    #endif
+                    if (DIM == 128) {
+                        size_t grp = word + grp_off;
+                        uchar4 ck = as_type<uchar4>(rk[grp + sub]);
+                        uint mk = rk[grp + 8];
+                        float4 kv4 = fma(float4(ck), pq8_scale(mk), pq8_bias(mk));
+                        uchar4 cv = as_type<uchar4>(rv[grp + sub]);
+                        uint mv = rv[grp + 8];
+                        float4 vv4 = fma(float4(cv), pq8_scale(mv), pq8_bias(mv));
+                        for (uint r = 0; r < ROW_TILE; ++r) {
+                            if (base_r + r >= n_rows) continue;
+                            for (uint g = 0; g < QGROUP; ++g) {
+                                float dotp = dot(float4(qr[r][g][0], qr[r][g][1], qr[r][g][2], qr[r][g][3]), kv4);
+                                float score = simd_sum(dotp) * scale;
+                                if (score > peak[r][g]) {
+                                    float decay = fast::exp(peak[r][g] - score);
+                                    for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(acc[r][g][j], decay, vv4[j]);
+                                    mass[r][g] = fma(mass[r][g], decay, 1.0f);
+                                    peak[r][g] = score;
+                                } else {
+                                    float weight = fast::exp(score - peak[r][g]);
+                                    for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(weight, vv4[j], acc[r][g][j]);
+                                    mass[r][g] += weight;
+                                }
+                            }
+                        }
+                    } else {
+                        float key[N], val[N];
+                        for (uint j = 0; j < N; ++j) {
+                            uint d = lane * N + j;
+                            key[j] = pq8_value(rk, word, d);
+                            val[j] = pq8_value(rv, word, d);
+                        }
+                        for (uint r = 0; r < ROW_TILE; ++r) {
+                            if (base_r + r >= n_rows) continue;
+                            for (uint g = 0; g < QGROUP; ++g) {
+                                float dotp = 0.0f;
+                                for (uint j = 0; j < N; ++j) dotp += qr[r][g][j] * key[j];
+                                float score = simd_sum(dotp) * scale;
+                                if (score > peak[r][g]) {
+                                    float decay = fast::exp(peak[r][g] - score);
+                                    for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(acc[r][g][j], decay, val[j]);
+                                    mass[r][g] = fma(mass[r][g], decay, 1.0f);
+                                    peak[r][g] = score;
+                                } else {
+                                    float weight = fast::exp(score - peak[r][g]);
+                                    for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(weight, val[j], acc[r][g][j]);
+                                    mass[r][g] += weight;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            threadgroup float sums[ROW_TILE * QGROUP][SIMDS][DIM];
+            threadgroup float peaks[ROW_TILE * QGROUP][SIMDS];
+            threadgroup float masses[ROW_TILE * QGROUP][SIMDS];
+            for (uint r = 0; r < ROW_TILE; ++r) {
+                for (uint g = 0; g < QGROUP; ++g) {
+                    uint idx = r * QGROUP + g;
+                    if (!lane) { peaks[idx][sg] = peak[r][g]; masses[idx][sg] = mass[r][g]; }
+                    for (uint j = 0; j < N; ++j) sums[idx][sg][lane * N + j] = acc[r][g][j];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < DIM) {
+                for (uint r = 0; r < ROW_TILE; ++r) {
+                    if (base_r + r >= n_rows) continue;
+                    for (uint g = 0; g < QGROUP; ++g) {
+                        uint idx = r * QGROUP + g;
+                        float top = peaks[idx][0];
+                        for (uint i = 1; i < SIMDS; ++i) top = max(top, peaks[idx][i]);
+                        float total = 0.0f, denom = 0.0f;
+                        for (uint i = 0; i < SIMDS; ++i) {
+                            float factor = masses[idx][i] > 0.0f ? fast::exp(peaks[idx][i] - top) : 0.0f;
+                            total += sums[idx][i][tid] * factor;
+                            denom += masses[idx][i] * factor;
+                        }
+                        size_t dst = ((size_t(base_r + r) * HEADS + base_h + g) * PARTS) + part;
+                        result[dst * DIM + tid] = denom > 0.0f ? (total / denom) : 0.0f;
+                        if (!tid) lse[dst] = denom > 0.0f ? (top + log(denom)) : -INFINITY;
+                    }
+                }
+            }
+        """)
+
+
+@lru_cache(maxsize=2)
+def _cascade_shared_bf16_kernel(borrowed: bool = False):
+    """Q2/Q4 threadgroup shared-prefix BF16 kernel with independent per-row softmax."""
+    input_names = ["query", "keys", "values", "shared_pages", "row_ids"]
+    if borrowed:
+        input_names.extend(["prefix_keys", "prefix_values"])
+    return mx.fast.metal_kernel(
+        name=f"qwen_cascade_shared_bf16_{int(borrowed)}",
+        input_names=input_names,
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _PREFIX_ADDRESS,
+        source="""
+            uint part = threadgroup_position_in_grid.x;
+            uint h_sub = threadgroup_position_in_grid.y;
+            uint row_blk = threadgroup_position_in_grid.z;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+
+            uint n_rows = uint(row_ids_shape[0]);
+            uint base_r = row_blk * ROW_TILE;
+            uint repeats = HEADS / KV_HEADS;
+            uint h_subs = repeats / QGROUP;
+            uint kv = h_sub / h_subs;
+            uint base_h = kv * repeats + (h_sub % h_subs) * QGROUP;
+            constexpr uint N = DIM / 32;
+            uint n_pages = uint(shared_pages_shape[0]);
+            float scale = rsqrt(float(DIM));
+
+            float qr[ROW_TILE][QGROUP][N];
+            float acc[ROW_TILE][QGROUP][N];
+            float peak[ROW_TILE][QGROUP];
+            float mass[ROW_TILE][QGROUP];
+
+            for (uint r = 0; r < ROW_TILE; ++r) {
+                bool valid_r = (base_r + r) < n_rows;
+                uint row = valid_r ? uint(row_ids[base_r + r]) : 0u;
+                for (uint g = 0; g < QGROUP; ++g) {
+                    peak[r][g] = -INFINITY;
+                    mass[r][g] = 0.0f;
+                    uint q0 = (row * HEADS + base_h + g) * DIM + lane * N;
+                    for (uint j = 0; j < N; ++j) {
+                        qr[r][g][j] = valid_r ? float(query[q0 + j]) : 0.0f;
+                        acc[r][g][j] = 0.0f;
+                    }
+                }
+            }
+
+            for (uint p = part; p < n_pages; p += PARTS) {
+                int page = shared_pages[p];
+                for (uint t = sg; t < uint(PAGE_SIZE); t += SIMDS) {
+                    size_t offset = (((size_t(page) * PAGE_SIZE + t) * KV_HEADS + kv) * DIM) + lane * N;
+                    const device bfloat* rk = keys;
+                    const device bfloat* rv = values;
+                    #if BORROWED
+                    if (page < 0) {
+                        offset = prefix_offset(page, t, kv, lane * N, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                        rk = prefix_keys;
+                        rv = prefix_values;
+                    }
+                    #endif
+                    float key[N], val[N];
+                    for (uint j = 0; j < N; ++j) {
+                        key[j] = float(rk[offset + j]);
+                        val[j] = float(rv[offset + j]);
+                    }
+                    for (uint r = 0; r < ROW_TILE; ++r) {
+                        if (base_r + r >= n_rows) continue;
+                        for (uint g = 0; g < QGROUP; ++g) {
+                            float dotp = 0.0f;
+                            for (uint j = 0; j < N; ++j) dotp += qr[r][g][j] * key[j];
+                            float score = simd_sum(dotp) * scale;
+                            if (score > peak[r][g]) {
+                                float decay = fast::exp(peak[r][g] - score);
+                                for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(acc[r][g][j], decay, val[j]);
+                                mass[r][g] = fma(mass[r][g], decay, 1.0f);
+                                peak[r][g] = score;
+                            } else {
+                                float weight = fast::exp(score - peak[r][g]);
+                                for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(weight, val[j], acc[r][g][j]);
+                                mass[r][g] += weight;
+                            }
+                        }
+                    }
+                }
+            }
+
+            threadgroup float sums[ROW_TILE * QGROUP][SIMDS][DIM];
+            threadgroup float peaks[ROW_TILE * QGROUP][SIMDS];
+            threadgroup float masses[ROW_TILE * QGROUP][SIMDS];
+            for (uint r = 0; r < ROW_TILE; ++r) {
+                for (uint g = 0; g < QGROUP; ++g) {
+                    uint idx = r * QGROUP + g;
+                    if (!lane) { peaks[idx][sg] = peak[r][g]; masses[idx][sg] = mass[r][g]; }
+                    for (uint j = 0; j < N; ++j) sums[idx][sg][lane * N + j] = acc[r][g][j];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < DIM) {
+                for (uint r = 0; r < ROW_TILE; ++r) {
+                    if (base_r + r >= n_rows) continue;
+                    for (uint g = 0; g < QGROUP; ++g) {
+                        uint idx = r * QGROUP + g;
+                        float top = peaks[idx][0];
+                        for (uint i = 1; i < SIMDS; ++i) top = max(top, peaks[idx][i]);
+                        float total = 0.0f, denom = 0.0f;
+                        for (uint i = 0; i < SIMDS; ++i) {
+                            float factor = masses[idx][i] > 0.0f ? fast::exp(peaks[idx][i] - top) : 0.0f;
+                            total += sums[idx][i][tid] * factor;
+                            denom += masses[idx][i] * factor;
+                        }
+                        size_t dst = ((size_t(base_r + r) * HEADS + base_h + g) * PARTS) + part;
+                        result[dst * DIM + tid] = denom > 0.0f ? (total / denom) : 0.0f;
+                        if (!tid) lse[dst] = denom > 0.0f ? (top + log(denom)) : -INFINITY;
+                    }
+                }
+            }
+        """)
+
+
+@lru_cache(maxsize=2)
+def _paged_tail_q8_kernel(borrowed: bool = False):
+    """Single-row private-tail Q8 attention starting at `start_page` (returns float32 O and LSE)."""
+    input_names = ["query", "keys", "values", "pages", "positions", "row_ids", "start_pages"]
+    if borrowed:
+        input_names.extend(["prefix_keys", "prefix_values"])
+    return mx.fast.metal_kernel(
+        name=f"qwen_cascade_tail_q8_{int(borrowed)}",
+        input_names=input_names,
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _Q8_HELPERS,
+        source="""
+            uint r_local = threadgroup_position_in_grid.z;
+            uint row = uint(row_ids[r_local]);
+            uint base_h = threadgroup_position_in_grid.y * QGROUP;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint kv = base_h / (HEADS / KV_HEADS);
+            constexpr uint N = DIM / 32;
+            constexpr uint WORDS_PER_HEAD = (DIM / 32) * 9;
+            float scale = rsqrt(float(DIM));
+
+            uint p_start = uint(start_pages[r_local]);
+            uint total_tok = uint(positions[row]) + 1;
+            uint max_p = uint(positions[row]) / PAGE_SIZE;
+
+            float qr[QGROUP][N], acc[QGROUP][N] = {};
+            float peak[QGROUP], mass[QGROUP] = {};
+            for (uint g = 0; g < QGROUP; ++g) {
+                peak[g] = -INFINITY;
+                uint q0 = (row * HEADS + base_h + g) * DIM + lane * N;
+                for (uint j = 0; j < N; ++j) qr[g][j] = float(query[q0 + j]);
+            }
+
+            uint row_base = row * pages_shape[1];
+            uint grp_off = (lane >> 3) * 9;
+            uint sub = lane & 7;
+            for (uint p = p_start; p <= max_p; ++p) {
+                int page = pages[row_base + p];
+                uint count = min(uint(PAGE_SIZE), total_tok - p * PAGE_SIZE);
+                for (uint t = sg; t < count; t += SIMDS) {
+                    size_t word = ((size_t(page) * PAGE_SIZE + t) * KV_HEADS + kv) * WORDS_PER_HEAD;
+                    const device uint* rk = keys;
+                    const device uint* rv = values;
+                    #if BORROWED
+                    if (page < 0) {
+                        word = prefix_q8_offset(page, t, kv, prefix_keys_shape[2], PAGE_SIZE, WORDS_PER_HEAD);
+                        rk = prefix_keys;
+                        rv = prefix_values;
+                    }
+                    #endif
+                    if (DIM == 128) {
+                        size_t grp = word + grp_off;
+                        uchar4 ck = as_type<uchar4>(rk[grp + sub]);
+                        uint mk = rk[grp + 8];
+                        float4 kv4 = fma(float4(ck), pq8_scale(mk), pq8_bias(mk));
+                        uchar4 cv = as_type<uchar4>(rv[grp + sub]);
+                        uint mv = rv[grp + 8];
+                        float4 vv4 = fma(float4(cv), pq8_scale(mv), pq8_bias(mv));
+                        for (uint g = 0; g < QGROUP; ++g) {
+                            float dotp = dot(float4(qr[g][0], qr[g][1], qr[g][2], qr[g][3]), kv4);
+                            float score = simd_sum(dotp) * scale;
+                            if (score > peak[g]) {
+                                float decay = fast::exp(peak[g] - score);
+                                for (uint j = 0; j < N; ++j) acc[g][j] = fma(acc[g][j], decay, vv4[j]);
+                                mass[g] = fma(mass[g], decay, 1.0f);
+                                peak[g] = score;
+                            } else {
+                                float weight = fast::exp(score - peak[g]);
+                                for (uint j = 0; j < N; ++j) acc[g][j] = fma(weight, vv4[j], acc[g][j]);
+                                mass[g] += weight;
+                            }
+                        }
+                    } else {
+                        float key[N], val[N];
+                        for (uint j = 0; j < N; ++j) {
+                            uint d = lane * N + j;
+                            key[j] = pq8_value(rk, word, d);
+                            val[j] = pq8_value(rv, word, d);
+                        }
+                        for (uint g = 0; g < QGROUP; ++g) {
+                            float dotp = 0.0f;
+                            for (uint j = 0; j < N; ++j) dotp += qr[g][j] * key[j];
+                            float score = simd_sum(dotp) * scale;
+                            if (score > peak[g]) {
+                                float decay = fast::exp(peak[g] - score);
+                                for (uint j = 0; j < N; ++j) acc[g][j] = fma(acc[g][j], decay, val[j]);
+                                mass[g] = fma(mass[g], decay, 1.0f);
+                                peak[g] = score;
+                            } else {
+                                float weight = fast::exp(score - peak[g]);
+                                for (uint j = 0; j < N; ++j) acc[g][j] = fma(weight, val[j], acc[g][j]);
+                                mass[g] += weight;
+                            }
+                        }
+                    }
+                }
+            }
+
+            threadgroup float sums[QGROUP][SIMDS][DIM];
+            threadgroup float peaks[QGROUP][SIMDS], masses[QGROUP][SIMDS];
+            for (uint g = 0; g < QGROUP; ++g) {
+                if (!lane) { peaks[g][sg] = peak[g]; masses[g][sg] = mass[g]; }
+                for (uint j = 0; j < N; ++j) sums[g][sg][lane * N + j] = acc[g][j];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < DIM) {
+                for (uint g = 0; g < QGROUP; ++g) {
+                    float top = peaks[g][0];
+                    for (uint i = 1; i < SIMDS; ++i) top = max(top, peaks[g][i]);
+                    float total = 0.0f, denom = 0.0f;
+                    for (uint i = 0; i < SIMDS; ++i) {
+                        float factor = masses[g][i] > 0.0f ? fast::exp(peaks[g][i] - top) : 0.0f;
+                        total += sums[g][i][tid] * factor;
+                        denom += masses[g][i] * factor;
+                    }
+                    size_t dst = size_t(r_local) * HEADS + base_h + g;
+                    result[dst * DIM + tid] = denom > 0.0f ? (total / denom) : 0.0f;
+                    if (!tid) lse[dst] = denom > 0.0f ? (top + log(denom)) : -INFINITY;
+                }
+            }
+        """)
+
+
+@lru_cache(maxsize=2)
+def _paged_tail_bf16_kernel(borrowed: bool = False):
+    """Single-row private-tail BF16 attention starting at `start_page` (returns float32 O and LSE)."""
+    input_names = ["query", "keys", "values", "pages", "positions", "row_ids", "start_pages"]
+    if borrowed:
+        input_names.extend(["prefix_keys", "prefix_values"])
+    return mx.fast.metal_kernel(
+        name=f"qwen_cascade_tail_bf16_{int(borrowed)}",
+        input_names=input_names,
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _PREFIX_ADDRESS,
+        source="""
+            uint r_local = threadgroup_position_in_grid.z;
+            uint row = uint(row_ids[r_local]);
+            uint base_h = threadgroup_position_in_grid.y * QGROUP;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint kv = base_h / (HEADS / KV_HEADS);
+            constexpr uint N = DIM / 32;
+            float scale = rsqrt(float(DIM));
+
+            uint p_start = uint(start_pages[r_local]);
+            uint total_tok = uint(positions[row]) + 1;
+            uint max_p = uint(positions[row]) / PAGE_SIZE;
+
+            float qr[QGROUP][N], acc[QGROUP][N] = {};
+            float peak[QGROUP], mass[QGROUP] = {};
+            for (uint g = 0; g < QGROUP; ++g) {
+                peak[g] = -INFINITY;
+                uint q0 = (row * HEADS + base_h + g) * DIM + lane * N;
+                for (uint j = 0; j < N; ++j) qr[g][j] = float(query[q0 + j]);
+            }
+
+            uint row_base = row * pages_shape[1];
+            for (uint p = p_start; p <= max_p; ++p) {
+                int page = pages[row_base + p];
+                uint count = min(uint(PAGE_SIZE), total_tok - p * PAGE_SIZE);
+                for (uint t = sg; t < count; t += SIMDS) {
+                    size_t offset = (((size_t(page) * PAGE_SIZE + t) * KV_HEADS + kv) * DIM) + lane * N;
+                    const device bfloat* rk = keys;
+                    const device bfloat* rv = values;
+                    #if BORROWED
+                    if (page < 0) {
+                        offset = prefix_offset(page, t, kv, lane * N, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                        rk = prefix_keys;
+                        rv = prefix_values;
+                    }
+                    #endif
+                    float key[N], val[N];
+                    for (uint j = 0; j < N; ++j) {
+                        key[j] = float(rk[offset + j]);
+                        val[j] = float(rv[offset + j]);
+                    }
+                    for (uint g = 0; g < QGROUP; ++g) {
+                        float dotp = 0.0f;
+                        for (uint j = 0; j < N; ++j) dotp += qr[g][j] * key[j];
+                        float score = simd_sum(dotp) * scale;
+                        if (score > peak[g]) {
+                            float decay = fast::exp(peak[g] - score);
+                            for (uint j = 0; j < N; ++j) acc[g][j] = fma(acc[g][j], decay, val[j]);
+                            mass[g] = fma(mass[g], decay, 1.0f);
+                            peak[g] = score;
+                        } else {
+                            float weight = fast::exp(score - peak[g]);
+                            for (uint j = 0; j < N; ++j) acc[g][j] = fma(weight, val[j], acc[g][j]);
+                            mass[g] += weight;
+                        }
+                    }
+                }
+            }
+
+            threadgroup float sums[QGROUP][SIMDS][DIM];
+            threadgroup float peaks[QGROUP][SIMDS], masses[QGROUP][SIMDS];
+            for (uint g = 0; g < QGROUP; ++g) {
+                if (!lane) { peaks[g][sg] = peak[g]; masses[g][sg] = mass[g]; }
+                for (uint j = 0; j < N; ++j) sums[g][sg][lane * N + j] = acc[g][j];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < DIM) {
+                for (uint g = 0; g < QGROUP; ++g) {
+                    float top = peaks[g][0];
+                    for (uint i = 1; i < SIMDS; ++i) top = max(top, peaks[g][i]);
+                    float total = 0.0f, denom = 0.0f;
+                    for (uint i = 0; i < SIMDS; ++i) {
+                        float factor = masses[g][i] > 0.0f ? fast::exp(peaks[g][i] - top) : 0.0f;
+                        total += sums[g][i][tid] * factor;
+                        denom += masses[g][i] * factor;
+                    }
+                    size_t dst = size_t(r_local) * HEADS + base_h + g;
+                    result[dst * DIM + tid] = denom > 0.0f ? (total / denom) : 0.0f;
+                    if (!tid) lse[dst] = denom > 0.0f ? (top + log(denom)) : -INFINITY;
+                }
+            }
+        """)
+
+
+def logaddexp_merge_lse(
+    o_prefix: mx.array,
+    lse_prefix: mx.array,
+    o_tail: mx.array,
+    lse_tail: mx.array,
+    out_dtype,
+) -> mx.array:
+    """Exact float32 online LSE merge: L = logaddexp(Lp, Lt), O = exp(Lp-L)*Op + exp(Lt-L)*Ot.
+
+    Handles empty segments (`-inf` LSE) cleanly without producing NaNs.
+    """
+    lp = lse_prefix.astype(mx.float32)
+    lt = lse_tail.astype(mx.float32)
+    op = o_prefix.astype(mx.float32)
+    ot = o_tail.astype(mx.float32)
+    neg_inf = mx.array(-float("inf"), mx.float32)
+    top = mx.maximum(lp, lt)
+    valid_both = mx.isfinite(lp) & mx.isfinite(lt)
+    valid_p = mx.isfinite(lp)
+    valid_t = mx.isfinite(lt)
+    l_merged = mx.where(valid_both, top + mx.log(mx.exp(lp - top) + mx.exp(lt - top)), mx.where(valid_p, lp, mx.where(valid_t, lt, neg_inf)))
+    wp = mx.where(valid_p & mx.isfinite(l_merged), mx.exp(lp - mx.where(mx.isfinite(l_merged), l_merged, 0.0)), 0.0)
+    wt = mx.where(valid_t & mx.isfinite(l_merged), mx.exp(lt - mx.where(mx.isfinite(l_merged), l_merged, 0.0)), 0.0)
+    merged = op * wp[..., None, None] + ot * wt[..., None, None]
+    return merged.astype(out_dtype)
+
+
+def find_cascade_groups(blocks_per_row: list[list[int]], positions: np.ndarray, *, min_shared_pages: int = 4) -> list[dict]:
+    """Group active rows that share an identical complete-page physical prefix.
+
+    Only full `PAGE`-token pages qualify as shared prefix pages; any partial page
+    remains in the row's private tail. Rows without a shared prefix of at least
+    `min_shared_pages` are omitted so callers route them through single-row PA.
+    """
+    n_rows = len(blocks_per_row)
+    if n_rows < 2 or min_shared_pages <= 0:
+        return []
+    complete_counts = [(int(positions[r]) + 1) // PAGE for r in range(n_rows)]
+    remaining = set(range(n_rows))
+    groups = []
+    while len(remaining) >= 2:
+        best_key = None
+        best_rows = None
+        best_score = 0
+        rem_list = sorted(remaining)
+        buckets: dict[tuple[int, ...], list[int]] = {}
+        for r in rem_list:
+            if complete_counts[r] >= min_shared_pages:
+                key = tuple(blocks_per_row[r][:min_shared_pages])
+                buckets.setdefault(key, []).append(r)
+        for members in buckets.values():
+            if len(members) < 2:
+                continue
+            max_common = min(complete_counts[r] for r in members)
+            common = min_shared_pages
+            while common < max_common:
+                pid = blocks_per_row[members[0]][common]
+                if all(blocks_per_row[r][common] == pid for r in members):
+                    common += 1
+                else:
+                    break
+            score = common * (len(members) - 1)
+            if score > best_score:
+                best_score = score
+                best_rows = members
+                best_key = tuple(blocks_per_row[members[0]][:common])
+        if best_rows is None:
+            break
+        common = len(best_key)
+        has_tail = [((int(positions[r]) + 1) > common * PAGE) for r in best_rows]
+        groups.append({
+            "rows": best_rows,
+            "shared_pages": list(best_key),
+            "shared_len": common,
+            "has_tail": has_tail,
+            "has_borrowed": any(pid < 0 for pid in best_key),
+        })
+        remaining.difference_update(best_rows)
+    return groups
+
+
 class PageCursor:
     """Shared per-step RoPE offsets, physical write locations and read table."""
 
-    def __init__(self, positions, table):
-        self.offsets = mx.array(positions, mx.int32)
+    def __init__(self, positions, table, *, cascade_groups: list[dict] | None = None):
+        self.positions_np = np.asarray(positions, dtype=np.int32)
+        self.offsets = mx.array(self.positions_np, mx.int32)
         self.table = table
-        self.writes = table[mx.arange(len(positions)), self.offsets // PAGE] * PAGE + self.offsets % PAGE
-        self.max_pos = int(positions.max())
+        self.writes = table[mx.arange(len(self.positions_np)), self.offsets // PAGE] * PAGE + self.offsets % PAGE
+        self.max_pos = int(self.positions_np.max())
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
+        self.cascade_groups = cascade_groups or []
 
-    def attend(self, q, k, v, keys, values, prefix=None):
-        rows, heads, _, dim = q.shape
-        parts = self.parts
+    def _attend_single_rows(self, q, keys, values, prefix, row_indices=None):
+        """Standard single-row paged attention for all rows or a subset `row_indices`."""
+        if row_indices is not None:
+            r_idx = mx.array(row_indices, mx.int32)
+            q_sub = q[r_idx]
+            table_sub = self.table[r_idx]
+            off_sub = self.offsets[r_idx]
+            pos_sub = self.positions_np[row_indices]
+            max_pos = int(pos_sub.max())
+            parts = min(32, max_pos // (PAGE * 4) + 1)
+        else:
+            q_sub, table_sub, off_sub = q, self.table, self.offsets
+            max_pos, parts = self.max_pos, self.parts
+        rows, heads, _, dim = q_sub.shape
         n_kv = keys.shape[1]
         out_dtype = mx.float32 if parts > 1 else q.dtype
         is_q8 = keys.dtype == mx.uint32
         if is_q8:
-            pk, pv = quantize_pair(k, v)
-            keys[self.writes] = pk.squeeze(2)
-            values[self.writes] = pv.squeeze(2)
             qgroup, simds = _choose_qgroup_simds(heads, n_kv, dim)
             template = [
                 ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
                 ("PAGE_SIZE", PAGE), ("PARTS", parts), ("QGROUP", qgroup),
                 ("SIMDS", simds), ("OUT", out_dtype),
             ]
-            inputs = [q, keys, values, self.table, self.offsets]
+            inputs = [q_sub, keys, values, table_sub, off_sub]
             if prefix is not None:
                 inputs.extend(prefix)
             tg = 32 * simds
@@ -465,17 +1547,15 @@ class PageCursor:
                 output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
                 output_dtypes=[out_dtype, mx.float32])
         else:
-            keys[self.writes] = k.squeeze(2).astype(keys.dtype)
-            values[self.writes] = v.squeeze(2).astype(values.dtype)
             qgroup, simds = _choose_qgroup_simds(heads, n_kv, dim)
-            use_reggroup = qgroup > 1 and self.max_pos >= 512
+            use_reggroup = qgroup > 1 and max_pos >= 512
             if use_reggroup:
                 template = [
                     ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
                     ("PAGE_SIZE", PAGE), ("PARTS", parts), ("QGROUP", qgroup),
                     ("SIMDS", simds), ("OUT", out_dtype),
                 ]
-                inputs = [q, keys, values, self.table, self.offsets]
+                inputs = [q_sub, keys, values, table_sub, off_sub]
                 if prefix is not None:
                     inputs.extend(prefix)
                 tg = 32 * simds
@@ -489,7 +1569,7 @@ class PageCursor:
                     ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
                     ("PAGE_SIZE", PAGE), ("PARTS", parts), ("OUT", out_dtype),
                 ]
-                inputs = [q, keys, values, self.table, self.offsets]
+                inputs = [q_sub, keys, values, table_sub, off_sub]
                 if prefix is not None:
                     inputs.extend(prefix)
                 out, lse = _attention(prefix is not None)(
@@ -502,13 +1582,127 @@ class PageCursor:
         return _merge_parts()(
             inputs=[out, lse], template=[("PARTS", parts), ("DIM", dim), ("OUT", q.dtype)],
             grid=(dim, rows * heads, 1), threadgroup=(dim, 1, 1),
-            output_shapes=[q.shape], output_dtypes=[q.dtype])[0]
+            output_shapes=[q_sub.shape], output_dtypes=[q.dtype])[0]
+
+    def _attend_cascade(self, q, keys, values, prefix):
+        """Cascade Attention (#08): Q2/Q4 shared full pages + private tail + logaddexp LSE merge."""
+        rows, heads, _, dim = q.shape
+        n_kv = keys.shape[1]
+        repeats = heads // n_kv
+        is_q8 = keys.dtype == mx.uint32
+        outputs: dict[int, mx.array] = {}
+        covered = set()
+
+        for grp in self.cascade_groups:
+            g_rows = grp["rows"]
+            shared_pages = grp["shared_pages"]
+            shared_len = grp["shared_len"]
+            has_tail = grp["has_tail"]
+            row_tile, qgroup, simds = _choose_cascade_config(len(g_rows), repeats, dim)
+            if row_tile < 2 or shared_len <= 0:
+                continue
+            covered.update(g_rows)
+            parts = min(32, max(1, shared_len // 4))
+            use_borrowed = prefix is not None and grp["has_borrowed"]
+            sp_arr = mx.array(shared_pages, mx.int32)
+            rid_arr = mx.array(g_rows, mx.int32)
+            h_subs = heads // qgroup
+            r_blks = (len(g_rows) + row_tile - 1) // row_tile
+            tg = 32 * simds
+            inputs = [q, keys, values, sp_arr, rid_arr]
+            if use_borrowed:
+                inputs.extend(prefix)
+            template = [
+                ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
+                ("PAGE_SIZE", PAGE), ("PARTS", parts),
+                ("ROW_TILE", row_tile), ("QGROUP", qgroup), ("SIMDS", simds),
+            ]
+            kernel_fn = _cascade_shared_q8_kernel if is_q8 else _cascade_shared_bf16_kernel
+            p_out, p_lse = kernel_fn(use_borrowed)(
+                inputs=inputs, template=template,
+                grid=(tg * parts, h_subs, r_blks), threadgroup=(tg, 1, 1),
+                output_shapes=[(len(g_rows), heads, parts, dim), (len(g_rows), heads, parts)],
+                output_dtypes=[mx.float32, mx.float32])
+            if parts == 1:
+                op = p_out
+                lp = p_lse[:, :, 0]
+            else:
+                op, lp = _merge_parts_lse()(
+                    inputs=[p_out, p_lse],
+                    template=[("PARTS", parts), ("DIM", dim)],
+                    grid=(dim, len(g_rows) * heads, 1), threadgroup=(dim, 1, 1),
+                    output_shapes=[(len(g_rows), heads, 1, dim), (len(g_rows), heads)],
+                    output_dtypes=[mx.float32, mx.float32])
+
+            tail_rows_local = [idx for idx, ht in enumerate(has_tail) if ht]
+            if tail_rows_local:
+                t_g_rows = [g_rows[idx] for idx in tail_rows_local]
+                t_rid = mx.array(t_g_rows, mx.int32)
+                t_start = mx.array([shared_len] * len(t_g_rows), mx.int32)
+                t_qgroup, t_simds = _choose_qgroup_simds(heads, n_kv, dim)
+                t_use_borrowed = prefix is not None
+                t_inputs = [q, keys, values, self.table, self.offsets, t_rid, t_start]
+                if t_use_borrowed:
+                    t_inputs.extend(prefix)
+                t_template = [
+                    ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
+                    ("PAGE_SIZE", PAGE), ("QGROUP", t_qgroup), ("SIMDS", t_simds),
+                ]
+                t_kernel = _paged_tail_q8_kernel if is_q8 else _paged_tail_bf16_kernel
+                t_out, t_lse = t_kernel(t_use_borrowed)(
+                    inputs=t_inputs, template=t_template,
+                    grid=(32 * t_simds, heads // t_qgroup, len(t_g_rows)),
+                    threadgroup=(32 * t_simds, 1, 1),
+                    output_shapes=[(len(t_g_rows), heads, 1, dim), (len(t_g_rows), heads)],
+                    output_dtypes=[mx.float32, mx.float32])
+                t_map = {local_i: ti for ti, local_i in enumerate(tail_rows_local)}
+                for local_i, global_r in enumerate(g_rows):
+                    if local_i in t_map:
+                        ti = t_map[local_i]
+                        outputs[global_r] = logaddexp_merge_lse(
+                            op[local_i:local_i + 1], lp[local_i:local_i + 1],
+                            t_out[ti:ti + 1], t_lse[ti:ti + 1],
+                            q.dtype,
+                        )
+                    else:
+                        outputs[global_r] = op[local_i:local_i + 1].astype(q.dtype)
+            else:
+                for local_i, global_r in enumerate(g_rows):
+                    outputs[global_r] = op[local_i:local_i + 1].astype(q.dtype)
+
+        uncovered = [r for r in range(rows) if r not in covered]
+        if uncovered:
+            u_out = self._attend_single_rows(q, keys, values, prefix, row_indices=uncovered)
+            for idx, global_r in enumerate(uncovered):
+                outputs[global_r] = u_out[idx:idx + 1]
+        return mx.concatenate([outputs[r] for r in range(rows)], axis=0)
+
+    def attend(self, q, k, v, keys, values, prefix=None):
+        is_q8 = keys.dtype == mx.uint32
+        if is_q8:
+            pk, pv = quantize_pair(k, v)
+            keys[self.writes] = pk.squeeze(2)
+            values[self.writes] = pv.squeeze(2)
+        else:
+            keys[self.writes] = k.squeeze(2).astype(keys.dtype)
+            values[self.writes] = v.squeeze(2).astype(values.dtype)
+        if self.cascade_groups:
+            return self._attend_cascade(q, keys, values, prefix)
+        return self._attend_single_rows(q, keys, values, prefix)
 
 
 class PagedWave:
     """Physical KV arena for one rolling batch (BF16 or packed affine Q8)."""
 
-    def __init__(self, model, kv_bits: int = 16, *, reclaim_borrowed_prefix: bool = False):
+    def __init__(
+        self,
+        model,
+        kv_bits: int = 16,
+        *,
+        reclaim_borrowed_prefix: bool = False,
+        cascade: bool = False,
+        min_cascade_pages: int = 4,
+    ):
         if kv_bits not in (8, 16):
             raise ValueError(f"PagedWave supports kv_bits in (8, 16), got {kv_bits}")
         self.layers = range(model.lo, model.hi)
@@ -516,6 +1710,8 @@ class PagedWave:
         self.head_dim = model.a.head_dim
         self.kv_bits = kv_bits
         self.reclaim_borrowed_prefix = reclaim_borrowed_prefix
+        self.cascade = cascade
+        self.min_cascade_pages = min_cascade_pages
         if kv_bits == 8:
             if self.head_dim % Q8_GROUP != 0:
                 raise ValueError(f"Paged-Q8 requires head_dim divisible by {Q8_GROUP}")
@@ -539,6 +1735,8 @@ class PagedWave:
     def prefix_bytes(self) -> int:
         if self.prefix is None:
             return 0
+        if isinstance(self.prefix, PagedQ8PrefixKV):
+            return self.prefix.nbytes
         if isinstance(self.prefix, QuantizedPrefixKV):
             return sum(x.nbytes for pool in (self.prefix.qk, self.prefix.qv) for x in pool.values())
         return sum(x.nbytes for pool in (self.prefix.k, self.prefix.v) for x in pool.values())
@@ -617,7 +1815,7 @@ class PagedWave:
         for kv, fresh in uploads:
             src = np.concatenate([np.arange(p*PAGE, min(kv.length, (p+1)*PAGE)) for p, _ in fresh])
             dst = np.concatenate([b*PAGE + np.arange(min(PAGE, kv.length-p*PAGE)) for p, b in fresh])
-            if self.kv_bits == 8 and isinstance(kv, QuantizedPrefixKV):
+            if self.kv_bits == 8 and isinstance(kv, (QuantizedPrefixKV, PagedQ8PrefixKV)):
                 reads = mx.array(src, mx.int32)
                 writes = mx.array(dst, mx.int32)
                 for i in self.layers:
@@ -646,9 +1844,12 @@ class PagedWave:
                             pool[i][writes] = cache[i][0].transpose(1, 0, 2)[reads]
 
         if self.kv_bits == 8 and borrowed_source is not None:
-            self.prefix = QuantizedPrefixKV.from_seq_kv(
-                borrowed_source, self.layers, self.head_dim, reclaim=self.reclaim_borrowed_prefix
-            )
+            if not isinstance(borrowed_source, (QuantizedPrefixKV, PagedQ8PrefixKV)):
+                self.prefix = QuantizedPrefixKV.from_seq_kv(
+                    borrowed_source, self.layers, self.head_dim, reclaim=self.reclaim_borrowed_prefix
+                )
+            else:
+                self.prefix = borrowed_source
             for state in states:
                 if state.kv is not None and state.kv.base is borrowed_source:
                     state.kv.base = self.prefix
@@ -685,7 +1886,12 @@ class PagedWave:
                     changed = True
             if changed:
                 self._update_table()
-            self._cursor = PageCursor(self.positions, self.table)
+            cascade_groups = (
+                find_cascade_groups(self.blocks, self.positions, min_shared_pages=self.min_cascade_pages)
+                if self.cascade
+                else None
+            )
+            self._cursor = PageCursor(self.positions, self.table, cascade_groups=cascade_groups)
         return self._cursor
 
     def advance(self):
@@ -696,5 +1902,18 @@ class PagedWave:
 class PagedQ8Wave(PagedWave):
     """Convenience subclass configuring `PagedWave` for packed affine 8-bit KV pages."""
 
-    def __init__(self, model, *, reclaim_borrowed_prefix: bool = False):
-        super().__init__(model, kv_bits=8, reclaim_borrowed_prefix=reclaim_borrowed_prefix)
+    def __init__(
+        self,
+        model,
+        *,
+        reclaim_borrowed_prefix: bool = False,
+        cascade: bool = False,
+        min_cascade_pages: int = 4,
+    ):
+        super().__init__(
+            model,
+            kv_bits=8,
+            reclaim_borrowed_prefix=reclaim_borrowed_prefix,
+            cascade=cascade,
+            min_cascade_pages=min_cascade_pages,
+        )

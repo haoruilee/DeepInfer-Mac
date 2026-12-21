@@ -386,10 +386,16 @@ class QwenGQA:
         return self._rotate(q, offset), self._rotate(k, offset), v
 
     def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False,
-                    fork_mask=None) -> tuple[mx.array, mx.array, mx.array]:
+                    fork_mask=None, q8_slabs=None, q8_q_tile: int = 8) -> tuple[mx.array, mx.array, mx.array]:
         """Causal prefill of equal-length sequences; only projections see flattened rows."""
         a = self.a
         L = x.shape[0] // rows
+        if q8_slabs is not None:
+            offset = sum(sk.shape[2] for sk, _ in q8_slabs)
+            q, k, v = self._prefill_qkv(x, rows, offset)
+            o = Q8.direct_read_q8_prefill(q, k, v, q8_slabs, q_tile=q8_q_tile)
+            o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
+            return self.o_proj(o), k, v
         offset = 0 if past is None else past[0].shape[2]
         q, k, v = self._prefill_qkv(x, rows, offset)
         if fork_mask is not None:
@@ -1781,7 +1787,7 @@ class SeqKV:
         """A standalone token range; concatenate only if it crosses the base boundary."""
         parts = [(k, v, max(lo, start)-lo, min(hi, stop)-lo)
                  for lo, hi, k, v in self.segments() if lo < stop and start < hi]
-        if self.base is not None and hasattr(self.base, "qk"):
+        if self.base is not None and (hasattr(self.base, "qk") or hasattr(self.base, "q8_layer")):
             from deepinfer_mac.paged_attention import QuantizedPrefixKV
             from deepinfer_mac.qwen_quantized_kv import quantize_pair
 
@@ -2421,15 +2427,82 @@ def _decode_steps(model, ws, slots, token, count):
 
 
 def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_prefix=False,
-                     reclaim_private=False):
-    """Append a causal block. Reclaim the old layers only in a private prefill."""
+                     reclaim_private=False, q8_mode=None, q8_q_tile: int = 8,
+                     q8_slab_tokens: int = 4096, q8_ledger=None):
+    """Append a causal block. Reclaim the old layers only in a private prefill.
+
+    When `q8_mode` is `"paged_write"` (#02) or `"direct_read"` (#02 + #06), stores
+    history in an incremental 64-token `PagedQ8PrefixKV` with COW tail semantics and
+    atomic visible-length commit. Default `q8_mode=None` preserves the BF16 path.
+    """
+    from deepinfer_mac.paged_attention import PagedQ8PrefixKV
+
+    if isinstance(past, PagedQ8PrefixKV) and q8_mode is None:
+        q8_mode = "direct_read"
     length = (past.length if past else 0) + len(ids)
+    eps = model.a.rms_norm_eps
+
+    if q8_mode in ("paged_write", "direct_read"):
+        created = False
+        if past is None:
+            kv = PagedQ8PrefixKV(model.a.head_dim, ledger=q8_ledger, slab_tokens=q8_slab_tokens)
+            created = True
+        elif isinstance(past, PagedQ8PrefixKV):
+            kv = past.fork() if split_prefix else past
+            created = split_prefix
+        else:
+            # Upgrade an existing BF16/QuantizedPrefixKV history into paged Q8.
+            kv = PagedQ8PrefixKV(model.a.head_dim, ledger=q8_ledger, slab_tokens=q8_slab_tokens)
+            created = True
+            for i in model.layers:
+                if hasattr(past, "q8_layer"):
+                    qk_i, qv_i = past.q8_layer(i)
+                    kv.append_q8_layer(i, qk_i, qv_i)
+                else:
+                    pk_i, pv_i = past.layer(i)
+                    kv.append_bf16_layer(i, pk_i, pv_i)
+            kv.commit(past.length)
+        h = model.embed(ids)
+        try:
+            for i, layer in model.layers.items():
+                normed_in = mx.fast.rms_norm(h, layer.in_norm, eps)
+                if kv.length > 0 and q8_mode == "direct_read":
+                    slabs = kv.q8_slab_chunks(i)
+                    attn, key, value = layer.attn.prefill_seq(
+                        normed_in, q8_slabs=slabs, q8_q_tile=q8_q_tile
+                    )
+                else:
+                    history = kv.layer(i) if kv.length > 0 else None
+                    attn, key, value = layer.attn.prefill_seq(
+                        normed_in, past=history, keep_append=True
+                    )
+                    del history
+                h = h + attn
+                normed = mx.fast.rms_norm(h, layer.post_norm, eps)
+                if route_sample is not None and i in (0, 8, 16, 24):
+                    logits = layer.gate(normed)
+                    route_sample.append(_route_topk(logits[-16:], model.a.top_k, False)[1])
+                    indices, projections = layer.resident_projections(normed, slots[i])
+                    h = h + _resident_ffn(
+                        normed, logits, indices, model.a.top_k, model.a.norm_topk_prob, projections
+                    )
+                else:
+                    h = h + layer.resident_ffn(normed, slots[i])
+                nk, nv = kv.append_bf16_layer(i, key, value)
+                del key, value
+                mx.eval(h, nk, nv)
+            kv.commit(length)
+        except Exception:
+            if created:
+                kv.cancel()
+            raise
+        return h, kv
+
     if reclaim_private and not split_prefix:
         kv = past
     else:
         kv = SeqKV(length, {}, {}, base=past if split_prefix else None)
     h = model.embed(ids)
-    eps = model.a.rms_norm_eps
     for i, layer in model.layers.items():
         history = past.layer(i) if past else None
         attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps),
@@ -2464,7 +2537,7 @@ def _fork_resident(model, slots, prefix, suffixes, *, pack_shared_prefix=False):
         pos = mx.arange(rows * width)
         tail = (pos[:, None] // width == pos[None, :] // width) & (pos[:, None] >= pos[None, :])
         mask = mx.concatenate((mx.ones((rows * width, prefix.length), mx.bool_), tail), axis=1)
-    quantized_prefix = hasattr(prefix, "qk")
+    quantized_prefix = hasattr(prefix, "qk") or hasattr(prefix, "q8_layer")
     for i, layer in model.layers.items():
         history = prefix.layer(i)
         if mask is None:

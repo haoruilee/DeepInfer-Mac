@@ -200,3 +200,388 @@ def attention(query, keys, values, positions, slots, length):
         inputs=[result, lse], template=[("PARTS", parts), ("DIM", dim), ("OUT", query.dtype)],
         grid=(dim, rows * heads, 1), threadgroup=(dim, 1, 1),
         output_shapes=[query.shape], output_dtypes=[query.dtype])[0]
+
+
+# ---------------------------------------------------------------------------
+# Roadmap #06: Direct-read Q8 paged causal prefill with online LSE updates
+# ---------------------------------------------------------------------------
+
+_Q8_PREFILL_HEADER = "#pragma clang fp contract(off)\n" + _DECODE
+
+
+@lru_cache(maxsize=2)
+def _q8_prefill_slab_kernel(has_prev: bool = False):
+    """Direct-read packed affine Q8 history slab for causal prefill.
+
+    Each threadgroup has 8 SIMD groups (256 threads) that cooperatively load and
+    dequantize a tile of ``TILE_T = 8`` Q8 K/V tokens into threadgroup memory,
+    then reuse that tile across ``ROWS_PER_SG * QGROUP`` independent query
+    (row, head) pairs with float32 online softmax. Never materializes a BF16
+    copy of the historical KV cache in global memory.
+    """
+    input_names = ["query", "hist_k", "hist_v"]
+    if has_prev:
+        input_names.extend(["prev_o", "prev_lse"])
+    return mx.fast.metal_kernel(
+        name=f"qwen_q8_prefill_slab_{int(has_prev)}",
+        input_names=input_names,
+        output_names=["out_o", "out_lse"],
+        header=f"#define HAS_PREV {int(has_prev)}\n" + _Q8_PREFILL_HEADER,
+        ensure_row_contiguous=False,
+        source="""
+            constexpr uint SIMDS = 8;
+            constexpr uint TILE_T = 8;
+            constexpr uint N = DIM / 32;
+            constexpr uint WORDS_PER_HEAD = (DIM / 32) * 9;
+
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5;
+            uint lane = tid & 31;
+
+            uint q_block = threadgroup_position_in_grid.x;
+            uint h_sub = threadgroup_position_in_grid.y;
+            uint kv = threadgroup_position_in_grid.z;
+
+            uint lq = uint(query_shape[2]);
+            uint lh = uint(hist_k_shape[2]);
+            uint base_h = kv * (HEADS / KV_HEADS) + h_sub * QGROUP;
+            uint row_base = q_block * (SIMDS * ROWS_PER_SG);
+            float scale = rsqrt(float(DIM));
+
+            float qr[ROWS_PER_SG][QGROUP][N];
+            float acc[ROWS_PER_SG][QGROUP][N];
+            float peak[ROWS_PER_SG][QGROUP];
+            float mass[ROWS_PER_SG][QGROUP];
+
+            for (uint r = 0; r < ROWS_PER_SG; ++r) {
+                uint qr_idx = row_base + r * SIMDS + sg;
+                bool valid_r = qr_idx < lq;
+                for (uint g = 0; g < QGROUP; ++g) {
+                    uint h = base_h + g;
+                    #if HAS_PREV
+                    if (valid_r) {
+                        size_t lse_idx = size_t(h) * lq + qr_idx;
+                        float pl = prev_lse[lse_idx];
+                        if (pl > -INFINITY) {
+                            peak[r][g] = pl;
+                            mass[r][g] = 1.0f;
+                            size_t o_base = lse_idx * DIM + lane * N;
+                            for (uint j = 0; j < N; ++j) acc[r][g][j] = prev_o[o_base + j];
+                        } else {
+                            peak[r][g] = -INFINITY;
+                            mass[r][g] = 0.0f;
+                            for (uint j = 0; j < N; ++j) acc[r][g][j] = 0.0f;
+                        }
+                    } else {
+                        peak[r][g] = -INFINITY;
+                        mass[r][g] = 0.0f;
+                        for (uint j = 0; j < N; ++j) acc[r][g][j] = 0.0f;
+                    }
+                    #else
+                    peak[r][g] = -INFINITY;
+                    mass[r][g] = 0.0f;
+                    for (uint j = 0; j < N; ++j) acc[r][g][j] = 0.0f;
+                    #endif
+                    if (valid_r) {
+                        size_t q_off = size_t(h) * query_strides[1]
+                                     + size_t(qr_idx) * query_strides[2]
+                                     + (lane * N) * query_strides[3];
+                        for (uint j = 0; j < N; ++j) {
+                            qr[r][g][j] = float(query[q_off + j * query_strides[3]]);
+                        }
+                    } else {
+                        for (uint j = 0; j < N; ++j) qr[r][g][j] = 0.0f;
+                    }
+                }
+            }
+
+            threadgroup float tg_k[TILE_T][DIM];
+            threadgroup float tg_v[TILE_T][DIM];
+
+            for (uint tile = 0; tile < lh; tile += TILE_T) {
+                uint t_count = min(TILE_T, lh - tile);
+                if (sg < t_count) {
+                    uint t = tile + sg;
+                    size_t word = (size_t(kv) * lh + t) * WORDS_PER_HEAD;
+                    if (DIM == 128) {
+                        size_t grp = word + (lane >> 3) * 9;
+                        uint sub = lane & 7;
+                        uint pk = hist_k[grp + sub];
+                        uint pv = hist_v[grp + sub];
+                        uint mk = hist_k[grp + 8];
+                        uint mv = hist_v[grp + 8];
+                        float sk = q8_scale(mk), bk = q8_bias(mk);
+                        float sv = q8_scale(mv), bv = q8_bias(mv);
+                        for (uint j = 0; j < N; ++j) {
+                            tg_k[sg][lane * N + j] = fma(float((pk >> (8u * j)) & 255u), sk, bk);
+                            tg_v[sg][lane * N + j] = fma(float((pv >> (8u * j)) & 255u), sv, bv);
+                        }
+                    } else {
+                        for (uint j = 0; j < N; ++j) {
+                            uint d = lane * N + j;
+                            tg_k[sg][d] = q8_value(hist_k, word, d);
+                            tg_v[sg][d] = q8_value(hist_v, word, d);
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                for (uint tt = 0; tt < t_count; ++tt) {
+                    float kv_r[N], vv_r[N];
+                    for (uint j = 0; j < N; ++j) {
+                        uint d = lane * N + j;
+                        kv_r[j] = tg_k[tt][d];
+                        vv_r[j] = tg_v[tt][d];
+                    }
+                    for (uint r = 0; r < ROWS_PER_SG; ++r) {
+                        if (row_base + r * SIMDS + sg >= lq) continue;
+                        for (uint g = 0; g < QGROUP; ++g) {
+                            float dotp = 0.0f;
+                            for (uint j = 0; j < N; ++j) dotp += qr[r][g][j] * kv_r[j];
+                            float score = simd_sum(dotp) * scale;
+                            if (score > peak[r][g]) {
+                                float decay = fast::exp(peak[r][g] - score);
+                                for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(acc[r][g][j], decay, vv_r[j]);
+                                mass[r][g] = fma(mass[r][g], decay, 1.0f);
+                                peak[r][g] = score;
+                            } else {
+                                float weight = fast::exp(score - peak[r][g]);
+                                for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(weight, vv_r[j], acc[r][g][j]);
+                                mass[r][g] += weight;
+                            }
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+
+            for (uint r = 0; r < ROWS_PER_SG; ++r) {
+                uint qr_idx = row_base + r * SIMDS + sg;
+                if (qr_idx >= lq) continue;
+                for (uint g = 0; g < QGROUP; ++g) {
+                    uint h = base_h + g;
+                    size_t lse_idx = size_t(h) * lq + qr_idx;
+                    size_t o_base = lse_idx * DIM + lane * N;
+                    float m = mass[r][g];
+                    float inv_m = m > 0.0f ? (1.0f / m) : 0.0f;
+                    for (uint j = 0; j < N; ++j) out_o[o_base + j] = acc[r][g][j] * inv_m;
+                    if (!lane) out_lse[lse_idx] = m > 0.0f ? (peak[r][g] + log(m)) : -INFINITY;
+                }
+            }
+        """)
+
+
+@lru_cache(maxsize=1)
+def _bf16_causal_chunk_merge_kernel():
+    """BF16 causal self-attention inside the current prefill chunk merged online
+    onto `(prev_o, prev_lse)` from the historical Q8 slabs (zero extra merge pass)."""
+    return mx.fast.metal_kernel(
+        name="qwen_bf16_causal_chunk_merge",
+        input_names=["query", "cur_k", "cur_v", "prev_o", "prev_lse"],
+        output_names=["out"],
+        header="#pragma clang fp contract(off)\n",
+        ensure_row_contiguous=False,
+        source="""
+            constexpr uint SIMDS = 8;
+            constexpr uint TILE_T = 8;
+            constexpr uint N = DIM / 32;
+
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5;
+            uint lane = tid & 31;
+
+            uint q_block = threadgroup_position_in_grid.x;
+            uint h_sub = threadgroup_position_in_grid.y;
+            uint kv = threadgroup_position_in_grid.z;
+
+            uint lq = uint(query_shape[2]);
+            uint base_h = kv * (HEADS / KV_HEADS) + h_sub * QGROUP;
+            uint row_base = q_block * (SIMDS * ROWS_PER_SG);
+            uint max_row = min(lq, row_base + SIMDS * ROWS_PER_SG);
+            float scale = rsqrt(float(DIM));
+
+            float qr[ROWS_PER_SG][QGROUP][N];
+            float acc[ROWS_PER_SG][QGROUP][N];
+            float peak[ROWS_PER_SG][QGROUP];
+            float mass[ROWS_PER_SG][QGROUP];
+
+            for (uint r = 0; r < ROWS_PER_SG; ++r) {
+                uint qr_idx = row_base + r * SIMDS + sg;
+                bool valid_r = qr_idx < lq;
+                for (uint g = 0; g < QGROUP; ++g) {
+                    uint h = base_h + g;
+                    if (valid_r) {
+                        size_t lse_idx = size_t(h) * lq + qr_idx;
+                        float pl = prev_lse[lse_idx];
+                        if (pl > -INFINITY) {
+                            peak[r][g] = pl;
+                            mass[r][g] = 1.0f;
+                            size_t o_base = lse_idx * DIM + lane * N;
+                            for (uint j = 0; j < N; ++j) acc[r][g][j] = prev_o[o_base + j];
+                        } else {
+                            peak[r][g] = -INFINITY;
+                            mass[r][g] = 0.0f;
+                            for (uint j = 0; j < N; ++j) acc[r][g][j] = 0.0f;
+                        }
+                        size_t q_off = size_t(h) * query_strides[1]
+                                     + size_t(qr_idx) * query_strides[2]
+                                     + (lane * N) * query_strides[3];
+                        for (uint j = 0; j < N; ++j) {
+                            qr[r][g][j] = float(query[q_off + j * query_strides[3]]);
+                        }
+                    } else {
+                        peak[r][g] = -INFINITY;
+                        mass[r][g] = 0.0f;
+                        for (uint j = 0; j < N; ++j) {
+                            qr[r][g][j] = 0.0f;
+                            acc[r][g][j] = 0.0f;
+                        }
+                    }
+                }
+            }
+
+            threadgroup float tg_k[TILE_T][DIM];
+            threadgroup float tg_v[TILE_T][DIM];
+
+            for (uint tile = 0; tile < max_row; tile += TILE_T) {
+                uint t_count = min(TILE_T, max_row - tile);
+                if (sg < t_count) {
+                    uint t = tile + sg;
+                    size_t k_off = size_t(kv) * cur_k_strides[1] + size_t(t) * cur_k_strides[2]
+                                 + (lane * N) * cur_k_strides[3];
+                    size_t v_off = size_t(kv) * cur_v_strides[1] + size_t(t) * cur_v_strides[2]
+                                 + (lane * N) * cur_v_strides[3];
+                    for (uint j = 0; j < N; ++j) {
+                        uint d = lane * N + j;
+                        tg_k[sg][d] = float(cur_k[k_off + j * cur_k_strides[3]]);
+                        tg_v[sg][d] = float(cur_v[v_off + j * cur_v_strides[3]]);
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                for (uint tt = 0; tt < t_count; ++tt) {
+                    uint tk = tile + tt;
+                    float kv_r[N], vv_r[N];
+                    for (uint j = 0; j < N; ++j) {
+                        uint d = lane * N + j;
+                        kv_r[j] = tg_k[tt][d];
+                        vv_r[j] = tg_v[tt][d];
+                    }
+                    for (uint r = 0; r < ROWS_PER_SG; ++r) {
+                        uint qr_idx = row_base + r * SIMDS + sg;
+                        if (qr_idx >= lq || tk > qr_idx) continue;
+                        for (uint g = 0; g < QGROUP; ++g) {
+                            float dotp = 0.0f;
+                            for (uint j = 0; j < N; ++j) dotp += qr[r][g][j] * kv_r[j];
+                            float score = simd_sum(dotp) * scale;
+                            if (score > peak[r][g]) {
+                                float decay = fast::exp(peak[r][g] - score);
+                                for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(acc[r][g][j], decay, vv_r[j]);
+                                mass[r][g] = fma(mass[r][g], decay, 1.0f);
+                                peak[r][g] = score;
+                            } else {
+                                float weight = fast::exp(score - peak[r][g]);
+                                for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(weight, vv_r[j], acc[r][g][j]);
+                                mass[r][g] += weight;
+                            }
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+
+            for (uint r = 0; r < ROWS_PER_SG; ++r) {
+                uint qr_idx = row_base + r * SIMDS + sg;
+                if (qr_idx >= lq) continue;
+                for (uint g = 0; g < QGROUP; ++g) {
+                    uint h = base_h + g;
+                    size_t o_base = (size_t(h) * lq + qr_idx) * DIM + lane * N;
+                    float m = mass[r][g];
+                    float inv_m = m > 0.0f ? (1.0f / m) : 0.0f;
+                    for (uint j = 0; j < N; ++j) out[o_base + j] = OUT(acc[r][g][j] * inv_m);
+                }
+            }
+        """)
+
+
+def _choose_prefill_tile(repeats: int, q_tile: int) -> tuple[int, int]:
+    """Map requested `q_tile` (8/16/32) to `(ROWS_PER_SG, QGROUP)` with constant register budget."""
+    if q_tile not in (8, 16, 32):
+        raise ValueError(f"q_tile must be one of (8, 16, 32), got {q_tile}")
+    rows_per_sg = q_tile // 8
+    max_qgroup = max(1, 4 // rows_per_sg)
+    for g in (max_qgroup, 2, 1):
+        if g <= max_qgroup and repeats % g == 0:
+            return rows_per_sg, g
+    return rows_per_sg, 1
+
+
+def direct_read_q8_prefill(
+    q: mx.array,
+    k_cur: mx.array,
+    v_cur: mx.array,
+    history_q8_slabs: list[tuple[mx.array, mx.array]],
+    *,
+    q_tile: int = 8,
+) -> mx.array:
+    """Causal prefill attention reading historical packed Q8 slabs directly in Metal.
+
+    Current-chunk self-attention stays in BF16 with causal masking and merges online
+    via float32 LSE against the Q8 history accumulators. Empty slabs are skipped.
+    """
+    batch, heads, lq, dim = q.shape
+    if batch != 1:
+        raise ValueError(f"direct_read_q8_prefill expects batch=1, got {batch}")
+    if dim not in (32, 64, 128):
+        raise ValueError(f"direct_read_q8_prefill supports dim in (32, 64, 128), got {dim}")
+    non_empty = [(sk, sv) for sk, sv in history_q8_slabs if sk.shape[2] > 0]
+    if not non_empty:
+        mask = "causal" if lq > 1 else None
+        return mx.fast.scaled_dot_product_attention(q, k_cur, v_cur, scale=dim**-0.5, mask=mask)
+
+    kv_heads = k_cur.shape[1]
+    repeats = heads // kv_heads
+    rows_per_sg, qgroup = _choose_prefill_tile(repeats, q_tile)
+    rows_per_tg = 8 * rows_per_sg
+    q_blocks = (lq + rows_per_tg - 1) // rows_per_tg
+    h_subs = repeats // qgroup
+    grid = (256 * q_blocks, h_subs, kv_heads)
+    tg = (256, 1, 1)
+    base_template = [
+        ("HEADS", heads), ("KV_HEADS", kv_heads), ("DIM", dim),
+        ("QGROUP", qgroup), ("ROWS_PER_SG", rows_per_sg),
+    ]
+
+    o_shape = (1, heads, lq, dim)
+    lse_shape = (1, heads, lq)
+    prev_o = None
+    prev_lse = None
+    for hk, hv in non_empty:
+        if prev_o is None:
+            prev_o, prev_lse = _q8_prefill_slab_kernel(False)(
+                inputs=[q, hk, hv],
+                template=base_template,
+                grid=grid,
+                threadgroup=tg,
+                output_shapes=[o_shape, lse_shape],
+                output_dtypes=[mx.float32, mx.float32],
+            )
+        else:
+            prev_o, prev_lse = _q8_prefill_slab_kernel(True)(
+                inputs=[q, hk, hv, prev_o, prev_lse],
+                template=base_template,
+                grid=grid,
+                threadgroup=tg,
+                output_shapes=[o_shape, lse_shape],
+                output_dtypes=[mx.float32, mx.float32],
+            )
+
+    out = _bf16_causal_chunk_merge_kernel()(
+        inputs=[q, k_cur, v_cur, prev_o, prev_lse],
+        template=base_template + [("OUT", q.dtype)],
+        grid=grid,
+        threadgroup=tg,
+        output_shapes=[q.shape],
+        output_dtypes=[q.dtype],
+    )[0]
+    return out
