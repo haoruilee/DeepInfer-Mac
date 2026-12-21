@@ -218,3 +218,18 @@ cat "$RUN/summary.md"
 | `nextgen-paged-q8-ab` 中 `long-1-contiguous` 超时 | 查看 `stderr.log` 与 `telemetry.jsonl` 中 `swapouts` | 若 2400 s 仍不够，在本地 TOML 提高 `timeout_scale` 并另建 run |
 | W5 `cpu` 与 `bf16` 字节比显示 `1.000` 或报编译失败 | 检查目标节点 `which cc` 及 stderr 编译日志（`_native_lib()` 已改为原子临时文件编译） | 确认 Xcode Command Line Tools 完整后，先单进程导入 `deepinfer_mac.activation_wire` 验证编译，再重跑 |
 | Pipeline 某 rank 卡死或退出 | 查看 `$RUN/health.jsonl`、`attempt.json` 及对应节点 `*.stderr.log` | Runner 会自动关闭同组其他 rank；排查后用 `ng --case <case-id>` 重跑完整 rank 组 |
+
+### 3.4 实验后环境复原（避免下次重踩）
+
+每次四机实验结束后，确保无残留 `tb_ring_guard_loop` 或推理进程，并让四边环保持**唯一断开点且两端均静默**（避免 MAC 抖动与广播风暴）：
+
+```sh
+# 1. 在环路断开端（当前为 m4b:en1）清除旧守卫脚本与静态 IP，并保持 --no-bridge
+sudo bash ~/DeepInfer-Mac/scripts/_tb_ring_endpoint.sh restore en1 10.77.30.4 'Rank 3 (.4)' --no-bridge
+sudo ipconfig set en1 NONE; sudo ifconfig en1 down
+
+# 2. 在其直连对端（当前为 m4-local:en1）移除 bridge0 成员并关闭该口
+sudo ifconfig bridge0 deletem en1; sudo ipconfig set en1 NONE; sudo ifconfig en1 down
+```
+
+验收标准：四台机器均满足 `guard=0`、`infer=0`，`m4a`/`m3` 保持 `en1+en2` 在 `bridge0`、`m4-local`/`m4b` 仅留 `en2` 在 `bridge0`，`ping 192.168.2.{1,2,4}` 丢包率 `0.0%`、RTT `< 1.1 ms`。
