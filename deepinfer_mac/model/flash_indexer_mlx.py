@@ -3268,9 +3268,11 @@ def _dense_slab(
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
     )
 
-    # #01: For non-L20 slabs above chunk width, chunked scoring + local Top-K fusion
-    # cuts full [R, T] score traffic dramatically while preserving exact BF16 tie-breaking.
-    if can_chunk_tokens and dense_mode in ("auto", "chunked", "chunked_online", "block_chunked"):
+    # #01: Chunked scoring + local Top-K fusion cuts [R, T] score peak by 58–77%,
+    # but on M4 (f850893) regressed latency +9.6–17.7% vs `tiled` due to extra per-chunk
+    # GEMM/radix/gather launches (and existing `block` already hits 196 MiB peak at 262K).
+    # Keep chunked paths opt-in via DEEPINFER_DENSE_MODE=chunked|chunked_online|block_chunked.
+    if can_chunk_tokens and dense_mode in ("chunked", "chunked_online", "block_chunked"):
         mask_slice = cand_mask_slice[:, :T_s] if (uses_candidates and cand_mask_slice is not None) else None
         idx = _dense_chunked_topk(
             q, w, vis, k_slab, topk,
@@ -3282,17 +3284,18 @@ def _dense_slab(
         return idx, None
 
     # #14: L20 dual-output chunked path (independent token Top-512 + aligned 8-key block Top-2048).
-    l20_dual_enabled = os.environ.get("DEEPINFER_L20_DUAL_CHUNKED", "1") != "0"
+    # Kept opt-in until M4 L20 dual-output benchmarks confirm no latency regression vs `tiled`.
+    l20_dual_env = os.environ.get("DEEPINFER_L20_DUAL_CHUNKED", "0")
     if (
         is_candidate_source
-        and l20_dual_enabled
+        and l20_dual_env != "0"
         and T_s > chunk_keys
         and T_s >= 32768
         and R >= 4
         and topk <= 512
         and cand_block_size == 8
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
-        and dense_mode in ("auto", "chunked", "block_chunked")
+        and (l20_dual_env == "force" or dense_mode in ("chunked", "block_chunked"))
     ):
         return _dense_l20_dual_chunked(
             q, w, vis, k_slab, topk, cand_topk_blocks, cand_block_size, chunk_keys=chunk_keys, profile=profile
