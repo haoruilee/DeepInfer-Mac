@@ -136,3 +136,59 @@ def test_striped_kv_rollback_and_sparse_transfer(packed):
 
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(run, range(4)))
+
+
+def test_select_distributed_index_axis_and_empty_shard_ties(monkeypatch):
+    """#27: split selector routes L20->query, short/long->key, wide->query, and handles empty shards & cross-rank ties."""
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    import mlx.core as mx
+    from deepinfer_mac.batch import Mesh
+    from deepinfer_mac.model.flash_indexer_mlx import (
+        distributed_index_topk,
+        run_flash_indexer,
+        select_distributed_index_axis,
+    )
+
+    monkeypatch.setenv("DEEPINFER_INDEX_SHARD_AXIS", "auto")
+    # Small batch long history -> key split
+    ax_dec, _ = select_distributed_index_axis(1, [262144], 262144, 4, 512)
+    assert ax_dec == "key"
+    # Wide prefill with replicated keys -> query split
+    ax_pre, _ = select_distributed_index_axis(256, list(range(1000, 1256)), 131072, 4, 512, keys_replicated=True)
+    assert ax_pre == "query"
+    # Non-replicated keys -> must pick key split
+    ax_nr, _ = select_distributed_index_axis(256, [131072] * 256, 131072, 4, 512, keys_replicated=False)
+    assert ax_nr == "key"
+    # L20 candidate source -> query split (cannot key-shard dual output)
+    ax_l20, _ = select_distributed_index_axis(64, [65536] * 64, 65536, 4, 512, is_candidate_source=True)
+    assert ax_l20 == "query"
+    monkeypatch.setenv("DEEPINFER_INDEX_SHARD_AXIS", "key")
+    with pytest.raises(ValueError):
+        select_distributed_index_axis(64, [65536] * 64, 65536, 4, 512, is_candidate_source=True)
+
+    # Empty shards + non-uniform partition + exact cross-shard ties
+    a = SimpleNamespace(index_n_heads=32, index_head_dim=128,
+                        index_topk=16, candidate_block_size=8, candidate_topk_blocks=2048)
+    attn = SimpleNamespace(a=a, uses_candidates=False, is_candidate_source=False)
+    T = 100
+    q = mx.ones((2, 32, 128), dtype=mx.bfloat16)
+    w = mx.ones((2, 32), dtype=mx.bfloat16)
+    k = mx.ones((T, 128), dtype=mx.bfloat16)  # all keys tied identically across all ranks!
+    vis = mx.array([0, T], dtype=mx.int32)
+    ref = run_flash_indexer(attn, q, w, vis, k, T, None)
+    mx.eval(q, w, k, vis, ref)
+    spans = [(0, 17), (17, 17), (17, 17), (17, 100)]  # two empty middle shards!
+
+    def worker(rank):
+        mesh = Mesh(rank, ["127.0.0.1"] * 4, 19649)
+        try:
+            lo, hi = spans[rank]
+            got = distributed_index_topk(attn, q, w, vis, k[lo:hi], lo, mesh)
+            assert mx.array_equal(got, ref).item()
+        finally:
+            for sock in mesh.socks.values():
+                sock.close()
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(worker, range(4)))

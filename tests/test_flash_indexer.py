@@ -939,3 +939,138 @@ def test_compressor_state_incremental_rho_and_carry_votes(monkeypatch):
     # Clear drops everything
     comp.clear_indexer_cache()
     assert comp.index_k_rho_len == 0 and comp.indexer_cache_bytes() == 0
+
+
+def test_candidate_workspace_reuse_and_concurrent_guard(monkeypatch):
+    """#20: CandidateWorkspace reuses memory across non-overlapping layers and rejects aliasing."""
+    from deepinfer_mac.model.flash_indexer_mlx import CandidateWorkspace, _choose_physical_slab_rows
+
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "force")
+    monkeypatch.setenv("DEEPINFER_DOSA_PHYS_SLAB", "64")
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+    rng = np.random.default_rng(2020)
+    q = fp4_act_quant(mx.array(rng.standard_normal((128, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.array(rng.standard_normal((16384, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = mx.ones((128, 32), dtype=mx.bfloat16)
+    vis = mx.full((128,), 16384, dtype=mx.int32)
+    mx.eval(q, k, w, vis)
+
+    ws = CandidateWorkspace(slot_id=0)
+    sh = Shared()
+    sh.workspace = ws
+    assert _choose_physical_slab_rows(256) == 64
+
+    p1, p2 = {}, {}
+    o1 = run_flash_indexer(attn, q, w, vis, k, 16384, sh, profile=p1)
+    o2 = run_flash_indexer(attn, q, w, vis, k, 16384, sh, profile=p2)
+    ref, _ = attn._index_block(q, w, vis, k, 16384, Shared(), 0, 128)
+    mx.eval(o1, o2, ref)
+    np.testing.assert_array_equal(np.array(o1), np.array(ref))
+    np.testing.assert_array_equal(np.array(o2), np.array(ref))
+    assert p1["workspace"]["reused_this_call"] is False
+    assert p2["workspace"]["reused_this_call"] is True
+    assert p2["workspace"]["physical_slab_rows"] == 64
+
+    # Concurrent double-acquire must raise (never alias in-use buffer)
+    ws.acquire(layer_id=2, rows=64, cap=2048)
+    with pytest.raises(RuntimeError):
+        ws.acquire(layer_id=8, rows=64, cap=2048)
+    ws.release()
+
+
+def test_fused_screen_dot_ballot_matches_separated_and_preserves_exactness(monkeypatch):
+    """#22: fused simdgroup_bfloat8x8 dot->ballot matches separated screen kernel & zero false drops."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "force")
+    monkeypatch.setenv("DEEPINFER_DOSA_CAP_FRAC", "0.45")
+
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+    rng = np.random.default_rng(2222)
+    R, T = 16, 16384
+    q = fp4_act_quant(mx.array(rng.standard_normal((R, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.array(rng.standard_normal((T, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = (mx.array(rng.standard_normal((R, 32), dtype=np.float32) + 0.3) * 0.25).astype(mx.bfloat16)
+    vis = mx.array(np.arange(T - R + 1, T + 1, dtype=np.int32))
+    mx.eval(q, k, w, vis)
+
+    ref, _ = attn._index_block(q, w, vis, k, T, Shared(), 0, R)
+
+    monkeypatch.setenv("DEEPINFER_DOSA_FUSED_SCREEN", "0")
+    got_sep = run_flash_indexer(attn, q, w, vis, k, T, Shared())
+    monkeypatch.setenv("DEEPINFER_DOSA_FUSED_SCREEN", "1")
+    got_fused = run_flash_indexer(attn, q, w, vis, k, T, Shared())
+    mx.eval(ref, got_sep, got_fused)
+    np.testing.assert_array_equal(np.array(got_sep), np.array(ref))
+    np.testing.assert_array_equal(np.array(got_fused), np.array(ref))
+
+    # Also test direct P=18 (non-multiple-of-8 tail strip!) kernel vs separated kernel
+    q_scr = fp4_act_quant(mx.array(rng.standard_normal((4, 18, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k_sl = fp4_act_quant(mx.array(rng.standard_normal((256, 128), dtype=np.float32)).astype(mx.bfloat16))
+    we = mx.ones((4, 16), mx.float32) * 0.25
+    wc = mx.ones((4, 16), mx.float32) * 0.05
+    cs = mx.array([0.1, -0.1, 0.0, 0.2], mx.float32)
+    us = mx.array([0.05, 0.0, 0.1, 0.05], mx.float32)
+    gr = mx.full((4,), 0.01, mx.float32)
+    ef = mx.full((4,), 0.001, mx.float32)
+    ad = mx.ones((4,), mx.uint8)
+    tp = mx.array([0.5, 1.0, 0.0, 2.0], mx.float32)
+    kr = mx.ones((256,), mx.float32)
+    ih = mx.zeros((256,), mx.uint8)
+    vv = mx.array([256, 200, 127, 33], mx.int32)
+    dots = mx.einsum("lpd,td->lpt", q_scr, k_sl)
+    w_sep = flash._screen_bitmask_simd_kernel()(
+        inputs=[dots, we, wc, cs, us, gr, ef, ad, tp, kr, ih, vv, mx.array([0], mx.int32)],
+        grid=(8 * 32, 4, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(4, 8)], output_dtypes=[mx.uint32],
+    )[0]
+    w_fus = flash._fused_screen_dot_ballot_kernel()(
+        inputs=[q_scr, k_sl, we, wc, cs, us, gr, ef, ad, tp, kr, ih, vv, mx.array([0], mx.int32), mx.array([256], mx.int32)],
+        grid=(8 * 128, 4, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(4, 8)], output_dtypes=[mx.uint32],
+    )[0]
+    mx.eval(w_sep, w_fus)
+    # Zero false drops: every bit kept by separated must be kept by fused (and should match exact!).
+    ws_np, wf_np = np.asarray(w_sep, dtype=np.uint32), np.asarray(w_fus, dtype=np.uint32)
+    assert int(np.count_nonzero(ws_np & ~wf_np)) == 0
+    np.testing.assert_array_equal(wf_np, ws_np)
+
+
+def test_short_query_exact_decode_batch_invariance():
+    """#24: short decode fast path handles <512 directly, mixed lengths, and is batch-invariant."""
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+    rng = np.random.default_rng(2424)
+    T = 4096
+    q = fp4_act_quant(mx.array(rng.standard_normal((8, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.array(rng.standard_normal((T, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = mx.array(rng.standard_normal((8, 32), dtype=np.float32) * 0.25).astype(mx.bfloat16)
+    vis = mx.array([0, 1, 511, 512, 513, 1024, 2048, T], dtype=mx.int32)
+    mx.eval(q, k, w, vis)
+
+    # Full 8-row mixed batch vs reference
+    ref, _ = attn._index_block(q, w, vis, k, T, Shared(), 0, 8)
+    profile = {}
+    got = run_flash_indexer(attn, q, w, vis, k, T, Shared(), profile=profile)
+    mx.eval(ref, got)
+    assert "short_query_fast" in profile.get("dense_mode", [])
+    np.testing.assert_array_equal(np.array(got), np.array(ref))
+
+    # Batch-invariance: single row must match its row inside the mixed 8-row batch
+    for r in (0, 2, 4, 7):
+        single = run_flash_indexer(attn, q[r:r+1], w[r:r+1], vis[r:r+1], k, T, Shared())
+        mx.eval(single)
+        np.testing.assert_array_equal(np.array(single[0]), np.array(got[r]))
+
+    # Short context (<512) skips radix completely
+    p_short = {}
+    got_s = run_flash_indexer(attn, q[:2], w[:2], mx.array([12, 200], mx.int32), k[:256], 256, Shared(), profile=p_short)
+    assert p_short["dense_mode"] == ["short_direct"]
+    assert got_s[0, :12].tolist() == list(range(12)) and got_s[0, 12:].tolist() == [-1] * 500
