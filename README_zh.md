@@ -26,37 +26,38 @@ SSD 流式波次适合排队提取和批量生成；DeepSeek 可用于超大模�
 
 ## 当前实测
 
-以下为 24 GB MacBook Air 的真实模型实测：
+以下为 24 GB MacBook Air 真实模型实测（最新数据同步自 [55 页论文](paper/main.pdf)）：
 
 | 工作负载 | 实测结果 | 对照条件 |
 | :--- | :--- | :--- |
+| Qwen3-30B，四台 Thunderbolt Air（40 Gbps） | **358.13 tok/s**（**4.63×**） | **3.03×** 于 FlexGen（`113.87 tok/s`）；开 W3 shadow 达 **355.66 tok/s**（较 wave +4.8%） |
+| DeepSeek-V4.1，四台 Thunderbolt Air，cohort | **15.11 / 15.415 tok/s** | 实时补位 cohort（8K KV 线流量缩 **3.55×**）；2.05M token 累计省 **30.0 TB（43.7%）** 闪存读 |
+| DeepSeek-V4.1，四机 W5 无损激活压缩 | **13.858 tok/s（+1.3%）** | 线字节 **−28.4%**（0-ULP 精确，2,176/2,176 ID 全同）；GCD ARM64 C 编解码比 NumPy 快 **20.4×** |
+| Qwen3-30B，四路 26.9K 共享续写（干净 M4） | **28.47 秒（19.15 GiB）** | 连续 BF16 在 **1,800 秒**处 swap 阻塞（31.7 GiB）；Paged-Q8 峰值压至 **17.78 GiB（0 MB swap）** |
+| Qwen3-30B，54,909-token 长文档（干净 M4，Paged-Q8） | **10.70 tok/s（19.22 GiB）** | BF16 prefill 直接 OOM；Q8 完成 `4×64` 续写且 **decode 0.00 MB swap** |
 | Qwen3-30B 驻留，32 路续写 | **143.86 tok/s** | 同台 M4、同权重的 MLX-LM 为 130.07 tok/s |
-| Qwen3-30B，32 路流式 HTTP | **30.05–30.20 秒** | 调优 llama.cpp 为 46.67–50.21 秒，均生成 4,096 个 token，权重量化格式不同 |
-| Qwen3-30B，128 个 SSD 短答请求 | **17.15 秒** | 当前默认 16 路为 99.01 秒，历史 8 路为 176.99 秒；512 MiB 专家缓存 |
-| Qwen3-30B，512 路 × 32 个输出 token | **231.02 秒** | 256 路上限为 406.03 秒；512 MiB 专家缓存 |
-| Qwen3-30B，单路普通 SSD 续写 | **3.85 / 4.21 tok/s** | 激活预测前解释 / 故事为 2.99 / 3.18，输出 ID 全同，512 MiB 专家缓存 |
-| Qwen3-30B，SSD 解释续写＋小型神经草稿 | **4.66 tok/s** | 1 GiB 直接专家缓存为 4.13；Metal 峰值均约 1.8 GiB，输出 ID 全同 |
-| Qwen3-30B，SSD 数字 / JSON 复制 | **8.45 / 8.00 秒** | 普通解码 28.07 / 20.12 秒；输出 ID 全同，512 MiB 专家缓存 |
-| Qwen3-30B，25,776-token 文档四个暖查询 | **3.05–3.22 秒** | 页借用前 12.94 秒，MLX-LM 8-bit KV 为 4.46 秒 |
-| DeepSeek，4,096-token 预填充 | 首 token **71.54 秒** | 需求优先双缓冲前 124.96 秒，输出 ID 全同 |
-| DeepSeek 真实长前缀 | **524,288 token，16.52 GiB** | 有界重放；Metal 峰值；256-token 续接校验一致 |
-| DeepSeek 四台物理 Mac | **103.6 tok/s** | 64 个 prompt × 160 个采样 × 100 步，共 1,024,000 个 token；后半段 90.6 tok/s |
-| DeepSeek 四机固定长度 cohort | **23.72 tok/s** | 独立 wave 12.00 tok/s，2,048 个 ID 全同 |
-| DeepSeek 四机实时补位 | **10.74 tok/s** | 独立 wave 后半段 8.95 tok/s，24 次补位、1,280 个 ID 全同 |
-| Qwen3-30B / Qwen3-14B 四机 SSD 路径 | **188.5 / 314.0 tok/s** | 每波 256 行、总 1,024 行的后半段吞吐 |
+| Qwen3-30B，32 路流式 HTTP | **30.05–30.20 秒** | 调优 llama.cpp 为 46.67–50.21 秒，均生成 4,096 token，权重量化格式不同 |
+| Qwen3-30B，128 个 SSD 短答请求 | **17.15 秒** | 默认 16 路为 99.01 秒；512 MiB 专家缓存 |
+| Qwen3-30B，单路普通 SSD 续写 | **3.85 / 4.21 tok/s** | 预测前 2.99 / 3.18，ID 全同；加小型神经草稿（1 GiB）达 **4.66 tok/s** |
+| DeepSeek-V4.1，真实长前缀与 2M 索引 | **524K @ 16.52 GiB；7.89×** | 有界重放精确续接；**Certified DoSA-Metal** 使 2M token 索引提速 7.89× |
+| DeepSeek-V4.1，四机百万 token 连续解码 | **103.6 tok/s** | 64 prompt × 160 采样 × 100 步（共 1,024,000 token）；后半段 90.6 tok/s |
+| 四机 W4 远端供体 RAM（L00–L15，2,048 专家） | **−34.1% 本地 SSD** | 硬杀 `kill -9` 供体仍零崩溃完成（16/16 精确 ID）；单供体墙钟相对本地 NVMe 为 0.86–0.87× |
 
-MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用相同输入 ID 与官方 GGUF Q4_K_M。答案检查与时延协议见[完整实验记录](paper/logs/night18/)。
-[Metal 追加实测](paper/logs/dec18-metal-followup/)记录单路 QKV 融合、宽波次 SIMD 路由和真实 48 层流式校验。
-[五项服务优化实测](paper/logs/dec18-five-optimizations/)涵盖混合专家扫描、KV 槽位复用、Q8 KV、融合解码图与历史匹配验证。
-[单路 SSD 续写实测](paper/logs/dec18-ssd-decode/)研究相邻层门控预测、跨 token 残差传输、专家驻留和自适应神经草稿验证。
+MLX-LM 对照采用同一 4-bit MLX 权重，llama.cpp 对照采用 GGUF Q4_K_M。详见 [paper/main.pdf](paper/main.pdf)、[W1–W5 验收数据](docs/next_gen_acceptance_results.json) 以及 [12 月 17–18 日实验档案](paper/logs/night18/)。
 
-<p align="center"><img src="docs/assets/cluster.svg" alt="四机 DeepSeek 百万 token 持续生成曲线、Qwen SSD 弱扩展曲线" width="100%"></p>
+<p align="center">
+  <img src="paper/figures/fourmac_qwen_scale.png" alt="四机 Thunderbolt Qwen3-30B 扩展至 358 tok/s（4.63x，FlexGen 的 3.03x）及 Qwen3-14B" width="49%">
+  <img src="paper/figures/fourmac_deepseek_cohort.png" alt="四机 DeepSeek-V4.1 双波 cohort 实时补位 15.1 tok/s，2.05M token 节省 30.0 TB 闪存读取" width="49%">
+</p>
 
-百万 token 运行使用三台 M4 和一台 M3 Air、风扇辅助散热，64 个 prompt 共 10,240 路采样、100 个解码步。Qwen 的 SSD 弱扩展保持每波 256 行，总并发从 256 增至 1,024；30B 单机专家预算为 1.2 GiB、多机每台 0.6 GiB，14B 每台为 0.85 GiB。固定 256 路并发时，流式 30B 单机为 55.55 tok/s、四机为 50.59 tok/s；流水线适合更大的批量。详见[集群日志](paper/logs/cluster_scaling.json)、[逐波记录](paper/logs/cluster_step_traces.json.gz)和[跨模型实测](paper/logs/cross_model_generality.json)。
+四机 Thunderbolt 扩展（**Qwen3-30B-A3B** 达 **358.13 tok/s**，为 FlexGen 的 **3.03×**）与 **DeepSeek-V4.1** 双波 cohort（实时补位 **15.11 tok/s**，2.05M token 省 **30.0 TB** 闪存读）。
 
-[12 月 17–18 日完整实验记录](paper/logs/night18/)提供配对对照、答案检查、夜间全部结构化记录和真实索引输入；
-[当前论文](paper/main.pdf)说明算法与适用范围。大波次以更晚的首个回复换整批吞吐；
-DeepSeek 的半百万 token 实测使用有界重放，冷构建耗时约 3.9 小时。
+<p align="center">
+  <img src="paper/figures/nextgen_tb_w3_ds.png" alt="四机 Thunderbolt W3 DeepSeek-V4.1 调度对比：cohort 实时 15.4 tok/s 并减少 10.3% 本地 SSD 读" width="49%">
+  <img src="paper/figures/nextgen_w5_wire.png" alt="W5 无损 BF16 激活压缩：线流量 -30.1%、0-ULP 精确、GCD ARM64 C 提速 19.7-20.4x" width="49%">
+</p>
+
+**W3** 四机 Thunderbolt 调度实测（`cohort` 实时 **15.4 tok/s**，本地 SSD **−10.3%**，100% 精确 ID）与 **W5** 无损 BF16 激活压缩（流量 **−30.1%**，0-ULP 精确，GCD ARM64 C 比 NumPy 快 **20.4×**）。
 
 ## 批量生成
 
@@ -315,9 +316,11 @@ SSD 神经草稿按置信度与实测专家扫描成本选择候选长度，以�
 
 详见[架构说明](docs/architecture.md)、[分布式执行](docs/architecture.md#distributed-execution)和[配对 cohort 实测](paper/logs/night18/#circulating-cohorts-share-reads-and-keep-the-stages-busy)。
 
-原始 GPU/SSD 时序图展示了如何利用 SSD 的空闲窗口；当前实现先为所需专家分配租约，再安排预读。
+<p align="center">
+  <img src="paper/figures/nextgen_tb_w4_wall.png" alt="W4 跨机供体 RAM 实测：减少 34.1% 本地 SSD 读取并支持硬杀 kill -9 恢复" width="56%">
+</p>
 
-<p align="center"><img src="docs/assets/timeline.svg" alt="早期单机实际 GPU 和 SSD 时序记录，展示空闲窗口预读" width="100%"></p>
+跨机 **W4** 供体 RAM slab 在真实 Thunderbolt 配对链路上减少 **34.1%** 本地 SSD 读取（零拷贝 `recv_into` 达 `2.28–2.29 GB/s`），并在硬杀 `kill -9` 供体进程时无崩溃恢复（`16/16` 精确 ID）。
 
 ## 权重格式
 
@@ -359,19 +362,17 @@ SSD 神经草稿按置信度与实测专家扫描成本选择候选长度，以�
 
 DeepSeek 实验记录每个 4,096-token 有界重放块的 Metal 峰值，最终三路 256-token 续接的八个索引层与 logits 一致。Qwen 比较文档已构建后的暖查询耗时，通过完整页借用减少重复 KV。详见[真实长前缀](paper/logs/night18/#real-half-million-token-deepseek-prefix)和[共享页实验](paper/logs/night18/#read-qwen-prefix-pages-in-place)。
 
+<p align="center">
+  <img src="paper/figures/fourmac_paged_kv.png" alt="24 GiB M4 Air 上共享前缀 Paged Attention：28.5 秒（>60x，19.2 GiB，0 swap）对比连续 KV >1800 秒" width="49%">
+  <img src="paper/figures/nextgen_w1_q8.png" alt="Paged-Q8 与寄存器分组 GQA Metal 内核：KV 省 43.8% 并快于旧 BF16 1.15x" width="49%">
+</p>
+
+**Paged Attention** 在 **28.5 秒**（`19.2 GiB`，0 swap）完成四路 26.9K 共享前缀续写，而连续 BF16 在 **1,800 秒**后仍阻塞；**W1 Paged-Q8** 再省 **43.75%** KV 内存（峰值 `17.78 GiB`，0 swap），并在单台 24 GiB Air 上打通 **54,909-token** 长文档（`19.22 GiB`，decode `0.00 MB` swap）。
+
 <details>
-<summary>展开长上下文与文档共享页性能图</summary>
+<summary>展开 DeepSeek 524K 长前缀与历史单机基准</summary>
 
 <p align="center"><img src="docs/assets/context.svg" alt="真实 DeepSeek 半百万 token 前缀，Metal 峰值 16.52 GiB；Qwen 25,776-token 暖文档四问 3.05–3.22 秒" width="100%"></p>
-
-</details>
-
-<details>
-<summary>早期单机性能图（保留原版）</summary>
-
-<p align="center"><img src="docs/assets/progress.svg" alt="早期单机优化过程和同 token 配对加速曲线" width="100%"></p>
-
-<p align="center"><img src="docs/assets/speed.svg" alt="早期单机不同专家缓存大小的解码吞吐曲线" width="100%"></p>
 
 [历史单机基准](docs/benchmark_history.md)记录原始机器、缓存大小与对照协议。
 
