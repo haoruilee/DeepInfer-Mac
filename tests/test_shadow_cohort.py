@@ -171,3 +171,130 @@ def test_wave_shield_cap_and_optional_prefetch_protection(tmp_path):
             assert bytes(slab.iovecs(sl)[0])[:8] == bytes(raw["L00"][e, :8])
     finally:
         store.close()
+
+
+def test_ready_overlap_tracker_and_coalesce_moe_waves():
+    """#26: ReadyOverlapTracker counts only simultaneous-ready duplicate bytes, and
+    coalesce_moe_waves preserves exact (wave, row, route) mapping in both slots_only
+    and merge_compute modes (bit-exact with invariant=True)."""
+    from types import SimpleNamespace
+    import mlx.core as mx
+    from deepinfer_mac import batch as BT
+    from experiments.four_mac.routing_replay import _PermutableSlab, _PermutableStore
+
+    tracker = BT.ReadyOverlapTracker()
+    # Non-simultaneous sequential single waves must report 0 overlap bytes.
+    tracker.record("L00", {0: [1, 2, 3]}, expert_bytes=10.0)
+    tracker.record("L00", {1: [1, 2, 3]}, expert_bytes=10.0)
+    s_seq = tracker.summary()
+    assert s_seq["coalesced_events"] == 0
+    assert s_seq["total_overlap_bytes"] == 0.0
+    # Simultaneous ready pair sharing experts {1, 2} reports exact 20.0 overlap bytes.
+    ev = tracker.record("L00", {0: [1, 2, 3], 1: [1, 2, 4]}, expert_bytes=10.0, window_wait_s=0.002)
+    assert ev["overlap_experts"] == 2
+    assert ev["overlap_bytes"] == 20.0
+    assert ev["union_experts"] == 4
+    s_all = tracker.summary()
+    assert s_all["coalesced_events"] == 1
+    assert s_all["total_overlap_bytes"] == 20.0
+
+    # Verify coalesce_moe_waves accuracy against per-wave reference.
+    mx.random.seed(26)
+    rng = np.random.default_rng(26)
+    n_exp, dim, inter, topk = 12, 256, 128, 4
+    w1 = (mx.random.normal((n_exp, inter, dim)) * 0.05).astype(mx.bfloat16)
+    w3 = (mx.random.normal((n_exp, inter, dim)) * 0.05).astype(mx.bfloat16)
+    w2 = (mx.random.normal((n_exp, dim, inter)) * 0.05).astype(mx.bfloat16)
+    slab = _PermutableSlab(w1, w3, w2, bits=(4, 4, 4))
+    store = _PermutableStore(slab, batch_width=8)
+    ffn = SimpleNamespace(key="L00", n_routed=n_exp, EXPERT_BATCH=8, a=SimpleNamespace(swiglu_limit=10.0), experts=store)
+
+    def _mk_wave(wid, rows):
+        x = (mx.random.normal((rows, dim)) * 0.1).astype(mx.bfloat16)
+        idx = np.stack([rng.choice(n_exp, size=topk, replace=False) for _ in range(rows)]).astype(np.int64)
+        rw = mx.array(np.full((rows, topk), 1.0 / topk, dtype=np.float32))
+        y0 = (mx.random.normal((rows, dim)) * 0.05).astype(mx.float32)
+        return (wid, x, x, rw, idx, y0)
+
+    items = [_mk_wave(0, 3), _mk_wave(1, 5)]
+    ref = [BT._moe_rows(ffn, x, xq, w, idx, y, invariant=True) for _, x, xq, w, idx, y in items]
+    mx.eval(*ref)
+
+    t_slots = BT.ReadyOverlapTracker()
+    last_slots = {0: {}, 1: {}}
+    out_slots = BT.coalesce_moe_waves(ffn, items, mode="slots_only", invariant=True, wave_last_ids=last_slots, overlap_tracker=t_slots)
+    mx.eval(*out_slots)
+    for o, r in zip(out_slots, ref, strict=True):
+        np.testing.assert_array_equal(np.asarray(o), np.asarray(r))
+
+    t_merge = BT.ReadyOverlapTracker()
+    last_merge = {0: {}, 1: {}}
+    out_merge = BT.coalesce_moe_waves(ffn, items, mode="merge_compute", invariant=True, wave_last_ids=last_merge, overlap_tracker=t_merge)
+    mx.eval(*out_merge)
+    for o, r in zip(out_merge, ref, strict=True):
+        np.testing.assert_array_equal(np.asarray(o), np.asarray(r))
+    assert t_merge.summary()["coalesced_events"] == 1
+    assert set(last_merge[0]["L00"]) == set(np.unique(items[0][4]).tolist())
+    assert set(last_merge[1]["L00"]) == set(np.unique(items[1][4]).tolist())
+
+
+def test_stage_collect_ready_waves_deadline_and_message_order():
+    """#26: _collect_ready_waves respects the oldest-wave deadline, never drops non-matching
+    messages, and avoids stalling recv threads."""
+    import collections
+    import queue
+    import time
+    from deepinfer_mac.pipeline import Stage
+
+    st = object.__new__(Stage)
+    st.coalesce_mode = "merge_compute"
+    st.ready_coalesce_ms = 5.0
+    st.ready_coalesce_max_waves = 2
+    st.states = [None, None, None]
+    st.held = {}
+    st.pending = [set(), set(), set()]
+    st.ver = [0, 0, 0]
+    st.rng = [(0, 4), (0, 4), (0, 4)]
+    st.inq = queue.Queue()
+    st._pending_msgs = collections.deque()
+    st._err = []
+    st.pack_backend = "cpu"
+
+    # Case 1: wave 1 already in inq + unrelated pack message right after -> wave 1 coalesced, pack preserved.
+    m0 = [("h", 0, 0, {"ver": 0})]
+    m1 = [("h", 1, 0, {"ver": 0})]
+    m_pack = [("pack", 2, 0, [])]
+    st.inq.put(m1)
+    st.inq.put(m_pack)
+    grp, wait_s = st._collect_ready_waves(0, m0)
+    assert [w for w, _ in grp] == [0, 1]
+    assert wait_s < 0.05
+    # Verify unrelated pack message wasn't touched.
+    assert list(st._pending_msgs) == []
+    assert st.inq.get_nowait() == m_pack
+
+    # Case 2: unrelated ui_tok followed by wave 2 -> stops without reordering, preserves FIFO order.
+    m_ui = [("ui_tok", 0, 0, [])]
+    m2 = [("h", 2, 0, {"ver": 0})]
+    st.inq.put(m_ui)
+    st.inq.put(m2)
+    grp2, _ = st._collect_ready_waves(0, m0)
+    assert [w for w, _ in grp2] == [0]
+    assert list(st._pending_msgs) == [m_ui]
+    assert st.inq.get_nowait() == m2
+    st._pending_msgs.clear()
+
+    # Case 2b: wave 2 arriving asynchronously within deadline IS coalesced.
+    import threading
+    threading.Timer(0.001, lambda: st.inq.put(m2)).start()
+    grp2b, wait2b = st._collect_ready_waves(0, m0)
+    assert [w for w, _ in grp2b] == [0, 2]
+    assert wait2b < 0.05
+
+    # Case 3: no second wave arrives -> returns strictly after short deadline (no cohort barrier!).
+    t0 = time.perf_counter()
+    grp3, wait3 = st._collect_ready_waves(0, m0)
+    elapsed_ms = (time.perf_counter() - t0) * 1e3
+    assert [w for w, _ in grp3] == [0]
+    assert 3.0 <= elapsed_ms < 50.0, f"unexpected deadline wait: {elapsed_ms:.2f} ms"
+    assert wait3 > 0.0

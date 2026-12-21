@@ -853,6 +853,159 @@ def _fast_batch_ffn_invariant(xr, rhs, wk, limit, p1, p3, p2):
     return o.reshape(-1, o.shape[-1]).astype(mx.float32)
 
 
+class ReadyOverlapTracker:
+    """#26 offline telemetry measuring ONLY simultaneous-ready duplicate expert bytes.
+
+    Non-simultaneous temporal reuse across sequential steps is explicitly excluded.
+    """
+
+    def __init__(self):
+        self.events: list[dict] = []
+        self.total_raw_bytes: float = 0.0
+        self.total_union_bytes: float = 0.0
+        self.total_overlap_bytes: float = 0.0
+
+    def record(
+        self,
+        layer_key: str,
+        wave_expert_sets: dict[int, set[int] | list[int] | np.ndarray],
+        *,
+        expert_bytes: float = 1.0,
+        window_wait_s: float = 0.0,
+    ) -> dict:
+        sets = [set(int(e) for e in np.asarray(v).reshape(-1).tolist() if int(e) >= 0) for v in wave_expert_sets.values()]
+        raw_exp = sum(len(s) for s in sets)
+        union_exp = len(set().union(*sets)) if sets else 0
+        overlap_exp = max(0, raw_exp - union_exp)
+        raw_b = raw_exp * float(expert_bytes)
+        union_b = union_exp * float(expert_bytes)
+        overlap_b = overlap_exp * float(expert_bytes)
+        ev = {
+            "ts": time.perf_counter(),
+            "layer_key": str(layer_key),
+            "ready_waves": sorted(int(w) for w in wave_expert_sets),
+            "n_waves": len(sets),
+            "raw_experts": raw_exp,
+            "union_experts": union_exp,
+            "overlap_experts": overlap_exp,
+            "raw_bytes": raw_b,
+            "union_bytes": union_b,
+            "overlap_bytes": overlap_b,
+            "window_wait_s": float(window_wait_s),
+        }
+        self.events.append(ev)
+        self.total_raw_bytes += raw_b
+        self.total_union_bytes += union_b
+        self.total_overlap_bytes += overlap_b
+        return ev
+
+    def summary(self) -> dict:
+        waits = [e["window_wait_s"] * 1e3 for e in self.events]
+        return {
+            "events": len(self.events),
+            "coalesced_events": sum(1 for e in self.events if e["n_waves"] >= 2),
+            "total_raw_bytes": self.total_raw_bytes,
+            "total_union_bytes": self.total_union_bytes,
+            "total_overlap_bytes": self.total_overlap_bytes,
+            "simultaneous_overlap_frac": (
+                self.total_overlap_bytes / self.total_raw_bytes if self.total_raw_bytes > 0 else 0.0
+            ),
+            "mean_window_wait_ms": float(np.mean(waits)) if waits else 0.0,
+            "max_window_wait_ms": float(np.max(waits)) if waits else 0.0,
+            "note": "simultaneous-ready overlap only (excludes non-simultaneous temporal reuse)",
+        }
+
+
+def coalesce_moe_waves(
+    ffn,
+    wave_items: list[tuple[int, mx.array, mx.array, mx.array, np.ndarray, mx.array]],
+    *,
+    mode: str = "merge_compute",
+    invariant: bool | None = None,
+    step_map: dict[int, int] | None = None,
+    layer_idx: int = -1,
+    wave_last_ids: dict[int, dict] | None = None,
+    next_target: tuple[str, list[int] | None] | None = None,
+    overlap_tracker: ReadyOverlapTracker | None = None,
+    expert_bytes: float = 1.0,
+    window_wait_s: float = 0.0,
+) -> list[mx.array]:
+    """#26 cross-wave ready-expert coalescing on a single MoE layer.
+
+    Each item in `wave_items` is `(wave_id, x, xq, w, idx_np, y)`.
+    - `mode="slots_only"`: executes each wave independently while shielding partner waves' routed
+      experts in the ExpertStore (compares slot sharing alone vs merged computation).
+    - `mode="merge_compute"`: merges rows across all ready waves into a single `_moe_rows` call
+      grouped by expert, then slices outputs back to each exact `(wave, row)` mapping.
+    Returns `[out_wave_0, out_wave_1, ...]` matching the order of `wave_items`.
+    """
+    if mode not in ("slots_only", "merge_compute"):
+        raise ValueError(f"coalesce mode must be 'slots_only' or 'merge_compute', got {mode!r}")
+    if not wave_items:
+        return []
+    wave_exp_sets = {wid: np.unique(idx_np[idx_np >= 0]) for wid, _, _, _, idx_np, _ in wave_items}
+    if overlap_tracker is not None:
+        overlap_tracker.record(
+            ffn.key,
+            wave_exp_sets,
+            expert_bytes=expert_bytes,
+            window_wait_s=window_wait_s,
+        )
+    if len(wave_items) == 1 or mode == "slots_only":
+        outs = []
+        st = ffn.experts
+        for pos_i, (wid, x, xq, w, idx_np, y) in enumerate(wave_items):
+            if mode == "slots_only" and len(wave_items) > 1 and hasattr(st, "set_wave_shield"):
+                partner_ids = sorted(
+                    {int(e) for j, (ow, *_) in enumerate(wave_items) if j != pos_i for e in wave_exp_sets[ow].tolist()}
+                )
+                st.set_wave_shield({ffn.key: partner_ids})
+            lid = wave_last_ids.get(wid) if wave_last_ids is not None else None
+            s_idx = step_map.get(wid, -1) if step_map is not None else -1
+            out = _moe_rows(
+                ffn, x, xq, w, idx_np, y,
+                last_ids=lid,
+                next_target=next_target if pos_i + 1 == len(wave_items) else None,
+                invariant=invariant,
+                step_idx=s_idx,
+                wave_idx=wid,
+                layer_idx=layer_idx,
+            )
+            outs.append(out)
+        return outs
+
+    # Merged compute path: concatenate across ready waves, run one _moe_rows call, slice back cleanly.
+    offsets = []
+    cur = 0
+    for wid, x, xq, w, idx_np, y in wave_items:
+        r_cnt = int(idx_np.shape[0])
+        offsets.append((wid, cur, cur + r_cnt))
+        cur += r_cnt
+    x_cat = mx.concatenate([it[1] for it in wave_items], axis=0)
+    xq_cat = mx.concatenate([it[2] for it in wave_items], axis=0)
+    w_cat = mx.concatenate([it[3] for it in wave_items], axis=0)
+    idx_cat = np.concatenate([it[4] for it in wave_items], axis=0)
+    y_cat = mx.concatenate([it[5] for it in wave_items], axis=0)
+    # Use the first wave's step/wave index when recording merged calls.
+    lead_wid = wave_items[0][0]
+    lead_step = step_map.get(lead_wid, -1) if step_map is not None else -1
+    merged_last: dict = {}
+    y_out = _moe_rows(
+        ffn, x_cat, xq_cat, w_cat, idx_cat, y_cat,
+        last_ids=merged_last,
+        next_target=next_target,
+        invariant=invariant,
+        step_idx=lead_step,
+        wave_idx=lead_wid,
+        layer_idx=layer_idx,
+    )
+    if wave_last_ids is not None:
+        for wid, _, _, _, idx_np, _ in wave_items:
+            if wid in wave_last_ids:
+                wave_last_ids[wid][ffn.key] = sorted(int(e) for e in wave_exp_sets[wid].tolist())
+    return [y_out[r0:r1] for _, r0, r1 in offsets]
+
+
 def _fast_batch_ffn(xr, rhs, wk, limit, p1, p3, p2):
     """1D-sorted gather_qmm over slab slots: xr [n, 1, D], rhs [n] uint32 sorted, wk [n, 1, 1].
     Called directly without outer mx.compile so varying per-group pair counts N never accumulate

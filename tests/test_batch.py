@@ -479,3 +479,41 @@ def test_invariant_moe_single_vs_mixed_batch_exact(setup):
         assert a["logical_experts"] == b["logical_experts"]
         assert a["reduction_order"] == b["reduction_order"]
         assert a["token_id"] == b["token_id"]
+
+
+@pytest.mark.parametrize("coalesce_mode", ["slots_only", "merge_compute"])
+def test_layer_pipeline_ready_coalesce_matches_single(setup, tmp_path, coalesce_mode):
+    """#26: 2-stage loopback pipeline with ready-wave coalescing + invariant MoE reproduces
+    single-process greedy tokens across all waves."""
+    root, llm = setup
+    greedy = lambda lg: mx.argmax(lg, axis=-1)  # noqa: E731
+    first = [[4, 9, 13], [7, 11, 15], [5, 8, 12], [6, 10, 14]]
+    steps = 5
+    want = []
+    for toks in first:
+        llm.reset()
+        st, _, _, _ = llm._prefill(PROMPT, False)
+        bs = BT.BatchState(llm.model, st, 3, steps + 2)
+        row = []
+        for k in range(steps):
+            h, pm, hid = BT.step_begin(llm.model, bs, toks)
+            h, pm = BT.step_layers(llm.model, bs, h, pm, BT.Shared(), hid, 0, len(llm.model.layers),
+                                   invariant=True, step_idx=k)
+            toks = np.array(BT.step_end(llm.model, h, pm, sampler=greedy)).tolist()
+            row.append(toks)
+        want.append(row)
+
+    out_path = tmp_path / f"coalesce_{coalesce_mode}.npy"
+    job = json.dumps({"prompt": PROMPT, "stages": "0-2,3-5", "first": first, "steps": steps})
+    port = 6110 if coalesce_mode == "slots_only" else 6120
+    worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
+    env = dict(
+        os.environ,
+        PIPE_INVARIANT_MOE="1",
+        PIPE_COALESCE_MODE=coalesce_mode,
+        PIPE_READY_COALESCE_MS="5",
+        PIPE_READY_COALESCE_MAX_WAVES="2",
+    )
+    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(port), str(out_path), job], env=env) for r in range(2)]
+    assert all(p.wait(timeout=300) == 0 for p in procs)
+    assert np.array_equal(np.load(out_path), np.array(want))
