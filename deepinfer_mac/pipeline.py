@@ -106,6 +106,8 @@ def best_split(speed, base, fixed, bounds, skip=(), duty=None, alpha=None):
 
 
 class Stage:
+    wire_session = None
+
     def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None,
                  ui_rank: int | None = None, ui_indices: list[int] | None = None,
                  reserve_states=None, on_wave_step=None, *, pack_activations=False,
