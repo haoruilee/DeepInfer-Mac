@@ -1,4 +1,4 @@
-arXiv submission fields - 2026-12-19
+arXiv submission fields - 2026-12-21
 Copy the following values into the corresponding fields.
 
 TITLE
@@ -11,7 +11,7 @@ ABSTRACT (1706 characters; arXiv limit 1920)
 Sparse Mixture-of-Experts models activate only a small fraction of their weights per token, making 750B-class inference feasible on a 24 GB laptop when inactive experts stay on flash. Existing engines waste this tight memory budget: OS page caches and LRU eviction discard early-layer experts before the next token's layer cycle revisits them, while naive batching duplicates SSD reads and shared KV prefixes. We present DeepInfer-Mac, an Apple Silicon inference engine that aligns storage, memory, and cluster execution with the live working set. DeepInfer-Mac streams page-aligned experts directly into uncached Metal slabs, reserves active-layer demand before lookahead, and evicts the expert whose expected cyclic reuse is furthest away. Metal Paged Attention shares immutable prompt pages in place, Certified DoSA-Metal prunes sparse-attention keys without Top-K changes, and circulating two-wave cohorts amortize flash reads across Thunderbolt stages. On one 24 GB Air, DeepInfer-Mac runs the 338 GiB DeepSeek-V4.1-Flash checkpoint, prefills 524,288 tokens within 16.52 GiB, lifts 3.0 GiB M3 cache hits from 7.2% to 41.0% (1.34x decode), and accelerates 2M-token indexing by 7.89x. On Qwen3-30B-A3B, DeepInfer-Mac beats MLX-LM (53.71-141.41 versus 50.43-129.16 tok/s) and llama.cpp (1.24-1.43x) across batch widths 1-32. Paged Attention finishes four 26.9K shared continuations in 28.47 s (19.15 GiB, zero swap) where contiguous KV stalls past 1,800 s. Across four Thunderbolt Airs, Qwen3-30B-A3B scales 4.63x to 358.13 tok/s (3.03x over FlexGen), DeepSeek live-refill cohorts reach 15.11 tok/s with 3.55x smaller 8K KV wire traffic, and cohorts save 30.0 TB (43.7%) of flash reads over 2.05M tokens.
 
 COMMENTS
-50 pages, 12 figures. Equal contribution: Haorui Li, Taosong Fang, and Ruiyan Ma. Updated real 524K-token model replay, ordinary SSD decode, matched Qwen3 serving and four-Mac experiments. Code and data: https://github.com/haoruilee/DeepInfer-Mac
+55 pages, 15 figures. Equal contribution: Haorui Li and Taosong Fang. Updated real 524K-token model replay, ordinary SSD decode, matched Qwen3 serving and four-Mac experiments. Code and data: https://github.com/haoruilee/DeepInfer-Mac
 
 CATEGORIES
 Primary recommendation: cs.PF. Optional cross-list: cs.LG.
@@ -28,7 +28,7 @@ TeX Live: 2025
 AUTHOR DETAILS
 Haorui Li (co-first, 1st); Southeast University; haoruileee@gmail.com
 Taosong Fang (co-first, 2nd); Dots Studio, Xiaohongshu Inc.; fangtaosong@xiaohongshu.com
-Ruiyan Ma (co-first, 3rd); NVIDIA; ruiyanm@nvidia.com
+Ruiyan Ma (3rd); NVIDIA; ruiyanm@nvidia.com
 Equal contribution is indicated by * on the manuscript title page.
 
 Leave journal reference, DOI, report number, MSC and ACM classification blank unless applicable.

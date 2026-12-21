@@ -1,0 +1,79 @@
+........................................................................ [ 17%]
+........................................................................ [ 35%]
+........................................................................ [ 53%]
+........................................................................ [ 71%]
+......................................................................F. [ 89%]
+............................................                             [100%]
+=================================== FAILURES ===================================
+__________ test_stage_collect_ready_waves_deadline_and_message_order ___________
+
+    def test_stage_collect_ready_waves_deadline_and_message_order():
+        """#26: _collect_ready_waves respects the oldest-wave deadline, never drops non-matching
+        messages, and avoids stalling recv threads."""
+        import collections
+        import queue
+        import time
+        from deepinfer_mac.pipeline import Stage
+    
+        st = object.__new__(Stage)
+        st.coalesce_mode = "merge_compute"
+        st.ready_coalesce_ms = 5.0
+        st.ready_coalesce_max_waves = 2
+        st.states = [None, None, None]
+        st.held = {}
+        st.pending = [set(), set(), set()]
+        st.ver = [0, 0, 0]
+        st.rng = [(0, 4), (0, 4), (0, 4)]
+        st.inq = queue.Queue()
+        st._pending_msgs = collections.deque()
+        st._err = []
+        st.pack_backend = "cpu"
+    
+        # Case 1: wave 1 already in inq + unrelated pack message right after -> wave 1 coalesced, pack preserved.
+        m0 = [("h", 0, 0, {"ver": 0})]
+        m1 = [("h", 1, 0, {"ver": 0})]
+        m_pack = [("pack", 2, 0, [])]
+        st.inq.put(m1)
+        st.inq.put(m_pack)
+>       grp, wait_s = st._collect_ready_waves(0, m0)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_shadow_cohort.py:269: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+deepinfer_mac/pipeline.py:603: in _collect_ready_waves
+    dec_m = self._decode_wire_message(raw_m)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <deepinfer_mac.pipeline.Stage object at 0x120ea9520>
+m = [('h', 1, 0, {'ver': 0})]
+
+    def _decode_wire_message(self, m):
+        if m[0][0] == "bf16_activation":
+            hdr = m[0]
+            _, header, shape, count = hdr[:4]
+            if self.wire_session is not None:
+                if len(hdr) >= 5:
+                    tag = hdr[4]
+                    if tag == f"{self.wire_session.mode}:raw_passthrough" and self.wire_session.compress:
+                        return [header, *m[1:]]
+                    self.wire_session.assert_frame_mode(tag)
+                else:
+                    self.wire_session.assert_frame_mode("cpu")
+            if count == 0:
+                return [header, *m[1:]]
+            return [header, self._unpack_hidden(shape, m[1:1+count]), *m[1+count:]]
+>       if self.wire_session is not None and self.wire_session.compress and m[0][0] in ("h", "fg_h", "cohort_h"):
+           ^^^^^^^^^^^^^^^^^
+E       AttributeError: 'Stage' object has no attribute 'wire_session'
+
+deepinfer_mac/pipeline.py:249: AttributeError
+=============================== warnings summary ===============================
+tests/test_vision.py::test_multimodal_forward
+  /Users/harvey/DeepInfer-Mac/tests/test_vision.py:93: UserWarning: Creating a tensor from a list of numpy.ndarrays is extremely slow. Please consider converting the list to a single numpy.ndarray with numpy.array() before converting to a tensor. (Triggered internally at /Users/runner/work/pytorch/pytorch/torch/csrc/utils/tensor_new.cpp:255.)
+    _, rl, _ = rm(torch.tensor([toks]), 0, images=[[ref_img]], token_types=torch.tensor([types]))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_shadow_cohort.py::test_stage_collect_ready_waves_deadline_and_message_order
+1 failed, 403 passed, 1 warning in 118.55s (0:01:58)

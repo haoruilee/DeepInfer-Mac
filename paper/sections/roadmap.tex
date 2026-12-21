@@ -1,0 +1,79 @@
+\subsection{Optimization roadmap ablations and break-even boundaries}
+\label{sec:roadmap}
+To stress-test the remaining design trade-offs across the full stack, we implemented and audited a 30-item engineering roadmap (\path{docs/optimization_roadmap_zh.md}, items \#01--\#30) spanning exact sparse indexing, incremental Q8 paged prefill, cascade attention, grouped MoE dispatch, batch-invariant routing replay, and byte-gated sub-expert streaming.
+All single-machine measurements run strictly serially (one Metal process at a time, six interleaved A/B repetitions unless noted) on the 24\,GB Apple M4 host with \texttt{mlx 0.32.4}; raw logs and full per-item acceptance verdicts are archived in \path{paper/logs/optimization-roadmap-20261221/} and \path{docs/optimization_roadmap_acceptance_zh.md}.
+Figure~\ref{fig:roadmap} and Table~\ref{tab:roadmap-ablation} report both verified wins and negative ablations, keeping every feature whose latency gate failed disabled by default.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.68in]{figures/roadmap_indexer_ablation.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} Exact indexing vs.\ \texttt{dense\_tiled} (M4 L2).}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.68in]{figures/roadmap_kv_moe_subexpert.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} Kernel, MoE, and byte-gated sub-expert deltas.}
+\end{minipage}
+\caption{Serialized Apple M4 ablations from the 30-item optimization roadmap (\texttt{paper/logs/optimization-roadmap-20261221/}, negative = faster).
+(a) Chunked dense Top-512 (4\,K keys) reduces peak memory by 58--77\% yet trails fused \texttt{dense\_tiled} by 2--16\% on every capture, whereas exact DoSA screening at certificate width $P=22$ beats \texttt{dense\_tiled} by \RMDoSAOneThreePct{}\%--\RMDoSATwoSixPct{}\% on the three 256-row long captures (131\,K--262\,K keys) while short (16\,K) and narrow (16-row) calls remain faster dense.
+(b) Verified single-operator and I/O gains across Q8 prefill (\#06), fused cascade LSE (\#08), ragged split-KV (\#11), grouped MoE (\#21), short-query decode (\#24), and byte-gated sub-expert gap coalescing (\#30). Bounding skipped gaps at 256\,KiB preserves Qwen3-30B L12's $-$\RMSubQwenGatedPct{}\% speedup while removing DeepSeek-V4.1 L20's $+$\RMSubDSUnguardedPct{}\% amplification.}
+\label{fig:roadmap}
+\end{figure}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\caption{Verified Apple M4 optimization-roadmap outcomes (\#01--\#30, \texttt{docs/optimization\_roadmap\_results.json}). All accepted wins preserve exact output or bounded BF16 tolerance; negative results stay off by default.}
+\label{tab:roadmap-ablation}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Item & Mechanism & Measured M4 delta (vs.\ control) & Exactness / traffic & Default \\
+\midrule
+\textbf{\#03} & Exact DoSA $P=22$ (131--262\,K, 256r) & $-$\RMDoSAOneThreePct{}\% / $-$\RMDoSAOneNinePct{}\% / $-$\RMDoSATwoSixPct{}\% vs.\ \texttt{tiled} & Exact IDs; 16\,K/16r dense & Opt-in$^{\dagger}$ \\
+\textbf{\#24} & Key-parallel short-query decode & $-$\RMShortSixFivePct{}\% / $-$\RMShortTwoSixPct{}\% p50 ($-$\RMShortSixFivePFivePct{}\% / $-$\RMShortTwoSixPFivePct{}\% p95) & Exact IDs (65\,K / 262\,K) & Enabled \\
+\textbf{\#02} & 64-tok incremental Q8 page bundle & 1.00$\times$ write amp.\ (4,608 pages, 0 COW) & 158/158 IDs, byte-eq.\ split & Opt-in \\
+\textbf{\#06} & Fused \texttt{dequant\_q8+SDPA} (54.9\,K) & $-$\RMQFiftyFourPct{}\% (\RMQSixScalarMs{}\,$\to$\,\RMQSixFusedMs{}\,ms vs.\ scalar) & \texttt{diff}=0.0, $-$\RMQFiftyFourPeakPct{}\% peak & Opt-in \\
+\textbf{\#08} & Fused cascade LSE merge (27/55\,K) & $-$\RMCascTwoSevenPct{}\% / $-$\RMCascFiftyFourPct{}\% kernel vs.\ PA & \texttt{diff<=7.6e-6}, 158/158 IDs & Opt-in \\
+\textbf{\#11} & Ragged valid-only split-KV & $-$\RMSplitBFPct{}\% BF16 ($-$\RMSplitBFNonePct{}\% vs.\ \texttt{none}), $-$\RMSplitQEightPct{}\% Q8 & \texttt{diff<=7.6e-6} (skewed mix) & Opt-in \\
+\textbf{\#21} & Stable grouped MoE (32-hot, 16/32r) & $-$\RMMoESixteenPct{}\% / $-$\RMMoEThirtyTwoPct{}\% vs.\ ungrouped & \texttt{diff}=0.0; 1r $+9.3\%$ gated & Opt-in \\
+\textbf{\#05} & Canonical FP32 MoE invariance & 6/6 perms \texttt{bit\_exact} (vs.\ \texttt{1.5e-4} base) & Schema-v1 replay JSONL & Opt-in \\
+\textbf{\#30} & Byte-gated gap coalescing (256\,KiB) & Qwen L12 $-$\RMSubQwenGatedPct{}\%; DS L20 $-$\RMSubDSGatedPct{}\% (was $+$\RMSubDSUnguardedPct{}\%) & 0 gap B on DS L20; exact & 256\,KiB cap \\
+\midrule
+\#01 & Chunked dense Top-512 (4\,K / 8\,K) & $+$\RMChunkTwoSixPct{}\%--\RMChunkOneThreePct{}\% ($+4.6$--$6.9\%$ @ 8\,K) & $-58$--$77\%$ peak (block $-95\%$) & Off (\texttt{tiled}) \\
+\#14 & L20 dual-output chunked scorer & $+19.8\%$ latency (116.6\,$\to$\,139.7\,ms) & $-57.4\%$ peak; exact IDs & Off \\
+\#15 & Direct slot-shape Q8 packing & $+4.4$--$7.6\%$ ($B=4,8$); $B=1$ flat & 0 byte diffs & Off \\
+\#20 & Smaller physical slabs (64 / 128) & $+27.7\%$ / $+19.0\%$ latency (524\,K) & $-52.6\%$ / $-20.2\%$ peak & Off \\
+\#22 & Fused simdgroup dot-to-ballot & $3.00\times$ slower (202\,$\to$\,607\,ms) & $-89.5\%$ peak; exact IDs & Off \\
+\#29 & Metal vs.\ CPU BF16 wire codec & Metal neg.\ (1.8--3.7\,GB/s); CPU $+$ below 3.7 & Session-locked, 0-ULP & Gate on BW \\
+\bottomrule
+\multicolumn{5}{@{}l}{$^{\dagger}$All three M4 256-row L2 captures share document history rather than independent held-out corpora; global cosine thresholds remain unchanged.}
+\end{tabular}%
+}
+\end{table}
+
+\parahead{Exact indexing favors wider certificates over chunked dense reductions.}
+Chunked dense Top-512 (\#01) reduces peak allocation on 262\,K keys from \RMTiledTwoSixPeakMiB{}\,MiB to \RMChunkTwoSixPeakMiB{}\,MiB, but launches dozens of per-chunk GEMM, radix, and gather kernels that stay \RMChunkTwoSixPct{}\%--\RMChunkOneThreePct{}\% slower than fused \texttt{dense\_tiled} at 4\,K keys and still 4.6--6.9\% slower at 8\,K keys; meanwhile, the existing \texttt{block} path already caps peak memory at \RMBlockTwoSixPeakMiB{}\,MiB ($-95.4\%$).
+Accordingly, the dispatcher retains \texttt{dense\_tiled} as the default (\texttt{4b65189}) rather than trading latency for redundant memory savings.
+By contrast, widening DoSA's certificate budget to $P=22$ (\#03, Figure~\ref{fig:roadmap}a) cuts exact 256-row latency from \RMTiledOneThreeMs{} to \RMDoSAOneThreeMs{}\,ms at 131\,K ($-$\RMDoSAOneThreePct{}\%), 177.66 to 147.05\,ms at 196\,K ($-$\RMDoSAOneNinePct{}\%), and \RMTiledTwoSixMs{} to \RMDoSATwoSixMs{}\,ms at 262\,K ($-$\RMDoSATwoSixPct{}\%), while 16\,K and 16-row calls remain substantially faster on \texttt{dense\_tiled}.
+For small-batch decode (\#24), trimming key-parallel radix selection to effective visible lengths cuts mixed 8-row p50 latency by \RMShortSixFivePct{}\% at 65\,K and \RMShortTwoSixPct{}\% at 262\,K (p95: $-$\RMShortSixFivePFivePct{}\% and $-$\RMShortTwoSixPFivePct{}\%).
+
+\parahead{Fused operator boundaries recover Qwen KV, cascade, and MoE efficiency.}
+Incremental 64-token Q8 page bundles (\#02) replace whole-history concatenation with exact 1.00$\times$ write amplification (0 COW or seal copies on private appends, byte-identical under arbitrary chunk splits).
+For Q8 causal prefill (\#06), an initial scalar-Metal online-softmax kernel was compute-bound at \RMQSixScalarMs{}\,ms vs.\ 10.9\,ms for \texttt{mx.dequantize+SDPA}; replacing it with a single-dispatch bit-exact \texttt{dequantize\_q8\_pair\_bf16} kernel feeding native hardware-MMA SDPA (\texttt{d41b4e2}) reaches \RMQSixFusedMs{}\,ms at 6.1\,K and cuts 54.9\,K latency by \RMQFiftyFourPct{}\% with $-$\RMQFiftyFourPeakPct{}\% peak memory and zero numerical error.
+Similarly, fusing the Cascade LSE tail merge (\#08) eliminates per-row Python slicing overhead, restoring 158/158 exact IDs across all four arms on a 480-row end-to-end replay and accelerating Q8 attention by \RMCascTwoSevenPct{}\% at 26.9\,K and \RMCascFiftyFourPct{}\% at 54.9\,K (\texttt{diff}\,$\le 7.6\times 10^{-6}$).
+Ragged valid-only split-KV (\#11) reduces skewed \texttt{[63,4K,27K,55K]} latency by \RMSplitBFPct{}\% on BF16 ($-$\RMSplitBFNonePct{}\% vs.\ un-tuned \texttt{chip=None}) and \RMSplitQEightPct{}\% on Q8, while stable expert-grouped MoE with packed gate/up weights (\#21) accelerates skewed 32-hot routing by \RMMoESixteenPct{}\% (16 rows) and \RMMoEThirtyTwoPct{}\% (32 rows) at 0.0 error (gated off below 8 rows because $R=1$ regresses $+9.3\%$).
+Finally, enforcing \texttt{sorted\_indices=False} with canonical FP32 \texttt{(logical\_expert, route\_rank)} accumulation (\#05) eliminates all six slot, row, and group-width permutation drifts on M4 ($0.0$ max difference vs.\ $3.73\times 10^{-9}$--$1.52\times 10^{-4}$ baseline), giving a clean replay reference for future distributed runs.
+
+\parahead{Byte-gated sub-expert coalescing resolves cross-model I/O inversion.}
+Tile-count gap coalescing (\#30) reveals a sharp break-even between \texttt{pread} syscall latency and NVMe read amplification (Figure~\ref{fig:roadmap}b).
+Unguarded \texttt{max\_gap\_tiles=1} accelerates small-tile Qwen3-30B L12 (144\,KiB/gap) by \RMSubQwenUnguardedPct{}\% ($48\to 8$ \texttt{pread} calls), but forces large-tile DeepSeek-V4.1 L20 (560\,KiB/gap) to read 36.7\,MB of discarded bytes, regressing cold \texttt{F\_NOCACHE} latency by $+$\RMSubDSUnguardedPct{}\%.
+Adding a 256\,KiB per-gap byte gate (\texttt{max\_gap\_bytes}, commit \texttt{6d49255}) keeps Qwen3-30B L12's \RMSubQwenGatedPct{}\% speedup (\RMSubQwenGatedZeroMs{}\,$\to$\,\RMSubQwenGatedOneMs{}\,ms, 8 \texttt{pread} calls) while completely removing DeepSeek-V4.1 L20's regression (\RMSubDSGatedZeroMs{}\,$\to$\,\RMSubDSGatedOneMs{}\,ms, $-$\RMSubDSGatedPct{}\%, 0 gap bytes).
+Offline \texttt{GROUP=64} weight-group permutation preserves quantized words, scales, and biases verbatim, matching the original layout to 0 additional error.
+
+\parahead{Scope, negative ablations, and pending external checks.}
+Consistent with our release gates, we leave chunked dense (\#01), dual-output chunked L20 (\#14, $+19.8\%$), direct slot-shape packing (\#15, $+4.4$--$7.6\%$), reduced physical slabs (\#20, $+19$--$28\%$ for $-20$--$53\%$ peak), and fused simdgroup dot-to-ballot screening (\#22, $3.00\times$ slower despite $-89.5\%$ peak) disabled by default.
+On the activation wire codec (\#29), hybrid Metal/CPU stays negative across 1.8--3.7\,GB/s while GCD ARM64 C wins below $\sim$3.7\,GB/s on 84--105\,MB payloads, motivating the session-locked link-benefit gate.
+Full-model 26.9\,K/54.9\,K Qwen sweeps (\#02/\#06/\#08/\#19/\#25), independent held-out DoSA corpora (\#03), full real L20 captures (\#14), error-bearing SSD forecast traces (\#04/\#13/\#23), and live four-Mac Thunderbolt re-validation (\#05/\#09/\#26/\#27/\#28/\#29) await a clean zero-swap node and reconnected Thunderbolt fabric.

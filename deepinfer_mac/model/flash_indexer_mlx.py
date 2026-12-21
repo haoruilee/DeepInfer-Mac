@@ -246,6 +246,195 @@ def _radix_topk_kernel():
     )
 
 
+@lru_cache(maxsize=None)
+def _radix_topk_scan4_kernel():
+    """Issue #12 comment #7 (holyeng): 4 positions per thread (512 positions per prefix-sum round).
+
+    Preserves exact `(bf16_score, -global_position)` tie-breaking, ascending output order,
+    NaN/-inf handling, and `-1` padding. Opt-in via `DEEPINFER_RADIX_SCAN4=1`.
+    """
+    src = """
+        uint r = threadgroup_position_in_grid.x;
+        uint tid = thread_position_in_threadgroup.x; // 0..127
+        uint sg = tid >> 5;                          // 0..3
+        int T = scores_shape[1];
+        int vis = min(T, max(0, (int)visible[r]));
+        int K = K_param[0];
+
+        threadgroup uint whist[4][256];
+        threadgroup uint sc[3];
+        threadgroup uint sg_counts[4];
+
+        if (T <= 0) {
+            for (int i = (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
+            return;
+        }
+        auto row = scores + (size_t)r * T;
+        if (T <= K) {
+            for (int i = (int)tid; i < K; i += 128) {
+                int val = -1;
+                if (i < vis) {
+                    ushort b = as_type<ushort>(row[i]);
+                    if ((b & 0x7FFF) <= 0x7F80 && b != 0xFF80) val = i;
+                }
+                out[(size_t)r * K + i] = val;
+            }
+            return;
+        }
+
+        int invis = T - vis;
+        for (uint i = tid; i < 256; i += 128) {
+            whist[0][i] = (i == 0) ? (uint)invis : 0u;
+            whist[1][i] = 0u;
+            whist[2][i] = 0u;
+            whist[3][i] = 0u;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        int vis4 = vis & ~3;
+        for (int j = (int)tid * 4; j < vis4; j += 128 * 4) {
+            ushort k0 = bf16_to_monotone_key(as_type<ushort>(row[j]));
+            ushort k1 = bf16_to_monotone_key(as_type<ushort>(row[j + 1]));
+            ushort k2 = bf16_to_monotone_key(as_type<ushort>(row[j + 2]));
+            ushort k3 = bf16_to_monotone_key(as_type<ushort>(row[j + 3]));
+            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k0 >> 8], 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k1 >> 8], 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k2 >> 8], 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k3 >> 8], 1u, memory_order_relaxed);
+        }
+        for (int j = vis4 + (int)tid; j < vis; j += 128) {
+            ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
+            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key >> 8], 1u, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (sg == 0) {
+            uint skipped = 0;
+            for (uint stripe = 0; stripe < 8; ++stripe) {
+                uint bin = 255 - stripe * 32 - tid;
+                uint n = whist[0][bin] + whist[1][bin] + whist[2][bin] + whist[3][bin];
+                uint before = skipped + simd_prefix_exclusive_sum(n);
+                if (before < (uint)K && before + n >= (uint)K) {
+                    sc[0] = bin; sc[1] = before;
+                }
+                skipped += simd_sum(n);
+                if (skipped >= (uint)K) break;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint hi_star = sc[0], gt_hi = sc[1];
+        for (uint i = tid; i < 256; i += 128) {
+            whist[0][i] = (hi_star == 0u && i == 0x7Fu) ? (uint)invis : 0u;
+            whist[1][i] = 0u;
+            whist[2][i] = 0u;
+            whist[3][i] = 0u;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for (int j = (int)tid * 4; j < vis4; j += 128 * 4) {
+            for (int u = 0; u < 4; u++) {
+                ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
+                if ((uint)(key >> 8) == hi_star) {
+                    atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
+                }
+            }
+        }
+        for (int j = vis4 + (int)tid; j < vis; j += 128) {
+            ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
+            if ((uint)(key >> 8) == hi_star) {
+                atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (sg == 0) {
+            uint skipped = gt_hi;
+            for (uint stripe = 0; stripe < 8; ++stripe) {
+                uint bin = 255 - stripe * 32 - tid;
+                uint n = whist[0][bin] + whist[1][bin] + whist[2][bin] + whist[3][bin];
+                uint before = skipped + simd_prefix_exclusive_sum(n);
+                if (before < (uint)K && before + n >= (uint)K) {
+                    sc[2] = (hi_star << 8) | bin; sc[1] = (uint)K - before;
+                }
+                skipped += simd_sum(n);
+                if (skipped >= (uint)K) break;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        ushort key_star = (ushort)sc[2];
+        ushort neg_inf_key = 0x007F;
+        int scan_limit = (key_star > neg_inf_key) ? vis : max(vis, K);
+
+        // Scan 4 consecutive positions per thread -> 512 positions per prefix-sum round.
+        // Each tile holds at most 512 strict and 512 tie entries, well below 65536.
+        uint written = 0, ties = sc[1];
+        for (int base = 0; base < scan_limit; base += 512) {
+            int j0 = base + (int)tid * 4;
+            ushort kk[4];
+            uchar st[4];
+            uint s_cnt = 0u, t_cnt = 0u;
+            for (int u = 0; u < 4; ++u) {
+                int j = j0 + u;
+                ushort key = j < vis ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+                kk[u] = key;
+                if (j >= scan_limit) {
+                    st[u] = 0;
+                } else if (key > key_star) {
+                    st[u] = 1; s_cnt++;
+                } else if (key == key_star) {
+                    st[u] = 2; t_cnt++;
+                } else {
+                    st[u] = 0;
+                }
+            }
+            uint flag = s_cnt | (t_cnt << 16);
+            uint prefix = simd_prefix_exclusive_sum(flag);
+            uint sg_tot = simd_sum(flag);
+            if ((tid & 31) == 31) sg_counts[sg] = prefix + flag;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            uint total = 0u;
+            for (uint g = 0; g < 4; ++g) {
+                uint v = sg_counts[g];
+                if (g < sg) prefix += v;
+                total += v;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            uint s_before = prefix & 65535u;
+            uint t_before = prefix >> 16;
+            for (int u = 0; u < 4; ++u) {
+                if (st[u] == 1) {
+                    uint dest = written + s_before + min(ties, t_before);
+                    if (dest < (uint)K) out[(size_t)r * K + dest] = kk[u] > neg_inf_key ? (j0 + u) : -1;
+                    s_before++;
+                } else if (st[u] == 2) {
+                    if (t_before < ties) {
+                        uint dest = written + s_before + t_before;
+                        if (dest < (uint)K) out[(size_t)r * K + dest] = kk[u] > neg_inf_key ? (j0 + u) : -1;
+                    }
+                    t_before++;
+                }
+            }
+            uint used = min(ties, total >> 16);
+            written += (total & 65535u) + used;
+            ties -= used;
+            if (written >= (uint)K) break;
+        }
+        if (written < (uint)K) {
+            for (int i = written + (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_radix_topk_scan4_bf16",
+        input_names=["scores", "visible", "K_param"],
+        output_names=["out"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
     """Exact sorted ascending Top-K indices matching `topk_positions` + `sort` + `-1` invalid padding."""
     R, T = scores_bf16.shape
@@ -253,11 +442,11 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     k_eff = min(k, T)
     if k_eff <= 0:
         return mx.full((R, target_w), -1, dtype=mx.int32)
-    if R <= 4 and T >= 32768 and k_eff <= 512:
-        # A single long row otherwise serializes both histogram passes and
-        # the ordered scan on one threadgroup. A global winner must survive
-        # its contiguous partition. Concatenate in position order for ties.
-        parts = min(32, (T + 8191) // 8192)
+    if R <= 8 and T >= 32768 and k_eff <= 512:
+        # Small decode batches (R <= 8) otherwise serialize histogram passes
+        # on only 1..8 threadgroups. Partition along the key axis so every
+        # global winner survives its contiguous slice in global ID order.
+        parts = min(32 if R <= 4 else 16, (T + 8191) // 8192)
         width = (T + parts - 1) // parts
         offsets = mx.arange(parts, dtype=mx.int32) * width
         limits = mx.clip(mx.minimum(visible.astype(mx.int32), T)[:, None] - offsets, 0, width)
@@ -269,7 +458,8 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
         winners = mx.where(ids < 0, mx.array(-mx.inf, mx.bfloat16), winners)
         selected = radix_topk_sorted(winners, mx.full((R,), parts * k_eff, mx.int32), k_eff, target_w)
         return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
-    idx = _radix_topk_kernel()(
+    kern = _radix_topk_scan4_kernel() if os.environ.get("DEEPINFER_RADIX_SCAN4", "0") == "1" else _radix_topk_kernel()
+    idx = kern(
         inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
         grid=(R * 128, 1, 1),
         threadgroup=(128, 1, 1),
@@ -1917,19 +2107,19 @@ def _l20_sparse_blockmax_mono_kernel():
         threadgroup_barrier(mem_flags::mem_device);
 
         if (overflow[r] == 0) {
-            const device ushort* h_row = reinterpret_cast<const device ushort*>(hot_scores) + (size_t)r * S;
-            const device ushort* s_row = reinterpret_cast<const device ushort*>(surv_scores) + (size_t)r * Cap;
+            size_t h_base = (size_t)r * S;
+            size_t s_base = (size_t)r * Cap;
             for (int j = (int)tid; j < S; j += 128) {
                 int gid = hot_keys[j];
                 if (gid >= 0 && gid < vis) {
-                    uint mk = (uint)bf16_to_monotone_key(h_row[j]);
+                    uint mk = (uint)bf16_to_monotone_key(as_type<ushort>(hot_scores[h_base + j]));
                     atomic_fetch_max_explicit((device atomic_uint*)&mono_row[gid >> 3], mk, memory_order_relaxed);
                 }
             }
             for (int j = (int)tid; j < cnt; j += 128) {
-                int gid = surv_ids[(size_t)r * Cap + j];
+                int gid = surv_ids[s_base + j];
                 if (gid >= 0 && gid < vis) {
-                    uint mk = (uint)bf16_to_monotone_key(s_row[j]);
+                    uint mk = (uint)bf16_to_monotone_key(as_type<ushort>(surv_scores[s_base + j]));
                     atomic_fetch_max_explicit((device atomic_uint*)&mono_row[gid >> 3], mk, memory_order_relaxed);
                 }
             }
@@ -2079,7 +2269,11 @@ def _vote_distinct_block_hot_keys_kernel():
 
 # Crossover thresholds (tunable via env vars for A/B benchmarks & ablations):
 # - Gathered Candidate-Block Scan in L24..36 pays off as soon as T_slab > 20,480 (16,384 < T_slab).
-# - DoSA first checks key count, then query coherence and sampled survival.
+# - DoSA first checks key count, then policy table / query coherence and sampled survival.
+from dataclasses import dataclass
+import json as _json
+
+
 def _screen_width(name, default):
     width = int(os.environ.get(name, default))
     if not 3 <= width <= 34:
@@ -2091,6 +2285,656 @@ DOSA_SCREEN_P = _screen_width("DEEPINFER_DOSA_P", "20")
 DOSA_L20_P = _screen_width("DEEPINFER_DOSA_L20_P", "18")
 SLC_KEY_TILE = 16384
 SLAB_QUERIES = 256
+# Restrict the M5 path (PR #16) to the measured prefill range, leaving decode and HOT anchors alone.
+M5_MIN_ROWS = 16
+
+
+def _on_m5_gpu() -> bool:
+    return (mx.metal.is_available() and mx.default_device() == mx.gpu
+            and mx.device_info().get("device_name", "").startswith("Apple M5"))
+
+
+@lru_cache(maxsize=1)
+def _m5_dense_kernel():
+    """PR #16 (darkfulqy): fuse a 32-head by 32-key product and weighted reduction on M5 MPP."""
+    header = """
+        #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+        using namespace metal;
+        using namespace mpp::tensor_ops;
+    """
+    source = """
+        size_t row = threadgroup_position_in_grid.y;
+        size_t first = size_t(threadgroup_position_in_grid.x) * 32;
+        uint lane = thread_position_in_threadgroup.x;
+        uint width = keys_shape[0];
+        uint count = min(32u, width - uint(first));
+
+        using Queries = extents<int, 128, 32>;
+        using Keys = extents<int, 128, dynamic_extent>;
+        tensor<device bfloat, Queries, tensor_inline> a(
+            const_cast<device bfloat*>(q + row * 32 * 128), Queries());
+        tensor<device bfloat, Keys, tensor_inline> b(
+            const_cast<device bfloat*>(keys + first * 128), Keys(count));
+        constexpr auto desc = matmul2d_descriptor(
+            32, 32, 128, false, true, false, matmul2d_descriptor::mode::multiply);
+        matmul2d<desc, execution_simdgroup> op;
+        auto acc = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+        op.run(a, b, acc);
+
+        threadgroup float dots[32 * 32];
+        using Tile = extents<int, 32, 32>;
+        tensor<threadgroup float, Tile, tensor_inline> tile(dots, Tile());
+        acc.store(tile);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (lane < count) {
+            float sum = 0.0f;
+            #pragma clang loop unroll(full)
+            for (int h = 0; h < 32; ++h) {
+                float dot = float(bfloat(dots[h * 32 + lane]));
+                sum += float(bfloat(max(dot, 0.0f) * float(w[row * 32 + h])));
+            }
+            out[row * width + first + lane] = bfloat(sum);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_m5_dense", input_names=["q", "w", "keys"], output_names=["out"],
+        header=header, source=source,
+    )
+
+
+@lru_cache(maxsize=1)
+def _block_max_32_kernel():
+    """PR #20 chip-agnostic 32-key block maxima; reserves blocks 0..15 (first 512 keys) via -inf."""
+    src = """
+        uint b = threadgroup_position_in_grid.x;
+        uint r = threadgroup_position_in_grid.y;
+        uint lane = thread_position_in_threadgroup.x; // 0..31
+        int T = scores_shape[1];
+        int nb = (T + 31) >> 5;
+        if ((int)b >= nb) return;
+        if (b < 16u) {
+            if (!lane) maxima[(size_t)r * nb + b] = as_type<bfloat>((ushort)0xFF80);
+            return;
+        }
+        int vis = min(T, max(0, (int)visible[r]));
+        int pos = (int)b * 32 + (int)lane;
+        ushort mk = (pos < vis) ? bf16_to_monotone_key(as_type<ushort>(scores[(size_t)r * T + pos])) : (ushort)0x007F;
+        uint x = simd_max((uint)mk);
+        if (!lane) {
+            ushort hi = (ushort)(x >= 32768u ? x - 32768u : 65535u - x);
+            maxima[(size_t)r * nb + b] = as_type<bfloat>(hi);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_block_max32_bf16",
+        input_names=["scores", "visible"],
+        output_names=["maxima"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
+@lru_cache(maxsize=1)
+def _gather_prescreen_32_kernel():
+    """Gather reserved [0..511] + up to 512 selected 32-key blocks into [R, 16896] BF16."""
+    src = """
+        uint r = threadgroup_position_in_grid.y;
+        uint b = threadgroup_position_in_grid.x; // 0..527
+        uint lane = thread_position_in_threadgroup.x; // 0..31
+        int T = scores_shape[1];
+        int vis = min(T, max(0, (int)visible[r]));
+        int blk = (b < 16u) ? (int)b : ids[(size_t)r * 512 + b - 16u];
+        bfloat neg = as_type<bfloat>((ushort)0xFF80);
+        uint out_idx = r * 16896u + b * 32u + lane;
+        if (blk < 0) {
+            small[out_idx] = neg;
+            return;
+        }
+        int pos = blk * 32 + (int)lane;
+        small[out_idx] = (pos < vis) ? scores[(size_t)r * T + pos] : neg;
+    """
+    return mx.fast.metal_kernel(
+        name="flash_gather_prescreen32_bf16",
+        input_names=["scores", "visible", "ids"],
+        output_names=["small"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
+@lru_cache(maxsize=1)
+def _remap_prescreen_32_kernel():
+    """Map local [0..16895] Top-512 slots back to exact ascending global key positions."""
+    src = """
+        uint i = thread_position_in_grid.x;
+        int slot = local[i];
+        if (slot < 0) {
+            out[i] = -1;
+        } else if (slot < 512) {
+            out[i] = slot;
+        } else {
+            uint row = i / 512u;
+            int blk = ids[row * 512u + (uint)(slot - 512) / 32u];
+            out[i] = (blk < 0) ? -1 : (blk * 32 + ((slot - 512) & 31));
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_remap_prescreen32",
+        input_names=["local", "ids"],
+        output_names=["out"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
+@lru_cache(maxsize=2)
+def _score_max32_blocks_kernel(aligned=False):
+    """Chip-agnostic PR #20 scorer: `simdgroup_bfloat8x8` -> 32-key block maxima ONLY (no `[R, T]` write!)."""
+    src = """
+        uint blk_group = threadgroup_position_in_grid.x / q_shape[0]; // 32 32-key blocks? No: 8 groups * 4 sgs = 32 32-key blocks (1024 keys)!
+        uint r = threadgroup_position_in_grid.x % q_shape[0];
+        uint tid = thread_position_in_threadgroup.x; // 0..127
+        uint sg = tid >> 5;                          // 0..3
+        uint lane = tid & 31;
+
+        int T = k_shape[0];
+        int NB32 = (T + 31) >> 5;
+        int vis = min(T, max(0, (int)visible[r]));
+
+        threadgroup bfloat q_sh[32 * 128];
+        threadgroup float w_sh[32];
+        threadgroup float dots_sh[4][32 * 8];
+        #if !ALIGNED
+        threadgroup bfloat k_tail[4][8 * 128];
+        #endif
+
+        const device bfloat* q_row = q + (size_t)r * (32 * 128);
+        for (uint i = tid * 8; i < 32 * 128; i += 128 * 8) {
+            *reinterpret_cast<threadgroup uint4*>(q_sh + i) = *reinterpret_cast<const device uint4*>(q_row + i);
+        }
+        if (tid < 32) {
+            w_sh[tid] = static_cast<float>(w[r * 32 + tid]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Each simdgroup handles 8 distinct 32-key blocks (each 32-key block = 4 x 8-key tiles).
+        for (uint sub_b = 0; sub_b < 8; sub_b++) {
+            int b32 = (int)(blk_group * 32 + sg * 8 + sub_b);
+            if (b32 >= NB32) break;
+            if (b32 < 16) {
+                if (lane == 0) maxima[(size_t)r * NB32 + b32] = as_type<bfloat>((ushort)0xFF80);
+                continue;
+            }
+            int b32_k0 = b32 * 32;
+            if (b32_k0 >= vis) {
+                if (lane == 0) maxima[(size_t)r * NB32 + b32] = as_type<bfloat>((ushort)0xFF80);
+                continue;
+            }
+            ushort best_mk = 0x007F;
+            for (int t8 = 0; t8 < 4; t8++) {
+                int k_base = b32_k0 + t8 * 8;
+                if (k_base >= vis) break;
+                const device bfloat* k_ptr = k + (size_t)k_base * 128;
+                simdgroup_float8x8 acc0(0.0f), acc1(0.0f), acc2(0.0f), acc3(0.0f);
+                if (ALIGNED || k_base + 8 <= T) {
+                    for (int d = 0; d < 128; d += 8) {
+                        simdgroup_bfloat8x8 a0, a1, a2, a3, b_mat;
+                        simdgroup_load(a0, q_sh + 0 * 128 + d, 128);
+                        simdgroup_load(a1, q_sh + 8 * 128 + d, 128);
+                        simdgroup_load(a2, q_sh + 16 * 128 + d, 128);
+                        simdgroup_load(a3, q_sh + 24 * 128 + d, 128);
+                        simdgroup_load(b_mat, k_ptr + d, 128, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(acc0, a0, b_mat, acc0);
+                        simdgroup_multiply_accumulate(acc1, a1, b_mat, acc1);
+                        simdgroup_multiply_accumulate(acc2, a2, b_mat, acc2);
+                        simdgroup_multiply_accumulate(acc3, a3, b_mat, acc3);
+                    }
+                }
+                #if !ALIGNED
+                else {
+                    for (uint idx = lane; idx < 8 * 128; idx += 32) {
+                        int kk = k_base + (int)(idx >> 7);
+                        int dd = (int)(idx & 127);
+                        k_tail[sg][idx] = (kk < T) ? k[(size_t)kk * 128 + dd] : static_cast<bfloat>(0.0f);
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    for (int d = 0; d < 128; d += 8) {
+                        simdgroup_bfloat8x8 a0, a1, a2, a3, b_mat;
+                        simdgroup_load(a0, q_sh + 0 * 128 + d, 128);
+                        simdgroup_load(a1, q_sh + 8 * 128 + d, 128);
+                        simdgroup_load(a2, q_sh + 16 * 128 + d, 128);
+                        simdgroup_load(a3, q_sh + 24 * 128 + d, 128);
+                        simdgroup_load(b_mat, k_tail[sg] + d, 128, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(acc0, a0, b_mat, acc0);
+                        simdgroup_multiply_accumulate(acc1, a1, b_mat, acc1);
+                        simdgroup_multiply_accumulate(acc2, a2, b_mat, acc2);
+                        simdgroup_multiply_accumulate(acc3, a3, b_mat, acc3);
+                    }
+                }
+                #endif
+                simdgroup_store(acc0, dots_sh[sg] + 0 * 8, 8);
+                simdgroup_store(acc1, dots_sh[sg] + 8 * 8, 8);
+                simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
+                simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                if (lane < 8 && (k_base + (int)lane) < vis) {
+                    float sum_acc = 0.0f;
+                    for (int h = 0; h < 32; h++) {
+                        float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
+                        sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                    }
+                    ushort mk = bf16_to_monotone_key(as_type<ushort>(static_cast<bfloat>(sum_acc)));
+                    if (mk > best_mk) best_mk = mk;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            uint mx_mk = simd_max((uint)(lane < 8 ? best_mk : (ushort)0x007F));
+            if (lane == 0) {
+                ushort hi = (ushort)(mx_mk >= 32768u ? mx_mk - 32768u : 65535u - mx_mk);
+                maxima[(size_t)r * NB32 + b32] = as_type<bfloat>(hi);
+            }
+        }
+    """
+    return mx.fast.metal_kernel(
+        name=f"flash_score_max32_{int(aligned)}",
+        input_names=["q", "w", "k", "visible"],
+        output_names=["maxima"],
+        header=f"#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        source=src,
+    )
+
+
+@lru_cache(maxsize=2)
+def _refine_prescreen_32_kernel(aligned=False):
+    """Recompute exact BF16 scores for reserved [0..511] + up to 512 selected 32-key blocks ([R, 16896])."""
+    src = """
+        uint b = threadgroup_position_in_grid.x; // 0..527 (32-key block slot)
+        uint r = threadgroup_position_in_grid.y;
+        uint tid = thread_position_in_threadgroup.x; // 0..127 (4 sgs * 8 keys = 32 keys!)
+        uint sg = tid >> 5;
+        uint lane = tid & 31;
+
+        int T = k_shape[0];
+        int vis = min(T, max(0, (int)visible[r]));
+        int blk = (b < 16u) ? (int)b : ids[(size_t)r * 512 + b - 16u];
+        bfloat neg = as_type<bfloat>((ushort)0xFF80);
+        uint out_base = r * 16896u + b * 32u;
+        if (blk < 0 || blk * 32 >= vis) {
+            if (tid < 32) small[out_base + tid] = neg;
+            return;
+        }
+        int k_base = blk * 32 + (int)sg * 8;
+
+        threadgroup bfloat q_sh[32 * 128];
+        threadgroup float w_sh[32];
+        threadgroup float dots_sh[4][32 * 8];
+        #if !ALIGNED
+        threadgroup bfloat k_tail[4][8 * 128];
+        #endif
+
+        const device bfloat* q_row = q + (size_t)r * (32 * 128);
+        for (uint i = tid * 8; i < 32 * 128; i += 128 * 8) {
+            *reinterpret_cast<threadgroup uint4*>(q_sh + i) = *reinterpret_cast<const device uint4*>(q_row + i);
+        }
+        if (tid < 32) w_sh[tid] = static_cast<float>(w[r * 32 + tid]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (k_base >= vis) {
+            if (lane < 8) small[out_base + sg * 8 + lane] = neg;
+            return;
+        }
+
+        const device bfloat* k_ptr = k + (size_t)k_base * 128;
+        simdgroup_float8x8 acc0(0.0f), acc1(0.0f), acc2(0.0f), acc3(0.0f);
+        if (ALIGNED || k_base + 8 <= T) {
+            for (int d = 0; d < 128; d += 8) {
+                simdgroup_bfloat8x8 a0, a1, a2, a3, b_mat;
+                simdgroup_load(a0, q_sh + 0 * 128 + d, 128);
+                simdgroup_load(a1, q_sh + 8 * 128 + d, 128);
+                simdgroup_load(a2, q_sh + 16 * 128 + d, 128);
+                simdgroup_load(a3, q_sh + 24 * 128 + d, 128);
+                simdgroup_load(b_mat, k_ptr + d, 128, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(acc0, a0, b_mat, acc0);
+                simdgroup_multiply_accumulate(acc1, a1, b_mat, acc1);
+                simdgroup_multiply_accumulate(acc2, a2, b_mat, acc2);
+                simdgroup_multiply_accumulate(acc3, a3, b_mat, acc3);
+            }
+        }
+        #if !ALIGNED
+        else {
+            for (uint idx = lane; idx < 8 * 128; idx += 32) {
+                int kk = k_base + (int)(idx >> 7);
+                int dd = (int)(idx & 127);
+                k_tail[sg][idx] = (kk < T) ? k[(size_t)kk * 128 + dd] : static_cast<bfloat>(0.0f);
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            for (int d = 0; d < 128; d += 8) {
+                simdgroup_bfloat8x8 a0, a1, a2, a3, b_mat;
+                simdgroup_load(a0, q_sh + 0 * 128 + d, 128);
+                simdgroup_load(a1, q_sh + 8 * 128 + d, 128);
+                simdgroup_load(a2, q_sh + 16 * 128 + d, 128);
+                simdgroup_load(a3, q_sh + 24 * 128 + d, 128);
+                simdgroup_load(b_mat, k_tail[sg] + d, 128, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(acc0, a0, b_mat, acc0);
+                simdgroup_multiply_accumulate(acc1, a1, b_mat, acc1);
+                simdgroup_multiply_accumulate(acc2, a2, b_mat, acc2);
+                simdgroup_multiply_accumulate(acc3, a3, b_mat, acc3);
+            }
+        }
+        #endif
+        simdgroup_store(acc0, dots_sh[sg] + 0 * 8, 8);
+        simdgroup_store(acc1, dots_sh[sg] + 8 * 8, 8);
+        simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
+        simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (lane < 8) {
+            int pos = k_base + (int)lane;
+            if (pos >= vis) {
+                small[out_base + sg * 8 + lane] = neg;
+            } else {
+                float sum_acc = 0.0f;
+                for (int h = 0; h < 32; h++) {
+                    float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
+                    sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                }
+                small[out_base + sg * 8 + lane] = static_cast<bfloat>(sum_acc);
+            }
+        }
+    """
+    return mx.fast.metal_kernel(
+        name=f"flash_refine_prescreen32_{int(aligned)}",
+        input_names=["q", "w", "k", "visible", "ids"],
+        output_names=["small"],
+        header=f"#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        source=src,
+    )
+
+
+def block_prescreen_topk_from_scores(scores_bf16: mx.array, visible: mx.array, topk: int = 512) -> mx.array:
+    """Chip-agnostic PR #20 exact 32-key block-max pre-screen over an existing `[R, T]` BF16 score matrix.
+
+    Reserves positions `[0, 512)` verbatim and selects up to 512 distinct 32-key blocks >= 16 in
+    ascending position order, reducing the final radix Top-512 width to `16,896` keys/row with
+    provably zero dropped Top-512 positions and exact smaller-global-ID tie-breaking.
+    """
+    R, T = scores_bf16.shape
+    if topk != 512 or T <= 16896:
+        return radix_topk_sorted(scores_bf16, visible, topk, pad_to=topk)
+    nb = (T + 31) // 32
+    vis32 = visible.astype(mx.int32)
+    maxima = _block_max_32_kernel()(
+        inputs=[scores_bf16, vis32],
+        grid=(nb * 32, R, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=[(R, nb)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+    ids = radix_topk_sorted(maxima, mx.full((R,), nb, mx.int32), 512)
+    small = _gather_prescreen_32_kernel()(
+        inputs=[scores_bf16, vis32, ids],
+        grid=(528 * 32, R, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=[(R, 16896)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+    local = radix_topk_sorted(small, mx.full((R,), 16896, mx.int32), 512)
+    return _remap_prescreen_32_kernel()(
+        inputs=[local, ids],
+        grid=(R * 512, 1, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(R, 512)],
+        output_dtypes=[mx.int32],
+    )[0]
+
+
+def block_prescreen_recompute_topk(
+    q: mx.array, w: mx.array, vis: mx.array, k_slab: mx.array, topk: int = 512,
+) -> mx.array:
+    """Chip-agnostic PR #20 no-score-buffer Top-512: fused maxima -> 512 blocks -> exact 16,896 recompute."""
+    R = q.shape[0]
+    T = k_slab.shape[0]
+    if topk != 512 or T <= 16896:
+        scores = _dense_slc_scores(q, w, k_slab)
+        return radix_topk_sorted(scores, vis, topk, pad_to=topk)
+    nb = (T + 31) // 32
+    groups = (nb + 31) // 32
+    vis32 = vis.astype(mx.int32)
+    aligned = (T % 8 == 0)
+    maxima = _score_max32_blocks_kernel(aligned=aligned)(
+        inputs=[q, w, k_slab, vis32],
+        grid=(groups * R * 128, 1, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(R, nb)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+    ids = radix_topk_sorted(maxima, mx.full((R,), nb, mx.int32), 512)
+    small = _refine_prescreen_32_kernel(aligned=aligned)(
+        inputs=[q, w, k_slab, vis32, ids],
+        grid=(528 * 128, R, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(R, 16896)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+    local = radix_topk_sorted(small, mx.full((R,), 16896, mx.int32), 512)
+    return _remap_prescreen_32_kernel()(
+        inputs=[local, ids],
+        grid=(R * 512, 1, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(R, 512)],
+        output_dtypes=[mx.int32],
+    )[0]
+DENSE_CHUNK_KEYS = int(os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", "4096"))
+
+# Failure reason bitmask flags for tiered overflow recovery (#07).
+FAIL_OK = 0
+FAIL_NUMERICAL = 1
+FAIL_CAP_OVERFLOW = 2
+FAIL_SCRATCH = 4
+
+
+@dataclass(frozen=True)
+class DosaPolicyConfig:
+    """Offline policy entry for joint dense / HOT / certificate-width dispatch (#03)."""
+    use_dosa: bool = True
+    anchors: int = 4
+    seed_k: int = 2048
+    screen_p: int | None = None
+    cap_frac: float = 0.14
+    min_cosine: float = 0.50
+    pilot_margin: float = 0.98
+    min_keys: int = 1 << 18
+
+
+def _device_arch() -> str:
+    try:
+        return str(mx.device_info().get("architecture", "default"))
+    except Exception:
+        return "default"
+
+
+def _row_bucket(rows: int) -> str:
+    if rows <= 16:
+        return "r16"
+    if rows <= 64:
+        return "r64"
+    if rows <= 128:
+        return "r128"
+    if rows <= 256:
+        return "r256"
+    return "r_gt256"
+
+
+def _key_bucket(keys: int) -> str:
+    if keys < 65536:
+        return "k_lt64k"
+    if keys < 131072:
+        return "k_64k"
+    if keys < 196608:
+        return "k_128k"
+    if keys < 262144:
+        return "k_192k"
+    if keys < 524288:
+        return "k_256k"
+    return "k_512k_plus"
+
+
+# Conservative offline default policy table keyed by (arch, layer_kind, row_bucket, key_bucket).
+# Small query batches (r16) stay on dense per M4 captured evidence (13.85 vs 19.02 ms counterexample).
+# L20 uses a separate distinct-block threshold and never inherits L2 defaults blindly.
+_DEFAULT_DOSA_POLICY_TABLE: dict[tuple[str, str, str, str], DosaPolicyConfig] = {
+    ("default", "std", "r16", "*"): DosaPolicyConfig(use_dosa=False),
+    ("default", "std", "r64", "k_256k"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=20, cap_frac=0.14, min_cosine=0.58, min_keys=1 << 18
+    ),
+    ("default", "std", "r64", "k_512k_plus"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=20, cap_frac=0.14, min_cosine=0.50, min_keys=1 << 18
+    ),
+    ("default", "std", "r256", "k_256k"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=20, cap_frac=0.14, min_cosine=0.55, min_keys=1 << 18
+    ),
+    ("default", "std", "r256", "k_512k_plus"): DosaPolicyConfig(
+        use_dosa=True, anchors=8, seed_k=4096, screen_p=22, cap_frac=0.16, min_cosine=0.45, min_keys=1 << 18
+    ),
+    ("default", "l20", "r16", "*"): DosaPolicyConfig(use_dosa=False, min_keys=1 << 22),
+    ("default", "l20", "*", "*"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=18, cap_frac=0.14, min_cosine=0.60, min_keys=1 << 22
+    ),
+}
+
+
+@lru_cache(maxsize=4)
+def _load_policy_overrides(path: str) -> dict[tuple[str, str, str, str], DosaPolicyConfig]:
+    with open(path, "r", encoding="utf-8") as f:
+        raw = _json.load(f)
+    table: dict[tuple[str, str, str, str], DosaPolicyConfig] = {}
+    for key_str, vals in raw.items():
+        parts = tuple(key_str.split(":"))
+        if len(parts) != 4:
+            raise ValueError(f"Policy key must be 'arch:layer:rows:keys', got {key_str!r}")
+        table[parts] = DosaPolicyConfig(**vals)  # type: ignore[arg-type]
+    return table
+
+
+def _lookup_dosa_policy(
+    rows: int,
+    keys: int,
+    is_candidate_source: bool,
+    arch: str | None = None,
+) -> DosaPolicyConfig:
+    """Resolve the DosaPolicyConfig for `(arch, layer_kind, row_bucket, key_bucket)` with env overrides.
+
+    Note: explicit `DEEPINFER_DOSA_MIN_KEYS` (e.g. `early` A/B mode) or `DEEPINFER_DOSA_POLICY=force`
+    intentionally overrides the row-bucket `r16` dense gate so ablation sweeps can force-test sparse paths.
+    """
+    mode = os.environ.get("DEEPINFER_DOSA_POLICY", "auto")
+    layer = "l20" if is_candidate_source else "std"
+    dev = arch or _device_arch()
+    rb = _row_bucket(rows)
+    kb = _key_bucket(keys)
+
+    base = DosaPolicyConfig(
+        use_dosa=True,
+        anchors=4,
+        seed_k=2048 if is_candidate_source else 1024,
+        screen_p=DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P,
+        cap_frac=float(os.environ.get("DEEPINFER_DOSA_CAP_FRAC", "0.14")),
+        min_cosine=0.60 if keys < 524288 else 0.50,
+        min_keys=_dosa_min_keys(is_candidate_source),
+    )
+
+    if mode == "legacy":
+        return base
+
+    table = dict(_DEFAULT_DOSA_POLICY_TABLE)
+    policy_file = os.environ.get("DEEPINFER_DOSA_POLICY_FILE")
+    if policy_file:
+        table.update(_load_policy_overrides(policy_file))
+
+    entry = None
+    for candidate_key in (
+        (dev, layer, rb, kb),
+        (dev, layer, rb, "*"),
+        (dev, layer, "*", kb),
+        (dev, layer, "*", "*"),
+        ("default", layer, rb, kb),
+        ("default", layer, rb, "*"),
+        ("default", layer, "*", kb),
+        ("default", layer, "*", "*"),
+    ):
+        if candidate_key in table:
+            entry = table[candidate_key]
+            break
+
+    if entry is None:
+        cfg = base
+    else:
+        cfg = entry
+
+    # Respect explicit env var overrides for sweeps and ablations.
+    env_min = os.environ.get("DEEPINFER_DOSA_MIN_KEYS")
+    min_keys = int(env_min) if env_min is not None else cfg.min_keys
+    # Explicit DEEPINFER_DOSA_MIN_KEYS or policy="force" overrides row-bucket dense gate.
+    use_dosa = True if (mode == "force" or env_min is not None) else cfg.use_dosa
+    anchors = int(os.environ.get("DEEPINFER_DOSA_ANCHORS", str(cfg.anchors)))
+    seed_k = int(os.environ.get("DEEPINFER_DOSA_SEED_K", str(cfg.seed_k)))
+    screen_p_env = "DEEPINFER_DOSA_L20_P" if is_candidate_source else "DEEPINFER_DOSA_P"
+    module_default_p = DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P
+    if screen_p_env in os.environ:
+        screen_p = _screen_width(screen_p_env, str(module_default_p))
+    elif cfg.screen_p is not None and module_default_p == (18 if is_candidate_source else 20):
+        screen_p = cfg.screen_p
+    else:
+        screen_p = module_default_p
+    cap_frac = float(os.environ.get("DEEPINFER_DOSA_CAP_FRAC", str(cfg.cap_frac)))
+    min_cosine = float(os.environ.get("DEEPINFER_DOSA_MIN_COSINE", str(cfg.min_cosine)))
+    if mode == "force":
+        min_cosine = -1.0
+    if anchors < 1:
+        raise ValueError("DEEPINFER_DOSA_ANCHORS must be >= 1")
+    if seed_k < 1:
+        raise ValueError("DEEPINFER_DOSA_SEED_K must be >= 1")
+    return DosaPolicyConfig(
+        use_dosa=use_dosa,
+        anchors=anchors,
+        seed_k=seed_k,
+        screen_p=screen_p,
+        cap_frac=cap_frac,
+        min_cosine=min_cosine,
+        pilot_margin=cfg.pilot_margin,
+        min_keys=min_keys,
+    )
+
+
+def _estimate_dosa_remaining_vs_dense(
+    rows: int,
+    t_slab: int,
+    sample_len: int,
+    est_survivor_rate: float,
+    est_overflow_frac: float,
+    screen_p: int,
+    is_candidate_source: bool,
+) -> tuple[float, float]:
+    """Return normalized `(est_sparse_remaining_cost, est_dense_cost)` in FLOP-equivalent units.
+
+    Models exact work remaining AFTER the 4096-key pilot:
+      - screen remaining: R * (T - sample) * P * 128 MACs + ballot bandwidth
+      - refine valid rows: R * (1 - ov) * est_survivor_rate * T * 32 * 128 MACs * gather_penalty
+      - recovery of overflow rows: R * ov * T * 32 * 128 MACs
+      - dense slab baseline: R * T * 32 * 128 MACs
+    """
+    rem_keys = max(0, t_slab - sample_len)
+    dense_macs = float(rows) * float(t_slab) * 32.0 * 128.0
+    screen_macs = float(rows) * float(rem_keys) * float(screen_p) * 128.0
+    # Scattered key gather in refine has ~2.2x effective cost per key vs contiguous GEMM on M4.
+    gather_factor = 2.4 if is_candidate_source else 2.2
+    valid_frac = max(0.0, 1.0 - est_overflow_frac)
+    refine_macs = float(rows) * valid_frac * max(0.0, min(1.0, est_survivor_rate)) * float(t_slab) * 32.0 * 128.0 * gather_factor
+    # Paged recovery of overflowing rows still scans exact survivors once; dense fallback costs 1.0x.
+    recover_macs = float(rows) * est_overflow_frac * float(t_slab) * 32.0 * 128.0
+    # Compaction + merge overhead modeled as small fraction of dense scan.
+    overhead_macs = float(rows) * float(t_slab) * 64.0
+    return screen_macs + refine_macs + recover_macs + overhead_macs, dense_macs
 
 
 def _dosa_min_keys(is_candidate_source: bool) -> int:
@@ -2106,9 +2950,24 @@ def flash_indexer_enabled() -> bool:
     return os.environ.get("DEEPINFER_FLASH_INDEXER", "1") != "0"
 
 
-def _dense_slc_scores(q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE) -> mx.array:
+def _dense_slc_scores(
+    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None,
+) -> mx.array:
     """Exact BF16 scores `[R, T_slab]` computed in SLC-sized key slabs without `[R, 32, T]` DRAM spill."""
     T_s = k_slab.shape[0]
+    if (os.environ.get("DEEPINFER_M5_DENSE") == "1"
+            and kt == SLC_KEY_TILE and T_s >= kt and q.shape[0] >= M5_MIN_ROWS
+            and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+            and _on_m5_gpu()):
+        scores = _m5_dense_kernel()(
+            inputs=[q, w, k_slab],
+            grid=(((T_s + 31) // 32) * 32, q.shape[0], 1), threadgroup=(32, 1, 1),
+            output_shapes=[(q.shape[0], T_s)], output_dtypes=[mx.bfloat16],
+        )[0]
+        if profile is not None:
+            profile["m5_dense_rows"] = profile.get("m5_dense_rows", 0) + q.shape[0]
+        return scores
     if (T_s >= 32768 and q.shape == (1, 32, 128)
             and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16):
         # The candidate kernel also supports the full contiguous block range.
@@ -2126,6 +2985,893 @@ def _dense_slc_scores(q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_
         t1 = min(T_s, t0 + kt)
         parts.append(index_head_sum(mx.einsum("lhd,td->lht", q, k_slab[t0:t1]), w))
     return mx.concatenate(parts, axis=-1)
+
+
+def _dense_chunked_topk(
+    q: mx.array,
+    w: mx.array,
+    vis: mx.array,
+    k_slab: mx.array,
+    topk: int,
+    chunk_keys: int | None = None,
+    cand_mask_slice: mx.array | None = None,
+    online_merge: bool = False,
+    profile=None,
+) -> mx.array:
+    """Exact chunked dense scoring + local Top-K fusion (#01).
+
+    Global Top-K winners cannot rank past K inside their contiguous chunk.
+    Merging local winners in ascending chunk order preserves exact BF16
+    `(score, -global_position)` tie-breaking while slashing intermediate
+    score-buffer peak memory from `O(R * T)` to `O(R * chunk_keys + R * num_chunks * K)`
+    (or `O(R * (chunk_keys + K))` with `online_merge=True`).
+    """
+    R = q.shape[0]
+    T_s = k_slab.shape[0]
+    if T_s == 0 or topk <= 0:
+        return mx.full((R, topk), -1, dtype=mx.int32)
+    ck = int(chunk_keys or os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", str(DENSE_CHUNK_KEYS)))
+    ck = max(512, ck)
+    k_eff = min(topk, T_s)
+    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
+    use_block_scorer = (
+        q.shape[1:] == (32, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and (2 * R * ck * (q.shape[1] + 1) >= 1 << 30
+             or os.environ.get("DEEPINFER_DENSE_MODE") == "block_chunked")
+    )
+
+    if online_merge:
+        run_ids: mx.array | None = None
+        run_sc: mx.array | None = None
+        for t0 in range(0, T_s, ck):
+            t1 = min(T_s, t0 + ck)
+            width = t1 - t0
+            vis_c = mx.clip(vis - t0, 0, width)
+            if use_block_scorer:
+                sc_c = _dense_block_scores(q, w, k_slab[t0:t1], vis_c)
+            else:
+                sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
+            if cand_mask_slice is not None:
+                sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+            loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
+            loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+            loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
+            if run_ids is None:
+                run_ids, run_sc = loc_gid, loc_sc
+            else:
+                # run_ids holds strictly smaller global IDs than loc_gid -> ascending concatenation!
+                cat_ids = mx.concatenate([run_ids, loc_gid], axis=1)
+                cat_sc = mx.concatenate([run_sc, loc_sc], axis=1)
+                sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
+                safe_sel = mx.maximum(sel, 0)
+                run_ids = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, safe_sel, axis=1))
+                run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(cat_sc, safe_sel, axis=1))
+        assert run_ids is not None
+        out = run_ids
+        if k_eff < topk:
+            out = mx.concatenate([out, mx.full((R, topk - k_eff), -1, dtype=mx.int32)], axis=-1)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("chunked_online")
+        return out
+
+    cand_ids_list: list[mx.array] = []
+    cand_sc_list: list[mx.array] = []
+    for t0 in range(0, T_s, ck):
+        t1 = min(T_s, t0 + ck)
+        width = t1 - t0
+        vis_c = mx.clip(vis - t0, 0, width)
+        if use_block_scorer:
+            sc_c = _dense_block_scores(q, w, k_slab[t0:t1], vis_c)
+        else:
+            sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
+        if cand_mask_slice is not None:
+            sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+        loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
+        loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+        loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
+        cand_ids_list.append(loc_gid)
+        cand_sc_list.append(loc_sc)
+
+    if len(cand_ids_list) == 1:
+        out = cand_ids_list[0]
+    else:
+        cat_ids = mx.concatenate(cand_ids_list, axis=1)
+        cat_sc = mx.concatenate(cand_sc_list, axis=1)
+        sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
+        out = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, mx.maximum(sel, 0), axis=1))
+    if out.shape[1] < topk:
+        out = mx.concatenate([out, mx.full((R, topk - out.shape[1]), -1, dtype=mx.int32)], axis=-1)
+    if profile is not None:
+        profile.setdefault("dense_mode", []).append("chunked_flat")
+    return out
+
+
+@lru_cache(maxsize=None)
+def _fused_screen_dot_ballot_kernel():
+    """Fused `simdgroup_bfloat8x8` screen dot-product -> upper bound -> `simd_ballot` bitmap (#22).
+
+    Eliminates the `[R, P, KT]` intermediate BF16 tensor write/read by computing 8-key dot
+    tiles in registers/threadgroup memory and emitting uint32 `keep_words` directly.
+    Rounds each dot to BF16 before ReLU/weight multiplication and applies the same conservative
+    upward guard (`fabs(acc) * 3e-6 + 1e-7`) so zero keys can be false-dropped.
+    """
+    src = """
+        uint blk_x = threadgroup_position_in_grid.x; // 1 word = 32 keys per threadgroup (4 sgs * 8 keys)
+        uint r = threadgroup_position_in_grid.y;
+        uint tid = thread_position_in_threadgroup.x; // 0..127
+        uint sg = tid >> 5;                          // 0..3
+        uint lane = tid & 31;                        // 0..31
+
+        int KT = kt_param[0];
+        int t0 = t0_param[0];
+        int P = q_scr_shape[1];
+        int P_anc = P - 2;
+        int n_words = (KT + 31) >> 5;
+        if ((int)blk_x >= n_words) return;
+
+        int tg_base = t0 + (int)blk_x * 32;
+        int vis = visible[r];
+        if (tg_base >= vis) {
+            if (tid == 0) out_words[(size_t)r * n_words + blk_x] = 0u;
+            return;
+        }
+        if (admit[r] == 0) {
+            uint m = 0u;
+            if (tid == 0) {
+                int lim = min(32, min(KT - (int)blk_x * 32, vis - tg_base));
+                for (int b = 0; b < lim; b++) {
+                    if (is_hot[tg_base + b] == 0) m |= (1u << (uint)b);
+                }
+                out_words[(size_t)r * n_words + blk_x] = m;
+            }
+            return;
+        }
+
+        // Load 8 keys for this simdgroup into threadgroup memory (4 sgs * 8 keys = 32 keys = 1 uint32 word).
+        threadgroup bfloat k_sh[4][8 * 128];
+        threadgroup bfloat q_tail[4][8 * 8];
+        threadgroup float dots_sh[4][8 * 8];
+        threadgroup float acc_sh[4][8];
+        threadgroup uint sg_word[4];
+
+        int k_group_local = (int)blk_x * 32 + (int)sg * 8;
+        int k_group_global = t0 + k_group_local;
+        for (uint g = 0; g < 4; g++) {
+            uint idx_u4 = lane + g * 32;
+            uint key_sub = idx_u4 >> 4; // 0..7
+            uint col_u4 = idx_u4 & 15;  // 0..15
+            int tl_k = k_group_local + (int)key_sub;
+            int tg_k = k_group_global + (int)key_sub;
+            threadgroup uint4* dst = reinterpret_cast<threadgroup uint4*>(k_sh[sg] + key_sub * 128 + col_u4 * 8);
+            if (tl_k < KT && tg_k < vis) {
+                *dst = *reinterpret_cast<const device uint4*>(k_slab + (size_t)tl_k * 128 + col_u4 * 8);
+            } else {
+                *dst = uint4(0u);
+            }
+        }
+        if (lane < 8) {
+            acc_sh[sg][lane] = eps_floor[r] + ((k_group_global + (int)lane < vis && k_group_local + (int)lane < KT)
+                               ? (g_rho[r] * k_rho_slab[k_group_global + (int)lane]) : 0.0f);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        const device bfloat* q_row = q_scr + ((size_t)r * P) * 128;
+        const device float* we_ptr = w_exact + (size_t)r * P_anc;
+        const device float* wc_ptr = w_cone + (size_t)r * P_anc;
+        float c_sc = c_scale[r];
+        float u_sc = u_scale[r];
+        float tp = tau_pre[r];
+
+        // Process P screen rows in 8-row matrix strips using simdgroup_bfloat8x8.
+        for (int p0 = 0; p0 < P; p0 += 8) {
+            int valid_p = min(8, P - p0);
+            simdgroup_float8x8 acc_m(0.0f);
+            for (int d = 0; d < 128; d += 8) {
+                simdgroup_bfloat8x8 a_m, b_m;
+                if (valid_p == 8) {
+                    simdgroup_load(a_m, q_row + (size_t)p0 * 128 + d, 128);
+                } else {
+                    for (uint i = lane; i < 8 * 8; i += 32) {
+                        int pr = (int)(i >> 3);
+                        int dc = (int)(i & 7);
+                        q_tail[sg][pr * 8 + dc] = (pr < valid_p) ? q_row[(size_t)(p0 + pr) * 128 + d + dc] : static_cast<bfloat>(0.0f);
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    simdgroup_load(a_m, q_tail[sg], 8);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                }
+                simdgroup_load(b_m, k_sh[sg] + d, 128, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(acc_m, a_m, b_m, acc_m);
+            }
+            simdgroup_store(acc_m, dots_sh[sg], 8);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+
+            if (lane < 8) {
+                float cur = acc_sh[sg][lane];
+                for (int pp = 0; pp < valid_p; pp++) {
+                    int p = p0 + pp;
+                    float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][pp * 8 + lane]));
+                    if (p < P_anc) {
+                        float dp = max(d_bf, 0.0f);
+                        float exact_t = static_cast<float>(static_cast<bfloat>(dp * we_ptr[p]));
+                        cur += exact_t + dp * wc_ptr[p];
+                    } else if (p == P - 2) {
+                        if (c_sc >= 0.0f) cur += c_sc * d_bf;
+                        else cur += c_sc * max(d_bf, 0.0f);
+                    } else {
+                        cur -= u_sc * max(d_bf, 0.0f);
+                    }
+                }
+                acc_sh[sg][lane] = cur;
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        if (lane < 8) {
+            int tl_k = k_group_local + (int)lane;
+            int tg_k = k_group_global + (int)lane;
+            bool keep = false;
+            if (tl_k < KT && tg_k < vis && is_hot[tg_k] == 0) {
+                float acc = acc_sh[sg][lane];
+                acc += fabs(acc) * 3e-6f + 1e-7f;
+                keep = !(acc < tp);
+            }
+            simd_vote vote = simd_ballot(keep);
+            if (lane == 0) {
+                sg_word[sg] = static_cast<uint>(simd_vote::vote_t(vote) & 0xFFu);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            out_words[(size_t)r * n_words + blk_x] =
+                sg_word[0] | (sg_word[1] << 8) | (sg_word[2] << 16) | (sg_word[3] << 24);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_fused_screen_dot_ballot_bf16",
+        input_names=[
+            "q_scr", "k_slab", "w_exact", "w_cone", "c_scale", "u_scale", "g_rho", "eps_floor",
+            "admit", "tau_pre", "k_rho_slab", "is_hot", "visible", "t0_param", "kt_param",
+        ],
+        output_names=["out_words"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
+class CandidateWorkspace:
+    """Per-execution-slot lifecycle guard and slab-budget tracker across non-overlapping layers (#20).
+
+    Note: MLX `mx.fast.metal_kernel` allocates functional immutable output buffers and does not
+    expose arbitrary caller-owned output buffer aliasing in Python. Therefore this class does NOT
+    pre-allocate duplicate `mx.zeros` pools (which would increase live RAM); instead it enforces
+    exclusive slot ownership across non-overlapping layers and pairs with `_choose_physical_slab_rows`
+    (64/128/256 physical rows under fixed logical `SLAB_QUERIES=256`) to actually cut peak live
+    temporary bytes by 2x–4x without altering cross-slab HOT voting or L20 candidate ownership.
+    """
+
+    def __init__(self, slot_id: int = 0):
+        self.slot_id = int(slot_id)
+        self.in_use = False
+        self.owner_layer: int | None = None
+        self.pool_rows: int = 0
+        self.pool_cap: int = 0
+        self.peak_live_bytes: int = 0
+        self.reused_calls: int = 0
+        self.fresh_allocs: int = 0
+
+    def acquire(self, layer_id: int, rows: int, cap: int) -> tuple[bool, int]:
+        """Claim slot for one non-overlapping layer call. Returns `(reused, est_live_bytes)`."""
+        if self.in_use:
+            raise RuntimeError(f"CandidateWorkspace slot {self.slot_id} already owned by layer {self.owner_layer}")
+        self.in_use = True
+        self.owner_layer = layer_id
+        need_bytes = int(rows) * int(cap) * 6  # int32 ID + bf16 score for physical slab
+        reused = (self.pool_rows >= rows and self.pool_cap >= cap and self.fresh_allocs > 0)
+        if reused:
+            self.reused_calls += 1
+        else:
+            self.fresh_allocs += 1
+            self.pool_rows = max(self.pool_rows, int(rows))
+            self.pool_cap = max(self.pool_cap, int(cap))
+        self.peak_live_bytes = max(self.peak_live_bytes, need_bytes)
+        return reused, need_bytes
+
+    def release(self):
+        self.in_use = False
+        self.owner_layer = None
+
+    def stats(self) -> dict:
+        return {
+            "slot_id": self.slot_id,
+            "pool_rows": self.pool_rows,
+            "pool_cap": self.pool_cap,
+            "est_pool_bytes": int(self.pool_rows * self.pool_cap * 6),
+            "peak_live_bytes": self.peak_live_bytes,
+            "reused_calls": self.reused_calls,
+            "fresh_allocs": self.fresh_allocs,
+            "mlx_buffer_aliasing": False,
+        }
+
+
+def _choose_physical_slab_rows(logical_rows: int) -> int:
+    """Select physical execution slab height (64/128/256) from memory headroom (#20)."""
+    override = os.environ.get("DEEPINFER_DOSA_PHYS_SLAB", "auto")
+    if override != "auto":
+        return max(16, min(logical_rows, int(override)))
+    try:
+        info = mx.device_info()
+        headroom = int(info["max_recommended_working_set_size"]) - int(mx.get_active_memory())
+    except Exception:
+        headroom = 4 << 30
+    if headroom < (2 << 30):
+        return min(logical_rows, 64)
+    if headroom < (5 << 30):
+        return min(logical_rows, 128)
+    return min(logical_rows, 256)
+
+
+def _short_query_exact_topk(
+    q: mx.array,
+    w: mx.array,
+    vis: mx.array,
+    index_k: mx.array,
+    topk: int,
+    cand_mask_slice: mx.array | None = None,
+    profile=None,
+) -> mx.array:
+    """Fast exact selection for small decode batches (R <= 8) trimmed to effective visible length (#24)."""
+    import numpy as np
+
+    R = q.shape[0]
+    T_alloc = index_k.shape[0]
+    if R == 0 or T_alloc == 0 or topk <= 0:
+        return mx.full((R, topk), -1, dtype=mx.int32)
+    t_eff = min(T_alloc, max(0, int(np.asarray(vis).max())))
+    if t_eff == 0:
+        return mx.full((R, topk), -1, dtype=mx.int32)
+    if t_eff <= topk and cand_mask_slice is None:
+        pos = mx.arange(t_eff, dtype=mx.int32)[None, :]
+        idx = mx.where(pos < vis[:, None], pos, -1)
+        if t_eff < topk:
+            idx = mx.concatenate([idx, mx.full((R, topk - t_eff), -1, dtype=mx.int32)], axis=-1)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("short_direct")
+        return idx
+    scores = _dense_slc_scores(q, w, index_k[:t_eff])
+    if cand_mask_slice is not None:
+        neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
+        scores = mx.where(cand_mask_slice[:, :t_eff], scores, neg_inf)
+    idx = radix_topk_sorted(scores, mx.minimum(vis, t_eff), topk, pad_to=topk)
+    if profile is not None:
+        profile.setdefault("dense_mode", []).append("short_query_fast")
+    return idx
+
+
+def select_distributed_index_axis(
+    rows: int,
+    visible,
+    total_keys: int,
+    world: int,
+    topk: int,
+    *,
+    is_candidate_source: bool = False,
+    uses_candidates: bool = False,
+    keys_replicated: bool = True,
+    link_bps: float = 2.0e9,
+    kv_row_bytes: int = 256,
+) -> tuple[str, dict]:
+    """Choose `"query"` vs `"key"` distributed index sharding from actual visible work & wire cost (#27)."""
+    import numpy as np
+
+    override = os.environ.get("DEEPINFER_INDEX_SHARD_AXIS", "auto")
+    vis_arr = np.maximum(0, np.minimum(total_keys, np.asarray(visible, dtype=np.int64)))
+    total_work = int(vis_arr.sum())
+    id_bytes = 2 if total_keys <= 65535 else 4
+    pair_bytes = id_bytes + 2
+
+    info = {
+        "rows": int(rows),
+        "world": int(world),
+        "total_keys": int(total_keys),
+        "total_visible_work": total_work,
+        "keys_replicated": bool(keys_replicated),
+        "is_candidate_source": bool(is_candidate_source),
+        "uses_candidates": bool(uses_candidates),
+    }
+
+    if world <= 1 or total_keys <= topk:
+        info["reason"] = "trivial"
+        return "key", info
+
+    if is_candidate_source or uses_candidates:
+        if override == "key":
+            raise ValueError("key sharding is incompatible with candidate-block layers (L20/L24..36)")
+        info["reason"] = "candidate_layer_alignment"
+        return "query", info
+
+    if override in ("key", "query"):
+        if override == "query" and (not keys_replicated or rows < world):
+            raise ValueError("query sharding requires replicated keys and rows >= world")
+        info["reason"] = f"override_{override}"
+        return override, info
+
+    if not keys_replicated or rows < world:
+        info["reason"] = "unreplicated_or_few_rows"
+        return "key", info
+
+    key_wire_bytes = int(world * (world - 1) * rows * topk * pair_bytes)
+    query_wire_bytes = int(rows * (world - 1) * topk * id_bytes)
+    query_skew = 1.0 + (float(world) / max(1.0, float(rows)))
+    avg_vis = float(total_work) / max(1.0, float(rows))
+    sec_per_key_row = 2.7e-9
+    key_cost = (total_work / float(world)) * sec_per_key_row + key_wire_bytes / max(1.0, link_bps)
+    query_cost = (total_work / float(world)) * query_skew * sec_per_key_row + query_wire_bytes / max(1.0, link_bps)
+    if rows < 8 * world and avg_vis >= 65536:
+        axis = "key"
+        reason = "short_query_long_history"
+    elif query_cost <= key_cost:
+        axis = "query"
+        reason = "cost_model_query"
+    else:
+        axis = "key"
+        reason = "cost_model_key"
+    info.update({
+        "key_wire_bytes": key_wire_bytes,
+        "query_wire_bytes": query_wire_bytes,
+        "key_est_sec": key_cost,
+        "query_est_sec": query_cost,
+        "reason": reason,
+    })
+    return axis, info
+
+
+@lru_cache(maxsize=None)
+def _chunk_block_max_kernel():
+    """Chunk-local 8-key block-max preserving GLOBAL `last_blk` force-active rule (#14)."""
+    src = """
+        uint b = thread_position_in_grid.x;
+        uint r = thread_position_in_grid.y;
+        int W = scores_shape[1];
+        int chunk_t0 = params[0];
+        int blk = params[1];
+        int nb_chunk = (W + blk - 1) / blk;
+        if ((int)b >= nb_chunk) return;
+
+        int vis = max(0, (int)visible[r]);
+        int global_blk = (chunk_t0 / blk) + (int)b;
+        int global_last_blk = (vis > 0) ? ((vis - 1) / blk) : -1;
+        int k0_local = (int)b * blk;
+        int k0_global = chunk_t0 + k0_local;
+
+        if (k0_global >= vis) {
+            out[(size_t)r * nb_chunk + b] = as_type<bfloat>((ushort)0xFF80); // -inf
+            return;
+        }
+        if (global_blk == global_last_blk) {
+            out[(size_t)r * nb_chunk + b] = as_type<bfloat>((ushort)0x7F80); // +inf, forced active
+            return;
+        }
+        int k_end_local = min(W, min(k0_local + blk, vis - chunk_t0));
+        ushort best_key = 0x007F;
+        ushort best_bits = 0xFF80;
+        size_t base = (size_t)r * W;
+        for (int j = k0_local; j < k_end_local; j++) {
+            ushort bits = as_type<ushort>(scores[base + j]);
+            ushort mk = bf16_to_monotone_key(bits);
+            if (mk > best_key) {
+                best_key = mk;
+                best_bits = (bits == 0x8000) ? (ushort)0x0000 : bits;
+            }
+        }
+        out[(size_t)r * nb_chunk + b] = as_type<bfloat>(best_bits);
+    """
+    return mx.fast.metal_kernel(
+        name="flash_chunk_block_max_bf16",
+        input_names=["scores", "visible", "params"],
+        output_names=["out"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
+@lru_cache(maxsize=None)
+def _reduce_row_status_kernel():
+    """GPU-resident row status reduction (#12): outputs `[ov_cnt, num_fail, cap_fail, max_valid, sum_valid]`."""
+    src = """
+        uint tid = thread_position_in_threadgroup.x; // 0..127
+        uint sg = tid >> 5;
+        int R = counts_shape[0];
+        int cap = cap_param[0];
+
+        uint ov = 0u, nf = 0u, cf = 0u, mxv = 0u, smv = 0u;
+        for (int r = (int)tid; r < R; r += 128) {
+            uchar ad = admit[r];
+            int c = counts[r];
+            int o = overflow[r];
+            bool is_nf = (ad == 0);
+            bool is_cf = (!is_nf) && (o != 0 || c > cap);
+            bool is_ov = is_nf || is_cf;
+            if (is_ov) ov++;
+            if (is_nf) nf++;
+            if (is_cf) cf++;
+            if (!is_ov && c > 0) {
+                uint uc = (uint)c;
+                smv += uc;
+                if (uc > mxv) mxv = uc;
+            }
+        }
+        threadgroup uint sg_ov[4], sg_nf[4], sg_cf[4], sg_mx[4], sg_sm[4];
+        ov = simd_sum(ov); nf = simd_sum(nf); cf = simd_sum(cf);
+        mxv = simd_max(mxv); smv = simd_sum(smv);
+        if ((tid & 31) == 0) {
+            sg_ov[sg] = ov; sg_nf[sg] = nf; sg_cf[sg] = cf;
+            sg_mx[sg] = mxv; sg_sm[sg] = smv;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            out[0] = (int)(sg_ov[0] + sg_ov[1] + sg_ov[2] + sg_ov[3]);
+            out[1] = (int)(sg_nf[0] + sg_nf[1] + sg_nf[2] + sg_nf[3]);
+            out[2] = (int)(sg_cf[0] + sg_cf[1] + sg_cf[2] + sg_cf[3]);
+            out[3] = (int)max(max(sg_mx[0], sg_mx[1]), max(sg_mx[2], sg_mx[3]));
+            out[4] = (int)(sg_sm[0] + sg_sm[1] + sg_sm[2] + sg_sm[3]);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="flash_reduce_row_status",
+        input_names=["counts", "overflow", "admit", "cap_param"],
+        output_names=["out"],
+        header=_METAL_HEADER,
+        source=src,
+    )
+
+
+@lru_cache(maxsize=2)
+def _shared_page_refine_kernel(group: int = 2):
+    """Q2/Q4 shared candidate page refinement (#16): loads each union K ONCE, writes ONLY owning rows."""
+    assert group in (2, 4)
+    src = """
+        uint tile = threadgroup_position_in_grid.x;
+        uint grp = threadgroup_position_in_grid.y;
+        uint tid = thread_position_in_threadgroup.x; // 0..127
+        uint sg = tid >> 5;
+        uint lane = tid & 31;
+        int R = q_shape[0];
+        int T = k_shape[0];
+        int nw = words_shape[1];
+        int n_tiles = ends_shape[1];
+        int Cap = pitch[0];
+        int r_base = (int)(grp * GROUP);
+        int g_cnt = min((int)GROUP, R - r_base);
+        if (g_cnt <= 0) return;
+
+        // Build tile-local union IDs and per-key ownership mask across the GROUP rows.
+        threadgroup ushort u_ids[4096];
+        threadgroup uchar u_mask[4096];
+        threadgroup uint sg_sizes[4];
+        threadgroup uint row_cursor[4];
+        threadgroup uint active_row[4];
+        threadgroup uint tile_u_cnt[1];
+        threadgroup bfloat k_tile[8 * 128];
+        threadgroup float dots_sh[4][32 * 8];
+
+        if (tid < 4) {
+            row_cursor[tid] = 0u;
+            active_row[tid] = 0u;
+        }
+        if (tid < (uint)g_cnt) {
+            int r = r_base + (int)tid;
+            if (overflow[r] == 0) {
+                uint t_idx = (uint)r * (uint)n_tiles + tile;
+                uint b_off = tile ? (uint)ends[t_idx - 1] : 0u;
+                uint c_row = (uint)ends[t_idx] - b_off;
+                row_cursor[tid] = b_off;
+                active_row[tid] = (c_row > 0u) ? 1u : 0u;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (!(active_row[0] | active_row[1] | active_row[2] | active_row[3])) return;
+
+        uint wi = tile * 128 + tid;
+        uint rm[4] = {0u, 0u, 0u, 0u};
+        uint umask = 0u;
+        if (wi < (uint)nw) {
+            for (int g = 0; g < g_cnt; g++) {
+                if (active_row[g]) {
+                    uint m = words[(size_t)(r_base + g) * (uint)nw + wi];
+                    rm[g] = m;
+                    umask |= m;
+                }
+            }
+        }
+        uint n_u = popcount(umask);
+        uint u_off = simd_prefix_exclusive_sum(n_u);
+        if (lane == 31) sg_sizes[sg] = u_off + n_u;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint s = 0; s < sg; s++) u_off += sg_sizes[s];
+        if (tid == 127) tile_u_cnt[0] = u_off + n_u;
+
+        while (umask) {
+            uint bit = ctz(umask);
+            uint own = 0u;
+            for (int g = 0; g < g_cnt; g++) {
+                if ((rm[g] >> bit) & 1u) own |= (1u << (uint)g);
+            }
+            u_ids[u_off] = (ushort)(tid * 32 + bit);
+            u_mask[u_off] = (uchar)own;
+            u_off++;
+            umask &= (umask - 1u);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint u_cnt = tile_u_cnt[0];
+        if (u_cnt == 0u) return;
+
+        // Cooperative DRAM K load once per 8 union keys; each simdgroup scores its assigned row(s).
+        for (uint slot0 = 0u; slot0 < u_cnt; slot0 += 8u) {
+            uint batch_n = min(8u, u_cnt - slot0);
+            uint key_sub = tid >> 4;   // 0..7
+            uint col_u4 = tid & 15;    // 0..15 (16 uint4 = 128 bf16)
+            int kid_load = (key_sub < batch_n) ? (int)(tile * 4096u + u_ids[slot0 + key_sub]) : -1;
+            threadgroup uint4* dst_k = reinterpret_cast<threadgroup uint4*>(k_tile + key_sub * 128 + col_u4 * 8);
+            if (kid_load >= 0 && kid_load < T) {
+                *dst_k = *reinterpret_cast<const device uint4*>(k + (size_t)kid_load * 128 + col_u4 * 8);
+            } else {
+                *dst_k = uint4(0u);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            // Each simdgroup sg < g_cnt scores row (r_base + sg) in parallel against shared k_tile!
+            if ((int)sg < g_cnt && active_row[sg]) {
+                int r = r_base + (int)sg;
+                int vis = visible[r];
+                int kid_lane = (lane < batch_n) ? (int)(tile * 4096u + u_ids[slot0 + lane]) : -1;
+                uint owns_bit = (lane < batch_n) ? (((uint)u_mask[slot0 + lane] >> sg) & 1u) : 0u;
+                if (simd_any(owns_bit != 0u)) {
+                    const device bfloat* q_row = q + (size_t)r * (32 * 128);
+                    simdgroup_float8x8 acc0(0.0f), acc1(0.0f), acc2(0.0f), acc3(0.0f);
+                    for (int d = 0; d < 128; d += 8) {
+                        simdgroup_bfloat8x8 a0, a1, a2, a3, b_mat;
+                        simdgroup_load(a0, q_row + 0 * 128 + d, 128);
+                        simdgroup_load(a1, q_row + 8 * 128 + d, 128);
+                        simdgroup_load(a2, q_row + 16 * 128 + d, 128);
+                        simdgroup_load(a3, q_row + 24 * 128 + d, 128);
+                        simdgroup_load(b_mat, k_tile + d, 128, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(acc0, a0, b_mat, acc0);
+                        simdgroup_multiply_accumulate(acc1, a1, b_mat, acc1);
+                        simdgroup_multiply_accumulate(acc2, a2, b_mat, acc2);
+                        simdgroup_multiply_accumulate(acc3, a3, b_mat, acc3);
+                    }
+                    simdgroup_store(acc0, dots_sh[sg] + 0 * 8, 8);
+                    simdgroup_store(acc1, dots_sh[sg] + 8 * 8, 8);
+                    simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
+                    simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+                    uint rank_in_batch = simd_prefix_exclusive_sum(owns_bit);
+                    uint total_in_batch = simd_sum(owns_bit);
+                    if (lane < batch_n && owns_bit != 0u) {
+                        uint dst_idx = row_cursor[sg] + rank_in_batch;
+                        ids[(size_t)r * Cap + dst_idx] = kid_lane;
+                        if (kid_lane < 0 || kid_lane >= vis || kid_lane >= T) {
+                            out[(size_t)r * Cap + dst_idx] = as_type<bfloat>((ushort)0xFF80);
+                        } else {
+                            float s = 0.0f;
+                            for (int h = 0; h < 32; h++) {
+                                float wh = static_cast<float>(w[r * 32 + h]);
+                                float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
+                                s += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * wh));
+                            }
+                            out[(size_t)r * Cap + dst_idx] = static_cast<bfloat>(s);
+                        }
+                    }
+                    if (lane == 0) row_cursor[sg] += total_in_batch;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name=f"flash_shared_page_refine_q{group}",
+        input_names=["q", "w", "k", "words", "ends", "overflow", "visible", "pitch"],
+        output_names=["out", "ids"],
+        header=_METAL_HEADER + f"\n#define GROUP {group}\n",
+        source=src,
+    )
+
+
+def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
+    """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
+    import numpy as np
+
+    R, nw = keep_words.shape
+    if R < group or nw == 0:
+        return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
+    n_groups = R // group
+    kw = keep_words[: n_groups * group].reshape(n_groups, group, nw)
+    # Use _tile_counts on bitwise OR vs individual sum (all on GPU, 1 tiny sync!).
+    union_w = kw[:, 0, :]
+    for g in range(1, group):
+        union_w = mx.bitwise_or(union_w, kw[:, g, :])
+    ind_sum = mx.sum(_tile_counts(keep_words[: n_groups * group]))
+    uni_sum = mx.sum(_tile_counts(union_w))
+    mx.eval(ind_sum, uni_sum)
+    s_i = int(ind_sum.item())
+    u_i = int(uni_sum.item())
+    ratio = (float(s_i) / float(u_i)) if u_i > 0 else 1.0
+    return {
+        "group": group,
+        "overlap_ratio": ratio,
+        "sum_survivors": s_i,
+        "union_survivors": u_i,
+        "groups": n_groups,
+    }
+
+
+def _classify_certificate_families(q: mx.array, w: mx.array, base_p: int) -> dict[int, list[int]]:
+    """Bucket rows by positive-head count & finiteness into certified P families (#10).
+
+    Note: local `P = P_anc + 2` includes 2 extra slots for linear center / 2nd negative support,
+    distinct from upstream paid-row budgets (14/16/20). Unadmissible rows (0 positive heads or
+    non-finite values) are assigned to key `0` (exact dense fallback, never screened).
+    """
+    import numpy as np
+
+    R = q.shape[0]
+    w_f = w.astype(mx.float32)
+    n_pos = mx.sum((w_f > 0).astype(mx.int32), axis=1)
+    q_ok = mx.all(mx.isfinite(q.astype(mx.float32)), axis=(1, 2))
+    w_ok = mx.all(mx.isfinite(w_f), axis=1)
+    ok = q_ok & w_ok
+    mx.eval(n_pos, ok)
+    np_pos = np.asarray(n_pos, dtype=np.int32)
+    np_ok = np.asarray(ok, dtype=bool)
+
+    p_narrow = min(base_p, 14)   # <= 12 pos heads + 2 cert slots (zero omitted pos heads!)
+    p_mid = min(base_p, 18)      # <= 16 pos heads + 2 cert slots (zero omitted pos heads!)
+    p_wide = max(base_p, 20)     # > 16 pos heads + hypercube residual
+
+    buckets: dict[int, list[int]] = {}
+    for r in range(R):
+        if (not np_ok[r]) or np_pos[r] <= 0:
+            fam = 0
+        elif np_pos[r] <= 12:
+            fam = p_narrow
+        elif np_pos[r] <= 16:
+            fam = p_mid
+        else:
+            fam = p_wide
+        buckets.setdefault(int(fam), []).append(r)
+    return buckets
+
+
+def _dense_l20_dual_chunked(
+    q: mx.array,
+    w: mx.array,
+    vis: mx.array,
+    k_slab: mx.array,
+    topk: int,
+    cand_topk_blocks: int,
+    cand_block_size: int = 8,
+    chunk_keys: int | None = None,
+    profile=None,
+) -> tuple[mx.array, mx.array]:
+    """L20 exact dual-output chunked scorer (#14): independent token Top-512 & 8-key block Top-2048.
+
+    Every chunk boundary is aligned to `cand_block_size` (8 keys), so no 8-key block straddles
+    two chunks. Block-max uses GLOBAL `last_blk = (vis - 1) // 8` (never chunk-local tail) and is
+    NEVER derived from token Top-512 winners.
+    """
+    R = q.shape[0]
+    T_s = k_slab.shape[0]
+    nb_total = (T_s + cand_block_size - 1) // cand_block_size
+    if T_s == 0:
+        return mx.full((R, topk), -1, dtype=mx.int32), mx.full((R, 0), -1, dtype=mx.int32)
+
+    raw_ck = int(chunk_keys or os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", str(DENSE_CHUNK_KEYS)))
+    ck = max(512, (raw_ck // cand_block_size) * cand_block_size)
+    k_eff = min(topk, T_s)
+    k_blk_eff = min(cand_topk_blocks, nb_total)
+    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
+    use_block_scorer = (
+        q.shape[1:] == (32, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and (2 * R * ck * (q.shape[1] + 1) >= 1 << 30
+             or os.environ.get("DEEPINFER_DENSE_MODE") == "block_chunked")
+    )
+
+    tok_ids_parts: list[mx.array] = []
+    tok_sc_parts: list[mx.array] = []
+    blk_ids_parts: list[mx.array] = []
+    blk_sc_parts: list[mx.array] = []
+    blk_kernel = _chunk_block_max_kernel()
+
+    for t0 in range(0, T_s, ck):
+        t1 = min(T_s, t0 + ck)
+        width = t1 - t0
+        vis_c = mx.clip(vis - t0, 0, width)
+        if use_block_scorer:
+            sc_c = _dense_block_scores(q, w, k_slab[t0:t1], vis_c)
+        else:
+            sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
+
+        # Stream 1: independent token Top-K
+        loc_tok = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
+        loc_tok_sc = mx.where(loc_tok < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_tok, 0), axis=1))
+        tok_ids_parts.append(mx.where(loc_tok < 0, -1, loc_tok + t0))
+        tok_sc_parts.append(loc_tok_sc)
+
+        # Stream 2: independent 8-key block-max Top-K (global last_blk preserved!)
+        nb_c = (width + cand_block_size - 1) // cand_block_size
+        blk_sc_c = blk_kernel(
+            inputs=[sc_c, vis, mx.array([t0, cand_block_size], dtype=mx.int32)],
+            grid=(nb_c, R, 1),
+            threadgroup=(min(256, max(32, ((nb_c + 31) // 32) * 32)), 1, 1),
+            output_shapes=[(R, nb_c)],
+            output_dtypes=[mx.bfloat16],
+        )[0]
+        b0 = t0 // cand_block_size
+        vis_nb_c = mx.clip((vis + cand_block_size - 1) // cand_block_size - b0, 0, nb_c)
+        loc_blk = radix_topk_sorted(blk_sc_c, vis_nb_c, min(k_blk_eff, nb_c))
+        loc_blk_sc = mx.where(loc_blk < 0, neg_inf, mx.take_along_axis(blk_sc_c, mx.maximum(loc_blk, 0), axis=1))
+        blk_ids_parts.append(mx.where(loc_blk < 0, -1, loc_blk + b0))
+        blk_sc_parts.append(loc_blk_sc)
+
+    if len(tok_ids_parts) == 1:
+        tok_out = tok_ids_parts[0]
+        blk_out = blk_ids_parts[0]
+    else:
+        cat_tok_ids = mx.concatenate(tok_ids_parts, axis=1)
+        cat_tok_sc = mx.concatenate(tok_sc_parts, axis=1)
+        sel_t = radix_topk_sorted(cat_tok_sc, mx.full((R,), cat_tok_sc.shape[1], mx.int32), k_eff)
+        tok_out = mx.where(sel_t < 0, -1, mx.take_along_axis(cat_tok_ids, mx.maximum(sel_t, 0), axis=1))
+
+        cat_blk_ids = mx.concatenate(blk_ids_parts, axis=1)
+        cat_blk_sc = mx.concatenate(blk_sc_parts, axis=1)
+        sel_b = radix_topk_sorted(cat_blk_sc, mx.full((R,), cat_blk_sc.shape[1], mx.int32), k_blk_eff)
+        blk_out = mx.where(sel_b < 0, -1, mx.take_along_axis(cat_blk_ids, mx.maximum(sel_b, 0), axis=1))
+
+    if tok_out.shape[1] < topk:
+        tok_out = mx.concatenate([tok_out, mx.full((R, topk - tok_out.shape[1]), -1, dtype=mx.int32)], axis=-1)
+    if profile is not None:
+        profile.setdefault("dense_mode", []).append("l20_dual_chunked")
+    return tok_out, blk_out
+
+
+def _incremental_key_rho(index_k: mx.array, max_vis_call: int, comp_state=None, profile=None) -> mx.array:
+    """Compute upward-rounded key L2 norms incrementally using CompressorState cache (#18)."""
+    use_incr = os.environ.get("DEEPINFER_DOSA_INCR_RHO", "1") != "0" and comp_state is not None
+    cached_rho = getattr(comp_state, "index_k_rho", None) if use_incr else None
+    cached_len = int(getattr(comp_state, "index_k_rho_len", 0)) if use_incr else 0
+
+    if use_incr and cached_rho is not None and cached_len >= max_vis_call:
+        if profile is not None:
+            profile["rho_recomputed_keys"] = 0
+            profile["rho_reused_keys"] = max_vis_call
+        return cached_rho[:max_vis_call]
+
+    start = cached_len if (use_incr and cached_rho is not None and cached_len > 0) else 0
+    delta_n = max_vis_call - start
+    new_rho = _key_l2_norm_kernel()(
+        inputs=[index_k[start:max_vis_call]],
+        grid=(delta_n, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(delta_n,)],
+        output_dtypes=[mx.float32],
+    )[0]
+    if start > 0 and cached_rho is not None:
+        full_rho = mx.concatenate([cached_rho[:start], new_rho], axis=0)
+    else:
+        full_rho = new_rho
+    if use_incr:
+        comp_state.index_k_rho = full_rho
+        comp_state.index_k_rho_len = max_vis_call
+    if profile is not None:
+        profile["rho_recomputed_keys"] = delta_n
+        profile["rho_reused_keys"] = start
+    return full_rho
 
 
 def _queued_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
@@ -2159,6 +3905,7 @@ def _dense_slab(
     cand_block_size: int,
     uses_candidates: bool,
     cand_mask_slice: mx.array | None,
+    profile=None,
 ) -> tuple[mx.array, mx.array | None]:
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -2167,21 +3914,120 @@ def _dense_slab(
         empty_cb = mx.full((R, 0), -1, dtype=mx.int32) if is_candidate_source else None
         return empty_idx, empty_cb
 
-    # Keep the fast GEMM path in the normal case. With several outstanding
-    # score tiles its peak can approach [R,H,T]; switch only when that
-    # working set would crowd out the model and its live caches.
+    dense_mode = os.environ.get("DEEPINFER_DENSE_MODE", "auto")
     score_bytes = 2 * R * T_s * (q.shape[1] + 1)
-    if (score_bytes >= 1 << 30 and q.shape[1:] == (32, 128)
-            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
-            and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]):
+    high_pressure = (
+        score_bytes >= 1 << 30
+        and q.shape[1:] == (32, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]
+    )
+    chunk_keys = int(os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", str(DENSE_CHUNK_KEYS)))
+    can_chunk_tokens = (
+        not is_candidate_source
+        and T_s > chunk_keys
+        and T_s >= 32768
+        and R >= 4
+        and topk <= 512
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+    )
+
+    # #01: Chunked scoring + local Top-K fusion cuts [R, T] score peak by 58–77%,
+    # but on M4 (f850893) regressed latency +9.6–17.7% vs `tiled` due to extra per-chunk
+    # GEMM/radix/gather launches (and existing `block` already hits 196 MiB peak at 262K).
+    # Keep chunked paths opt-in via DEEPINFER_DENSE_MODE=chunked|chunked_online|block_chunked.
+    if can_chunk_tokens and dense_mode in ("chunked", "chunked_online", "block_chunked"):
+        mask_slice = cand_mask_slice[:, :T_s] if (uses_candidates and cand_mask_slice is not None) else None
+        idx = _dense_chunked_topk(
+            q, w, vis, k_slab, topk,
+            chunk_keys=chunk_keys,
+            cand_mask_slice=mask_slice,
+            online_merge=(dense_mode == "chunked_online"),
+            profile=profile,
+        )
+        return idx, None
+
+    # #14: L20 dual-output chunked path (independent token Top-512 + aligned 8-key block Top-2048).
+    # Kept opt-in until M4 L20 dual-output benchmarks confirm no latency regression vs `tiled`.
+    l20_dual_env = os.environ.get("DEEPINFER_L20_DUAL_CHUNKED", "0")
+    if (
+        is_candidate_source
+        and l20_dual_env != "0"
+        and T_s > chunk_keys
+        and T_s >= 32768
+        and R >= 4
+        and topk <= 512
+        and cand_block_size == 8
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and (l20_dual_env == "force" or dense_mode in ("chunked", "block_chunked"))
+    ):
+        return _dense_l20_dual_chunked(
+            q, w, vis, k_slab, topk, cand_topk_blocks, cand_block_size, chunk_keys=chunk_keys, profile=profile
+        )
+
+    # PR #20 M5-only exact tiles (strictly gated on M5 + DEEPINFER_M5_EXACT_TILES=1).
+    if (
+        not is_candidate_source
+        and not uses_candidates
+        and topk == 512
+        and R >= 64
+        and T_s >= 131072
+        and q.shape[1:] == (32, 128)
+        and w.shape == q.shape[:2]
+        and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and not high_pressure
+        and os.environ.get("DEEPINFER_M5_EXACT_TILES") == "1"
+        and _on_m5_gpu()
+    ):
+        from ._m5_exact_tiles import run as exact_tiles
+        return exact_tiles(q, w, vis.astype(mx.int32), k_slab, radix_topk_sorted, _METAL_HEADER, profile), None
+
+    # PR #20 chip-agnostic 32-key block-max pre-screen (opt-in: DEEPINFER_BLOCK_PRESCREEN=1|recompute).
+    prescreen_mode = os.environ.get("DEEPINFER_BLOCK_PRESCREEN", "0")
+    if (
+        prescreen_mode == "recompute"
+        and not is_candidate_source
+        and not uses_candidates
+        and topk == 512
+        and T_s > 16896
+        and q.shape[1:] == (32, 128)
+        and w.shape == q.shape[:2]
+        and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+    ):
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("block_prescreen_recompute")
+        return block_prescreen_recompute_topk(q, w, vis, k_slab, topk), None
+
+    # Legacy/L20/small-slab exact dense paths (kept intact as reference & fallback).
+    if dense_mode == "block" or (dense_mode == "auto" and high_pressure):
         scores = _dense_block_scores(q, w, k_slab, vis)
-    elif (score_bytes >= 1 << 30 and R > 33 and q.shape[1:] == (32, 128)
-          and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
-          and not (is_candidate_source or uses_candidates)
-          and os.environ.get("DEEPINFER_INDEXER_QUEUE") == "1"):
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("block")
+    elif (
+        dense_mode == "auto"
+        and score_bytes >= 1 << 30
+        and R > 33
+        and not (is_candidate_source or uses_candidates)
+        and q.shape[1:] == (32, 128)
+        and w.shape == q.shape[:2]
+        and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and prescreen_mode == "0"
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") == "1"
+        and os.environ.get("DEEPINFER_M5_DENSE") != "1"
+        and os.environ.get("DEEPINFER_M5_EXACT_TILES") != "1"
+    ):
+        # Only queue plain dense work. Explicit backend choices and the
+        # automatic high-pressure fallback above must keep priority.
         scores = _queued_dense_scores(q, w, k_slab)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("queued")
     else:
-        scores = _dense_slc_scores(q, w, k_slab)
+        scores = _dense_slc_scores(q, w, k_slab, profile=profile)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("tiled")
     cand_blocks = None
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
@@ -2189,7 +4035,12 @@ def _dense_slab(
         neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
         scores = mx.where(cand_mask_slice[:, :T_s], scores, neg_inf)
 
-    idx = radix_topk_sorted(scores, vis, topk, pad_to=topk)
+    if prescreen_mode == "1" and not is_candidate_source and topk == 512 and T_s > 16896:
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("block_prescreen_gather")
+        idx = block_prescreen_topk_from_scores(scores, vis, topk)
+    else:
+        idx = radix_topk_sorted(scores, vis, topk, pad_to=topk)
     return idx, cand_blocks
 
 
@@ -2211,6 +4062,190 @@ def _slab_cosines(q, w, visibility, threshold):
     return dict(zip(starts, mx.stack(scores).tolist())) if scores else {}
 
 
+def _paged_refine_overflow_rows(
+    q_sub: mx.array,
+    w_sub: mx.array,
+    vis_sub: mx.array,
+    k_slab: mx.array,
+    keep_words_sub: mx.array,
+    tile_counts_sub: mx.array,
+    hot_scores_sub: mx.array,
+    hot_keys: mx.array,
+    topk: int,
+    is_candidate_source: bool,
+    cand_topk_blocks: int,
+    page_budget: int,
+) -> tuple[mx.array, mx.array | None, int]:
+    """Exact multi-pass paged refinement for rows whose COMPLETE `keep_words` exceed `cap` (#07).
+
+    Never truncates IDs: splits the bitmap into contiguous 4096-key tile pages, scores every
+    surviving key exactly, and merges disjoint streams in ascending global ID order so exact
+    `(bf16_score, -global_position)` tie-breaking is strictly preserved. For L20, maintains an
+    independent 8-key block-max across HOT + all pages.
+    """
+    import numpy as np
+
+    B = q_sub.shape[0]
+    T_s = k_slab.shape[0]
+    n_tiles = tile_counts_sub.shape[1]
+    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
+    k_eff = min(topk, T_s)
+
+    # Seed running exact winners from visible HOT keys.
+    # Mask invalid/invisible HOT IDs to -1 BEFORE gather so rows with < k_eff visible
+    # HOT keys can never leak an invisible key ID into run_ids.
+    hot_valid = (hot_keys >= 0)[None, :] & (hot_keys[None, :] < vis_sub[:, None])
+    hot_ids_masked = mx.where(hot_valid, hot_keys[None, :], -1)
+    hot_masked_sc = mx.where(hot_valid, hot_scores_sub, neg_inf)
+    hot_vis_n = mx.full((B,), hot_keys.shape[0], mx.int32)
+    sel_h = radix_topk_sorted(hot_masked_sc, hot_vis_n, min(k_eff, hot_keys.shape[0]))
+    safe_h = mx.maximum(sel_h, 0)
+    run_ids = mx.where(sel_h < 0, -1, mx.take_along_axis(hot_ids_masked, safe_h, axis=1))
+    run_sc = mx.where((sel_h < 0) | (run_ids < 0), neg_inf, mx.take_along_axis(hot_masked_sc, safe_h, axis=1))
+
+    nb = (T_s + 7) // 8
+    blk_scores_acc: mx.array | None = None
+    if is_candidate_source:
+        empty_surv = mx.zeros((B, 1), dtype=mx.bfloat16)
+        empty_ids = mx.full((B, 1), -1, dtype=mx.int32)
+        zeros_b = mx.zeros((B,), dtype=mx.int32)
+        blk_scores_acc, _ = _l20_sparse_blockmax_mono_kernel()(
+            inputs=[hot_scores_sub, hot_keys, empty_surv, empty_ids, zeros_b, zeros_b, vis_sub, mx.array([nb], mx.int32)],
+            grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
+            output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
+        )
+
+    tc_np = np.asarray(tile_counts_sub)
+    row_max_per_tile = tc_np.max(axis=0) if B > 0 and n_tiles > 0 else np.zeros((0,), dtype=np.int32)
+    zeros_ov = mx.zeros((B,), dtype=mx.int32)
+
+    # Partition tiles [0, n_tiles) into pages where max survivors per row <= page_budget.
+    pages: list[tuple[int, int, int]] = []
+    t0 = 0
+    while t0 < n_tiles:
+        running_sum = 0
+        t1 = t0
+        while t1 < n_tiles:
+            nxt = int(row_max_per_tile[t1])
+            if t1 > t0 and running_sum + nxt > page_budget:
+                break
+            running_sum += nxt
+            t1 += 1
+        if running_sum > 0:
+            pages.append((t0, t1, running_sum))
+        t0 = t1
+
+    empty_hot_keys = mx.full((1,), -1, dtype=mx.int32)
+    empty_hot_sc = mx.full((B, 1), -mx.inf, dtype=mx.bfloat16)
+
+    for tile_lo, tile_hi, page_max in pages:
+        key_lo = tile_lo * 4096
+        key_hi = min(T_s, tile_hi * 4096)
+        w_lo = tile_lo * 128
+        w_hi = min(keep_words_sub.shape[1], tile_hi * 128)
+        words_p = keep_words_sub[:, w_lo:w_hi]
+        ends_p = mx.cumsum(tile_counts_sub[:, tile_lo:tile_hi], axis=1)
+        vis_local = mx.clip(vis_sub - key_lo, 0, key_hi - key_lo)
+        pitch = max(1, page_max)
+        p_scores, p_local_ids = _compact_refine_kernel()(
+            inputs=[q_sub, w_sub, k_slab[key_lo:key_hi], words_p, ends_p, zeros_ov, vis_local, mx.array([pitch], mx.int32)],
+            grid=((tile_hi - tile_lo) * 128, B, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(B, pitch), (B, pitch)],
+            output_dtypes=[mx.bfloat16, mx.int32],
+        )
+        cnt_p = ends_p[:, -1]
+        valid_slot = mx.arange(pitch, dtype=mx.int32)[None, :] < cnt_p[:, None]
+        p_ids = mx.where(valid_slot & (p_local_ids >= 0), p_local_ids + key_lo, -1)
+        p_sc = mx.where(p_ids >= 0, p_scores, neg_inf)
+
+        if is_candidate_source and blk_scores_acc is not None:
+            blk_p, _ = _l20_sparse_blockmax_mono_kernel()(
+                inputs=[empty_hot_sc, empty_hot_keys, p_sc, p_ids, cnt_p, zeros_ov, vis_sub, mx.array([nb], mx.int32)],
+                grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
+            )
+            blk_scores_acc = mx.maximum(blk_scores_acc, blk_p)
+
+        # Exact tie-breaking merge: sort concatenated disjoint IDs ascending before radix Top-K.
+        cat_ids = mx.concatenate([run_ids, p_ids], axis=1)
+        cat_sc = mx.concatenate([run_sc, p_sc], axis=1)
+        sort_key = mx.where(cat_ids < 0, T_s + 1, cat_ids)
+        order = mx.argsort(sort_key, axis=1)
+        sorted_ids = mx.take_along_axis(cat_ids, order, axis=1)
+        sorted_sc = mx.take_along_axis(cat_sc, order, axis=1)
+        sel = radix_topk_sorted(sorted_sc, mx.full((B,), sorted_sc.shape[1], mx.int32), k_eff)
+        safe_sel = mx.maximum(sel, 0)
+        run_ids = mx.where(sel < 0, -1, mx.take_along_axis(sorted_ids, safe_sel, axis=1))
+        run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(sorted_sc, safe_sel, axis=1))
+
+    if run_ids.shape[1] < topk:
+        run_ids = mx.concatenate([run_ids, mx.full((B, topk - run_ids.shape[1]), -1, dtype=mx.int32)], axis=-1)
+
+    cand_blocks = None
+    if is_candidate_source and blk_scores_acc is not None:
+        vis_nb = mx.minimum(nb, mx.maximum(0, (vis_sub + 7) // 8))
+        cand_blocks = radix_topk_sorted(blk_scores_acc, vis_nb, min(cand_topk_blocks, nb))
+    return run_ids, cand_blocks, len(pages)
+
+
+def _bucket_dense_recover(
+    q: mx.array,
+    w: mx.array,
+    vis: mx.array,
+    host_vis_slab,
+    bad_rows,
+    k_slab: mx.array,
+    topk: int,
+    is_candidate_source: bool,
+    cand_topk_blocks: int,
+    cand_block_size: int,
+    profile=None,
+) -> tuple[mx.array, mx.array | None, int]:
+    """Group failed rows by similar visible length for dense recovery, preserving exact order (#07)."""
+    import numpy as np
+
+    bad_arr = np.asarray(bad_rows, dtype=np.int32)
+    T_s = k_slab.shape[0]
+    row_vis = np.minimum(T_s, np.maximum(0, np.asarray(host_vis_slab[bad_arr], dtype=np.int32)))
+    order = np.argsort(row_vis, kind="stable")
+    sorted_bad = bad_arr[order]
+    sorted_vis = row_vis[order]
+
+    # Split into up to 4 length buckets when spread exceeds 16,384 keys so short rows trim early.
+    buckets: list[np.ndarray] = []
+    start = 0
+    while start < len(sorted_bad):
+        v_lo = int(sorted_vis[start])
+        end = start + 1
+        while end < len(sorted_bad) and (int(sorted_vis[end]) - v_lo <= 16384 or len(buckets) >= 3):
+            end += 1
+        buckets.append(sorted_bad[start:end])
+        start = end
+
+    out_idx = mx.full((len(bad_arr), topk), -1, dtype=mx.int32)
+    out_cb = mx.full((len(bad_arr), min(cand_topk_blocks, max(1, (T_s + cand_block_size - 1) // cand_block_size))), -1, dtype=mx.int32) if is_candidate_source else None
+    pos_map = {int(r): i for i, r in enumerate(bad_arr.tolist())}
+    recomputed_keys = 0
+
+    for b_rows in buckets:
+        b_len = int(np.minimum(T_s, np.maximum(0, host_vis_slab[b_rows])).max())
+        b_mx = mx.array(b_rows, dtype=mx.int32)
+        idx_b, cb_b = _dense_slab(
+            q[b_mx], w[b_mx], vis[b_mx], k_slab[:b_len], topk,
+            is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
+            profile=profile,
+        )
+        recomputed_keys += len(b_rows) * b_len
+        dst_pos = mx.array([pos_map[int(r)] for r in b_rows.tolist()], dtype=mx.int32)
+        out_idx[dst_pos] = idx_b
+        if is_candidate_source and out_cb is not None and cb_b is not None:
+            if cb_b.shape[1] < out_cb.shape[1]:
+                cb_b = mx.concatenate([cb_b, mx.full((len(b_rows), out_cb.shape[1] - cb_b.shape[1]), -1, dtype=mx.int32)], axis=-1)
+            out_cb[dst_pos] = cb_b
+    return out_idx, out_cb, recomputed_keys
+
+
 def _dosa_slab(
     q: mx.array,
     w: mx.array,
@@ -2226,41 +4261,58 @@ def _dosa_slab(
     common_vis: int,
     cosine: float | None,
     profile=None,
+    policy: DosaPolicyConfig | None = None,
 ) -> tuple[mx.array, mx.array | None, mx.array | None]:
     """Run GPU Certified DoSA-Metal on one causal query slab `[R, 32, 128]` over `k_slab [T_s, 128]`.
     Returns `(topk_idx, cand_blocks_or_None, next_vote_ids)`."""
     R = q.shape[0]
     T_s = k_slab.shape[0]
+    cfg = policy or _lookup_dosa_policy(R, T_s, is_candidate_source)
+
+    # Policy table may route small/unfavorable buckets directly to dense (#03).
+    if not cfg.use_dosa:
+        if profile is not None:
+            profile.setdefault("decisions", []).append(dict(decision="dense_policy", rows=R, keys=T_s, screen_p=cfg.screen_p))
+        idx, cb = _dense_slab(
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
+        )
+        return idx, cb, None
 
     # If common prefix is too small for HOT seed, fall back cleanly to exact dense SLC scan
     min_common = (cand_topk_blocks + 512) * 8 if is_candidate_source else 4096
     if common_vis < min_common or R < 4:
         idx, cb = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
         )
         return idx, cb, idx
 
     # HOT votes transfer poorly when queries point in unrelated directions.
     # The squared resultant gives mean pairwise cosine in O(R*H*D), with
     # no R x R matrix. This dispatch heuristic never masks a single key.
-    if T_s >= 131072:
+    if T_s >= 131072 and cosine is not None:
         if profile is not None:
             profile.setdefault("query_cosine", []).append(cosine)
-        # Smaller scans have less work to amortize seed and planner costs.
-        threshold = 0.60 if T_s < 524288 else 0.50
-        if cosine < threshold:
-            idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
+        if cosine < cfg.min_cosine:
+            if profile is not None:
+                profile.setdefault("decisions", []).append(dict(decision="dense_cosine", rows=R, keys=T_s, cosine=cosine, min_cosine=cfg.min_cosine))
+            idx, cb = _dense_slab(
+                q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
+            )
             return idx, cb, None
 
-    # 1. Choose HOT seed (reuse previous slab's voted Top-K IDs if available; else 4 anchor queries!)
+    # 1. Choose HOT seed (reuse previous slab's voted Top-K IDs if available; else `cfg.anchors` anchor queries!)
     if carry_vote_ids is None:
-        anchors = mx.array([0, R // 3, (2 * R) // 3, R - 1], dtype=mx.int32)
+        n_anc_q = min(R, max(1, cfg.anchors))
+        if n_anc_q == 1:
+            anc_idx = [R // 2]
+        else:
+            anc_idx = sorted({(i * (R - 1)) // (n_anc_q - 1) for i in range(n_anc_q)})
+        anchors = mx.array(anc_idx, dtype=mx.int32)
         q_anc = q[anchors]
         w_anc = w[anchors]
         sc_anc = _dense_slc_scores(q_anc, w_anc, k_slab[:common_vis])
-        vis_anc = mx.full((4,), common_vis, dtype=mx.int32)
-        vote_k = 2048 if is_candidate_source else 1024
+        vis_anc = mx.full((len(anc_idx),), common_vis, dtype=mx.int32)
+        vote_k = max(cfg.seed_k, 2048 if is_candidate_source else 1024)
         vote_ids = radix_topk_sorted(sc_anc, vis_anc, min(vote_k, common_vis))
     else:
         vote_ids = carry_vote_ids
@@ -2305,76 +4357,188 @@ def _dosa_slab(
         output_dtypes=[mx.float32, mx.uint8],
     )
 
-    # 3. Metal Direct-ABS + Multi-Anchor NNLS + Exact Hypercube Planner
-    P = DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P
-    P_anc = P - 2
-    q_scr, w_exact, w_cone, c_scale, u_scale, g_rho, eps_floor, admit = _plan_dosa_kernel()(
-        inputs=[q, w, k_sample, seed_ok],
-        template=[("P", P)],
-        grid=(R * 128, 1, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[
-            (R, P, 128), (R, P_anc), (R, P_anc), (R,), (R,), (R,), (R,), (R,),
-        ],
-        output_dtypes=[
-            mx.bfloat16, mx.float32, mx.float32, mx.float32, mx.float32, mx.float32, mx.float32, mx.uint8,
-        ],
-    )
+    # 3. Metal Direct-ABS + Multi-Anchor NNLS + Exact Hypercube Planner + Screen
+    # #10: Per-row certificate family bucketing (skipped when all rows share one family!).
+    base_P = cfg.screen_p if cfg.screen_p is not None else (DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P)
+    fam_mode = os.environ.get("DEEPINFER_DOSA_FAMILY_BUCKETING", "auto")
+    use_families = (fam_mode == "1") or (fam_mode == "auto" and R >= 32 and os.environ.get("DEEPINFER_DOSA_POLICY", "auto") != "legacy")
+    sync_mode = os.environ.get("DEEPINFER_DOSA_SYNC_MODE", "gpu_min")
+    host_syncs = 0
 
-    # 4. SLC-Tiled BF16 Screen GEMM + Coalesced `simd_ballot` Bitmask Screen
-    def screen(t0, t1):
-        kt_len = t1 - t0
-        nw_chunk = (kt_len + 31) // 32
-        dots_chunk = mx.einsum("lpd,td->lpt", q_scr, k_slab[t0:t1])
-        return _screen_bitmask_simd_kernel()(
-            inputs=[
-                dots_chunk, w_exact, w_cone, c_scale, u_scale, g_rho, eps_floor,
-                admit, tau_pre, k_rho_slab, is_hot, vis, mx.array([t0], dtype=mx.int32),
-            ],
-            grid=(nw_chunk * 32, R, 1),
+    def _plan_and_screen_subset(q_sub, w_sub, seed_ok_sub, vis_sub, P_val):
+        R_sub = q_sub.shape[0]
+        P_anc_sub = P_val - 2
+        q_scr_s, we_s, wc_s, cs_s, us_s, gr_s, ef_s, ad_s = _plan_dosa_kernel()(
+            inputs=[q_sub, w_sub, k_sample, seed_ok_sub],
+            template=[("P", P_val)],
+            grid=(R_sub * 128, 1, 1),
             threadgroup=(128, 1, 1),
-            output_shapes=[(R, nw_chunk)],
-            output_dtypes=[mx.uint32],
-        )[0]
+            output_shapes=[
+                (R_sub, P_val, 128), (R_sub, P_anc_sub), (R_sub, P_anc_sub),
+                (R_sub,), (R_sub,), (R_sub,), (R_sub,), (R_sub,),
+            ],
+            output_dtypes=[
+                mx.bfloat16, mx.float32, mx.float32, mx.float32, mx.float32, mx.float32, mx.float32, mx.uint8,
+            ],
+        )
 
-    surv_frac = float(os.environ.get("DEEPINFER_DOSA_CAP_FRAC", "0.14"))
+        def _screen_range(t0, t1):
+            kt_len = t1 - t0
+            nw_chunk = (kt_len + 31) // 32
+            use_fused_scr = (
+                os.environ.get("DEEPINFER_DOSA_FUSED_SCREEN", "0") == "1"
+                and (kt_len % 32 == 0)
+            )
+            if use_fused_scr:
+                return _fused_screen_dot_ballot_kernel()(
+                    inputs=[
+                        q_scr_s, k_slab[t0:t1], we_s, wc_s, cs_s, us_s, gr_s, ef_s,
+                        ad_s, tau_pre_sub, k_rho_slab, is_hot, vis_sub,
+                        mx.array([t0], dtype=mx.int32), mx.array([kt_len], dtype=mx.int32),
+                    ],
+                    grid=(nw_chunk * 128, R_sub, 1),
+                    threadgroup=(128, 1, 1),
+                    output_shapes=[(R_sub, nw_chunk)],
+                    output_dtypes=[mx.uint32],
+                )[0]
+            dots_chunk = mx.einsum("lpd,td->lpt", q_scr_s, k_slab[t0:t1])
+            return _screen_bitmask_simd_kernel()(
+                inputs=[
+                    dots_chunk, we_s, wc_s, cs_s, us_s, gr_s, ef_s,
+                    ad_s, tau_pre_sub, k_rho_slab, is_hot, vis_sub, mx.array([t0], dtype=mx.int32),
+                ],
+                grid=(nw_chunk * 32, R_sub, 1),
+                threadgroup=(128, 1, 1),
+                output_shapes=[(R_sub, nw_chunk)],
+                output_dtypes=[mx.uint32],
+            )[0]
+
+        return ad_s, _screen_range
+
+    families = _classify_certificate_families(q, w, base_P) if use_families else {base_P: list(range(R))}
+    if use_families:
+        host_syncs += 1
+    non_empty_fams = [p_k for p_k, rows_k in families.items() if rows_k]
+    single_family = (len(non_empty_fams) == 1) and (non_empty_fams[0] > 0)
+    if profile is not None:
+        profile.setdefault("family_buckets", []).append(dict(
+            buckets={int(k): len(v) for k, v in families.items()},
+            skipped_sort=single_family,
+        ))
+
+    surv_frac = cfg.cap_frac
     cap = min(T_s, max(2048, ((int(T_s * surv_frac) + 255) // 256) * 256))
-    # A pilot only chooses an exact implementation. It never rejects a key.
-    # Avoid paying for a full certificate pass followed by another dense
-    # scan when many rows already saturate the refinement budget.
-    if T_s >= 131072:
-        sample = 4096
-        start = (common_vis // 2 // 32) * 32
-        pilot = screen(start, start + sample)
-        limit = max(1, (cap * sample + T_s - 1) // T_s)
-        # Count directly from ballot words; the pilot needs no survivor IDs.
-        pilot_counts = _tile_counts(pilot)[:, 0]
-        failed = (pilot_counts > limit) | (admit == 0)
-        rejected = int(mx.sum(failed).item())
-        if profile is not None:
-            profile.setdefault("pilot_failed_rows", []).append(rejected)
-        if rejected * 8 > R:
-            idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
-            return idx, cb, None
-
     screen_kt = 32768
-    # Both pilot boundaries are word aligned. Reuse its decisions in place.
-    def tiles(lo, hi):
-        return [screen(t, min(hi, t + screen_kt)) for t in range(lo, hi, screen_kt)]
+    nw_total = (T_s + 31) // 32
 
-    if T_s >= 131072:
-        word_chunks = tiles(0, start) + [pilot] + tiles(start + sample, T_s)
+    if single_family or not use_families:
+        P = non_empty_fams[0] if single_family else base_P
+        tau_pre_sub = tau_pre
+        admit, screen = _plan_and_screen_subset(q, w, seed_ok, vis, P)
+
+        # Pilot decision (#03 / #12): single compact GPU reduction in gpu_min mode.
+        if T_s >= 131072 and os.environ.get("DEEPINFER_DOSA_POLICY", "auto") != "force":
+            sample = 4096
+            start = (common_vis // 2 // 32) * 32
+            pilot = screen(start, start + sample)
+            limit = max(1, (cap * sample + T_s - 1) // T_s)
+            pilot_counts = _tile_counts(pilot)[:, 0]
+            failed = (pilot_counts > limit) | (admit == 0)
+            valid_f = (~failed).astype(mx.int32)
+            if sync_mode == "gpu_min":
+                summary = mx.stack([
+                    mx.sum(failed.astype(mx.int32)),
+                    mx.sum(pilot_counts * valid_f),
+                    mx.sum(valid_f),
+                ])
+                mx.eval(summary)
+                host_syncs += 1
+                rejected = int(summary[0].item())
+                sum_valid = float(summary[1].item())
+                cnt_valid = int(summary[2].item())
+                est_surv_rate = (sum_valid / (cnt_valid * sample)) if cnt_valid > 0 else 1.0
+            else:
+                mx.eval(pilot_counts, failed)
+                host_syncs += 1
+                import numpy as np
+                pc_np = np.asarray(pilot_counts, dtype=np.float64)
+                fl_np = np.asarray(failed, dtype=bool)
+                rejected = int(fl_np.sum())
+                valid_mask = ~fl_np
+                est_surv_rate = float(pc_np[valid_mask].mean() / sample) if valid_mask.any() else 1.0
+            est_ov_frac = float(rejected) / float(R)
+            est_sparse, est_dense = _estimate_dosa_remaining_vs_dense(
+                R, T_s, sample, est_surv_rate, est_ov_frac, P, is_candidate_source
+            )
+            if profile is not None:
+                profile.setdefault("pilot_failed_rows", []).append(rejected)
+                profile.setdefault("pilot_estimates", []).append(dict(
+                    est_survivor_rate=est_surv_rate,
+                    est_overflow_frac=est_ov_frac,
+                    est_sparse_cost=est_sparse,
+                    est_dense_cost=est_dense,
+                    screen_p=P,
+                    anchors=cfg.anchors,
+                    seed_k=cfg.seed_k,
+                ))
+            cost_reject = (
+                os.environ.get("DEEPINFER_DOSA_POLICY", "auto") != "legacy"
+                and est_sparse >= est_dense * cfg.pilot_margin
+            )
+            if rejected * 8 > R or cost_reject:
+                if profile is not None:
+                    profile.setdefault("decisions", []).append(dict(
+                        decision="dense_pilot_cost" if cost_reject else "dense_pilot_overflow",
+                        rows=R, keys=T_s, rejected=rejected,
+                    ))
+                    profile["host_syncs"] = profile.get("host_syncs", 0) + host_syncs
+                idx, cb = _dense_slab(
+                    q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
+                )
+                return idx, cb, None
+        elif T_s >= 131072:
+            sample = 4096
+            start = (common_vis // 2 // 32) * 32
+            pilot = screen(start, start + sample)
+            if profile is not None:
+                pilot_counts = _tile_counts(pilot)[:, 0]
+                limit = max(1, (cap * sample + T_s - 1) // T_s)
+                rejected = int(mx.sum((pilot_counts > limit) | (admit == 0)).item())
+                host_syncs += 1
+                profile.setdefault("pilot_failed_rows", []).append(rejected)
+
+        def tiles(lo, hi):
+            return [screen(t, min(hi, t + screen_kt)) for t in range(lo, hi, screen_kt)]
+
+        if T_s >= 131072:
+            word_chunks = tiles(0, start) + [pilot] + tiles(start + sample, T_s)
+        else:
+            word_chunks = tiles(0, T_s)
+        keep_words = word_chunks[0] if len(word_chunks) == 1 else mx.concatenate(word_chunks, axis=-1)
     else:
-        word_chunks = tiles(0, T_s)
-    keep_words = word_chunks[0] if len(word_chunks) == 1 else mx.concatenate(word_chunks, axis=-1)
+        # Multi-family certified screen: each family uses its own certified P; scatter into shared keep_words.
+        keep_words = mx.zeros((R, nw_total), dtype=mx.uint32)
+        admit = mx.zeros((R,), dtype=mx.uint8)
+        for p_fam, rows_fam in sorted(families.items()):
+            r_mx = mx.array(rows_fam, dtype=mx.int32)
+            if p_fam == 0:
+                # Unadmissible rows stay admit=0 -> routed to exact dense recovery!
+                continue
+            tau_pre_sub = tau_pre[r_mx]
+            ad_sub, scr_sub = _plan_and_screen_subset(q[r_mx], w[r_mx], seed_ok[r_mx], vis[r_mx], p_fam)
+            wc_sub = [scr_sub(t, min(T_s, t + screen_kt)) for t in range(0, T_s, screen_kt)]
+            kw_sub = wc_sub[0] if len(wc_sub) == 1 else mx.concatenate(wc_sub, axis=-1)
+            keep_words[r_mx] = kw_sub
+            admit[r_mx] = ad_sub
 
     # Fixed-size gathers balance work better. When their worst-case scratch
     # would exceed Metal's working set, allocate only the observed peak.
     scratch = R * cap * 6  # int32 ID + BF16 score
     fused = mx.get_active_memory() + scratch > mx.device_info()["max_recommended_working_set_size"]
+    tile_counts_all = None
     if fused:
-        ends = mx.cumsum(_tile_counts(keep_words), axis=1)
+        tile_counts_all = _tile_counts(keep_words)
+        ends = mx.cumsum(tile_counts_all, axis=1)
         counts = ends[:, -1]
         overflow = ((counts > cap) | (admit == 0)).astype(mx.int32)
     else:
@@ -2387,81 +4551,247 @@ def _dosa_slab(
         )
     import numpy as np
 
-    mx.eval(counts, overflow)
-    bad_rows = np.flatnonzero(np.asarray(overflow))
-    ov_cnt = len(bad_rows)
-    survivors = np.asarray(counts).copy()
-    survivors[bad_rows] = 0
-    max_cnt = int(survivors.max())
-    if profile is not None:
-        profile.setdefault("slabs", []).append(dict(rows=R, keys=T_s, overflow=ov_cnt,
-            exact_survivors=int(survivors.sum()), peak=max_cnt, hot=S_hot, fused=fused,
-            dense_recovery=ov_cnt * 8 > R))
-    if ov_cnt * 8 > R:
-        # >12.5% of rows exceeded the profitable scattered-gather budget -> run streaming dense slab & signal caller!
+    # #12: GPU-resident status reduction avoids full-row host readbacks on clean slabs (ov_cnt == 0).
+    if sync_mode == "gpu_min":
+        status = _reduce_row_status_kernel()(
+            inputs=[counts, overflow, admit, mx.array([cap], dtype=mx.int32)],
+            grid=(128, 1, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(5,)],
+            output_dtypes=[mx.int32],
+        )[0]
+        mx.eval(status)
+        host_syncs += 1
+        ov_cnt = int(status[0].item())
+        num_fail_cnt = int(status[1].item())
+        cap_fail_cnt = int(status[2].item())
+        max_cnt = int(status[3].item())
+        sum_valid = int(status[4].item())
+        valid_cnt = R - ov_cnt
+        if ov_cnt == 0:
+            bad_rows = np.zeros((0,), dtype=np.int32)
+            num_fail_rows = bad_rows
+            cap_fail_rows = bad_rows
+            scratch_fail_cnt = 0
+            survivors = None
+        else:
+            mx.eval(counts, overflow, admit)
+            host_syncs += 1
+            admit_np = np.asarray(admit, dtype=np.uint8)
+            counts_np = np.asarray(counts, dtype=np.int32)
+            ov_np = np.asarray(overflow, dtype=np.int32)
+            fail_reason = np.zeros(R, dtype=np.uint8)
+            fail_reason[admit_np == 0] |= FAIL_NUMERICAL
+            fail_reason[(admit_np != 0) & (ov_np != 0)] |= FAIL_CAP_OVERFLOW
+            if fused:
+                fail_reason[(admit_np != 0) & (counts_np > cap)] |= (FAIL_CAP_OVERFLOW | FAIL_SCRATCH)
+            scratch_fail_cnt = int(np.count_nonzero((fail_reason & FAIL_SCRATCH) != 0))
+            bad_rows = np.flatnonzero(fail_reason != 0)
+            num_fail_rows = np.flatnonzero((fail_reason & FAIL_NUMERICAL) != 0)
+            cap_fail_rows = np.flatnonzero(((fail_reason & FAIL_CAP_OVERFLOW) != 0) & ((fail_reason & FAIL_NUMERICAL) == 0))
+            survivors = counts_np.copy()
+            survivors[bad_rows] = 0
+    else:
+        mx.eval(counts, overflow, admit)
+        host_syncs += 1
+        admit_np = np.asarray(admit, dtype=np.uint8)
+        counts_np = np.asarray(counts, dtype=np.int32)
+        ov_np = np.asarray(overflow, dtype=np.int32)
+        # #07: Classify every row into distinct failure reasons; set FAIL_SCRATCH if fused workspace triggered overflow.
+        fail_reason = np.zeros(R, dtype=np.uint8)
+        fail_reason[admit_np == 0] |= FAIL_NUMERICAL
+        fail_reason[(admit_np != 0) & (ov_np != 0)] |= FAIL_CAP_OVERFLOW
+        if fused:
+            fail_reason[(admit_np != 0) & (counts_np > cap)] |= (FAIL_CAP_OVERFLOW | FAIL_SCRATCH)
+        bad_rows = np.flatnonzero(fail_reason != 0)
+        num_fail_rows = np.flatnonzero((fail_reason & FAIL_NUMERICAL) != 0)
+        cap_fail_rows = np.flatnonzero(((fail_reason & FAIL_CAP_OVERFLOW) != 0) & ((fail_reason & FAIL_NUMERICAL) == 0))
+        ov_cnt = len(bad_rows)
+        num_fail_cnt = len(num_fail_rows)
+        cap_fail_cnt = len(cap_fail_rows)
+        scratch_fail_cnt = int(np.count_nonzero((fail_reason & FAIL_SCRATCH) != 0))
+        valid_cnt = R - ov_cnt
+        survivors = counts_np.copy()
+        survivors[bad_rows] = 0
+        max_cnt = int(survivors.max()) if valid_cnt > 0 else 0
+        sum_valid = int(survivors.sum())
+
+    recovery_policy = os.environ.get("DEEPINFER_DOSA_RECOVERY", "tiered")
+    # Post-screen decision: compare preserving valid rows + recovering failed rows vs full dense.
+    use_full_dense = False
+    if recovery_policy == "legacy":
+        use_full_dense = ov_cnt * 8 > R
+    elif ov_cnt == R:
+        use_full_dense = cap_fail_cnt == 0 or num_fail_cnt == R
+    elif ov_cnt * 8 > R:
+        valid_surv_sum = float(sum_valid)
+        cost_keep_valid = valid_surv_sum * 2.2 + float(num_fail_cnt) * float(T_s)
+        cost_keep_valid += float(cap_fail_cnt) * float(T_s) * 0.9
+        cost_all_dense = float(R) * float(T_s)
+        use_full_dense = (valid_cnt == 0) or (cost_keep_valid >= cost_all_dense)
+
+    if use_full_dense:
+        if profile is not None:
+            profile.setdefault("slabs", []).append(dict(
+                rows=R, keys=T_s, overflow=ov_cnt,
+                fail_numerical=num_fail_cnt, fail_cap_overflow=cap_fail_cnt, fail_scratch=scratch_fail_cnt,
+                exact_survivors=sum_valid, peak=max_cnt, hot=S_hot, fused=fused,
+                dense_recovery=True, recovery_mode="full_dense",
+                valid_rows_preserved=0, recovered_paged_rows=0, recovered_dense_rows=R,
+                recomputed_keys=R * T_s, paged_refine_passes=0, host_syncs=host_syncs,
+            ))
+            profile["host_syncs"] = profile.get("host_syncs", 0) + host_syncs
         idx_d, cb_d = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
         )
         return idx_d, cb_d, None
 
     any_overflow = ov_cnt > 0
+    refine_mode = "q1"
+    if valid_cnt > 0:
+        shared_cfg = os.environ.get("DEEPINFER_DOSA_SHARED_REFINE", "off")
+        if fused and shared_cfg in ("q2", "q4", "auto"):
+            grp = 4 if shared_cfg == "q4" else 2
+            stats = _page_overlap_stats(keep_words, group=grp)
+            host_syncs += 1
+            if profile is not None:
+                profile.setdefault("refine_overlap", []).append(stats)
+            min_ov = 2.2 if grp == 4 else 1.6
+            if shared_cfg in ("q2", "q4") or stats["overlap_ratio"] >= min_ov:
+                pitch = max(1, max_cnt)
+                n_groups = (R + grp - 1) // grp
+                surv_scores, surv_ids = _shared_page_refine_kernel(grp)(
+                    inputs=[q, w, k_slab, keep_words, ends, overflow, vis, mx.array([pitch], dtype=mx.int32)],
+                    grid=(ends.shape[1] * 128, n_groups, 1),
+                    threadgroup=(128, 1, 1),
+                    output_shapes=[(R, pitch), (R, pitch)],
+                    output_dtypes=[mx.bfloat16, mx.int32],
+                )
+                refine_mode = f"shared_q{grp}"
+            else:
+                pitch = max(1, max_cnt)
+                surv_scores, surv_ids = _compact_refine_kernel()(
+                    inputs=[q, w, k_slab, keep_words, ends, overflow, vis, mx.array([pitch], dtype=mx.int32)],
+                    grid=(ends.shape[1] * 128, R, 1),
+                    threadgroup=(128, 1, 1),
+                    output_shapes=[(R, pitch), (R, pitch)],
+                    output_dtypes=[mx.bfloat16, mx.int32],
+                )
+        elif fused:
+            pitch = max(1, max_cnt)
+            surv_scores, surv_ids = _compact_refine_kernel()(
+                inputs=[q, w, k_slab, keep_words, ends, overflow, vis, mx.array([pitch], dtype=mx.int32)],
+                grid=(ends.shape[1] * 128, R, 1),
+                threadgroup=(128, 1, 1),
+                output_shapes=[(R, pitch), (R, pitch)],
+                output_dtypes=[mx.bfloat16, mx.int32],
+            )
+        else:
+            groups = max(1, (max_cnt + 255) // 256)
+            surv_scores = _compact_refine_kernel(False)(
+                inputs=[q, w, k_slab, surv_ids, counts, overflow, vis],
+                grid=(groups * 128, R, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(R, cap)], output_dtypes=[mx.bfloat16])[0]
 
-    if fused:
-        # 6. No global ID round trip between ballot expansion and exact scoring.
-        pitch = max(1, max_cnt)
-        surv_scores, surv_ids = _compact_refine_kernel()(
-            inputs=[q, w, k_slab, keep_words, ends, overflow, vis, mx.array([pitch], dtype=mx.int32)],
-            grid=(ends.shape[1] * 128, R, 1),
-            threadgroup=(128, 1, 1),
-            output_shapes=[(R, pitch), (R, pitch)],
-            output_dtypes=[mx.bfloat16, mx.int32],
-        )
-    else:
-        groups = max(1, (max_cnt + 255) // 256)
-        surv_scores = _compact_refine_kernel(False)(
-            inputs=[q, w, k_slab, surv_ids, counts, overflow, vis],
-            grid=(groups * 128, R, 1), threadgroup=(128, 1, 1),
-            output_shapes=[(R, cap)], output_dtypes=[mx.bfloat16])[0]
-
-    # 7. Exact Sorted 2-Stream Merge Top-K (HOT + Survivors)
-    idx = _merge_hot_and_surv_topk_kernel()(
-        inputs=[
-            hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
-            mx.array([topk], dtype=mx.int32),
-        ],
-        grid=(R * 128, 1, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(R, topk)],
-        output_dtypes=[mx.int32],
-    )[0]
-
-    cand_blocks = None
-    if is_candidate_source:
-        nb = (T_s + 7) // 8
-        blk_scores, _ = _l20_sparse_blockmax_mono_kernel()(
+        idx = _merge_hot_and_surv_topk_kernel()(
             inputs=[
                 hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
-                mx.array([nb], dtype=mx.int32),
+                mx.array([topk], dtype=mx.int32),
             ],
             grid=(R * 128, 1, 1),
             threadgroup=(128, 1, 1),
-            output_shapes=[(R, nb), (R, nb)],
-            output_dtypes=[mx.bfloat16, mx.uint32],
-        )
-        vis_nb = mx.minimum(nb, mx.maximum(0, (vis + 7) // 8))
-        cand_blocks = radix_topk_sorted(blk_scores, vis_nb, min(cand_topk_blocks, nb))
+            output_shapes=[(R, topk)],
+            output_dtypes=[mx.int32],
+        )[0]
 
-    # 8. Exact Dense Recovery for any row that overflowed `cap` or failed admission (FilterRefineTopK.recover!)
+        cand_blocks = None
+        if is_candidate_source:
+            nb = (T_s + 7) // 8
+            blk_scores, _ = _l20_sparse_blockmax_mono_kernel()(
+                inputs=[
+                    hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
+                    mx.array([nb], dtype=mx.int32),
+                ],
+                grid=(R * 128, 1, 1),
+                threadgroup=(128, 1, 1),
+                output_shapes=[(R, nb), (R, nb)],
+                output_dtypes=[mx.bfloat16, mx.uint32],
+            )
+            vis_nb = mx.minimum(nb, mx.maximum(0, (vis + 7) // 8))
+            cand_blocks = radix_topk_sorted(blk_scores, vis_nb, min(cand_topk_blocks, nb))
+    else:
+        idx = mx.full((R, topk), -1, dtype=mx.int32)
+        nb = (T_s + 7) // 8
+        cand_blocks = mx.full((R, min(cand_topk_blocks, nb)), -1, dtype=mx.int32) if is_candidate_source else None
+
+    # #07: Tiered exact recovery without truncating any ID table.
+    recovered_paged = 0
+    recovered_dense = 0
+    recomputed_keys = 0
+    paged_passes = 0
     if any_overflow:
-        bad_mx = mx.array(bad_rows, dtype=mx.int32)
-        idx_bad, cb_bad = _dense_slab(
-            q[bad_mx], w[bad_mx], vis[bad_mx], k_slab, topk,
-            is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
-        )
-        # Unique destinations: touch only failed rows, not an R x K mask.
-        idx[bad_mx] = idx_bad
-        if is_candidate_source and cand_blocks is not None and cb_bad is not None:
-            cand_blocks[bad_mx] = cb_bad
+        host_vis_slab = np.asarray(vis, dtype=np.int32)
+        dense_recover_rows = num_fail_rows
+        if len(cap_fail_rows) > 0 and recovery_policy == "tiered":
+            # Compute exact tile counts once for cap-overflow rows.
+            if tile_counts_all is None:
+                tile_counts_all = _tile_counts(keep_words)
+            cap_mx = mx.array(cap_fail_rows, dtype=mx.int32)
+            tc_cap = tile_counts_all[cap_mx]
+            mx.eval(tc_cap)
+            cap_totals = np.asarray(tc_cap, dtype=np.int64).sum(axis=1)
+            # Only paged-refine rows whose exact survivor count is strictly cheaper than full dense.
+            # Rows above 45% of T_s route to length-bucketed dense to avoid extra pass overhead.
+            paged_mask = cap_totals <= int(T_s * 0.45)
+            paged_rows = cap_fail_rows[paged_mask]
+            too_wide_rows = cap_fail_rows[~paged_mask]
+            if len(paged_rows) > 0:
+                p_mx = mx.array(paged_rows, dtype=mx.int32)
+                idx_p, cb_p, paged_passes = _paged_refine_overflow_rows(
+                    q[p_mx], w[p_mx], vis[p_mx], k_slab,
+                    keep_words[p_mx], tile_counts_all[p_mx],
+                    hot_scores[p_mx], hot_keys,
+                    topk, is_candidate_source, cand_topk_blocks,
+                    page_budget=max(2048, cap),
+                )
+                idx[p_mx] = idx_p
+                if is_candidate_source and cand_blocks is not None and cb_p is not None:
+                    cand_blocks[p_mx] = cb_p
+                recovered_paged = len(paged_rows)
+                recomputed_keys += int(cap_totals[paged_mask].sum())
+            if len(too_wide_rows) > 0:
+                dense_recover_rows = np.concatenate([dense_recover_rows, too_wide_rows])
+        elif len(cap_fail_rows) > 0:
+            dense_recover_rows = bad_rows
+
+        if len(dense_recover_rows) > 0:
+            idx_bad, cb_bad, rec_keys = _bucket_dense_recover(
+                q, w, vis, host_vis_slab, dense_recover_rows, k_slab, topk,
+                is_candidate_source, cand_topk_blocks, cand_block_size, profile=profile,
+            )
+            bad_mx = mx.array(dense_recover_rows, dtype=mx.int32)
+            idx[bad_mx] = idx_bad
+            if is_candidate_source and cand_blocks is not None and cb_bad is not None:
+                cand_blocks[bad_mx] = cb_bad
+            recovered_dense = len(dense_recover_rows)
+            recomputed_keys += rec_keys
+
+    if profile is not None:
+        profile.setdefault("slabs", []).append(dict(
+            rows=R, keys=T_s, overflow=ov_cnt,
+            fail_numerical=num_fail_cnt, fail_cap_overflow=cap_fail_cnt, fail_scratch=scratch_fail_cnt,
+            exact_survivors=sum_valid, peak=max_cnt, hot=S_hot, fused=fused,
+            dense_recovery=False,
+            recovery_mode="none" if not any_overflow else ("tiered" if recovery_policy == "tiered" else "legacy"),
+            refine_mode=refine_mode,
+            valid_rows_preserved=valid_cnt,
+            recovered_paged_rows=recovered_paged,
+            recovered_dense_rows=recovered_dense,
+            recomputed_keys=recomputed_keys,
+            paged_refine_passes=paged_passes,
+            host_syncs=host_syncs,
+        ))
+        profile["host_syncs"] = profile.get("host_syncs", 0) + host_syncs
 
     return idx, cand_blocks, idx
 
@@ -2474,7 +4804,7 @@ def run_flash_indexer(
     index_k: mx.array,
     T: int,
     sh,
-    *, profile=None,
+    *, profile=None, comp_state=None, workspace: CandidateWorkspace | None = None,
 ) -> mx.array:
     """Drop-in exact replacement for Attention._indexer's block scoring loop."""
     a = attn.a
@@ -2487,6 +4817,16 @@ def run_flash_indexer(
     is_full_shape = (
         a.index_n_heads == 32 and a.index_head_dim == 128 and a.candidate_block_size == 8 and a.index_topk <= 512
     )
+
+    # Fast path 0 (#24): short decode batches (1..8 rows) trim strictly to effective visible length.
+    if (
+        is_full_shape
+        and (not attn.is_candidate_source)
+        and (not attn.uses_candidates)
+        and 1 <= L <= 8
+        and os.environ.get("DEEPINFER_SHORT_QUERY_FAST", "1") != "0"
+    ):
+        return _short_query_exact_topk(q_bf, w_bf, vis32, index_k[:T], topk, profile=profile)
 
     # Fast path 1: `uses_candidates` (Layers 24, 28, 32, 36) with compact candidate_blocks from Layer 20!
     cand_blocks_in = getattr(sh, "candidate_blocks", None)
@@ -2506,20 +4846,26 @@ def run_flash_indexer(
 
     host_vis = np.asarray(vis32)
     max_vis_call = min(T, max(0, int(host_vis[-1]))) if L > 0 else 0
-    min_keys_dosa = _dosa_min_keys(attn.is_candidate_source)
-    use_dosa_call = is_full_shape and (not attn.uses_candidates) and (max_vis_call >= min_keys_dosa) and (L >= 16)
+    call_policy = _lookup_dosa_policy(min(L, SLAB_QUERIES), max_vis_call, attn.is_candidate_source)
+    min_keys_dosa = call_policy.min_keys
+    use_dosa_call = (
+        is_full_shape
+        and (not attn.uses_candidates)
+        and call_policy.use_dosa
+        and (max_vis_call >= min_keys_dosa)
+        and (L >= 16)
+    )
+
+    # #18: Reuse incremental key norm summary & layer-scoped cross-call HOT votes from CompressorState.
+    c_state = comp_state if comp_state is not None else getattr(sh, "comp", None)
+    layer_id = int(getattr(attn, "layer_id", -1))
+    use_carry_votes = os.environ.get("DEEPINFER_DOSA_CARRY_VOTES", "1") != "0" and c_state is not None
 
     k_rho_all = None
     k_sample = None
     if use_dosa_call:
         cosines = _slab_cosines(q_bf, w_bf, host_vis, min_keys_dosa)
-        k_rho_all = _key_l2_norm_kernel()(
-            inputs=[index_k[:max_vis_call]],
-            grid=(max_vis_call, 1, 1),
-            threadgroup=(256, 1, 1),
-            output_shapes=[(max_vis_call,)],
-            output_dtypes=[mx.float32],
-        )[0]
+        k_rho_all = _incremental_key_rho(index_k, max_vis_call, comp_state=c_state, profile=profile)
         stride = max(1, max_vis_call // 64)
         samp_ids = mx.arange(0, stride * 64, stride, dtype=mx.int32)
         k_sample = index_k[samp_ids]
@@ -2528,53 +4874,97 @@ def run_flash_indexer(
     cand_blks_list = []
     max_cb_width = a.candidate_topk_blocks
     carry_votes = None
+    if use_carry_votes and L > 0 and hasattr(c_state, "get_hot_votes"):
+        carry_votes = c_state.get_hot_votes(layer_id, int(host_vis[0]), attn.is_candidate_source)
+        if profile is not None:
+            profile["carry_vote_hit"] = carry_votes is not None
 
-    for b0 in range(0, L, SLAB_QUERIES):
-        b1 = min(L, b0 + SLAB_QUERIES)
-        vis_slab = vis32[b0:b1]
-        T_slab = min(T, max(0, int(host_vis[b1 - 1])))
+    # #20: Cross-layer shared candidate workspace & adaptive physical slab chunking.
+    ws = workspace if workspace is not None else getattr(sh, "workspace", None)
+    use_shared_ws = (ws is not None) and (os.environ.get("DEEPINFER_DOSA_SHARED_WS", "1") != "0")
+    ws_claimed = False
+    if use_shared_ws and use_dosa_call:
+        est_cap = min(max_vis_call, max(2048, ((int(max_vis_call * call_policy.cap_frac) + 255) // 256) * 256))
+        phys_rows_est = _choose_physical_slab_rows(min(L, SLAB_QUERIES))
+        if not ws.in_use:
+            reused, _ = ws.acquire(layer_id, phys_rows_est, est_cap)
+            ws_claimed = True
+            if profile is not None:
+                profile["workspace"] = {**ws.stats(), "reused_this_call": reused, "physical_slab_rows": phys_rows_est}
+    phys_step = _choose_physical_slab_rows(SLAB_QUERIES) if use_dosa_call else SLAB_QUERIES
+    try:
+        for b0 in range(0, L, SLAB_QUERIES):
+            b1 = min(L, b0 + SLAB_QUERIES)
+            vis_slab = vis32[b0:b1]
+            T_slab = min(T, max(0, int(host_vis[b1 - 1])))
+            slab_policy = _lookup_dosa_policy(b1 - b0, T_slab, attn.is_candidate_source)
 
-        if use_dosa_call and T_slab >= min_keys_dosa and (b1 - b0) >= 16:
-            idx, cb, carry_votes = _dosa_slab(
-                q_bf[b0:b1],
-                w_bf[b0:b1],
-                vis_slab,
-                index_k[:T_slab],
-                k_rho_all[:T_slab],
-                k_sample,
-                topk,
-                attn.is_candidate_source,
-                a.candidate_topk_blocks,
-                a.candidate_block_size,
-                carry_votes, int(host_vis[b0]), cosines.get(b0), profile,
-            )
-            # Re-evaluate coherence on the next slab. A dense decision
-            # invalidates the votes, not the remainder of this context.
-        else:
-            cand_slice = sh.candidates[b0:b1] if (attn.uses_candidates and sh.candidates is not None) else None
-            idx, cb = _dense_slab(
-                q_bf[b0:b1],
-                w_bf[b0:b1],
-                vis_slab,
-                index_k[:T_slab],
-                topk,
-                attn.is_candidate_source,
-                a.candidate_topk_blocks,
-                a.candidate_block_size,
-                attn.uses_candidates,
-                cand_slice,
-            )
-
-        if attn.is_candidate_source and cb is not None:
-            if cb.shape[1] < max_cb_width:
-                cb = mx.concatenate(
-                    [cb, mx.full((b1 - b0, max_cb_width - cb.shape[1]), -1, dtype=mx.int32)], axis=-1
+            if use_dosa_call and slab_policy.use_dosa and T_slab >= slab_policy.min_keys and (b1 - b0) >= 16:
+                sub_outs = []
+                sub_cbs = []
+                for p0 in range(b0, b1, phys_step):
+                    p1 = min(b1, p0 + phys_step)
+                    p_vis = vis32[p0:p1]
+                    p_T = min(T, max(0, int(host_vis[p1 - 1])))
+                    p_idx, p_cb, carry_votes = _dosa_slab(
+                        q_bf[p0:p1],
+                        w_bf[p0:p1],
+                        p_vis,
+                        index_k[:p_T],
+                        k_rho_all[:p_T],
+                        k_sample,
+                        topk,
+                        attn.is_candidate_source,
+                        a.candidate_topk_blocks,
+                        a.candidate_block_size,
+                        carry_votes, int(host_vis[p0]), cosines.get(b0), profile,
+                        policy=slab_policy,
+                    )
+                    sub_outs.append(p_idx)
+                    if attn.is_candidate_source and p_cb is not None:
+                        sub_cbs.append(p_cb)
+                idx = sub_outs[0] if len(sub_outs) == 1 else mx.concatenate(sub_outs, axis=0)
+                cb = (sub_cbs[0] if len(sub_cbs) == 1 else mx.concatenate(sub_cbs, axis=0)) if sub_cbs else None
+            else:
+                cand_slice = sh.candidates[b0:b1] if (attn.uses_candidates and sh.candidates is not None) else None
+                idx, cb = _dense_slab(
+                    q_bf[b0:b1],
+                    w_bf[b0:b1],
+                    vis_slab,
+                    index_k[:T_slab],
+                    topk,
+                    attn.is_candidate_source,
+                    a.candidate_topk_blocks,
+                    a.candidate_block_size,
+                    attn.uses_candidates,
+                    cand_slice,
+                    profile=profile,
                 )
-            cand_blks_list.append(cb)
-            mx.eval(idx, cb)
+
+            if attn.is_candidate_source and cb is not None:
+                if cb.shape[1] < max_cb_width:
+                    cb = mx.concatenate(
+                        [cb, mx.full((b1 - b0, max_cb_width - cb.shape[1]), -1, dtype=mx.int32)], axis=-1
+                    )
+                cand_blks_list.append(cb)
+                mx.eval(idx, cb)
+            else:
+                mx.eval(idx)
+            outs.append(idx)
+    finally:
+        if ws_claimed and ws is not None:
+            ws.release()
+
+    if use_carry_votes and hasattr(c_state, "set_hot_votes"):
+        if attn.is_candidate_source and cand_blks_list:
+            # L20 votes distinct blocks, never raw token Top-512 IDs!
+            last_cb = cand_blks_list[-1]
+            block_vote_ids = mx.where(last_cb < 0, -1, last_cb * a.candidate_block_size)
+            c_state.set_hot_votes(layer_id, max_vis_call, block_vote_ids, is_candidate_source=True)
+        elif carry_votes is not None:
+            c_state.set_hot_votes(layer_id, max_vis_call, carry_votes, is_candidate_source=False)
         else:
-            mx.eval(idx)
-        outs.append(idx)
+            c_state.set_hot_votes(layer_id, max_vis_call, None, is_candidate_source=attn.is_candidate_source)
 
     if attn.is_candidate_source and cand_blks_list:
         all_cb = cand_blks_list[0] if len(cand_blks_list) == 1 else mx.concatenate(cand_blks_list, axis=0)
@@ -2647,33 +5037,32 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     vis = mx.clip(visible.astype(mx.int32) - start, 0, local_keys.shape[0])
     q, w = q.astype(mx.bfloat16), w.astype(mx.bfloat16)
     begin = time.perf_counter()
-    if rows == 1:
-        # Single-token scans already have exact BF16 scores. Keep them on
-        # device until the winners are gathered instead of refining twice.
-        dense = _dense_slc_scores(q, w, local_keys)
-        idx = radix_topk_sorted(dense, vis, k, pad_to=k)
-        scores = mx.where(idx < 0, mx.array(-mx.inf, mx.bfloat16),
-                          mx.take_along_axis(dense, mx.maximum(idx, 0), axis=1))
-    else:
-        idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
-        # Score the compact selection, not the full local index. This keeps
-        # certified screening on the same path as unsharded index calls.
-        scores = _compact_refine_kernel(False)(
-            inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
-                    mx.zeros((rows,), mx.int32), vis],
-            grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
-            output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
-    # Local ID + 1 leaves zero for padding, including fully invisible rows.
-    # Large shards retain the 32-bit path; never truncate a global position.
-    width = min(k, local_keys.shape[0])
-    dtype = mx.uint16 if local_keys.shape[0] <= 65535 else mx.int32
-    ids = (idx[:, :width] + 1).astype(dtype)
-    bits = scores[:, :width].view(mx.uint16)
-    mx.eval(ids, bits)
     import numpy as np
 
-    elapsed = time.perf_counter() - begin
-    rate = local_keys.shape[0] / elapsed
+    width = min(k, local_keys.shape[0])
+    dtype = mx.uint16 if local_keys.shape[0] <= 65535 else mx.int32
+    if width == 0:
+        ids = mx.zeros((rows, 0), dtype=dtype)
+        bits = mx.zeros((rows, 0), dtype=mx.uint16)
+        rate = 0.0
+    else:
+        if rows == 1:
+            dense = _dense_slc_scores(q, w, local_keys)
+            idx = radix_topk_sorted(dense, vis, k, pad_to=k)
+            scores = mx.where(idx < 0, mx.array(-mx.inf, mx.bfloat16),
+                              mx.take_along_axis(dense, mx.maximum(idx, 0), axis=1))
+        else:
+            idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
+            scores = _compact_refine_kernel(False)(
+                inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
+                        mx.zeros((rows,), mx.int32), vis],
+                grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
+        ids = (idx[:, :width] + 1).astype(dtype)
+        bits = scores[:, :width].view(mx.uint16)
+        mx.eval(ids, bits)
+        elapsed = max(1e-9, time.perf_counter() - begin)
+        rate = local_keys.shape[0] / elapsed
     packet = [start, np.asarray(ids), np.asarray(bits), rate, local_keys.shape[0]]
     received = mesh.exchange({r: packet for r in mesh.peers})
     shards = [packet, *received.values()]
@@ -2685,10 +5074,16 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     # global offset preserves the earlier-key tie rule for equal scores.
     shards.sort(key=lambda x: x[0])
     global_ids = []
-    for offset, local, _, _, _ in shards:
+    global_scores = []
+    for offset, local, sc_bits, _, _ in shards:
+        if local.shape[1] == 0:
+            continue
         encoded = mx.array(local).astype(mx.int32)
         global_ids.append(mx.where(encoded == 0, -1, encoded + offset - 1))
+        global_scores.append(mx.array(sc_bits))
+    if not global_ids:
+        return mx.full((rows, k), -1, dtype=mx.int32)
     all_ids = mx.concatenate(global_ids, axis=1)
-    all_scores = mx.concatenate([mx.array(s[2]) for s in shards], axis=1).view(mx.bfloat16)
+    all_scores = mx.concatenate(global_scores, axis=1).view(mx.bfloat16)
     positions = radix_topk_sorted(all_scores, mx.full((rows,), all_scores.shape[1], mx.int32), k)
     return mx.where(positions < 0, -1, mx.take_along_axis(all_ids, mx.maximum(positions, 0), axis=1))

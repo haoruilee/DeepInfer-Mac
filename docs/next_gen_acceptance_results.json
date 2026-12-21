@@ -1,0 +1,956 @@
+{
+  "device": "Device(gpu, 0)",
+  "timestamp_utc": "2026-12-20T17:21:03Z",
+  "w5": {
+    "deepseek_83_9MB_2048x4x5120": {
+      "raw_mb": 83.89,
+      "packed_mb": 58.6,
+      "wire_reduction_pct": 30.1,
+      "bit_exact_0_ulp": true,
+      "numpy_pack_ms": 80.34,
+      "numpy_unpack_ms": 80.86,
+      "numpy_total_ms": 161.21,
+      "gcd_arm64_pack_ms": 5.07,
+      "gcd_arm64_unpack_ms": 3.1,
+      "gcd_arm64_total_ms": 8.18,
+      "gcd_arm64_gb_s": 20.52,
+      "gcd_arm64_speedup_x": 19.71,
+      "metal_mlx_pack_ms": 28.05,
+      "metal_mlx_unpack_ms": 5.14,
+      "metal_mlx_total_ms": 33.19,
+      "metal_mlx_gb_s": 5.05,
+      "metal_mlx_speedup_x": 4.86
+    },
+    "deepseek_104_9MB_2560x4x5120": {
+      "raw_mb": 104.86,
+      "packed_mb": 73.25,
+      "wire_reduction_pct": 30.1,
+      "bit_exact_0_ulp": true,
+      "numpy_pack_ms": 100.35,
+      "numpy_unpack_ms": 101.44,
+      "numpy_total_ms": 201.79,
+      "gcd_arm64_pack_ms": 6.32,
+      "gcd_arm64_unpack_ms": 3.59,
+      "gcd_arm64_total_ms": 9.92,
+      "gcd_arm64_gb_s": 21.15,
+      "gcd_arm64_speedup_x": 20.35,
+      "metal_mlx_pack_ms": 36.87,
+      "metal_mlx_unpack_ms": 6.28,
+      "metal_mlx_total_ms": 43.15,
+      "metal_mlx_gb_s": 4.86,
+      "metal_mlx_speedup_x": 4.68
+    }
+  },
+  "w2": {
+    "qwen3_30b_L12": {
+      "gate_padding_bytes": 0,
+      "tile_padding_bytes": 0,
+      "trials": {
+        "full_12of12": {
+          "cold_elapsed_ms": 132.61,
+          "total_mb": 129.17,
+          "gate_mb": 35.39,
+          "tile_mb": 93.78,
+          "active_tile_ratio": 1.0,
+          "pread_calls": 93,
+          "moe_delta_cosine": 1.0,
+          "layer_output_cosine": 1.0,
+          "io_saved_pct": 0.0,
+          "cold_speedup_x": 1.0
+        },
+        "gate_top8of12": {
+          "cold_elapsed_ms": 115.58,
+          "total_mb": 108.82,
+          "gate_mb": 35.39,
+          "tile_mb": 73.43,
+          "active_tile_ratio": 0.667,
+          "pread_calls": 293,
+          "moe_delta_cosine": 0.90833,
+          "layer_output_cosine": 1.0,
+          "io_saved_pct": 15.8,
+          "cold_speedup_x": 1.15
+        },
+        "contig_prefix8of12": {
+          "cold_elapsed_ms": 107.36,
+          "total_mb": 86.11,
+          "gate_mb": 35.39,
+          "tile_mb": 50.72,
+          "active_tile_ratio": 0.667,
+          "pread_calls": 83,
+          "moe_delta_cosine": 0.87398,
+          "layer_output_cosine": 1.0,
+          "io_saved_pct": 33.3,
+          "cold_speedup_x": 1.24
+        },
+        "contig_prefix6of12": {
+          "cold_elapsed_ms": 94.65,
+          "total_mb": 70.78,
+          "gate_mb": 35.39,
+          "tile_mb": 35.39,
+          "active_tile_ratio": 0.5,
+          "pread_calls": 80,
+          "moe_delta_cosine": 0.78466,
+          "layer_output_cosine": 0.99999,
+          "io_saved_pct": 45.2,
+          "cold_speedup_x": 1.4
+        }
+      }
+    },
+    "deepseek_v41_L20_real": {
+      "hidden_source": "real_dsv41_L20_forward_0_to_19",
+      "routing_source": "real_dsv41_L20_gate",
+      "prompt_text": "Implement an asynchronous scatter-gather NVMe reader in Python for Apple Silicon unified memory.",
+      "n_tokens": 8,
+      "n_real_experts": 25,
+      "routed_expert_ids": [
+        13,
+        16,
+        25,
+        32,
+        40,
+        51,
+        70,
+        77,
+        148,
+        158,
+        186,
+        198,
+        206,
+        246,
+        259,
+        262,
+        282,
+        286,
+        337,
+        338,
+        339,
+        343,
+        344,
+        375,
+        379
+      ],
+      "gate_padding_bytes": 0,
+      "tile_padding_bytes": 0,
+      "trials": {
+        "full_18of18": {
+          "cold_elapsed_ms": 205.3,
+          "total_mb": 438.68,
+          "active_tile_ratio": 1.0,
+          "pread_calls": 55,
+          "moe_delta_cosine": 1.0,
+          "moe_total_cosine": 1.0,
+          "layer_output_cosine": 1.0,
+          "io_saved_pct": 0.0,
+          "cold_speedup_x": 1.0
+        },
+        "gate_top12of18": {
+          "cold_elapsed_ms": 181.0,
+          "total_mb": 325.14,
+          "active_tile_ratio": 0.667,
+          "pread_calls": 185,
+          "moe_delta_cosine": 0.88244,
+          "moe_total_cosine": 0.93844,
+          "layer_output_cosine": 0.99733,
+          "io_saved_pct": 25.9,
+          "cold_speedup_x": 1.13
+        },
+        "contig_prefix10of18": {
+          "cold_elapsed_ms": 156.01,
+          "total_mb": 272.38,
+          "active_tile_ratio": 0.556,
+          "pread_calls": 50,
+          "moe_delta_cosine": 0.76223,
+          "moe_total_cosine": 0.87986,
+          "layer_output_cosine": 0.99502,
+          "io_saved_pct": 37.9,
+          "cold_speedup_x": 1.32
+        }
+      }
+    }
+  },
+  "w3": {
+    "live_4rank_qwen30b_pipeline": {
+      "wave": {
+        "matching_ids_vs_single_b16": 100,
+        "total_ids_checked": 112,
+        "identical_rows_vs_single_b16": 12,
+        "waves_in_flight": 4,
+        "stages": 4,
+        "ring_occupancy_pct": 100.0,
+        "cluster_gb_per_wave_step": 1.084,
+        "mean_slab_hit_rate_pct": 25.96,
+        "tok_s_second_half": 13.84
+      },
+      "shadow": {
+        "matching_ids_vs_single_b16": 100,
+        "total_ids_checked": 112,
+        "identical_rows_vs_single_b16": 12,
+        "waves_in_flight": 4,
+        "stages": 4,
+        "ring_occupancy_pct": 100.0,
+        "cluster_gb_per_wave_step": 1.064,
+        "mean_slab_hit_rate_pct": 25.96,
+        "tok_s_second_half": 14.27
+      },
+      "shadow_vs_wave_exact_112of112": true
+    },
+    "paired_affinity_stage_replay": {
+      "stage_budget_gib": 0.65,
+      "plain_w4": {
+        "steady_ssd_mb": 10545.17,
+        "steady_hit_rate_pct": 33.05,
+        "shield_hits": 0
+      },
+      "shadow_cohort_w4": {
+        "steady_ssd_mb": 9337.5,
+        "steady_hit_rate_pct": 40.71,
+        "shield_hits": 1075
+      },
+      "ssd_read_reduction_pct": 11.5,
+      "hit_rate_gain_pp": 7.66
+    }
+  },
+  "w4": {
+    "donor_preloaded_experts": 2048,
+    "donor_ram_gb": 5.44,
+    "exact_ids_local_vs_remote_24tok": true,
+    "exact_ids_during_live_donor_kill_16tok": true,
+    "live_kill_fallbacks_recovered": 1,
+    "local_only_ssd_mb": 25498.98,
+    "with_remote_local_ssd_mb": 16809.1,
+    "with_remote_ram_fetched_mb": 8687.22,
+    "local_ssd_read_saved_pct": 34.1,
+    "remote_hits": 3273,
+    "zero_copy_recv_into_scatter_gb_s": 5.28,
+    "local_wall_s": 9.22,
+    "remote_wall_s": 7.85
+  },
+  "w1": {
+    "kernel_microbench": {
+      "26909": {
+        "legacy_bf16_scalar_ms": 3.903,
+        "reggroup_bf16_ms": 2.864,
+        "paged_q8_ms": 3.392,
+        "speedup_q8_vs_legacy_x": 1.15,
+        "speedup_q8_vs_reggroup_bf16_x": 0.84,
+        "kv_pool_mib_bf16": 53.0,
+        "kv_pool_mib_q8": 29.81
+      },
+      "53818": {
+        "legacy_bf16_scalar_ms": 7.421,
+        "reggroup_bf16_ms": 5.337,
+        "paged_q8_ms": 6.436,
+        "speedup_q8_vs_legacy_x": 1.15,
+        "speedup_q8_vs_reggroup_bf16_x": 0.83,
+        "kv_pool_mib_bf16": 105.5,
+        "kv_pool_mib_q8": 59.34
+      }
+    },
+    "shared_27k_bf16_paged": {
+      "mode": "paged",
+      "shared_prefix_tokens": 26909,
+      "borrowed_pages": 420,
+      "shared_pages": 1260,
+      "prefix_build_s": 185.68,
+      "prefix_peak_gib": 18.39,
+      "complete_s": 36.04,
+      "decode_tok_s": 14.76,
+      "peak_mlx_gib": 19.15,
+      "swap_before_mb": 10738.4,
+      "swap_after_mb": 8972.4,
+      "swap_delta_mb": -1766.0
+    },
+    "shared_27k_paged_q8": {
+      "mode": "paged_q8",
+      "shared_prefix_tokens": 26909,
+      "borrowed_pages": 420,
+      "shared_pages": 1260,
+      "prefix_build_s": 192.14,
+      "prefix_peak_gib": 17.43,
+      "complete_s": 28.45,
+      "decode_tok_s": 18.96,
+      "peak_mlx_gib": 17.78,
+      "swap_before_mb": 8900.4,
+      "swap_after_mb": 8716.3,
+      "swap_delta_mb": -184.1
+    },
+    "shared_27k_paged_q8_repeat": {
+      "mode": "paged_q8",
+      "shared_prefix_tokens": 26909,
+      "borrowed_pages": 420,
+      "shared_pages": 1260,
+      "prefix_build_s": 194.41,
+      "prefix_peak_gib": 17.43,
+      "complete_s": 28.56,
+      "decode_tok_s": 18.9,
+      "peak_mlx_gib": 17.78,
+      "swap_before_mb": 8716.3,
+      "swap_after_mb": 8660.3,
+      "swap_delta_mb": -56.0
+    },
+    "shared_27k_q8_deterministic_exact_ids": true,
+    "shared_27k_first_token_match_of_4": 4,
+    "shared_27k_decode_speedup_x": 1.285,
+    "shared_27k_peak_gib_saved": 1.37,
+    "shared_55k_paged_q8_frontier": {
+      "mode": "paged_q8",
+      "shared_prefix_tokens": 54909,
+      "borrowed_pages": 857,
+      "shared_pages": 2571,
+      "prefix_build_s": 850.3,
+      "prefix_peak_gib": 19.04,
+      "complete_s": 768.28,
+      "decode_tok_s": 0.33,
+      "peak_mlx_gib": 19.22,
+      "swap_before_mb": 8660.3,
+      "swap_after_mb": 9217.8,
+      "swap_delta_mb": 557.4
+    }
+  },
+  "w1_clean_m4b": {
+    "host": "m4b",
+    "chip": "Apple M4 24 GiB (clean headless)",
+    "commit": "91e259e",
+    "archive_dir": "experiments/results/four_mac/nextgen-wifi-20261221",
+    "shared_27k_ab": {
+      "shared_prefix_tokens": 26909,
+      "borrowed_pages": 420,
+      "shared_pages": 1260,
+      "requests": 4,
+      "decode_tokens": 128,
+      "cache_gb": 16,
+      "prefill_chunk": 256,
+      "paged_bf16": {
+        "prefix_build_s": 176.64,
+        "prefix_peak_gib": 18.39,
+        "complete_s": 27.79,
+        "decode_tok_s": 19.22,
+        "peak_mlx_gib": 19.15,
+        "first_s": 1.356,
+        "swap_before_mb": 515.56,
+        "swap_after_mb": 610.25,
+        "swap_delta_mb": 94.69
+      },
+      "paged_q8_1": {
+        "prefix_build_s": 190.49,
+        "prefix_peak_gib": 17.43,
+        "complete_s": 27.91,
+        "decode_tok_s": 19.29,
+        "peak_mlx_gib": 17.78,
+        "first_s": 1.575,
+        "swap_before_mb": 610.25,
+        "swap_after_mb": 610.25,
+        "swap_delta_mb": 0.0
+      },
+      "paged_q8_2": {
+        "prefix_build_s": 189.73,
+        "prefix_peak_gib": 17.43,
+        "complete_s": 28.16,
+        "decode_tok_s": 19.11,
+        "peak_mlx_gib": 17.78,
+        "first_s": 1.574,
+        "swap_before_mb": 610.25,
+        "swap_after_mb": 586.25,
+        "swap_delta_mb": -24.0
+      },
+      "q8_deterministic_exact_ids": true,
+      "q8_first_token_match_of_4": 4,
+      "paged_vs_q8_exact_ids": false,
+      "paged_vs_q8_first_token_match_of_4": 4,
+      "peak_gib_saved": 1.37,
+      "contiguous_bf16": {
+        "status": "swap_thrash_aborted",
+        "elapsed_s": 885,
+        "prefix_build_s": 176.8,
+        "prefix_peak_gib": 18.39,
+        "swap_before_mb": 586.25,
+        "swap_peak_mb": 12558.5,
+        "swap_total_mb": 13312.0,
+        "note": "Aborted at 14m45s to protect m4b 16 GiB free disk; matches night-20261218-185745 long-1-contiguous timeout."
+      }
+    },
+    "shared_55k_frontier": {
+      "mode": "paged_q8",
+      "shared_prefix_tokens": 54909,
+      "borrowed_pages": 857,
+      "shared_pages": 2571,
+      "requests": 4,
+      "decode_tokens": 64,
+      "generated_tokens": 256,
+      "cache_gb": 16,
+      "prefill_chunk": 256,
+      "prefix_build_s": 648.94,
+      "prefix_peak_gib": 19.04,
+      "complete_s": 26.83,
+      "decode_tok_s": 10.7,
+      "peak_mlx_gib": 19.22,
+      "first_s_min": 3.287,
+      "first_s_max": 3.29,
+      "swap_before_mb": 356.69,
+      "swap_mid_mb": 515.56,
+      "swap_after_mb": 515.56,
+      "prefill_swap_delta_mb": 158.87,
+      "decode_swap_delta_mb": 0.0,
+      "page_growth_events": 2
+    }
+  },
+  "w5_cross_chip": {
+    "commit": "91e259e",
+    "archive_dir": "experiments/results/four_mac/nextgen-wifi-20261221",
+    "m3_clang21": {
+      "host": "haoruideMacBook-Air.local",
+      "chip": "Apple M3",
+      "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "timestamp_utc": "2026-12-20T17:20:21Z",
+      "deepseek_83_9MB_2048x4x5120": {
+        "raw_mb": 83.89,
+        "packed_mb": 58.6,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 84.96,
+        "numpy_unpack_ms": 85.43,
+        "numpy_total_ms": 170.39,
+        "gcd_arm64_pack_ms": 6.27,
+        "gcd_arm64_unpack_ms": 3.86,
+        "gcd_arm64_total_ms": 10.13,
+        "gcd_arm64_gb_s": 16.56,
+        "gcd_arm64_speedup_x": 16.82,
+        "metal_mlx_pack_ms": 30.52,
+        "metal_mlx_unpack_ms": 5.28,
+        "metal_mlx_total_ms": 35.8,
+        "metal_mlx_gb_s": 4.69,
+        "metal_mlx_speedup_x": 4.76
+      },
+      "deepseek_104_9MB_2560x4x5120": {
+        "raw_mb": 104.86,
+        "packed_mb": 73.25,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 103.27,
+        "numpy_unpack_ms": 103.83,
+        "numpy_total_ms": 207.1,
+        "gcd_arm64_pack_ms": 7.45,
+        "gcd_arm64_unpack_ms": 4.75,
+        "gcd_arm64_total_ms": 12.2,
+        "gcd_arm64_gb_s": 17.19,
+        "gcd_arm64_speedup_x": 16.97,
+        "metal_mlx_pack_ms": 35.55,
+        "metal_mlx_unpack_ms": 6.34,
+        "metal_mlx_total_ms": 41.89,
+        "metal_mlx_gb_s": 5.01,
+        "metal_mlx_speedup_x": 4.94
+      }
+    },
+    "m4a_clang17": {
+      "host": "test-ds-2deMacBook-Air.local",
+      "chip": "Apple M4",
+      "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+      "timestamp_utc": "2026-12-20T17:20:30Z",
+      "deepseek_83_9MB_2048x4x5120": {
+        "raw_mb": 83.89,
+        "packed_mb": 58.6,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 83.58,
+        "numpy_unpack_ms": 85.36,
+        "numpy_total_ms": 168.95,
+        "gcd_arm64_pack_ms": 5.59,
+        "gcd_arm64_unpack_ms": 3.52,
+        "gcd_arm64_total_ms": 9.11,
+        "gcd_arm64_gb_s": 18.42,
+        "gcd_arm64_speedup_x": 18.55,
+        "metal_mlx_pack_ms": 28.14,
+        "metal_mlx_unpack_ms": 4.86,
+        "metal_mlx_total_ms": 33.01,
+        "metal_mlx_gb_s": 5.08,
+        "metal_mlx_speedup_x": 5.12
+      },
+      "deepseek_104_9MB_2560x4x5120": {
+        "raw_mb": 104.86,
+        "packed_mb": 73.25,
+        "wire_reduction_pct": 30.1,
+        "bit_exact_0_ulp": true,
+        "numpy_pack_ms": 104.06,
+        "numpy_unpack_ms": 102.71,
+        "numpy_total_ms": 206.77,
+        "gcd_arm64_pack_ms": 6.88,
+        "gcd_arm64_unpack_ms": 4.41,
+        "gcd_arm64_total_ms": 11.29,
+        "gcd_arm64_gb_s": 18.58,
+        "gcd_arm64_speedup_x": 18.32,
+        "metal_mlx_pack_ms": 38.32,
+        "metal_mlx_unpack_ms": 6.21,
+        "metal_mlx_total_ms": 44.53,
+        "metal_mlx_gb_s": 4.71,
+        "metal_mlx_speedup_x": 4.64
+      }
+    }
+  },
+  "w1_clean_m3": {
+    "host": "m3",
+    "device": "Apple M3 24 GiB",
+    "commit": "91e259e",
+    "archive_dir": "experiments/results/four_mac/nextgen-wifi-20261221",
+    "shared_27k_ab": {
+      "shared_prefix_tokens": 26909,
+      "borrowed_pages": 420,
+      "shared_pages": 1260,
+      "requests": 4,
+      "decode_tokens": 128,
+      "generated_tokens": 512,
+      "cache_gb": 16,
+      "prefill_chunk": 256,
+      "paged_bf16": {
+        "prefix_build_s": 181.29,
+        "prefix_peak_gib": 18.39,
+        "complete_s": 31.71,
+        "decode_tok_s": 17.86,
+        "peak_mlx_gib": 19.15,
+        "first_s_min": 3.27,
+        "first_s_max": 3.485,
+        "swap_before_mb": 518.19,
+        "swap_after_mb": 851.0,
+        "swap_delta_mb": 332.81,
+        "swap_post_exit_mb": 835.0
+      },
+      "paged_q8": {
+        "prefix_build_s": 212.39,
+        "prefix_peak_gib": 17.43,
+        "complete_s": 38.27,
+        "decode_tok_s": 13.97,
+        "peak_mlx_gib": 17.78,
+        "first_s": 1.896,
+        "swap_before_mb": 835.0,
+        "swap_after_mb": 819.0,
+        "swap_delta_mb": -16.0
+      },
+      "speedup_vs_paged_x": 0.782,
+      "peak_gib_saved": 1.37,
+      "first_token_match_of_4": 4,
+      "exact_ids": false
+    }
+  },
+  "four_mac_tb_20261221": {
+    "revision": "6e8a24f9906980ee700d1754d799a3d598980a92",
+    "archive_dir": "experiments/results/four_mac/nextgen-tb-20261221",
+    "topology": "loop-free bridge0 chain (m4b:en1 detached; temporary m4b->m4-local ARP refresh during run)",
+    "cases_ok": "18/18 (links 6/6, w5 3/3, w3 9/9) + w4 2 pairs & SIGKILL recovery",
+    "links": [
+      {
+        "id": "link-m4a-m3",
+        "nodes": {
+          "m4a": {
+            "rtt_4k_ms": 0.1102,
+            "send_8m_mb_s": 2172.88
+          },
+          "m3": {
+            "rtt_4k_ms": 0.1087,
+            "send_8m_mb_s": 2180.2
+          }
+        }
+      },
+      {
+        "id": "link-m4a-m4-local",
+        "nodes": {
+          "m4a": {
+            "rtt_4k_ms": 0.2555,
+            "send_8m_mb_s": 2516.54
+          },
+          "m4-local": {
+            "rtt_4k_ms": 0.2524,
+            "send_8m_mb_s": 2423.28
+          }
+        }
+      },
+      {
+        "id": "link-m4a-m4b",
+        "nodes": {
+          "m4a": {
+            "rtt_4k_ms": 0.1802,
+            "send_8m_mb_s": 2062.33
+          },
+          "m4b": {
+            "rtt_4k_ms": 0.1813,
+            "send_8m_mb_s": 2023.3
+          }
+        }
+      },
+      {
+        "id": "link-m3-m4-local",
+        "nodes": {
+          "m3": {
+            "rtt_4k_ms": 0.1993,
+            "send_8m_mb_s": 2081.2
+          },
+          "m4-local": {
+            "rtt_4k_ms": 0.1988,
+            "send_8m_mb_s": 2110.88
+          }
+        }
+      },
+      {
+        "id": "link-m3-m4b",
+        "nodes": {
+          "m3": {
+            "rtt_4k_ms": 0.288,
+            "send_8m_mb_s": 1780.15
+          },
+          "m4b": {
+            "rtt_4k_ms": 0.2872,
+            "send_8m_mb_s": 1796.81
+          }
+        }
+      },
+      {
+        "id": "link-m4-local-m4b",
+        "nodes": {
+          "m4-local": {
+            "rtt_4k_ms": 0.2638,
+            "send_8m_mb_s": 1794.96
+          },
+          "m4b": {
+            "rtt_4k_ms": 0.2639,
+            "send_8m_mb_s": 1796.54
+          }
+        }
+      }
+    ],
+    "w5_3way": {
+      "bf16": {
+        "tok_s": 13.68,
+        "gb_per_wave_step": 13.675,
+        "ssd_gb_total": 1625.3,
+        "shield_hits": 0,
+        "stage_s": 1.053,
+        "idle_s": 0.109,
+        "ssd_wait_s": 0.898,
+        "activation_wire_bytes": 251658240,
+        "activation_raw_bytes": 251658240,
+        "activation_wire_ratio": 1.0,
+        "pack_backend": "auto",
+        "speedup_x": 1.0,
+        "exact_ids": true,
+        "matching_ids": 2176,
+        "total_ids": 2176
+      },
+      "cpu_gcd_arm64": {
+        "tok_s": 13.855,
+        "gb_per_wave_step": 13.673,
+        "ssd_gb_total": 1625.3,
+        "shield_hits": 0,
+        "stage_s": 1.047,
+        "idle_s": 0.1,
+        "ssd_wait_s": 0.894,
+        "activation_wire_bytes": 180162709,
+        "activation_raw_bytes": 251658240,
+        "activation_wire_ratio": 0.715902,
+        "pack_backend": "cpu",
+        "speedup_x": 1.0128,
+        "exact_ids": true,
+        "matching_ids": 2176,
+        "total_ids": 2176
+      },
+      "metal_hybrid": {
+        "tok_s": 13.858,
+        "gb_per_wave_step": 13.674,
+        "ssd_gb_total": 1625.4,
+        "shield_hits": 0,
+        "stage_s": 1.048,
+        "idle_s": 0.098,
+        "ssd_wait_s": 0.893,
+        "activation_wire_bytes": 180162709,
+        "activation_raw_bytes": 251658240,
+        "activation_wire_ratio": 0.715902,
+        "pack_backend": "metal",
+        "speedup_x": 1.013,
+        "exact_ids": true,
+        "matching_ids": 2176,
+        "total_ids": 2176
+      },
+      "baseline_round2_old_codec_x": 0.975
+    },
+    "w3_qwen_deepseek": {
+      "qwen3_30b": {
+        "wave": {
+          "tok_s": 339.48,
+          "gb_per_wave_step": 6.233,
+          "ssd_gb_total": 333.7,
+          "shield_hits": 0,
+          "stage_s": 0.665,
+          "idle_s": 0.086,
+          "ssd_wait_s": 0.252,
+          "activation_wire_bytes": null,
+          "activation_raw_bytes": null,
+          "activation_wire_ratio": null,
+          "pack_backend": null
+        },
+        "shadow": {
+          "tok_s": 355.66,
+          "gb_per_wave_step": 6.334,
+          "ssd_gb_total": 336.8,
+          "shield_hits": 24818,
+          "stage_s": 0.662,
+          "idle_s": 0.063,
+          "ssd_wait_s": 0.25,
+          "activation_wire_bytes": null,
+          "activation_raw_bytes": null,
+          "activation_wire_ratio": null,
+          "pack_backend": null,
+          "speedup_x": 1.0477,
+          "exact_ids_vs_wave": false,
+          "matching_ids_vs_wave": 13872,
+          "total_ids": 15360,
+          "identical_groups_vs_wave": 50,
+          "total_groups": 64
+        },
+        "flexgen": {
+          "tok_s": 113.87,
+          "gb_per_wave_step": 3.012,
+          "ssd_gb_total": 164.4,
+          "shield_hits": 0,
+          "stage_s": 0.56,
+          "idle_s": 1.685,
+          "ssd_wait_s": 0.068,
+          "activation_wire_bytes": null,
+          "activation_raw_bytes": null,
+          "activation_wire_ratio": null,
+          "pack_backend": null,
+          "speedup_x": 0.3354,
+          "exact_ids_vs_wave": false,
+          "matching_ids_vs_wave": 13568,
+          "total_ids": 15360,
+          "identical_groups_vs_wave": 46,
+          "total_groups": 64
+        },
+        "drift_diagnosis": {
+          "step0_diffs_all_pairs": "0/1024",
+          "intra_group_divergence": "0/64",
+          "shadow_vs_flexgen_matching_ids": "13856/15360",
+          "shadow_vs_flexgen_exact_groups": "49/64",
+          "baseline_night18_wave_vs_flexgen": "13744/15360 (768/1024 rows)",
+          "cause": "benign BF16 near-tie flips from mx.gather_qmm slab-slot ordering (zero slot corruption)"
+        }
+      },
+      "deepseek_fixed": {
+        "wave": {
+          "tok_s": 12.814,
+          "gb_per_wave_step": 15.265,
+          "ssd_gb_total": 1802.7,
+          "shield_hits": 0,
+          "stage_s": 1.131,
+          "idle_s": 0.11,
+          "ssd_wait_s": 0.841,
+          "activation_wire_bytes": 251658240,
+          "activation_raw_bytes": 251658240,
+          "activation_wire_ratio": 1.0,
+          "pack_backend": "auto"
+        },
+        "cohort": {
+          "tok_s": 14.065,
+          "gb_per_wave_step": 13.683,
+          "ssd_gb_total": 1626.2,
+          "shield_hits": 0,
+          "stage_s": 1.04,
+          "idle_s": 0.094,
+          "ssd_wait_s": 0.888,
+          "activation_wire_bytes": 251658240,
+          "activation_raw_bytes": 251658240,
+          "activation_wire_ratio": 1.0,
+          "pack_backend": "auto",
+          "speedup_x": 1.0976,
+          "exact_ids": true,
+          "matching_ids": 2176,
+          "total_ids": 2176
+        },
+        "shadow": {
+          "tok_s": 13.037,
+          "gb_per_wave_step": 14.943,
+          "ssd_gb_total": 1764.3,
+          "shield_hits": 15265,
+          "stage_s": 1.117,
+          "idle_s": 0.116,
+          "ssd_wait_s": 0.83,
+          "activation_wire_bytes": 251658240,
+          "activation_raw_bytes": 251658240,
+          "activation_wire_ratio": 1.0,
+          "pack_backend": "auto",
+          "speedup_x": 1.0174,
+          "exact_ids": true,
+          "matching_ids": 2176,
+          "total_ids": 2176
+        }
+      },
+      "deepseek_live": {
+        "wave": {
+          "tok_s": 13.902,
+          "gb_per_wave_step": 13.787,
+          "ssd_gb_total": 993.5,
+          "shield_hits": 0,
+          "stage_s": 1.038,
+          "idle_s": 0.107,
+          "ssd_wait_s": 0.755,
+          "activation_wire_bytes": 157286400,
+          "activation_raw_bytes": 157286400,
+          "activation_wire_ratio": 1.0,
+          "pack_backend": "auto"
+        },
+        "cohort": {
+          "tok_s": 15.415,
+          "gb_per_wave_step": 12.353,
+          "ssd_gb_total": 891.6,
+          "shield_hits": 0,
+          "stage_s": 0.946,
+          "idle_s": 0.11,
+          "ssd_wait_s": 0.785,
+          "activation_wire_bytes": 157286400,
+          "activation_raw_bytes": 157286400,
+          "activation_wire_ratio": 1.0,
+          "pack_backend": "auto",
+          "speedup_x": 1.1088,
+          "exact_ids": true,
+          "matching_ids": 1408,
+          "total_ids": 1408
+        },
+        "shadow": {
+          "tok_s": 13.538,
+          "gb_per_wave_step": 13.415,
+          "ssd_gb_total": 966.5,
+          "shield_hits": 11205,
+          "stage_s": 1.03,
+          "idle_s": 0.134,
+          "ssd_wait_s": 0.724,
+          "activation_wire_bytes": 157286400,
+          "activation_raw_bytes": 157286400,
+          "activation_wire_ratio": 1.0,
+          "pack_backend": "auto",
+          "speedup_x": 0.9738,
+          "exact_ids": true,
+          "matching_ids": 1408,
+          "total_ids": 1408
+        }
+      }
+    },
+    "w4_cross_mac": {
+      "m4a_to_m3": {
+        "mode": "full",
+        "donor": "192.168.2.1:5990",
+        "tokens": 24,
+        "local_wall_s": 8.37,
+        "local_tok_s": 2.87,
+        "local_ssd_mb": 25498.98,
+        "remote_wall_s": 9.748,
+        "remote_tok_s": 2.46,
+        "speedup_x": 0.859,
+        "remote_local_ssd_mb": 16809.1,
+        "remote_fetched_mb": 8687.22,
+        "local_ssd_saved_pct": 34.1,
+        "remote_hits": 3273,
+        "remote_fallbacks": 0,
+        "exact_ids_24tok": true,
+        "bw_probe_mb": 679.48,
+        "bw_probe_s": 0.297,
+        "zero_copy_scatter_gb_s": 2.29,
+        "ids_local": [
+          1925,
+          8162,
+          37150,
+          7401,
+          82,
+          320,
+          8206,
+          990,
+          8162,
+          594,
+          1828,
+          386,
+          16,
+          11,
+          386,
+          17,
+          11,
+          386,
+          18,
+          11,
+          323,
+          2937,
+          23595,
+          701
+        ]
+      },
+      "m3_to_m4b": {
+        "mode": "full",
+        "donor": "192.168.2.2:5991",
+        "tokens": 24,
+        "local_wall_s": 8.692,
+        "local_tok_s": 2.76,
+        "local_ssd_mb": 25498.98,
+        "remote_wall_s": 9.942,
+        "remote_tok_s": 2.41,
+        "speedup_x": 0.874,
+        "remote_local_ssd_mb": 16809.1,
+        "remote_fetched_mb": 8687.22,
+        "local_ssd_saved_pct": 34.1,
+        "remote_hits": 3273,
+        "remote_fallbacks": 0,
+        "exact_ids_24tok": true,
+        "bw_probe_mb": 679.48,
+        "bw_probe_s": 0.298,
+        "zero_copy_scatter_gb_s": 2.28,
+        "ids_local": [
+          1925,
+          8162,
+          37150,
+          7401,
+          82,
+          320,
+          8206,
+          990,
+          8162,
+          594,
+          1828,
+          386,
+          16,
+          11,
+          386,
+          17,
+          11,
+          386,
+          18,
+          11,
+          323,
+          2937,
+          23595,
+          701
+        ]
+      },
+      "sigkill_fault_recovery_m3_to_m4b": {
+        "tokens": 16,
+        "remote_hits": 815,
+        "remote_fallbacks": 8,
+        "remote_bytes_mb": 2163.18,
+        "ssd_bytes_mb": 17480.61,
+        "exact_ids_16tok": true,
+        "fault_ids": [
+          1925,
+          8162,
+          37150,
+          7401,
+          82,
+          320,
+          8206,
+          990,
+          8162,
+          594,
+          1828,
+          386,
+          16,
+          11,
+          386,
+          17
+        ],
+        "donor_pid_killed": 91017,
+        "manual_client_close": false
+      }
+    }
+  }
+}

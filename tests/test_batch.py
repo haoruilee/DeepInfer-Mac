@@ -391,3 +391,129 @@ def test_mesh_scatter_gather_partial_frames():
         assert sender.sent == sum(x.nbytes for x in arrays)
         for original, received in zip(arrays, got):
             np.testing.assert_array_equal(original, received)
+
+
+def test_invariant_moe_permutation_and_replay_schema(tmp_path):
+    """#05: invariant MoE mode is bit-exact across slot, row, group-width, and hit-first
+    permutations, and RoutingRecorder / find_first_divergence identify exact divergence fields."""
+    from experiments.four_mac.routing_replay import run_moe_permutation_suite
+
+    inv = run_moe_permutation_suite(n_experts=16, n_rows=16, topk=6, dim=256, inter=128, bits=(4, 4, 4), invariant=True)
+    assert inv["all_bit_exact"], inv["cases"]
+    # Every permutation has 0.0 diff; physical_slots differs under slot_perm as expected.
+    assert inv["cases"]["slot_perm"]["first_divergence"]["field"] == "physical_slots"
+    assert inv["cases"]["row_perm"]["first_divergence"] is None
+    assert inv["cases"]["group_width_1"]["first_divergence"] is None
+    assert inv["cases"]["group_width_3"]["first_divergence"] is None
+    assert inv["cases"]["hit_first_reverse"]["first_divergence"] is None
+
+    # Baseline records divergence cleanly (non-invariant physical_slots & reduction_order or float diff).
+    base = run_moe_permutation_suite(n_experts=16, n_rows=16, topk=6, dim=256, inter=128, bits=(4, 4, 4), invariant=False)
+    assert base["cases"]["slot_perm"]["first_divergence"] is not None
+
+    # Schema-v1 JSONL roundtrip + find_first_divergence margin reporting.
+    r0 = BT.make_replay_record(
+        model_family="deepseek", mode="invariant", step=0, layer=2, layer_key="L02", row=0, wave=0,
+        logical_experts=[3, 1], route_weights=[0.6, 0.4], physical_slots=[5, 2],
+        gather_qmm_shape=[1, 1, 256], reduction_order=[[1, 1], [3, 0]],
+        top2_logit_margin=0.05, boundary_logit_margin=0.01, token_id=42,
+    )
+    r1 = dict(r0, logical_experts=[3, 4], top2_logit_margin=0.04)
+    p = tmp_path / "trace.jsonl"
+    rec = BT.RoutingRecorder()
+    rec.add(r0)
+    rec.to_jsonl(p)
+    loaded = BT.RoutingRecorder.from_jsonl(p)
+    assert loaded == [r0]
+    div = BT.find_first_divergence([r0], [r1])
+    assert div["field"] == "logical_experts"
+    assert div["top2_logit_margin_a"] == 0.05
+    assert div["boundary_logit_margin_a"] == 0.01
+
+
+def test_invariant_moe_single_vs_mixed_batch_exact(setup):
+    """#05: in invariant mode, single-row decode and batched decode produce identical routed
+    experts, reduction order, and greedy tokens on the tiny checkpoint."""
+    _, llm = setup
+    greedy = lambda lg: mx.argmax(lg, axis=-1)  # noqa: E731
+    rng = np.random.default_rng(11)
+    first = [int(t) for t in rng.integers(3, llm.args.vocab_size, 4)]
+
+    # Mixed batch of 4 rows with invariant mode + recorder
+    llm.reset()
+    st, _, _, _ = llm._prefill(PROMPT, False)
+    bs_mix = BT.BatchState(llm.model, st, 4, 8)
+    rec_mix = BT.RoutingRecorder(mode="invariant")
+    toks_mix = list(first)
+    seq_mix = []
+    with BT.routing_recorder_scope(rec_mix):
+        for k in range(4):
+            h, pm, hid = BT.step_begin(llm.model, bs_mix, toks_mix)
+            h, pm = BT.step_layers(llm.model, bs_mix, h, pm, BT.Shared(), hid, 0, len(llm.model.layers),
+                                   invariant=True, step_idx=k, wave_idx=0)
+            toks_mix = np.array(BT.step_end(llm.model, h, pm, sampler=greedy)).tolist()
+            rec_mix.attach_tokens(k, 0, toks_mix)
+            seq_mix.append(toks_mix)
+
+    # Single-row decode for row 0 with invariant mode + recorder
+    llm.reset()
+    st0, _, _, _ = llm._prefill(PROMPT, False)
+    bs_one = BT.BatchState(llm.model, st0, 1, 8)
+    rec_one = BT.RoutingRecorder(mode="invariant")
+    tok0 = [first[0]]
+    seq_one = []
+    with BT.routing_recorder_scope(rec_one):
+        for k in range(4):
+            h, pm, hid = BT.step_begin(llm.model, bs_one, tok0)
+            h, pm = BT.step_layers(llm.model, bs_one, h, pm, BT.Shared(), hid, 0, len(llm.model.layers),
+                                   invariant=True, step_idx=k, wave_idx=0)
+            tok0 = np.array(BT.step_end(llm.model, h, pm, sampler=greedy)).tolist()
+            rec_one.attach_tokens(k, 0, tok0)
+            seq_one.append(tok0[0])
+
+    assert [r[0] for r in seq_mix] == seq_one
+    # Replay row 0 from mixed batch against single-row trace: identical logical experts & tokens.
+    mix_r0 = [r for r in rec_mix.records if r["row"] == 0]
+    assert len(mix_r0) == len(rec_one.records) > 0
+    for a, b in zip(mix_r0, rec_one.records, strict=True):
+        assert a["logical_experts"] == b["logical_experts"]
+        assert a["reduction_order"] == b["reduction_order"]
+        assert a["token_id"] == b["token_id"]
+
+
+@pytest.mark.parametrize("coalesce_mode", ["slots_only", "merge_compute"])
+def test_layer_pipeline_ready_coalesce_matches_single(setup, tmp_path, coalesce_mode):
+    """#26: 2-stage loopback pipeline with ready-wave coalescing + invariant MoE reproduces
+    single-process greedy tokens across all waves."""
+    root, llm = setup
+    greedy = lambda lg: mx.argmax(lg, axis=-1)  # noqa: E731
+    first = [[4, 9, 13], [7, 11, 15], [5, 8, 12], [6, 10, 14]]
+    steps = 5
+    want = []
+    for toks in first:
+        llm.reset()
+        st, _, _, _ = llm._prefill(PROMPT, False)
+        bs = BT.BatchState(llm.model, st, 3, steps + 2)
+        row = []
+        for k in range(steps):
+            h, pm, hid = BT.step_begin(llm.model, bs, toks)
+            h, pm = BT.step_layers(llm.model, bs, h, pm, BT.Shared(), hid, 0, len(llm.model.layers),
+                                   invariant=True, step_idx=k)
+            toks = np.array(BT.step_end(llm.model, h, pm, sampler=greedy)).tolist()
+            row.append(toks)
+        want.append(row)
+
+    out_path = tmp_path / f"coalesce_{coalesce_mode}.npy"
+    job = json.dumps({"prompt": PROMPT, "stages": "0-2,3-5", "first": first, "steps": steps})
+    port = 6110 if coalesce_mode == "slots_only" else 6120
+    worker = str(Path(__file__).resolve().parent / "pipe_worker.py")
+    env = dict(
+        os.environ,
+        PIPE_INVARIANT_MOE="1",
+        PIPE_COALESCE_MODE=coalesce_mode,
+        PIPE_READY_COALESCE_MS="5",
+        PIPE_READY_COALESCE_MAX_WAVES="2",
+    )
+    procs = [subprocess.Popen([sys.executable, worker, str(root), str(r), str(port), str(out_path), job], env=env) for r in range(2)]
+    assert all(p.wait(timeout=300) == 0 for p in procs)
+    assert np.array_equal(np.load(out_path), np.array(want))

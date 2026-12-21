@@ -13,10 +13,34 @@ IP="${3:-10.77.30.1}"
 LABEL="${4:-endpoint}"
 
 if [ "$MODE" = "restore" ]; then
+  REJOIN_BRIDGE=1
+  if [ "${TB_RING_NO_BRIDGE:-0}" = "1" ]; then
+    REJOIN_BRIDGE=0
+  fi
+  for arg in "$@"; do
+    if [ "$arg" = "--no-bridge" ]; then
+      REJOIN_BRIDGE=0
+    fi
+  done
   pkill -f "[t]b_ring_guard_loop" 2>/dev/null || true
   rm -f /tmp/tb_ring_guard_loop.sh /tmp/tb_ring_guard.log
   networksetup -removenetworkservice "Thunderbolt Ring" 2>/dev/null || true
-  echo "  [$LABEL] Restored default Thunderbolt configuration."
+  # On macOS 26, removing the network service leaves a residual L3/IP binding on
+  # $IFACE, causing `ifconfig bridge0 addm $IFACE` to fail with ENOTSUP.
+  ipconfig set "$IFACE" NONE 2>/dev/null || true
+  ifconfig "$IFACE" down 2>/dev/null || true
+  cur_ip=$(ifconfig "$IFACE" 2>/dev/null | awk '/inet /{print $2; exit}')
+  if [ -n "${cur_ip:-}" ]; then
+    ifconfig "$IFACE" -alias "$cur_ip" 2>/dev/null || true
+  fi
+  if [ "$REJOIN_BRIDGE" = "1" ]; then
+    ifconfig bridge0 addm "$IFACE" 2>/dev/null || true
+    ifconfig "$IFACE" up 2>/dev/null || true
+    echo "  [$LABEL] Restored default Thunderbolt configuration ($IFACE rejoined bridge0)."
+  else
+    # Leave $IFACE detached/down (e.g. as a loop-break in a 4-cable ring).
+    echo "  [$LABEL] Cleared Thunderbolt Ring on $IFACE (left detached from bridge0; --no-bridge)."
+  fi
   exit 0
 fi
 

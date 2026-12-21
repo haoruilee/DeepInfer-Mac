@@ -60,6 +60,14 @@ class PromptPages:
     @staticmethod
     def _copy(kv, start, end):
         page = kv.span(start, end)
+        if hasattr(page, "qk"):
+            page.qk = {i: mx.contiguous(x) for i, x in page.qk.items()}
+            page.qv = {i: mx.contiguous(x) for i, x in page.qv.items()}
+            nbytes = sum(x.nbytes for cache in (page.qk, page.qv) for x in cache.values())
+            return page, nbytes
+        if hasattr(page, "q8_layer"):
+            nbytes = sum(x.nbytes for i in getattr(page, "_pages", {}) for x in page.q8_layer(i))
+            return page, nbytes
         page.k = {i: mx.contiguous(x) for i, x in page.k.items()}
         page.v = {i: mx.contiguous(x) for i, x in page.v.items()}
         nbytes = sum(x.nbytes for cache in (page.k, page.v) for x in cache.values())
@@ -67,7 +75,13 @@ class PromptPages:
 
     def _insert(self, key, page, nbytes, first=None):
         if page is not None:
-            mx.eval(*page.k.values(), *page.v.values())
+            if hasattr(page, "qk"):
+                mx.eval(*page.qk.values(), *page.qv.values())
+            elif hasattr(page, "q8_layer"):
+                for i in getattr(page, "_pages", {}):
+                    mx.eval(*page.q8_layer(i))
+            else:
+                mx.eval(*page.k.values(), *page.v.values())
         self.next_id += 1
         self.pages[key] = self.next_id, page, nbytes, first
         self.used += nbytes
@@ -107,6 +121,19 @@ class PromptPages:
         return ids
 
     def restore(self, pages):
+        if hasattr(pages[0], "qk"):
+            def join_q(field):
+                return {i: mx.concatenate([getattr(p, field)[i] for p in pages], axis=2)
+                        for i in getattr(pages[0], field)}
+            return type(pages[0])(sum(page.length for page in pages), join_q("qk"), join_q("qv"), pages[0].dim)
+        if hasattr(pages[0], "q8_layer"):
+            from .paged_attention import QuantizedPrefixKV
+
+            layers = list(getattr(pages[0], "_pages", {}))
+            qk = {i: mx.concatenate([p.q8_layer(i)[0] for p in pages], axis=2) for i in layers}
+            qv = {i: mx.concatenate([p.q8_layer(i)[1] for p in pages], axis=2) for i in layers}
+            return QuantizedPrefixKV(sum(page.length for page in pages), qk, qv, pages[0].dim)
+
         def join(field):
             return {i: mx.concatenate([getattr(p, field)[i] for p in pages], axis=2)
                     for i in getattr(pages[0], field)}

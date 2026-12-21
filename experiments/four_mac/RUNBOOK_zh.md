@@ -287,4 +287,4 @@ PY
 
 最后给用户四部分摘要：P0/P1 完成情况；与旧版本和竞品相比的真实加速比；哪个指标限制当前极限、下一步值得改什么；GitHub commit 和数据位置。
 
-**交接入口：** 运行目录见 `experiments/results/four_mac/current-run.txt`；[通用 CLI 与数据格式](README.md)；[近期真实实验总记录](../../paper/logs/night18/README.md)；[当前 SSD 续写实验](../../paper/logs/dec18-ssd-decode/README.md)。
+**交接入口：** 运行目录见 `experiments/results/four_mac/current-run.txt`；[下一代 W1–W5 四机验收手册](NEXT_GEN_RUNBOOK_zh.md)；[通用 CLI 与数据格式](README.md)；[近期真实实验总记录](../../paper/logs/night18/README.md)；[当前 SSD 续写实验](../../paper/logs/dec18-ssd-decode/README.md)。

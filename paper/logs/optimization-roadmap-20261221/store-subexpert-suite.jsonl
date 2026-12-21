@@ -1,0 +1,3 @@
+{"suite": "item23_cache_policy", "arm": "cycle", "steps": 32, "seconds": 9.019786915974692, "ms_per_token": 281.8683411242091, "bytes": 23664918528, "hits": 3372, "misses": 8916, "gb_s": 2.6236671385315904, "git_head": "f21e2ae"}
+{"suite": "item23_cache_policy", "arm": "cycle_anchors", "steps": 32, "seconds": 8.048057457897812, "ms_per_token": 251.50179555930663, "bytes": 23845404672, "hits": 3304, "misses": 8984, "gb_s": 2.9628770416642283, "git_head": "f21e2ae"}
+{"suite": "item23_cache_policy", "arm": "cost", "steps": 32, "seconds": 8.476911708014086, "ms_per_token": 264.9034908754402, "bytes": 23983423488, "hits": 3252, "misses": 9036, "gb_s": 2.8292642785610274, "git_head": "f21e2ae"}

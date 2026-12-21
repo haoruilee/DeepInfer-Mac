@@ -151,6 +151,16 @@ class QwenLinear:
     def __call__(self, x: mx.array) -> mx.array:
         return _qwen_linear(x, self.w, self.s, self.b)
 
+    def short_prefill(self, x: mx.array, rows: int) -> mx.array:
+        """PR #18: keep each prompt's Q4 projection shape while batching attention on M5."""
+        if self.s is None or self.b is None:
+            return self(x)
+        if x.shape[-1] <= 2048 and self.w.shape[0] < 512:
+            grouped = x.reshape(rows, -1, x.shape[-1])
+            out = _qwen_linear(grouped, self.w[None], self.s[None], self.b[None])
+            return out.reshape(x.shape[0], -1)
+        return mx.concatenate([self(part) for part in mx.split(x, rows, axis=0)])
+
 
 class MmapExpertReader:
     """OS `mmap` baseline (`Prima.cpp` / `llama.cpp` paradigm): maps `.bin` files directly into
@@ -314,6 +324,11 @@ def _resident_decode_front(h, weight, projection, cuts, q_norm, k_norm, offsets,
     return q, k, v.reshape(h.shape[0], k.shape[1], 1, 128)
 
 
+@lru_cache(maxsize=1)
+def _m5_short_prefill_limit() -> int:
+    return 32 if mx.device_info().get("device_name", "").startswith("Apple M5") else 0
+
+
 class QwenGQA:
     """Standard Grouped-Query Attention with Qwen3 per-head RMSNorm (`q_norm`, `k_norm`) and RoPE."""
 
@@ -374,10 +389,13 @@ class QwenGQA:
             grid=(pairs, 1, 1), threadgroup=(min(256, pairs), 1, 1),
             output_shapes=[x.shape], output_dtypes=[x.dtype])[0]
 
-    def _prefill_qkv(self, x, rows, offset):
+    def _prefill_qkv(self, x, rows, offset, *, per_prompt: bool = False):
         a = self.a
         L = x.shape[0] // rows
-        q, k, v = self.project_qkv(x)
+        if per_prompt:
+            q, k, v = (p.short_prefill(x, rows) for p in (self.q_proj, self.k_proj, self.v_proj))
+        else:
+            q, k, v = self.project_qkv(x)
         q = q.reshape(rows, L, a.n_heads, a.head_dim)
         q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
         k = k.reshape(rows, L, a.n_kv_heads, a.head_dim)
@@ -386,12 +404,20 @@ class QwenGQA:
         return self._rotate(q, offset), self._rotate(k, offset), v
 
     def prefill_seq(self, x: mx.array, rows: int = 1, *, past=None, keep_append=False,
-                    fork_mask=None) -> tuple[mx.array, mx.array, mx.array]:
+                    fork_mask=None, q8_slabs=None, q8_q_tile: int = 8) -> tuple[mx.array, mx.array, mx.array]:
         """Causal prefill of equal-length sequences; only projections see flattened rows."""
         a = self.a
         L = x.shape[0] // rows
+        if q8_slabs is not None:
+            offset = sum(sk.shape[2] for sk, _ in q8_slabs)
+            q, k, v = self._prefill_qkv(x, rows, offset)
+            o = Q8.direct_read_q8_prefill(q, k, v, q8_slabs, q_tile=q8_q_tile)
+            o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
+            return self.o_proj(o), k, v
         offset = 0 if past is None else past[0].shape[2]
-        q, k, v = self._prefill_qkv(x, rows, offset)
+        # PR #18: avoid crossing MLX M5 QMV/QMM boundary when flattening short prompts.
+        per_prompt = rows > 1 and fork_mask is None and L <= _m5_short_prefill_limit()
+        q, k, v = self._prefill_qkv(x, rows, offset, per_prompt=per_prompt)
         if fork_mask is not None:
             # Pack the query rows along time, not the batch axis: every
             # branch can address the same prefix, with private causal tails.
@@ -411,7 +437,8 @@ class QwenGQA:
         mask = "causal" if L > 1 else None
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
         o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
-        return self.o_proj(o), append_k if keep_append else k, append_v if keep_append else v
+        out = self.o_proj.short_prefill(o, rows) if per_prompt else self.o_proj(o)
+        return out, append_k if keep_append else k, append_v if keep_append else v
 
     def verify_block(self, x, k_cache, v_cache, position):
         """Causal attention over a tentative block written into free KV slots."""
@@ -1018,7 +1045,137 @@ def _route_sorted_eight(logits, slots, normalize):
         output_dtypes=[mx.float32, mx.uint32, mx.uint32, mx.uint32])
 
 
-def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *, decode=False):
+def _qwen_env_flag(name: str) -> bool:
+    import os
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def make_qwen_replay_record(
+    *,
+    mode: str,
+    step: int,
+    layer: int,
+    layer_key: str,
+    row: int,
+    logical_experts: list[int],
+    route_weights: list[float],
+    physical_slots: list[int],
+    gather_qmm_shape: list[int] | None,
+    reduction_order: list[list[int]],
+    top2_logit_margin: float | None = None,
+    boundary_logit_margin: float | None = None,
+    wave: int = 0,
+    token_id: int | None = None,
+) -> dict:
+    """Build schema-v1 #05 routing-replay JSONL record matching DeepSeek `batch.py`."""
+    return {
+        "schema_version": 1,
+        "model_family": "qwen",
+        "mode": mode,
+        "step": int(step),
+        "layer": int(layer),
+        "layer_key": str(layer_key),
+        "row": int(row),
+        "wave": int(wave),
+        "logical_experts": [int(x) for x in logical_experts],
+        "route_weights": [float(x) for x in route_weights],
+        "physical_slots": [int(x) for x in physical_slots],
+        "gather_qmm_shape": [int(x) for x in gather_qmm_shape] if gather_qmm_shape is not None else None,
+        "reduction_order": [[int(e), int(rk)] for e, rk in reduction_order],
+        "top2_logit_margin": float(top2_logit_margin) if top2_logit_margin is not None else None,
+        "boundary_logit_margin": float(boundary_logit_margin) if boundary_logit_margin is not None else None,
+        "token_id": int(token_id) if token_id is not None else None,
+    }
+
+
+def _resident_ffn_invariant(h, logits, slots, k, normalize, projections, residual=None,
+                            *, recorder=None, step=0, layer=0, layer_key="L00", wave=0):
+    """Batch-invariant resident MoE (#05): `sorted_indices=False` + canonical `(expert, rank)` f32 sum."""
+    w, idx = _route_topk(logits, k, normalize)
+    rows = h.shape[0]
+    gate, up, down = projections
+    # Run unsorted physical-slot gather_qmm so batch size/order/slot layout cannot alter tiling.
+    rhs = slots[idx]
+    xr = h[:, None, None, :]
+    if up is None:
+        gu = mx.gather_qmm(
+            xr, *gate[:3], rhs_indices=rhs, transpose=True,
+            group_size=F.GROUP, bits=gate[3], sorted_indices=False,
+        )
+        g, u = mx.split(gu, 2, axis=-1)
+        act = (mx.sigmoid(g) * g * u).astype(h.dtype)
+    else:
+        g = mx.gather_qmm(
+            xr, *gate[:3], rhs_indices=rhs, transpose=True,
+            group_size=F.GROUP, bits=gate[3], sorted_indices=False,
+        )
+        u = mx.gather_qmm(
+            xr, *up[:3], rhs_indices=rhs, transpose=True,
+            group_size=F.GROUP, bits=up[3], sorted_indices=False,
+        )
+        act = (mx.sigmoid(g) * g * u).astype(h.dtype)
+    pair_out = mx.gather_qmm(
+        act, *down[:3], rhs_indices=rhs, transpose=True,
+        group_size=F.GROUP, bits=down[3], sorted_indices=False,
+    ).squeeze(2).astype(mx.float32)
+
+    idx_np = np.asarray(idx, dtype=np.int32)
+    w_np = np.asarray(w.astype(mx.float32), dtype=np.float32)
+    rhs_np = np.asarray(rhs, dtype=np.int32)
+    p_np = np.asarray(pair_out, dtype=np.float32)
+    out_np = np.zeros((rows, h.shape[-1]), dtype=np.float32)
+    logits_np = np.asarray(logits.astype(mx.float32), dtype=np.float32) if recorder is not None else None
+    for r in range(rows):
+        # Canonical ascending (logical_expert, original_route_rank) accumulation order.
+        order = sorted(range(k), key=lambda rk: (int(idx_np[r, rk]), rk))
+        acc = out_np[r]
+        for rk in order:
+            acc += p_np[r, rk] * w_np[r, rk]
+        if recorder is not None:
+            sorted_l = np.sort(logits_np[r])[::-1]
+            top2_m = float(sorted_l[0] - sorted_l[1]) if len(sorted_l) >= 2 else None
+            bnd_m = float(sorted_l[k - 1] - sorted_l[k]) if len(sorted_l) > k else None
+            recorder(make_qwen_replay_record(
+                mode="invariant",
+                step=step,
+                layer=layer,
+                layer_key=layer_key,
+                row=r,
+                wave=wave,
+                logical_experts=idx_np[r].tolist(),
+                route_weights=w_np[r].tolist(),
+                physical_slots=rhs_np[r].tolist(),
+                gather_qmm_shape=[rows * k, 1, int(h.shape[-1])],
+                reduction_order=[[int(idx_np[r, rk]), rk] for rk in order],
+                top2_logit_margin=top2_m,
+                boundary_logit_margin=bnd_m,
+            ))
+    out = mx.array(out_np, dtype=mx.float32)
+    if residual is not None:
+        out = out + residual.astype(mx.float32)
+    return out.astype(h.dtype)
+
+
+def _resident_ffn(h, logits, slots, k, normalize, projections, residual=None, *, decode=False,
+                  invariant: bool | None = None, grouped_helper: bool | None = None,
+                  recorder=None, step: int = 0, layer: int = 0, layer_key: str = "L00", wave: int = 0):
+    use_inv = _qwen_env_flag("QWEN_INVARIANT_MOE") if invariant is None else bool(invariant)
+    if use_inv:
+        return _resident_ffn_invariant(
+            h, logits, slots, k, normalize, projections, residual=residual,
+            recorder=recorder, step=step, layer=layer, layer_key=layer_key, wave=wave,
+        )
+    use_grp = _qwen_env_flag("DEEPINFER_QWEN_GROUPED_FFN") if grouped_helper is None else bool(grouped_helper)
+    if use_grp and h.shape[0] >= 8:
+        from deepinfer_mac.expert_control import resident_moe_grouped_ffn
+
+        w, idx = _route_topk(logits, k, normalize)
+        gate, up, down = projections
+        rhs = slots[idx]
+        out, _info = resident_moe_grouped_ffn(
+            h, rhs, w, gate, down, p_up=up, residual=residual, group_size=F.GROUP
+        )
+        return out
     if ((h.shape[0] == 16 or (decode and 9 <= h.shape[0] <= 32))
             and h.shape[1] == 2048 and h.dtype == mx.bfloat16 and k == 8 and logits.shape[-1] == 128):
         gate, up, down = projections
@@ -1130,14 +1287,28 @@ def _projection_window(projections, lo, hi):
 
 
 class _ActivationForecast:
-    """Calibrate a next-layer router's score margin using its actual routes."""
+    """Calibrate a next-layer router's score margin using its actual routes.
 
-    def __init__(self):
+    Opt-in Phase 4 hook (`use_adaptive=True` or `DEEPINFER_ADAPTIVE_PREFETCH=1`)
+    delegates to `deepinfer_mac.expert_control.AdaptiveForecastController` (#04).
+    """
+
+    def __init__(self, *, use_adaptive: bool | None = None, layer_key: str = "L00", controller=None):
         self.margin = 0.15
         self.pending = None
         self.predicted = self.matched = 0
+        self.layer_key = layer_key
+        self.use_adaptive = _qwen_env_flag("DEEPINFER_ADAPTIVE_PREFETCH") if use_adaptive is None else bool(use_adaptive)
+        self._controller = controller
+        if self.use_adaptive and self._controller is None:
+            from deepinfer_mac.expert_control import AdaptiveForecastController
 
-    def propose(self, scores, topk, limit):
+            self._controller = AdaptiveForecastController()
+
+    def propose(self, scores, topk, limit, *, store=None, ahead: int = 1):
+        if self.use_adaptive and self._controller is not None:
+            plan = self._controller.propose(self.layer_key, scores, topk, limit, store=store, ahead=ahead)
+            return plan.ids, plan.all_ranked
         order = np.argsort(-scores, kind="stable")
         rank = order[:topk]
         if topk == len(order):
@@ -1148,7 +1319,20 @@ class _ActivationForecast:
         self.pending = rank, gaps, width
         return rank[:width].tolist(), rank.tolist()
 
-    def observe(self, actual):
+    def observe(self, actual, *, wait_s: float = 0.0, lead_s: float = 0.0,
+                absorbed_bytes: int = 0, wasted_bytes: int = 0):
+        if self.use_adaptive and self._controller is not None:
+            self._controller.observe(
+                self.layer_key, actual,
+                wait_s=wait_s, lead_s=lead_s,
+                absorbed_bytes=absorbed_bytes, wasted_bytes=wasted_bytes,
+            )
+            st = self._controller.snapshot()["layers"].get(self.layer_key)
+            if st is not None:
+                self.predicted = st["predicted"]
+                self.matched = st["matched"]
+                self.margin = st["margin"]
+            return
         if self.pending is None:
             return
         rank, gaps, width = self.pending
@@ -1579,6 +1763,7 @@ class QwenSlabModel:
             st = ExpertStore(self.root, budget_bytes=budget_bytes, threads=8, max_request=max_req, pack_gate_up=self.a.is_moe)
             if len(keys) < len(st.layouts):
                 st.replan_for_keys(keys, max_batch=16 if self.a.is_moe else 2)
+            _attach_remote_donor(st)
             self.store = st
 
         self.layers: dict[int, QwenSlabLayer] = {}
@@ -1780,6 +1965,27 @@ class SeqKV:
         """A standalone token range; concatenate only if it crosses the base boundary."""
         parts = [(k, v, max(lo, start)-lo, min(hi, stop)-lo)
                  for lo, hi, k, v in self.segments() if lo < stop and start < hi]
+        if self.base is not None and (hasattr(self.base, "qk") or hasattr(self.base, "q8_layer")):
+            from deepinfer_mac.paged_attention import QuantizedPrefixKV
+            from deepinfer_mac.qwen_quantized_kv import quantize_pair
+
+            qk_slices, qv_slices = [], []
+            for k, v, lo, hi in parts:
+                sample = next(iter(k.values()), None)
+                if sample is not None and sample.dtype == mx.uint32:
+                    qk_slices.append({i: mx.contiguous(x[:, :, lo:hi]) for i, x in k.items()})
+                    qv_slices.append({i: mx.contiguous(x[:, :, lo:hi]) for i, x in v.items()})
+                else:
+                    qks, qvs = {}, {}
+                    for i in k:
+                        qks[i], qvs[i] = quantize_pair(k[i][:, :, lo:hi], v[i][:, :, lo:hi])
+                    qk_slices.append(qks)
+                    qv_slices.append(qvs)
+            qk = qk_slices[0] if len(qk_slices) == 1 else {
+                i: mx.concatenate([s[i] for s in qk_slices], axis=2) for i in qk_slices[0]}
+            qv = qv_slices[0] if len(qv_slices) == 1 else {
+                i: mx.concatenate([s[i] for s in qv_slices], axis=2) for i in qv_slices[0]}
+            return QuantizedPrefixKV(stop - start, qk, qv, self.base.dim)
         caches = []
         for j in range(2):
             slices = []
@@ -1950,6 +2156,25 @@ class RollingKVState:
         mx.eval(*self.k_cache.values(), *self.v_cache.values())
         self.peak_bytes = max(self.peak_bytes, self.nbytes())
 
+    def _q8_keep_holes_ok(self, kept_count: int, arriving_count: int, cap: int) -> bool:
+        """Issue #12#19: skip Q8 shrink+regrow copies when gaps are small and occupancy >= 75%.
+
+        Strict guards: opt-in `DEEPINFER_Q8_KEEP_HOLES=1`, Q8 cache, no new rows this step,
+        unchanged time capacity, occupancy >= 75%, and total dead hole bytes <= 2 MiB.
+        """
+        if self.kv_bits != 8 or arriving_count != 0 or cap != self.max_cap or self.capacity <= 0:
+            return False
+        if not _qwen_env_flag("DEEPINFER_Q8_KEEP_HOLES"):
+            return False
+        holes = self.capacity - kept_count
+        if holes <= 0 or kept_count * 4 < self.capacity * 3:
+            return False
+        hole_bytes = (
+            2 * (self.hi - self.lo) * holes * self.a.n_kv_heads
+            * self.max_cap * self.width * self.dtype.size
+        )
+        return hole_bytes <= (2 << 20)
+
     def rebind(self, sources, positions, *, consume=()):
         """Bind old logical row indices and fresh SeqKV objects; return slot order."""
         consume = set(consume)
@@ -1973,7 +2198,9 @@ class RollingKVState:
             occupied = set(kept.values())
             free = iter(j for j in range(self.capacity) if j not in occupied)
             assigned.update((j, next(free)) for j in arriving)
-            compact = len(_contiguous_runs(sorted(assigned.values()))) > 4
+            runs = len(_contiguous_runs(sorted(assigned.values())))
+            if runs > 4 and not self._q8_keep_holes_ok(len(kept), len(arriving), cap):
+                compact = True
         stream_alloc = False
         if compact:
             order = sorted(kept, key=kept.get) + list(arriving)
@@ -2222,7 +2449,11 @@ def step_stage_wave(
             ws.k_cache[i],
             ws.v_cache[i],
             pos,
-            prefix=prefix.layer(i) if prefix is not None else None,
+            prefix=(
+                (prefix.q8_layer(i) if hasattr(prefix, "q8_layer") and ws.k_cache[i].dtype == mx.uint32 else prefix.layer(i))
+                if prefix is not None
+                else None
+            ),
         )
         h = h + ao
         normed = mx.fast.rms_norm(h, lay.post_norm, a.rms_norm_eps)
@@ -2342,8 +2573,13 @@ def _single_step(plan, ws, h, a):
         pos = RaggedCursor(pos, a.n_kv_heads)
     prefix = ws.prefix if isinstance(pos, PageCursor) else None
     for i, layer, slots, projections in plan:
+        p_layer = (
+            (prefix.q8_layer(i) if hasattr(prefix, "q8_layer") and ws.k_cache[i].dtype == mx.uint32 else prefix.layer(i))
+            if prefix is not None
+            else None
+        )
         attention = layer.attn.resident_decode_step(h, layer.in_norm, ws.k_cache[i], ws.v_cache[i], pos,
-                                                    prefix=prefix.layer(i) if prefix is not None else None)
+                                                    prefix=p_layer)
         h = layer.resident_single_decode(h, attention, slots, projections)
     ws.advance()
     return h
@@ -2390,15 +2626,82 @@ def _decode_steps(model, ws, slots, token, count):
 
 
 def _extend_resident(model, slots, ids, past=None, *, route_sample=None, split_prefix=False,
-                     reclaim_private=False):
-    """Append a causal block. Reclaim the old layers only in a private prefill."""
+                     reclaim_private=False, q8_mode=None, q8_q_tile: int = 8,
+                     q8_slab_tokens: int = 4096, q8_ledger=None):
+    """Append a causal block. Reclaim the old layers only in a private prefill.
+
+    When `q8_mode` is `"paged_write"` (#02) or `"direct_read"` (#02 + #06), stores
+    history in an incremental 64-token `PagedQ8PrefixKV` with COW tail semantics and
+    atomic visible-length commit. Default `q8_mode=None` preserves the BF16 path.
+    """
+    from deepinfer_mac.paged_attention import PagedQ8PrefixKV
+
+    if isinstance(past, PagedQ8PrefixKV) and q8_mode is None:
+        q8_mode = "direct_read"
     length = (past.length if past else 0) + len(ids)
+    eps = model.a.rms_norm_eps
+
+    if q8_mode in ("paged_write", "direct_read"):
+        created = False
+        if past is None:
+            kv = PagedQ8PrefixKV(model.a.head_dim, ledger=q8_ledger, slab_tokens=q8_slab_tokens)
+            created = True
+        elif isinstance(past, PagedQ8PrefixKV):
+            kv = past.fork() if split_prefix else past
+            created = split_prefix
+        else:
+            # Upgrade an existing BF16/QuantizedPrefixKV history into paged Q8.
+            kv = PagedQ8PrefixKV(model.a.head_dim, ledger=q8_ledger, slab_tokens=q8_slab_tokens)
+            created = True
+            for i in model.layers:
+                if hasattr(past, "q8_layer"):
+                    qk_i, qv_i = past.q8_layer(i)
+                    kv.append_q8_layer(i, qk_i, qv_i)
+                else:
+                    pk_i, pv_i = past.layer(i)
+                    kv.append_bf16_layer(i, pk_i, pv_i)
+            kv.commit(past.length)
+        h = model.embed(ids)
+        try:
+            for i, layer in model.layers.items():
+                normed_in = mx.fast.rms_norm(h, layer.in_norm, eps)
+                if kv.length > 0 and q8_mode == "direct_read":
+                    slabs = kv.q8_slab_chunks(i)
+                    attn, key, value = layer.attn.prefill_seq(
+                        normed_in, q8_slabs=slabs, q8_q_tile=q8_q_tile
+                    )
+                else:
+                    history = kv.layer(i) if kv.length > 0 else None
+                    attn, key, value = layer.attn.prefill_seq(
+                        normed_in, past=history, keep_append=True
+                    )
+                    del history
+                h = h + attn
+                normed = mx.fast.rms_norm(h, layer.post_norm, eps)
+                if route_sample is not None and i in (0, 8, 16, 24):
+                    logits = layer.gate(normed)
+                    route_sample.append(_route_topk(logits[-16:], model.a.top_k, False)[1])
+                    indices, projections = layer.resident_projections(normed, slots[i])
+                    h = h + _resident_ffn(
+                        normed, logits, indices, model.a.top_k, model.a.norm_topk_prob, projections
+                    )
+                else:
+                    h = h + layer.resident_ffn(normed, slots[i])
+                nk, nv = kv.append_bf16_layer(i, key, value)
+                del key, value
+                mx.eval(h, nk, nv)
+            kv.commit(length)
+        except Exception:
+            if created:
+                kv.cancel()
+            raise
+        return h, kv
+
     if reclaim_private and not split_prefix:
         kv = past
     else:
         kv = SeqKV(length, {}, {}, base=past if split_prefix else None)
     h = model.embed(ids)
-    eps = model.a.rms_norm_eps
     for i, layer in model.layers.items():
         history = past.layer(i) if past else None
         attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps),
@@ -2433,17 +2736,21 @@ def _fork_resident(model, slots, prefix, suffixes, *, pack_shared_prefix=False):
         pos = mx.arange(rows * width)
         tail = (pos[:, None] // width == pos[None, :] // width) & (pos[:, None] >= pos[None, :])
         mask = mx.concatenate((mx.ones((rows * width, prefix.length), mx.bool_), tail), axis=1)
+    quantized_prefix = hasattr(prefix, "qk") or hasattr(prefix, "q8_layer")
     for i, layer in model.layers.items():
         history = prefix.layer(i)
         if mask is None:
             history = tuple(mx.broadcast_to(x, (rows, *x.shape[1:])) for x in history)
         attn, key, value = layer.attn.prefill_seq(mx.fast.rms_norm(h, layer.in_norm, eps), rows,
                                                  past=history, keep_append=True, fork_mask=mask)
+        del history
         for row, n in enumerate(lengths):
             blocks[row].k[i] = key[row:row+1, :, :n].astype(mx.bfloat16)
             blocks[row].v[i] = value[row:row+1, :, :n].astype(mx.bfloat16)
         h = h + attn
         h = h + layer.resident_ffn(mx.fast.rms_norm(h, layer.post_norm, eps), slots[i])
+        if quantized_prefix:
+            mx.eval(h, *(b.k[i] for b in blocks), *(b.v[i] for b in blocks))
     last = mx.array([r * width + n - 1 for r, n in enumerate(lengths)])
     return h[last], blocks
 
@@ -2498,22 +2805,33 @@ class StreamLookupStats:
 class _SSDProposalCost:
     """Choose a neural proposal by useful tokens per streamed expert sweep.
 
-    Expert unions grow sublinearly with the number of tentative inputs.
-    Fit their marginal time cost online, and calibrate the draft's token
-    confidence against the target's observed matching prefix.
+    Opt-in Phase 4 hook (`use_controller=True` or `DEEPINFER_SPEC_COST_CONTROLLER=1`)
+    delegates to `deepinfer_mac.expert_control.SpeculativeCostController` (#17).
     """
 
-    def __init__(self, moe=True):
+    def __init__(self, moe=True, *, use_controller: bool | None = None, controller=None):
         self.alpha = 0.55 if moe else 0.1
         self.draft_cost = 0.04
         self.seen = np.zeros(10, dtype=np.int64)
         self.hits = np.zeros(10, dtype=np.int64)
+        self.use_controller = (
+            _qwen_env_flag("DEEPINFER_SPEC_COST_CONTROLLER")
+            if use_controller is None
+            else bool(use_controller)
+        )
+        self._controller = controller
+        if self.use_controller and self._controller is None:
+            from deepinfer_mac.expert_control import SpeculativeCostController
+
+            self._controller = SpeculativeCostController(moe=moe)
 
     @staticmethod
     def _bin(probability):
         return min(9, int(probability * 10))
 
     def probability(self, confidence):
+        if self._controller is not None:
+            return self._controller.probability(confidence)
         i = self._bin(confidence)
         return (4 * confidence + self.hits[i]) / (4 + self.seen[i])
 
@@ -2521,7 +2839,9 @@ class _SSDProposalCost:
     def _union_increment(index):
         return 1 / (1 + 0.18 * index)
 
-    def permits(self, confidence, previous):
+    def permits(self, confidence, previous, *, mode: str = "neural"):
+        if self._controller is not None:
+            return self._controller.permits(confidence, previous, mode=mode)
         useful, survival, cost = 1.0, 1.0, 1.0
         for i, p in enumerate(previous):
             survival *= self.probability(p)
@@ -2533,6 +2853,11 @@ class _SSDProposalCost:
         return (useful + extra) / next_cost > margin * useful / cost
 
     def observe(self, probabilities, matched, verify_seconds, draft_seconds, direct_seconds):
+        if self._controller is not None:
+            self._controller.observe(probabilities, matched, verify_seconds, draft_seconds, direct_seconds)
+            self.alpha = self._controller.alpha
+            self.draft_cost = self._controller.draft_cost
+            return
         for i, p in enumerate(probabilities[:matched+1]):
             b = self._bin(p)
             self.seen[b] += 1
@@ -2542,6 +2867,17 @@ class _SSDProposalCost:
         draft = draft_seconds / (len(probabilities) * direct_seconds)
         self.alpha = 0.75 * self.alpha + 0.25 * alpha
         self.draft_cost = 0.75 * self.draft_cost + 0.25 * draft
+
+    def observe_round(self, acct):
+        if self._controller is not None:
+            self._controller.observe_round(acct)
+            self.alpha = self._controller.alpha
+            self.draft_cost = self._controller.draft_cost
+
+    def summary(self):
+        if self._controller is not None:
+            return self._controller.summary()
+        return {"alpha": self.alpha, "draft_cost": self.draft_cost}
 
 
 def _verify_streamed_block(model, ws, ids):
@@ -3148,6 +3484,28 @@ def dump_bench_tokens(prefix, meta, *, first=None, tokens=None):
     return str(path)
 
 
+def _attach_remote_donor(store: ExpertStore) -> None:
+    """Attach optional L2 peer-RAM donor pool specified by `PIPE_REMOTE_DONOR=host:port`."""
+    spec = os.environ.get("PIPE_REMOTE_DONOR", "").strip()
+    if not spec or not hasattr(store, "attach_remote"):
+        return
+    from deepinfer_mac.remote_slab import RemoteExpertClient  # noqa: E402
+
+    host, port_s = spec.rsplit(":", 1)
+    port = int(port_s)
+    client = RemoteExpertClient(host, port)
+    store.attach_remote(client, own=True)
+    print(f"[remote_slab] attached donor {host}:{port} ({len(client._directory)} entries)", flush=True)
+
+
+def _store_extra_breakdown(st0: dict, st1: dict) -> dict[str, int]:
+    return {
+        k: int(st1[k] - st0.get(k, 0))
+        for k in ("shield_hits", "ssd_bytes", "remote_hits", "remote_bytes", "remote_fallbacks")
+        if k in st1
+    }
+
+
 def cmd_single(args) -> dict:
     slab_dir = Path(args.slab_dir)
     os.environ["DEEPINFER_CACHE_POLICY"] = args.policy
@@ -3176,6 +3534,8 @@ def cmd_single(args) -> dict:
         hit_first=bool(args.hit_first),
         readahead=args.readahead,
     )
+    import atexit
+    atexit.register(model.close)
 
     t0 = time.perf_counter()
     flat_ids = [tid for p in prompts for tid in p]
@@ -3302,6 +3662,7 @@ def cmd_single(args) -> dict:
             "resident_hit_pct": round(100.0 * r_hits / tot_req, 2),
             "async_prefetch_hit_pct": round(100.0 * p_hits / tot_req, 2),
             "blocking_miss_pct": round(100.0 * d_miss / tot_req, 2),
+            **_store_extra_breakdown(st0, st1),
         },
         "joules_per_token": round(bw_mean / tok_s_h2, 4) if bw_mean > 0 and tok_s_h2 > 0 else None,
         "peak_gb": round(peak_gb, 3),
@@ -3396,6 +3757,8 @@ def cmd_pipe(args) -> dict:
         hit_first=bool(args.hit_first),
         readahead=args.readahead,
     )
+    import atexit
+    atexit.register(model.close)
     a = model.a
     mesh = BT.Mesh(rank, hosts, port=args.port)
 
@@ -3725,6 +4088,18 @@ def cmd_pipe(args) -> dict:
             t_s0 = time.perf_counter()
 
             nxt_w = (w + 1) % waves
+            if args.schedule == "shadow" or os.environ.get("PIPE_SHADOW_COHORT", "0") == "1":
+                partner = (w ^ 1) if (w ^ 1) < waves else nxt_w
+                # Prefer the immediate successor wave in the ring so experts loaded during `w`
+                # stay shielded in the slab for `nxt_w`'s pass without stalling `w`.
+                # `partner = w ^ 1` is only a fallback for layer keys missing from `nxt_w`
+                # (kept to preserve W3 replay parity).
+                shield_routes = dict(wave_states[nxt_w].last_ids)
+                if partner != nxt_w:
+                    for lk, lids in wave_states[partner].last_ids.items():
+                        if lk not in shield_routes:
+                            shield_routes[lk] = lids
+                model.store.set_wave_shield(shield_routes)
             first_l_key = f"L{lo_r:02d}"
             nxt_w_ids = wave_states[nxt_w].last_ids.get(first_l_key, [0] if not a.is_moe else None)
             h = step_stage_wave(model, wave_states[w], h, next_wave_first_ids=nxt_w_ids)
@@ -3821,6 +4196,7 @@ def cmd_pipe(args) -> dict:
             "resident_hit_pct": round(100.0 * r_hits / tot_req, 2),
             "async_prefetch_hit_pct": round(100.0 * p_hits / tot_req, 2),
             "blocking_miss_pct": round(100.0 * d_miss / tot_req, 2),
+            **_store_extra_breakdown(st_decode0, st_decode1),
         },
         "tb4_network": {
             "decode_sent_mb": round(decode_wire_bytes / 1e6, 3),
@@ -3942,7 +4318,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pip.add_argument("--prompts", type=int, default=16)
     p_pip.add_argument("--prompt-len", type=int, default=32)
     p_pip.add_argument("--cache-gb", type=float, default=0.60)
-    p_pip.add_argument("--schedule", choices=["wave", "flexgen"], default="wave")
+    p_pip.add_argument("--schedule", choices=["wave", "shadow", "flexgen"], default="wave")
     p_pip.add_argument("--io-mode", choices=["fnocache", "mmap"], default="fnocache")
     p_pip.add_argument("--policy", choices=["cycle", "lru"], default="cycle")
     p_pip.add_argument("--page-cache", type=int, default=0)

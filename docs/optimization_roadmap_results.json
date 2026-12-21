@@ -1,0 +1,273 @@
+{
+  "git_baseline": "2a4123d",
+  "git_acceptance": "f21e2ae",
+  "git_fixes": [
+    "d41b4e2",
+    "4b65189",
+    "6ac6dd8",
+    "6d49255"
+  ],
+  "item01": {
+    "16K": {
+      "tiled": {
+        "median_ms": 14.582,
+        "peak_mib": 282.17,
+        "exact": true
+      },
+      "block": {
+        "median_ms": 14.067,
+        "peak_mib": 16.11,
+        "exact": true
+      },
+      "chunked": {
+        "median_ms": 14.898,
+        "peak_mib": 282.17,
+        "exact": true
+      },
+      "chunked_online": {
+        "median_ms": 14.892,
+        "peak_mib": 282.17,
+        "exact": true
+      },
+      "default": {
+        "median_ms": 14.887,
+        "peak_mib": 282.17,
+        "exact": true
+      }
+    },
+    "16-row": {
+      "tiled": {
+        "median_ms": 13.822,
+        "peak_mib": 252.39,
+        "exact": true
+      },
+      "block": {
+        "median_ms": 13.855,
+        "peak_mib": 62.64,
+        "exact": true
+      },
+      "chunked": {
+        "median_ms": 15.978,
+        "peak_mib": 250.34,
+        "exact": true
+      },
+      "chunked_online": {
+        "median_ms": 16.008,
+        "peak_mib": 143.93,
+        "exact": true
+      },
+      "default": {
+        "median_ms": 16.275,
+        "peak_mib": 250.34,
+        "exact": true
+      }
+    },
+    "131K": {
+      "tiled": {
+        "median_ms": 121.045,
+        "peak_mib": 2214.17,
+        "exact": true
+      },
+      "block": {
+        "median_ms": 126.495,
+        "peak_mib": 100.24,
+        "exact": true
+      },
+      "chunked": {
+        "median_ms": 139.776,
+        "peak_mib": 935.53,
+        "exact": true
+      },
+      "chunked_online": {
+        "median_ms": 141.491,
+        "peak_mib": 925.57,
+        "exact": true
+      },
+      "default": {
+        "median_ms": 137.224,
+        "peak_mib": 935.53,
+        "exact": true
+      }
+    },
+    "196K": {
+      "tiled": {
+        "median_ms": 184.723,
+        "peak_mib": 3213.61,
+        "exact": true
+      },
+      "block": {
+        "median_ms": 194.092,
+        "peak_mib": 148.11,
+        "exact": true
+      },
+      "chunked": {
+        "median_ms": 206.502,
+        "peak_mib": 1000.03,
+        "exact": true
+      },
+      "chunked_online": {
+        "median_ms": 217.186,
+        "peak_mib": 952.07,
+        "exact": true
+      },
+      "default": {
+        "median_ms": 206.947,
+        "peak_mib": 1000.03,
+        "exact": true
+      }
+    },
+    "262K": {
+      "tiled": {
+        "median_ms": 248.745,
+        "peak_mib": 4253.61,
+        "exact": true
+      },
+      "block": {
+        "median_ms": 259.673,
+        "peak_mib": 196.11,
+        "exact": true
+      },
+      "chunked": {
+        "median_ms": 272.722,
+        "peak_mib": 1024.87,
+        "exact": true
+      },
+      "chunked_online": {
+        "median_ms": 286.954,
+        "peak_mib": 977.07,
+        "exact": true
+      },
+      "default": {
+        "median_ms": 278.327,
+        "peak_mib": 1024.87,
+        "exact": true
+      }
+    }
+  },
+  "item01_chunk8192": {
+    "m4-layer2-262144.npz": {
+      "tiled": 113.93,
+      "chunked": 121.79,
+      "chunked_online": 122.361
+    },
+    "m4-layer2-393216-coherent16.npz": {
+      "tiled": 13.501,
+      "chunked": 13.954,
+      "chunked_online": 14.304
+    },
+    "m4-layer2-524288.npz": {
+      "tiled": 231.254,
+      "chunked": 241.837,
+      "chunked_online": 241.359
+    }
+  },
+  "item03": {
+    "16K": {
+      "dense_tiled_ms": 14.583,
+      "best_p22_mode": "force_a8_s2048_p22",
+      "best_p22_ms": 23.597,
+      "delta_pct": 61.81,
+      "exact": true
+    },
+    "16-row": {
+      "dense_tiled_ms": 14.295,
+      "best_p22_mode": "force_a4_s2048_p22",
+      "best_p22_ms": 20.473,
+      "delta_pct": 43.22,
+      "exact": true
+    },
+    "131K": {
+      "dense_tiled_ms": 116.936,
+      "best_p22_mode": "force_a4_s4096_p22",
+      "best_p22_ms": 100.777,
+      "delta_pct": -13.82,
+      "exact": true
+    },
+    "196K": {
+      "dense_tiled_ms": 177.66,
+      "best_p22_mode": "force_a8_s2048_p22",
+      "best_p22_ms": 147.05,
+      "delta_pct": -17.23,
+      "exact": true
+    },
+    "262K": {
+      "dense_tiled_ms": 238.392,
+      "best_p22_mode": "force_a4_s4096_p22",
+      "best_p22_ms": 191.479,
+      "delta_pct": -19.68,
+      "exact": true
+    }
+  },
+  "item24": {
+    "65K": {
+      "p50_base_ms": 3.137,
+      "p50_fast_ms": 2.667,
+      "p50_pct": -15.01,
+      "p95_pct": -13.88
+    },
+    "262K": {
+      "p50_base_ms": 8.55,
+      "p50_fast_ms": 7.531,
+      "p50_pct": -11.91,
+      "p95_pct": -14.78
+    }
+  },
+  "item06": {
+    "6K_scalar_ms": 40.32,
+    "6K_fused_ms": 10.67,
+    "6K_legacy_ms": 10.9,
+    "54K_legacy_ms": 95.28,
+    "54K_fused_ms": 92.31,
+    "54K_pct": -3.1,
+    "54K_peak_pct": -11.2
+  },
+  "item08": {
+    "27K_off_ms": 3.514,
+    "27K_on_ms": 3.207,
+    "27K_pct": -8.7,
+    "54K_off_ms": 6.739,
+    "54K_on_ms": 6.084,
+    "54K_pct": -9.7,
+    "54K_max_abs": 7.62939453125e-06
+  },
+  "item11": {
+    "bf16_none_ms": 3.29,
+    "bf16_m4_ms": 2.967,
+    "bf16_rag_ms": 2.771,
+    "bf16_vs_m4_pct": -6.6,
+    "bf16_vs_none_pct": -15.8,
+    "q8_m4_ms": 2.885,
+    "q8_rag_ms": 2.782,
+    "q8_vs_m4_pct": -3.6
+  },
+  "item21": {
+    "r1_pct": 9.2,
+    "r16_gu_ms": 3.418,
+    "r16_grp_ms": 2.561,
+    "r16_pct": -25.1,
+    "r32_gu_ms": 6.495,
+    "r32_grp_ms": 4.457,
+    "r32_pct": -31.4
+  },
+  "item30": {
+    "qwen_unguarded_gap0_ms": 1.25,
+    "qwen_unguarded_gap1_ms": 0.673,
+    "qwen_unguarded_pct": -46.2,
+    "ds_unguarded_gap0_ms": 2.166,
+    "ds_unguarded_gap1_ms": 3.218,
+    "ds_unguarded_pct": 48.6,
+    "byte_gate_kib": 256,
+    "qwen_gated_gap0_ms": 1.236,
+    "qwen_gated_gap1_ms": 0.721,
+    "qwen_gated_pct": -41.7,
+    "ds_gated_gap0_ms": 1.737,
+    "ds_gated_gap1_ms": 1.702,
+    "ds_gated_pct": -2.0
+  },
+  "item14_22_20": {
+    "item14_note": "+19.8% latency (116.58 -> 139.67 ms), -57.4% peak (2294.7 -> 977.2 MiB); kept opt-in",
+    "item22_note": "3.00x slower (202.03 -> 607.15 ms), -89.5% peak (2742 -> 288.3 MiB); kept opt-in",
+    "item20_note": "slab64 -52.6% peak (2742 -> 1300 MiB) at +27.7% latency; slab128 -20.2% peak at +19.0%",
+    "indexer_p1p2_records": 18
+  }
+}

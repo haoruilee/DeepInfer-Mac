@@ -1,0 +1,83 @@
+{
+  "schema": "deepinfer-roadmap-baseline-env-v1",
+  "recorded_at_utc": "2026-12-21T06:48:05Z",
+  "git_head": "2a4123d",
+  "hardware": {
+    "chip": "Apple M4",
+    "gpu_architecture": "applegpu_g16g",
+    "memory_bytes": 25769803776,
+    "memory_gib": 24.0,
+    "max_recommended_working_set_bytes": 19069665280,
+    "max_buffer_length_bytes": 14302248960,
+    "resource_limit": 499000,
+    "swap_at_baseline": "total = 9216.00M  used = 7725.50M  free = 1490.50M  (encrypted)",
+    "disk_avail_data_volume": "118Gi"
+  },
+  "software": {
+    "os": "macOS 26.6.2 (25G83)",
+    "python": "3.12.14",
+    "python_bin": "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+    "pytest_bin": "/Users/harvey/DeepInfer-Mac/.venv/bin/pytest",
+    "mlx": "0.32.4",
+    "device": "Device(gpu, 0)"
+  },
+  "models_present": {
+    "qwen3_30b_a3b_slab": {
+      "path": "/Users/harvey/models/qwen3-30b-a3b-slab",
+      "size": "16G",
+      "expert_files": 48
+    },
+    "qwen3_14b_slab": {
+      "path": "/Users/harvey/models/qwen3-14b-slab",
+      "size": "7.7G"
+    },
+    "qwen_raw": {
+      "path": "/Users/harvey/models/qwen_raw",
+      "size": "24G"
+    },
+    "dsv41_mac": {
+      "path": "/Users/harvey/models/dsv41-mac",
+      "size": "338G",
+      "experts_size": "213G",
+      "experts_files": 43,
+      "dense_size": "8.2G",
+      "note": "Full weights are physically present locally despite MOVED.txt note from 2026-12-07"
+    },
+    "dosa_dir": {
+      "path": "/Users/harvey/models/dosa",
+      "contents_sample": ["idx8k.npz", "idx32k.npz"]
+    }
+  },
+  "captures_and_baselines": {
+    "night18_captures_dir": "/Users/harvey/DeepInfer-Mac/paper/logs/night18/captures/",
+    "night18_manifest": "OK (3 standalone + 2 prefix_deltas + 1 query_subset; activation-wire-ma4.npz present)",
+    "real_indexer_subspace_compact": "/Users/harvey/DeepInfer-Mac/paper/logs/real_indexer_subspace_compact.npz (3.3M)",
+    "dosa_captured_m4_jsonl": "/Users/harvey/DeepInfer-Mac/paper/logs/optimization-review-20261221/dosa-captured-m4.jsonl",
+    "optimization_acceptance_zh": "/Users/harvey/DeepInfer-Mac/docs/optimization_acceptance_zh.md",
+    "next_gen_acceptance_results_json": "/Users/harvey/DeepInfer-Mac/docs/next_gen_acceptance_results.json",
+    "roadmap_scripts_present": "all 26 checked paths OK"
+  },
+  "missing_hardware_and_data": {
+    "thunderbolt_4mac": {
+      "available": false,
+      "details": "Both Thunderbolt buses report 'No device connected'; bridge0 is 'status: inactive' with no inet; ~/.ssh/config absent; ping to 192.168.2.1/2/4 all DOWN."
+    },
+    "m3_air": {
+      "available": false,
+      "details": "Only local Apple M4 24 GiB is attached; M3-specific tuning/acceptance cannot be measured locally."
+    },
+    "full_real_l20_captures": {
+      "available": false,
+      "details": "night18 captures cover Layer-2 only; 8-layer L20 trace replay uses compact synthesized-key trace real_indexer_subspace_compact.npz. Full dsv41-mac weights (338G) are present locally for real forward checks if needed."
+    },
+    "clean_headless_zero_swap": {
+      "available": false,
+      "details": "Host swap is already 7725.50M used / 9216.00M total at baseline; whole-model 54.9K / 26.9K swap deltas must be reported candidly alongside this baseline."
+    }
+  },
+  "baseline_pytest": {
+    "command": "PYTHONPATH=. /Users/harvey/DeepInfer-Mac/.venv/bin/pytest -q tests/test_flash_indexer.py tests/test_distributed_index.py tests/test_paged_attention.py tests/test_paged_q8.py tests/test_qwen_private_prefill.py tests/test_store.py tests/test_remote_slab.py tests/test_shadow_cohort.py tests/test_subexpert.py",
+    "result": "81 passed in 48.95s",
+    "exit_code": 0
+  }
+}

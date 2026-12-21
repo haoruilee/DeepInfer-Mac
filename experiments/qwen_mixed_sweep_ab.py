@@ -90,10 +90,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slab", type=Path)
     parser.add_argument("--wide", action="store_true")
+    parser.add_argument("--latency-budget-ms", type=float, default=None,
+                        help="Enable mixed-length prefill/decode latency budget (#25)")
     opts = parser.parse_args()
     cases, initial = (WIDE, 8) if opts.wide else (CASES, 3)
     mx.set_cache_limit(128 << 20)
-    backend = Backend(opts.slab.expanduser(), 0.5, 0, None, prefill_chunk=512 if opts.wide else None)
+    backend = Backend(opts.slab.expanduser(), 0.5, 0, None,
+                      prefill_chunk=512 if opts.wide else None,
+                      latency_budget_ms=opts.latency_budget_ms)
     mixed = qwen.mixed_prefill_decode_stage
     try:
         warm = Chat(messages=[dict(role="user", content="Hello!")], max_tokens=2)

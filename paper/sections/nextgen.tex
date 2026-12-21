@@ -1,0 +1,143 @@
+\section{Next-generation optimizations (W1--W5) and four-Mac Thunderbolt validation}
+\label{sec:nextgen}
+Following the December four-Mac campaign (Section~\ref{sec:scaling}), we implemented five orthogonal optimizations targeting the remaining memory, flash-read, cache-eviction, and interconnect bottlenecks across the stack:
+\textbf{W1} (Paged-Q8 KV caching and register-grouped GQA),
+\textbf{W2} (16\,KiB zero-padding sub-expert streaming),
+\textbf{W3} (Shadow-Cohort wave shielding),
+\textbf{W4} (an L2 remote RAM slab pool), and
+\textbf{W5} (a lossless BF16 activation wire codec).
+We first verify each mechanism in isolation on clean headless \texttt{m4b}, \texttt{m3}/\texttt{m4a}, single-M4, and loopback setups (Figure~\ref{fig:nextgen}, Table~\ref{tab:nextgen-summary}), and then evaluate the distributed W3, W4, and W5 tracks across the four-Mac 40\,Gbps Thunderbolt chain (Section~\ref{sec:nextgen-tb}, Figure~\ref{fig:nextgen-tb}, Table~\ref{tab:nextgen-tb}). All records are archived in \path{docs/next_gen_acceptance_results.json}, \path{experiments/results/four_mac/nextgen-wifi-20261221/}, and \path{experiments/results/four_mac/nextgen-tb-20261221/}.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.74in]{figures/nextgen_w1_q8.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} W1 GQA kernel and $-$\NGKVSavePct{}\% KV pool.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.74in]{figures/nextgen_w2_subexpert.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} W2 cold I/O vs.\ \texttt{pread()} fragmentation.}
+\end{minipage}\\[6pt]
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.74in]{figures/nextgen_w3_w4_io.pdf}\\[-2pt]
+{\footnotesize \textbf{(c)} W3 replay and W4 donor-RAM SSD.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.74in]{figures/nextgen_w5_wire.pdf}\\[-2pt]
+{\footnotesize \textbf{(d)} W5 BF16 wire codec (M3/M4, pack + unpack).}
+\end{minipage}
+\caption{Single-node and loopback verification of the W1--W5 optimizations (\texttt{docs/next\_gen\_acceptance\_results.json}).
+(a) Capping Metal query-group width at \texttt{QGROUP}\,$\le 4$ with \texttt{uchar4}/\texttt{fma} turns a 3.6--4.2$\times$ register-spill cliff into \NGKernTwoSevenQEightX{}$\times$ Q8 and \NGKernTwoSevenRegX{}--\NGKernFiveFourRegX{}$\times$ BF16 speedups over legacy scalar BF16 while shrinking the KV pool by exactly \NGKVSavePct{}\%.
+(b) Zero-padding sub-expert streaming contrasts online \texttt{gate\_top} reads (which fragment \texttt{pread()} by 3.2--3.4$\times$) against static offline \texttt{contig\_prefix} reads on real Qwen3-30B L12 and authentic DeepSeek-V4.1 L20 captures (\NGWTwoDRealTokens{} tokens, \NGWTwoDRealExperts{} routed experts).
+(c) Paired \NGWThreeReplayBudgetGiB{}\,GiB stage replay for W3 (\NGWThreeReplayPlainHit{}\% $\to$ \NGWThreeReplayShadowHit{}\% hit rate) and L00--L15 loopback donor-RAM offloading for W4 (\NGWFourSavedPct{}\% local SSD saved, \NGWFourWallX{}$\times$ faster wall time).
+(d) Lossless BF16 wire codec (\NGWFiveWireSavePct{}\% smaller wire payload, 0-ULP bit-exact) across NumPy, hybrid Metal/CPU \texttt{pack\_activation\_mlx} (\NGWFiveBMetalX{}--\NGWFiveAMetalX{}$\times$), and GCD ARM64 C on Apple M3 (\NGWFiveMThreeAGCDX{}--\NGWFiveMThreeBGCDX{}$\times$) and M4 (\NGWFiveAGCDX{}--\NGWFiveBGCDX{}$\times$).}
+\label{fig:nextgen}
+\end{figure}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\caption{Summary of verified W1--W5 single-node and loopback results (\texttt{docs/next\_gen\_acceptance\_results.json}). Caveats and host conditions appear in the rightmost column.}
+\label{tab:nextgen-summary}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llllll@{}}
+\toprule
+Track & Setup / Workload & Baseline & Optimized & Delta & Status / Caveat \\
+\midrule
+\textbf{W1} & Kernel 26,909 / 53,818 tok & \NGKernTwoSevenLegacyMs{} / \NGKernFiveFourLegacyMs{}\,ms & \NGKernTwoSevenQEightMs{} / \NGKernFiveFourQEightMs{}\,ms Q8 (\NGKernTwoSevenRegMs{}/\NGKernFiveFourRegMs{} BF16) & \NGKernTwoSevenQEightX{}$\times$ (\NGKernTwoSevenRegX{}--\NGKernFiveFourRegX{}$\times$), $-$\NGKVSavePct{}\% KV & Fixed \texttt{QGROUP}=8 spill (0.32--0.33$\times$) \\
+\textbf{W1} & \texttt{m4b} clean 26.9K ($4\!\times\!128$) & \NGCleanBFToKS{}\,tok/s, \NGCleanBFPeakGiB{}\,GiB & \NGCleanQOneToKS{} / \NGCleanQTwoToKS{}\,tok/s, \NGCleanQOnePeakGiB{}\,GiB & Parity, $-$\NGCleanPeakSavedGiB{}\,GiB, 0\,MB swap & Contig.\ thrash (12.6\,GB); BF16 $+$\NGCleanBFSwapMB{}\,MB \\
+\textbf{W1} & \texttt{m3} clean 26.9K ($4\!\times\!128$) & \NGMThreeBFToKS{}\,tok/s, \NGMThreeBFPeakGiB{}\,GiB & \NGMThreeQToKS{}\,tok/s, \NGMThreeQPeakGiB{}\,GiB & \NGMThreeQSpeedX{}$\times$, $-$\NGMThreePeakSavedGiB{}\,GiB, \NGMThreeQSwapMB{}\,MB & Q8 ALU cost; BF16 $+$\NGMThreeBFSwapMB{}\,MB \\
+\textbf{W1} & \texttt{m4-local} 26.9K (desktop) & \NGTwoSevenBFToKS{}\,tok/s, \NGTwoSevenBFPeakGiB{}\,GiB & \NGTwoSevenQEToKS{} / \NGTwoSevenQERepeatToKS{}\,tok/s, \NGTwoSevenQEPeakGiB{}\,GiB & \NGTwoSevenQESpeedX{}$\times$, $-$\NGTwoSevenPeakSavedGiB{}\,GiB & $\sim$5\,GiB apps pressured BF16 \\
+\textbf{W1} & \texttt{m4b} clean \NGFiveFiveTokens{} ($4\!\times\!64$) & BF16 prefill OOM & \textbf{\NGCleanFFToKS{}\,tok/s}, \NGCleanFFPeakGiB{}\,GiB (\NGCleanFFCompleteS{}\,s) & \textbf{PASS} (\NGCleanFFDecodeSwapMB{}\,MB dec.\ swap) & $+$\NGCleanFFPrefillSwapMB{}\,MB prefill swap \\
+\midrule
+\textbf{W2} & Qwen3-30B L12 \texttt{gate\_top8} & \NGWTwoQFullMB{}\,MB, \NGWTwoQFullMs{}\,ms (\NGWTwoQFullPread{}) & $-$\NGWTwoQGateSavedPct{}\%, \NGWTwoQGateMs{}\,ms (\NGWTwoQGatePread{} \texttt{pread}) & \NGWTwoQGateSpdX{}$\times$ cold, $\Delta\cos$=\NGWTwoQGateDeltaCos{} & 0 pad; \texttt{out\_cos}=\NGWTwoQGateOutCos{} \\
+\textbf{W2} & Qwen3-30B L12 \texttt{contig\_8/6} & \NGWTwoQFullMB{}\,MB, \NGWTwoQFullMs{}\,ms (\NGWTwoQFullPread{}) & $-$\NGWTwoQCPEightSavedPct{}--\NGWTwoQCPSixSavedPct{}\%, \NGWTwoQCPEightPread{}/\NGWTwoQCPSixPread{} \texttt{pread} & \NGWTwoQCPEightSpdX{}--\NGWTwoQCPSixSpdX{}$\times$, $\Delta\cos$=\NGWTwoQCPSixDeltaCos{}--\NGWTwoQCPEightDeltaCos{} & Static offline; \texttt{out\_cos}$\ge$\NGWTwoQCPSixOutCos{} \\
+\textbf{W2} & DeepSeek L20 real \texttt{gate}/\texttt{cp} & \NGWTwoDFullMB{}\,MB, \NGWTwoDFullMs{}\,ms (\NGWTwoDFullPread{}) & $-$\NGWTwoDGateSavedPct{}\% (\NGWTwoDGatePread{}) / $-$\NGWTwoDCPSavedPct{}\% (\NGWTwoDCPPread{}) & \NGWTwoDGateSpdX{}$\times$ / \NGWTwoDCPSpdX{}$\times$, $\Delta$=\NGWTwoDCPDeltaCos{}--\NGWTwoDGateDeltaCos{} & \texttt{tot}=\NGWTwoDCPTotCos{}--\NGWTwoDGateTotCos{}, \texttt{out}=\NGWTwoDCPOutCos{}--\NGWTwoDGateOutCos{} \\
+\midrule
+\textbf{W3} & Live 4-rank Qwen3 TCP & \NGWThreeLiveWaveToKS{}\,tok/s, \NGWThreeLiveWaveGB{}\,GB/step & \NGWThreeLiveShadowToKS{}\,tok/s, \NGWThreeLiveShadowGB{}\,GB/step & 100\% occ., 112/112 exact & Hit rate flat at \NGWThreeLiveHitPct{}\% \\
+\textbf{W3} & Paired \NGWThreeReplayBudgetGiB{}\,GiB replay & \NGWThreeReplayPlainMB{}\,MB, \NGWThreeReplayPlainHit{}\% & \NGWThreeReplayShadowMB{}\,MB, \NGWThreeReplayShadowHit{}\% & $-$\NGWThreeReplaySavedPct{}\% SSD, $+$\NGWThreeReplayHitGainPP{}\,pp & \NGWThreeReplayShieldHits{} shield hits \\
+\midrule
+\textbf{W4} & Loopback donor (\NGWFourExperts{} exp.) & \NGWFourLocalMB{}\,MB, \NGWFourLocalWallS{}\,s & \NGWFourRemoteLocalMB{}\,MB, \NGWFourRemoteWallS{}\,s & $-$\NGWFourSavedPct{}\% SSD, \NGWFourWallX{}$\times$ wall & L00--L15 (\NGWFourRAMGB{}\,GB); \NGWFourRecvGBS{}\,GB/s \\
+\midrule
+\textbf{W5} & \texttt{m3} / \texttt{m4a} / \texttt{m4-loc} GCD C & 161.2--207.1\,ms NumPy & \NGWFiveMThreeAGCDMs{}--\NGWFiveMThreeBGCDMs{} / \NGWFiveMFourAAGCDMs{}--\NGWFiveMFourABGCDMs{} / \NGWFiveAGCDMs{}--\NGWFiveBGCDMs{}\,ms & \textbf{\NGWFiveMThreeAGCDX{}--\NGWFiveMThreeBGCDX{} / \NGWFiveMFourABGCDX{}--\NGWFiveMFourAAGCDX{} / \NGWFiveAGCDX{}--\NGWFiveBGCDX{}$\times$} & $-$\NGWFiveWireSavePct{}\% wire, 0-ULP exact \\
+\textbf{W5} & Hybrid Metal/CPU (3 nodes) & 161.2--207.1\,ms NumPy & 33.0--44.5\,ms hybrid & \NGWFiveMFourABMetalX{}--\NGWFiveMFourAAMetalX{}$\times$ (5/6 $<5\times$) & CPU hist./unpack; default=GCD \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\parahead{W1: Paged-Q8 KV caching and register-grouped GQA.}
+Extending the Metal paged KV pool from BF16 to affine Q8 reduces raw KV storage by exactly \NGKVSavePct{}\% (\NGKernTwoSevenBFMiB{}\,$\to$\,\NGKernTwoSevenQEMiB{}\,MiB at 26,909 tokens; \NGKernFiveFourBFMiB{}\,$\to$\,\NGKernFiveFourQEMiB{}\,MiB at 53,818 tokens). An initial register-grouped GQA heuristic selected \texttt{QGROUP}$=8$, \texttt{SIMDS}$=4$ for Qwen3-30B-A3B's 32 query / 4 KV head geometry ($D=128$), spilling per-thread accumulator arrays to local memory and causing a 3.6--4.2$\times$ slowdown (11.48/11.91\,ms BF16/Q8 at 26,909 tokens and 22.52/23.44\,ms at 53,818 tokens, i.e., 0.32--0.33$\times$ vs.\ legacy scalar BF16). Capping \texttt{QGROUP}\,$\le 4$, switching the Q8 inner loop to vectorized \texttt{uchar4}/\texttt{fma}, splitting K/V live ranges, and hoisting invariants recover \textbf{\NGKernTwoSevenQEightX{}$\times$ speedup for Paged-Q8} (\NGKernTwoSevenQEightMs{} and \NGKernFiveFourQEightMs{}\,ms) and \textbf{\NGKernTwoSevenRegX{}--\NGKernFiveFourRegX{}$\times$ for register-grouped BF16} (\NGKernTwoSevenRegMs{} and \NGKernFiveFourRegMs{}\,ms) over legacy scalar BF16 (Figure~\ref{fig:nextgen}a).
+
+On a \textbf{clean headless 24\,GiB M4 (\texttt{m4b})} at 26,909 shared-prefix tokens ($4\times 128$ continuations, 16\,GiB expert cache), contiguous BF16 swap-thrashes (\NGCleanContigSwapBeforeMB{} $\to$ \NGCleanContigSwapPeakMB{}\,MB of \NGCleanContigSwapTotalMB{}\,MB swap, aborted at 14\,m\,45\,s, matching the earlier 1,800\,s campaign timeout), whereas Paged-Q8 matches paged BF16 decode throughput (\textbf{\NGCleanQOneToKS{} and \NGCleanQTwoToKS{}\,tok/s} vs.\ \NGCleanBFToKS{}\,tok/s, \NGCleanQOneCompleteS{}--\NGCleanQTwoCompleteS{} vs.\ \NGCleanBFCompleteS{}\,s) while cutting peak Metal memory from \NGCleanBFPeakGiB{} to \textbf{\NGCleanQOnePeakGiB{}\,GiB ($-$\NGCleanPeakSavedGiB{}\,GiB)}, eliminating BF16's $+$\NGCleanBFSwapMB{}\,MB swap (\NGCleanQOneSwapMB{} and \NGCleanQTwoSwapMB{}\,MB), and preserving deterministic greedy IDs (\texttt{exact\_ids=True}, 4/4 first tokens matching BF16). On the shared desktop host (\texttt{m4-local}) with $\sim$5\,GiB of resident applications pressuring BF16 into unified-memory contention ($19.15+5>24$\,GiB), the same comparison recorded \NGTwoSevenBFToKS{} $\to$ \NGTwoSevenQEToKS{}\,tok/s (\NGTwoSevenQESpeedX{}$\times$; repeat \NGTwoSevenQERepeatToKS{}\,tok/s), confirming that the apparent 1.285$\times$ speedup reflected desktop-RAM pressure on BF16 rather than faster arithmetic. On a \textbf{clean headless 24\,GiB M3 (\texttt{m3})} at the same 26,909-token workload, Paged-Q8 saves the same \NGMThreePeakSavedGiB{}\,GiB (\NGMThreeBFPeakGiB{} $\to$ \NGMThreeQPeakGiB{}\,GiB), cuts first-token latency (\NGMThreeBFFirstMinS{}--\NGMThreeBFFirstMaxS{} $\to$ \NGMThreeQFirstS{}\,s), and eliminates BF16's $+$\NGMThreeBFSwapMB{}\,MB swap (\NGMThreeQSwapMB{}\,MB), but runs at \NGMThreeQSpeedX{}$\times$ (\NGMThreeBFToKS{} $\to$ \NGMThreeQToKS{}\,tok/s, \NGMThreeBFCompleteS{} $\to$ \NGMThreeQCompleteS{}\,s). A read-only M3 \texttt{(QGROUP, SIMDS)} sweep confirms \texttt{(4,4)} is already optimal on M3 (3.106\,ms BF16, 1.37$\times$; 3.789\,ms Q8, 1.12$\times$ vs.\ 4.258\,ms legacy), attributing the 0.782$\times$ end-to-end ratio to affine Q8 unpack ALU overhead (0.82$\times$ kernel ratio). To reach the \NGFiveFiveTokens{}-token frontier ($4\times 64$), incremental per-layer quantization (\texttt{extend\_resident\_q8}) replaces full-BF16 prefix materialization ($\sim$5\,GiB spike) and holds peak Metal allocation at \textbf{\NGCleanFFPeakGiB{}\,GiB} (prefill peak \NGCleanFFPrefillPeakGiB{}\,GiB, $<21.0$\,GiB target). On clean headless \texttt{m4b}, the \NGFiveFiveTokens{}-token frontier completes in \NGCleanFFCompleteS{}\,s at \textbf{\NGCleanFFToKS{}\,tok/s with \NGCleanFFDecodeSwapMB{}\,MB decode swap} (prefill took \NGCleanFFPrefillS{}\,s with $+$\NGCleanFFPrefillSwapMB{}\,MB swap, \NGCleanFFSwapBeforeMB{} $\to$ \NGCleanFFSwapMidMB{} $\to$ \NGCleanFFSwapAfterMB{}\,MB), whereas the shared desktop host swapped $+$\NGFiveFiveSwapMB{}\,MB during decode (\NGFiveFiveCompleteS{}\,s, \NGFiveFiveToKS{}\,tok/s).
+
+\parahead{W2: 16\,KiB zero-padding sub-expert streaming.}
+Aligning sub-expert gate and FFN-tile records removes all inter-record padding (0 padding bytes for both gate and tile segments). Figure~\ref{fig:nextgen}b contrasts online channel selection against static sequential slicing across two models. On Qwen3-30B-A3B Layer~12 (\NGWTwoQFullMB{}\,MB, \NGWTwoQFullMs{}\,ms, \NGWTwoQFullPread{} \texttt{pread} calls), dynamic \texttt{gate\_top8of12} saves \NGWTwoQGateSavedPct{}\% of bytes (\NGWTwoQGateMs{}\,ms, \NGWTwoQGateSpdX{}$\times$) but triples syscall fragmentation to \NGWTwoQGatePread{} \texttt{pread} calls; static offline \texttt{contig\_prefix} stays sequential (\NGWTwoQCPEightPread{} and \NGWTwoQCPSixPread{} calls), saving \textbf{\NGWTwoQCPEightSavedPct{}\% (\NGWTwoQCPEightSpdX{}$\times$, \NGWTwoQCPEightMs{}\,ms)} at 8/12 tiles and \textbf{\NGWTwoQCPSixSavedPct{}\% (\NGWTwoQCPSixSpdX{}$\times$, \NGWTwoQCPSixMs{}\,ms)} at 6/12 tiles. On \textbf{authentic DeepSeek-V4.1 Layer~20 captures} (\texttt{dsv41-mac} layers 0--19 forward plus Layer~20 gate, shared expert, and Hyper-Connection post-path; \NGWTwoDRealTokens{} tokens, \NGWTwoDRealExperts{} unique routed experts; \NGWTwoDFullMB{}\,MB, \NGWTwoDFullMs{}\,ms, \NGWTwoDFullPread{} \texttt{pread}), \texttt{gate\_top12of18} saves \NGWTwoDGateSavedPct{}\% (\NGWTwoDGateMs{}\,ms, \NGWTwoDGateSpdX{}$\times$) at \NGWTwoDGatePread{} \texttt{pread} calls, whereas \texttt{contig\_prefix10of18} saves \textbf{\NGWTwoDCPSavedPct{}\% (\NGWTwoDCPMs{}\,ms, \NGWTwoDCPSpdX{}$\times$)} at \NGWTwoDCPPread{} calls. Cosine similarity spans three scopes on real DeepSeek-V4.1 L20: \emph{layer residual output} cosine stays at \NGWTwoDCPOutCos{}--\NGWTwoDGateOutCos{} and \emph{total MoE} (shared plus routed) cosine stays at \NGWTwoDCPTotCos{}--\NGWTwoDGateTotCos{}, while \emph{routed MoE-delta} cosine drops to \NGWTwoDCPDeltaCos{}--\NGWTwoDGateDeltaCos{} (Qwen3-30B L12: \NGWTwoQCPSixDeltaCos{}--\NGWTwoQGateDeltaCos{} delta, \NGWTwoQCPSixOutCos{}--\NGWTwoQGateOutCos{} residual output). Because importance-sorted repacking (\texttt{sort\_by\_importance=True}) also dequantizes and re-quantizes weights (lossy), W2 remains an experimental trade-off rather than a lossless default.
+
+\parahead{W3--W5 single-node, replay, and loopback baselines.}
+Our wave-shield schedule (\textbf{W3}) protects the immediately succeeding wave's routing keys (\texttt{nxt\_w}$=(w+1)\bmod W$, falling back to \texttt{partner}$=w\oplus 1$ only for missing keys) using resident-first round-robin selection under \texttt{max\_shield\_frac}$=0.5$. In a live 4-rank loopback Qwen3-30B TCP pipeline ($W=N=4$, 100\% occupancy), \texttt{shadow} matches \texttt{wave} on 112/112 tokens (100/112 vs.\ single-stream $B=16$), moves decode throughput from \NGWThreeLiveWaveToKS{} to \NGWThreeLiveShadowToKS{}\,tok/s (\NGWThreeLiveWaveGB{} $\to$ \NGWThreeLiveShadowGB{}\,GB/wave-step), and keeps slab hit rate flat at \NGWThreeLiveHitPct{}\%; in a paired \NGWThreeReplayBudgetGiB{}\,GiB stage replay (Figure~\ref{fig:nextgen}c), shielding cuts steady SSD reads by \textbf{\NGWThreeReplaySavedPct{}\%} (\NGWThreeReplayPlainMB{} $\to$ \NGWThreeReplayShadowMB{}\,MB) and lifts hit rate by \textbf{$+$\NGWThreeReplayHitGainPP{}\,pp} (\NGWThreeReplayPlainHit{}\% $\to$ \NGWThreeReplayShadowHit{}\%, \NGWThreeReplayShieldHits{} shield hits). On loopback \textbf{W4} (preloading \NGWFourExperts{} experts, \NGWFourRAMGB{}\,GB RAM, \texttt{L00--L15} = 16/48 layers), zero-copy \texttt{recv\_into} scatter hits \textbf{\NGWFourRecvGBS{}\,GB/s}, cutting local SSD reads by \textbf{\NGWFourSavedPct{}\%} (\NGWFourLocalMB{} $\to$ \NGWFourRemoteLocalMB{}\,MB) and wall time from \NGWFourLocalWallS{} to \NGWFourRemoteWallS{}\,s (\NGWFourWallX{}$\times$) with 100\% exact IDs; subsequent \texttt{ExpertCacheServer.close()} and client pool teardown fixes enable true server-side disconnect recovery. On \textbf{W5}, our exponent-offset BF16 codec shrinks DeepSeek-V4.1 boundary activations by \textbf{\NGWFiveWireSavePct{}\%} with 0-ULP bit-exactness (\NGWFiveARawMB{} $\to$ \NGWFiveAPackedMB{}\,MB; \NGWFiveBRawMB{} $\to$ \NGWFiveBPackedMB{}\,MB). Across three nodes (Figure~\ref{fig:nextgen}d), \textbf{GCD ARM64 C} delivers \NGWFiveMThreeAGCDX{}--\NGWFiveMThreeBGCDX{}$\times$ on M3 (\texttt{clang-21}), \NGWFiveMFourABGCDX{}--\NGWFiveMFourAAGCDX{}$\times$ on \texttt{m4a} (\texttt{clang-17}), and \NGWFiveAGCDX{}--\NGWFiveBGCDX{}$\times$ on \texttt{m4-local} (\texttt{clang-21}), whereas hybrid Metal/CPU \texttt{pack\_activation\_mlx} (CPU histogram/escape extraction, GCD ARM64 C unpack into \texttt{mx.zeros}) yields \NGWFiveMFourABMetalX{}--\NGWFiveMFourAAMetalX{}$\times$ (five of six below 5.0$\times$).
+
+\subsection{Four-Mac 40\,Gbps Thunderbolt validation}
+\label{sec:nextgen-tb}
+We executed the full distributed validation campaign (\texttt{nextgen-tb-20261221}, commit \texttt{6e8a24f}) across all four physical 24\,GB MacBook Airs (\texttt{m4a}, \texttt{m3}, \texttt{m4-local}, and \texttt{m4b}) over a loop-free Thunderbolt \texttt{bridge0} chain (\texttt{m4b:en1} detached). All 18 campaign cases passed 4/4 nodes: Gate~0 physical link audits succeeded on \textbf{6/6 pairs} at \textbf{\NGTBMinRTTMs{}--\NGTBMaxRTTMs{}\,ms} 4\,KiB RTT and \textbf{\NGTBMinBWGBS{}--\NGTBMaxBWGBS{}\,GB/s} 8\,MiB each-way bandwidth. Table~\ref{tab:nextgen-tb} and Figure~\ref{fig:nextgen-tb} summarize the distributed W5, W3, and W4 measurements.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.74in]{figures/nextgen_tb_w3_ds.pdf}\\[-2pt]
+{\footnotesize \textbf{(a)} 4-Mac TB W3 DeepSeek-V4.1 schedules.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\vspace{0pt}\centering
+\includegraphics[height=1.74in]{figures/nextgen_tb_w4_wall.pdf}\\[-2pt]
+{\footnotesize \textbf{(b)} W4 donor wall time: TB vs.\ loopback.}
+\end{minipage}
+\caption{Real four-Mac 40\,Gbps Thunderbolt measurements (\texttt{nextgen-tb-20261221}, commit \texttt{6e8a24f}).
+(a) On DeepSeek-V4.1 (all six runs 100\% exact IDs), \texttt{shadow} cuts total local SSD reads by \NGTBDSFShadowSavedPct{}\% (fixed) and \NGTBDSLShadowSavedPct{}\% (live) via \NGTBDSFShadowHits{} / \NGTBDSLShadowHits{} shield hits, while paired \texttt{cohort} ($g=2$) leads at \NGTBDSFCohortToKS{} / \NGTBDSLCohortToKS{}\,tok/s ($-$\NGTBDSFCohortSavedPct{}\% / $-$\NGTBDSLCohortSavedPct{}\% SSD).
+(b) Across two real Thunderbolt donor pairs (\texttt{m4a}$\to$\texttt{m3} and \texttt{m3}$\to$\texttt{m4b}), zero-copy \texttt{recv\_into} scatter hits \NGTBWFourBGBS{}--\NGTBWFourAGBS{}\,GB/s and eliminates \NGTBWFourSavedPct{}\% of local SSD reads (\NGTBWFourHits{} hits, 100\% exact IDs), trading \NGTBWFourAX{}--\NGTBWFourBX{}$\times$ wall speed against faster local NVMe (vs.\ \NGWFourWallX{}$\times$ on \NGWFourRecvGBS{}\,GB/s loopback).}
+\label{fig:nextgen-tb}
+\end{figure}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\caption{Four-Mac 40\,Gbps Thunderbolt validation (\texttt{nextgen-tb-20261221}, \texttt{6e8a24f}): Gate~0 links (6/6 ok), W5 3-way lossless wire codec, W3 Qwen3-30B-A3B and DeepSeek-V4.1 schedules, and cross-Mac W4 donor RAM plus true \texttt{SIGKILL} recovery.}
+\label{tab:nextgen-tb}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llllll@{}}
+\toprule
+Track / Suite & Arm / Pair & Rate (ratio) & Local SSD / Wire & Hits / Faults & Exact IDs / Note \\
+\midrule
+\textbf{Gate 0} & 6/6 TB pairs (loop-free) & \NGTBMinBWGBS{}--\NGTBMaxBWGBS{}\,GB/s & \NGTBMinRTTMs{}--\NGTBMaxRTTMs{}\,ms 4\,KiB RTT & 6/6 ok & \texttt{m4b:en1} detached \\
+\midrule
+\textbf{W5} DS-V4.1 & \texttt{bf16} (raw ref.) & \NGTBWFiveBFToKS{}\,tok/s (1.000$\times$) & \NGTBWFiveRawMB{}\,MB wire (1.000) & 0 / 0 & 2,176/2,176 (ref.) \\
+\textbf{W5} DS-V4.1 & \texttt{cpu} (GCD ARM64) & \textbf{\NGTBWFiveCPUToKS{}\,tok/s (\NGTBWFiveCPUX{}$\times$)} & \NGTBWFiveWireMB{}\,MB ($-$\NGTBWFiveWireSavedPct{}\%) & 0 / 0 & \textbf{2,176/2,176} (vs.\ \NGTBWFiveOldX{}$\times$ old) \\
+\textbf{W5} DS-V4.1 & \texttt{metal} (hybrid) & \textbf{\NGTBWFiveMetalToKS{}\,tok/s (\NGTBWFiveMetalX{}$\times$)} & \NGTBWFiveWireMB{}\,MB ($-$\NGTBWFiveWireSavedPct{}\%) & 0 / 0 & \textbf{2,176/2,176} (byte-eq.\ \texttt{cpu}) \\
+\midrule
+\textbf{W3} Qwen3-30B & \texttt{wave} / \texttt{flexgen} & \NGTBQwenWaveToKS{} / \NGTBQwenFlexToKS{}\,tok/s (\NGTBQwenFlexX{}$\times$) & \NGTBQwenWaveSSD{} / \NGTBQwenFlexSSD{}\,GB & 0 / 0 & \texttt{idle} \NGTBQwenWaveIdleS{} / \NGTBQwenFlexIdleS{}\,s \\
+\textbf{W3} Qwen3-30B & \texttt{shadow} & \textbf{\NGTBQwenShadowToKS{}\,tok/s (\NGTBQwenShadowX{}$\times$)} & \NGTBQwenShadowSSD{}\,GB (\NGTBQwenShadowGB{}\,GB/step) & \textbf{\NGTBQwenShadowHits{}} / 0 & \NGTBQwenMatchNum{}/\NGTBQwenMatchDen{} (\NGTBQwenMatchPct{}\%)$^{\dagger}$ \\
+\textbf{W3} DS-Fixed & \texttt{wave} / \texttt{shadow} & \NGTBDSFWaveToKS{} / \NGTBDSFShadowToKS{}\,tok/s (\NGTBDSFShadowX{}$\times$) & \NGTBDSFWaveSSD{} / \NGTBDSFShadowSSD{}\,GB ($-$\NGTBDSFShadowSavedPct{}\%) & 0; \textbf{\NGTBDSFShadowHits{} hits} & \textbf{2,176/2,176 exact} \\
+\textbf{W3} DS-Fixed & \texttt{cohort} ($g=2$) & \textbf{\NGTBDSFCohortToKS{}\,tok/s (\NGTBDSFCohortX{}$\times$)} & \textbf{\NGTBDSFCohortSSD{}\,GB ($-$\NGTBDSFCohortSavedPct{}\%)} & 0 / 0 & \textbf{2,176/2,176 exact} \\
+\textbf{W3} DS-Live & \texttt{wave} / \texttt{shadow} & \NGTBDSLWaveToKS{} / \NGTBDSLShadowToKS{}\,tok/s (\NGTBDSLShadowX{}$\times$) & \NGTBDSLWaveSSD{} / \NGTBDSLShadowSSD{}\,GB ($-$\NGTBDSLShadowSavedPct{}\%) & 0; \textbf{\NGTBDSLShadowHits{} hits} & \textbf{1,408/1,408 exact} \\
+\textbf{W3} DS-Live & \texttt{cohort} ($g=2$) & \textbf{\NGTBDSLCohortToKS{}\,tok/s (\NGTBDSLCohortX{}$\times$)} & \textbf{\NGTBDSLCohortSSD{}\,GB ($-$\NGTBDSLCohortSavedPct{}\%)} & 0 / 0 & \textbf{1,408/1,408 exact} \\
+\midrule
+\textbf{W4} Qwen3-30B & \texttt{m4a}$\to$\texttt{m3} (TB) & \NGTBWFourALocalS{} $\to$ \NGTBWFourARemoteS{}\,s (\NGTBWFourAX{}$\times$) & $-$\NGTBWFourSavedPct{}\% SSD, \NGTBWFourAGBS{}\,GB/s & \NGTBWFourHits{} / 0 & \textbf{24/24 exact} \\
+\textbf{W4} Qwen3-30B & \texttt{m3}$\to$\texttt{m4b} (TB) & \NGTBWFourBLocalS{} $\to$ \NGTBWFourBRemoteS{}\,s (\NGTBWFourBX{}$\times$) & $-$\NGTBWFourSavedPct{}\% SSD, \NGTBWFourBGBS{}\,GB/s & \NGTBWFourHits{} / 0 & \textbf{24/24 exact} \\
+\textbf{W4} Fault Test & \texttt{kill -9} \texttt{m3} donor & Completed, 0 hang/crash & 17,480.6\,MB SSD after kill & \NGTBWFourFaultHits{} / \textbf{\NGTBWFourFaultFB{} fb} & \textbf{\NGTBWFourFaultTok{}/\NGTBWFourFaultTok{} exact} (no manual close) \\
+\bottomrule
+\multicolumn{6}{@{}l}{$^{\dagger}$Benign BF16 near-tie flips from \texttt{mx.gather\_qmm} slab-slot order: \texttt{step0}=0/1,024, intra-group=0/64, \texttt{shadow}$\leftrightarrow$\texttt{flexgen}=13,856/15,360 (90.2\%), matching pre-W3 89.5\%.}
+\end{tabular}%
+}
+\end{table}
+
+\parahead{Key distributed findings.}
+\textbf{W5 flips codec overhead to a net win.} Across four Macs running DeepSeek-V4.1, both \texttt{cpu} (GCD ARM64 C: \NGTBWFiveCPUToKS{}\,tok/s, \NGTBWFiveCPUX{}$\times$) and \texttt{metal} (main-thread hybrid: \NGTBWFiveMetalToKS{}\,tok/s, \NGTBWFiveMetalX{}$\times$) cut activation wire volume by \textbf{\NGTBWFiveWireSavedPct{}\%} (\NGTBWFiveRawMB{} $\to$ \NGTBWFiveWireMB{}\,MB, ratio \NGTBWFiveWireRatio{}) with byte-identical wire payloads and \textbf{2,176/2,176 exact greedy tokens}, reversing the earlier \texttt{round2} codec's \NGTBWFiveOldX{}$\times$ regression.
+
+\textbf{W3 improves Qwen3-30B throughput while \texttt{cohort} dominates DeepSeek-V4.1.} On four-Mac Qwen3-30B-A3B, \texttt{shadow} delivers \textbf{\NGTBQwenShadowToKS{}\,tok/s (\NGTBQwenShadowX{}$\times$ vs.\ \texttt{wave}, 3.12$\times$ vs.\ \texttt{flexgen})}, logging \textbf{\NGTBQwenShadowHits{}} shield hits and trimming per-wave idle wait from \NGTBQwenWaveIdleS{} to \NGTBQwenShadowIdleS{}\,s. Token auditing confirms zero slot corruption: \texttt{step0\_diffs} is 0/1,024 across all pairs, within-group divergence is 0/64, and \texttt{shadow}$\leftrightarrow$\texttt{flexgen} agrees on 13,856/15,360 tokens (90.2\%, slightly higher than \texttt{wave}$\leftrightarrow$\texttt{flexgen}'s 88.3\% and matching the pre-W3 89.5\% baseline), consistent with benign BF16 near-tie flips caused by \texttt{mx.gather\_qmm} slab-slot ordering. On DeepSeek-V4.1 (Figure~\ref{fig:nextgen-tb}a), all six runs preserve 100\% exact greedy IDs; \texttt{shadow} logs \NGTBDSFShadowHits{} / \NGTBDSLShadowHits{} shield hits and saves \NGTBDSFShadowSavedPct{}\% / \NGTBDSLShadowSavedPct{}\% of local SSD reads (\NGTBDSFShadowX{}$\times$ fixed, \NGTBDSLShadowX{}$\times$ live), while paired \texttt{cohort} ($g=2$) remains the strongest schedule at \textbf{\NGTBDSFCohortToKS{} (\NGTBDSFCohortX{}$\times$, $-$\NGTBDSFCohortSavedPct{}\% SSD)} fixed and \textbf{\NGTBDSLCohortToKS{} (\NGTBDSLCohortX{}$\times$, $-$\NGTBDSLCohortSavedPct{}\% SSD)} live.
+
+\textbf{W4 trades single-peer TB bandwidth for 34.1\% local SSD offload and survives hard donor kills.} Over both \texttt{m4a}$\to$\texttt{m3} and \texttt{m3}$\to$\texttt{m4b} (Figure~\ref{fig:nextgen-tb}b), zero-copy \texttt{recv\_into} scatter sustains \textbf{\NGTBWFourBGBS{}--\NGTBWFourAGBS{}\,GB/s} right at \texttt{bridge0} line rate, offloading \textbf{\NGTBWFourSavedPct{}\%} of local SSD traffic (\NGTBWFourHits{} remote hits, 24/24 exact IDs). Because single-peer Thunderbolt lags local NVMe ($\sim$3.2\,GB/s), wall time sits at \NGTBWFourAX{}--\NGTBWFourBX{}$\times$ (versus \NGWFourWallX{}$\times$ at \NGWFourRecvGBS{}\,GB/s loopback), indicating that single-peer L2 slabs primarily reduce flash wear unless paired with multi-donor striping. Sending a real \texttt{kill -9} to the \texttt{m3} donor mid-generation (with no manual client close) triggered clean recovery across \textbf{\NGTBWFourFaultFB{} concurrent in-flight fallbacks} after \NGTBWFourFaultHits{} remote hits, completing all \textbf{\NGTBWFourFaultTok{}/\NGTBWFourFaultTok{} exact tokens} with zero hang or crash.
