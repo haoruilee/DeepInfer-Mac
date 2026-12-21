@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from functools import partial
 import json
 from pathlib import Path
-from time import time
+from time import perf_counter, time
 from typing import Literal
 from uuid import uuid4
 
@@ -17,7 +17,7 @@ from tokenizers import Tokenizer
 from tokenizers.decoders import DecodeStream
 
 from .qwen_pages import PromptPages
-from .paged_attention import PagedWave
+from .paged_attention import JointMemoryBudget, PagedWave
 
 _FORK_MIN_CONTEXT = 4096
 _PACKED_FORK_CONTEXT = 8192
@@ -57,12 +57,118 @@ class ReplyQueue(asyncio.Queue):
     skips = 0
 
 
+class LatencyBudgetScheduler:
+    """Mixed-length prefill/decode latency budget controller (Roadmap #25).
+
+    Sizes the next prefill chunk from observed recent chunk latency and the oldest
+    active decode request's remaining ITL budget; force-admits aged short requests
+    to avoid indefinite sharing stalls while capping long-request bypasses.
+    """
+
+    def __init__(
+        self,
+        target_decode_itl_ms: float = 50.0,
+        *,
+        min_chunk: int = 32,
+        max_chunk: int = 512,
+        default_chunk: int = 256,
+        max_short_wait_ms: float = 100.0,
+        max_long_skips: int = 4,
+        init_ms_per_token: float = 0.2,
+    ):
+        self.target_decode_itl_ms = max(1.0, float(target_decode_itl_ms))
+        self.min_chunk = max(1, int(min_chunk))
+        self.max_chunk = max(self.min_chunk, int(max_chunk))
+        self.default_chunk = max(self.min_chunk, min(self.max_chunk, int(default_chunk)))
+        self.max_short_wait_ms = max(0.0, float(max_short_wait_ms))
+        self.max_long_skips = max(1, int(max_long_skips))
+        self.ms_per_token = max(1e-4, float(init_ms_per_token))
+        self.chunk_history: list[int] = []
+        self.forced_short_admits = 0
+        self.long_skip_caps = 0
+        self.decode_yields = 0
+
+    def observe_prefill(self, tokens: int, elapsed_s: float) -> None:
+        if tokens <= 0 or elapsed_s <= 0:
+            return
+        sample = (elapsed_s * 1000.0) / tokens
+        self.ms_per_token = 0.7 * self.ms_per_token + 0.3 * max(1e-4, sample)
+
+    def next_prefill_chunk(
+        self,
+        oldest_decode_wait_ms: float,
+        remaining_tokens: int,
+        *,
+        base_chunk: int | None = None,
+        yield_on_exhaust: bool = False,
+    ) -> int:
+        if remaining_tokens <= 0:
+            return 0
+        cap = min(self.max_chunk, base_chunk) if base_chunk is not None else self.max_chunk
+        budget_ms = self.target_decode_itl_ms - max(0.0, oldest_decode_wait_ms)
+        if budget_ms <= 0.0:
+            if yield_on_exhaust:
+                self.decode_yields += 1
+                return 0
+            chunk = min(self.min_chunk, remaining_tokens)
+            self.chunk_history.append(chunk)
+            return chunk
+        est = int(budget_ms / self.ms_per_token)
+        # Align down to 32-token blocks for clean prefill kernel tiling.
+        if est >= 32:
+            est = (est // 32) * 32
+        chunk = max(self.min_chunk, min(cap, est))
+        chunk = min(chunk, remaining_tokens)
+        self.chunk_history.append(chunk)
+        return chunk
+
+    def choose_admission_index(
+        self,
+        ages_ms: list[float],
+        is_short: list[bool],
+        skip_counts: list[int],
+        *,
+        share_scores: list[float] | None = None,
+    ) -> int:
+        if len(ages_ms) <= 1:
+            return 0
+        # Never starve a long request past `max_long_skips`.
+        if skip_counts[0] >= self.max_long_skips:
+            self.long_skip_caps += 1
+            return 0
+        # Force-admit aged short requests before chasing prefix sharing.
+        aged_shorts = [i for i, (age, sh) in enumerate(zip(ages_ms, is_short)) if sh and age >= self.max_short_wait_ms]
+        if aged_shorts:
+            pick = max(aged_shorts, key=lambda i: ages_ms[i])
+            if pick != 0:
+                self.forced_short_admits += 1
+            return pick
+        if share_scores is not None:
+            best = max(range(len(share_scores)), key=lambda i: share_scores[i])
+            if share_scores[best] > share_scores[0]:
+                return best
+        return 0
+
+    def stats(self) -> dict:
+        return {
+            "target_decode_itl_ms": self.target_decode_itl_ms,
+            "ms_per_token": self.ms_per_token,
+            "chunks_scheduled": len(self.chunk_history),
+            "last_chunk": self.chunk_history[-1] if self.chunk_history else None,
+            "forced_short_admits": self.forced_short_admits,
+            "long_skip_caps": self.long_skip_caps,
+            "decode_yields": self.decode_yields,
+        }
+
+
 class Backend:
     def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False, *, prefill_chunk=None, kv_bits=16,
                  q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False,
                  adaptive_split: bool = False, allow_split_64: bool = False,
                  fused_slot_write: bool = False, qgroup_override: int | None = None,
-                 simds_override: int | None = None, chip: str = "m4"):
+                 simds_override: int | None = None, chip: str = "m4",
+                 on_demand_growth: bool = False, memory_budget: JointMemoryBudget | None = None,
+                 latency_budget_ms: float | None = None):
         self.paged = paged
         self.kv_bits = kv_bits
         if kv_bits not in (8, 16):
@@ -78,6 +184,13 @@ class Backend:
         self.qgroup_override = qgroup_override
         self.simds_override = simds_override
         self.chip = chip
+        self.on_demand_growth = on_demand_growth
+        self.memory_budget = memory_budget
+        self.latency_scheduler = (
+            LatencyBudgetScheduler(target_decode_itl_ms=latency_budget_ms, default_chunk=prefill_chunk or 256)
+            if latency_budget_ms is not None
+            else None
+        )
         self.prefill_chunk = prefill_chunk
         self.peak_shared_pages = 0
         self.peak_borrowed_pages = 0
@@ -312,6 +425,8 @@ class RollingBatch:
                     qgroup_override=self.backend.qgroup_override,
                     simds_override=self.backend.simds_override,
                     fused_slot_write=self.backend.fused_slot_write,
+                    on_demand_growth=self.backend.on_demand_growth,
+                    budget=self.backend.memory_budget,
                 )
             self.order = list(self.rows)
             self.wave.bind(list(self.rows.values()))
@@ -454,7 +569,22 @@ class RollingBatch:
                 state.suffix = backend.prepare(state.chat, encoded=request)
                 state.session = backend.session
             session = state.session
-            chunk = state.suffix[state.cursor:state.cursor + (backend.prefill_chunk or 256)]
+            base_chunk = backend.prefill_chunk or 256
+            remaining = len(state.suffix) - state.cursor
+            sched = backend.latency_scheduler
+            if sched is not None and self.rows:
+                now = perf_counter()
+                oldest_wait_ms = max(
+                    (now - getattr(r, "last_emit_s", now)) * 1000.0 for r in self.rows.values()
+                )
+                chunk_len = sched.next_prefill_chunk(
+                    oldest_wait_ms, remaining, base_chunk=base_chunk, yield_on_exhaust=True
+                )
+                if chunk_len == 0:
+                    break
+            else:
+                chunk_len = min(base_chunk, remaining)
+            chunk = state.suffix[state.cursor:state.cursor + chunk_len]
             state.cursor += len(chunk)
             last = state.cursor == len(state.suffix)
             sample = [] if last and self.expert_affinity else None
@@ -470,11 +600,14 @@ class RollingBatch:
                 if backend.kv_bits == 8 and backend.q8_prefill_mode in ("paged_write", "direct_read")
                 else None
             )
+            t_pf = perf_counter()
             h, session.kv = qwen._extend_resident(
                 backend.model, self.slots, chunk, session.kv,
                 route_sample=sample, split_prefix=split, reclaim_private=reclaim,
                 q8_mode=q8_mode, q8_q_tile=backend.q8_q_tile,
             )
+            if sched is not None:
+                sched.observe_prefill(len(chunk), perf_counter() - t_pf)
             session.prefix.extend(chunk)
             if not last:
                 if hasattr(session.kv, "q8_layer"):
@@ -623,6 +756,7 @@ class Row:
     def emit(self, row, token, backend, events):
         self.token = token
         self.remaining -= 1
+        self.last_emit_s = perf_counter()
         if token != backend.eos:
             text = self.decoder.step(backend.tokenizer, token)
             if text:
@@ -648,7 +782,9 @@ def choose_request(backlog, history, active):
 
 def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False,
                     paged=False, prefill_chunk=None, compact_rows=16, resident_compact_rows=4, kv_bits=16,
-                    q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False):
+                    q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False,
+                    adaptive_split: bool = False, fused_slot_write: bool = False,
+                    on_demand_growth: bool = False, latency_budget_ms: float | None = None):
     root = Path(root)
     pending = asyncio.Queue()
     stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
@@ -660,7 +796,9 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
             backend = await loop.run_in_executor(
                 worker, partial(Backend, root, cache_gb, draft_tokens, draft_root, paged,
                                 prefill_chunk=prefill_chunk, kv_bits=kv_bits,
-                                q8_prefill_mode=q8_prefill_mode, q8_q_tile=q8_q_tile, cascade=cascade))
+                                q8_prefill_mode=q8_prefill_mode, q8_q_tile=q8_q_tile, cascade=cascade,
+                                adaptive_split=adaptive_split, fused_slot_write=fused_slot_write,
+                                on_demand_growth=on_demand_growth, latency_budget_ms=latency_budget_ms))
             if resident_compact_rows > 4 and (not backend.resident or draft_tokens or expert_affinity):
                 await loop.run_in_executor(worker, backend.model.close)
                 raise ValueError("wide resident waves require resident greedy Qwen without expert affinity")
@@ -693,6 +831,9 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
                     paged=backend.paged, kv_bits=backend.kv_bits,
                     q8_prefill_mode=backend.q8_prefill_mode, cascade=backend.cascade,
+                    adaptive_split=backend.adaptive_split, fused_slot_write=backend.fused_slot_write,
+                    on_demand_growth=backend.on_demand_growth,
+                    latency_budget=(backend.latency_scheduler.stats() if backend.latency_scheduler is not None else None),
                     q8_page_stats=q8_page_stats,
                     streamed_lookup=vars(backend.lookup_stats),
                     expert_io=expert_io, route_forecast=forecast,
