@@ -1917,19 +1917,19 @@ def _l20_sparse_blockmax_mono_kernel():
         threadgroup_barrier(mem_flags::mem_device);
 
         if (overflow[r] == 0) {
-            const device ushort* h_row = reinterpret_cast<const device ushort*>(hot_scores) + (size_t)r * S;
-            const device ushort* s_row = reinterpret_cast<const device ushort*>(surv_scores) + (size_t)r * Cap;
+            size_t h_base = (size_t)r * S;
+            size_t s_base = (size_t)r * Cap;
             for (int j = (int)tid; j < S; j += 128) {
                 int gid = hot_keys[j];
                 if (gid >= 0 && gid < vis) {
-                    uint mk = (uint)bf16_to_monotone_key(h_row[j]);
+                    uint mk = (uint)bf16_to_monotone_key(as_type<ushort>(hot_scores[h_base + j]));
                     atomic_fetch_max_explicit((device atomic_uint*)&mono_row[gid >> 3], mk, memory_order_relaxed);
                 }
             }
             for (int j = (int)tid; j < cnt; j += 128) {
-                int gid = surv_ids[(size_t)r * Cap + j];
+                int gid = surv_ids[s_base + j];
                 if (gid >= 0 && gid < vis) {
-                    uint mk = (uint)bf16_to_monotone_key(s_row[j]);
+                    uint mk = (uint)bf16_to_monotone_key(as_type<ushort>(surv_scores[s_base + j]));
                     atomic_fetch_max_explicit((device atomic_uint*)&mono_row[gid >> 3], mk, memory_order_relaxed);
                 }
             }
@@ -2079,7 +2079,11 @@ def _vote_distinct_block_hot_keys_kernel():
 
 # Crossover thresholds (tunable via env vars for A/B benchmarks & ablations):
 # - Gathered Candidate-Block Scan in L24..36 pays off as soon as T_slab > 20,480 (16,384 < T_slab).
-# - DoSA first checks key count, then query coherence and sampled survival.
+# - DoSA first checks key count, then policy table / query coherence and sampled survival.
+from dataclasses import dataclass
+import json as _json
+
+
 def _screen_width(name, default):
     width = int(os.environ.get(name, default))
     if not 3 <= width <= 34:
@@ -2091,6 +2095,213 @@ DOSA_SCREEN_P = _screen_width("DEEPINFER_DOSA_P", "20")
 DOSA_L20_P = _screen_width("DEEPINFER_DOSA_L20_P", "18")
 SLC_KEY_TILE = 16384
 SLAB_QUERIES = 256
+DENSE_CHUNK_KEYS = int(os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", "4096"))
+
+# Failure reason bitmask flags for tiered overflow recovery (#07).
+FAIL_OK = 0
+FAIL_NUMERICAL = 1
+FAIL_CAP_OVERFLOW = 2
+FAIL_SCRATCH = 4
+
+
+@dataclass(frozen=True)
+class DosaPolicyConfig:
+    """Offline policy entry for joint dense / HOT / certificate-width dispatch (#03)."""
+    use_dosa: bool = True
+    anchors: int = 4
+    seed_k: int = 2048
+    screen_p: int | None = None
+    cap_frac: float = 0.14
+    min_cosine: float = 0.50
+    pilot_margin: float = 0.98
+    min_keys: int = 1 << 18
+
+
+def _device_arch() -> str:
+    try:
+        return str(mx.device_info().get("architecture", "default"))
+    except Exception:
+        return "default"
+
+
+def _row_bucket(rows: int) -> str:
+    if rows <= 16:
+        return "r16"
+    if rows <= 64:
+        return "r64"
+    if rows <= 128:
+        return "r128"
+    if rows <= 256:
+        return "r256"
+    return "r_gt256"
+
+
+def _key_bucket(keys: int) -> str:
+    if keys < 65536:
+        return "k_lt64k"
+    if keys < 131072:
+        return "k_64k"
+    if keys < 196608:
+        return "k_128k"
+    if keys < 262144:
+        return "k_192k"
+    if keys < 524288:
+        return "k_256k"
+    return "k_512k_plus"
+
+
+# Conservative offline default policy table keyed by (arch, layer_kind, row_bucket, key_bucket).
+# Small query batches (r16) stay on dense per M4 captured evidence (13.85 vs 19.02 ms counterexample).
+# L20 uses a separate distinct-block threshold and never inherits L2 defaults blindly.
+_DEFAULT_DOSA_POLICY_TABLE: dict[tuple[str, str, str, str], DosaPolicyConfig] = {
+    ("default", "std", "r16", "*"): DosaPolicyConfig(use_dosa=False),
+    ("default", "std", "r64", "k_256k"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=20, cap_frac=0.14, min_cosine=0.58, min_keys=1 << 18
+    ),
+    ("default", "std", "r64", "k_512k_plus"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=20, cap_frac=0.14, min_cosine=0.50, min_keys=1 << 18
+    ),
+    ("default", "std", "r256", "k_256k"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=20, cap_frac=0.14, min_cosine=0.55, min_keys=1 << 18
+    ),
+    ("default", "std", "r256", "k_512k_plus"): DosaPolicyConfig(
+        use_dosa=True, anchors=8, seed_k=4096, screen_p=22, cap_frac=0.16, min_cosine=0.45, min_keys=1 << 18
+    ),
+    ("default", "l20", "r16", "*"): DosaPolicyConfig(use_dosa=False, min_keys=1 << 22),
+    ("default", "l20", "*", "*"): DosaPolicyConfig(
+        use_dosa=True, anchors=4, seed_k=2048, screen_p=18, cap_frac=0.14, min_cosine=0.60, min_keys=1 << 22
+    ),
+}
+
+
+@lru_cache(maxsize=4)
+def _load_policy_overrides(path: str) -> dict[tuple[str, str, str, str], DosaPolicyConfig]:
+    with open(path, "r", encoding="utf-8") as f:
+        raw = _json.load(f)
+    table: dict[tuple[str, str, str, str], DosaPolicyConfig] = {}
+    for key_str, vals in raw.items():
+        parts = tuple(key_str.split(":"))
+        if len(parts) != 4:
+            raise ValueError(f"Policy key must be 'arch:layer:rows:keys', got {key_str!r}")
+        table[parts] = DosaPolicyConfig(**vals)  # type: ignore[arg-type]
+    return table
+
+
+def _lookup_dosa_policy(
+    rows: int,
+    keys: int,
+    is_candidate_source: bool,
+    arch: str | None = None,
+) -> DosaPolicyConfig:
+    """Resolve the DosaPolicyConfig for `(arch, layer_kind, row_bucket, key_bucket)` with env overrides."""
+    mode = os.environ.get("DEEPINFER_DOSA_POLICY", "auto")
+    layer = "l20" if is_candidate_source else "std"
+    dev = arch or _device_arch()
+    rb = _row_bucket(rows)
+    kb = _key_bucket(keys)
+
+    base = DosaPolicyConfig(
+        use_dosa=True,
+        anchors=4,
+        seed_k=2048 if is_candidate_source else 1024,
+        screen_p=DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P,
+        cap_frac=float(os.environ.get("DEEPINFER_DOSA_CAP_FRAC", "0.14")),
+        min_cosine=0.60 if keys < 524288 else 0.50,
+        min_keys=_dosa_min_keys(is_candidate_source),
+    )
+
+    if mode == "legacy":
+        return base
+
+    table = dict(_DEFAULT_DOSA_POLICY_TABLE)
+    policy_file = os.environ.get("DEEPINFER_DOSA_POLICY_FILE")
+    if policy_file:
+        table.update(_load_policy_overrides(policy_file))
+
+    entry = None
+    for candidate_key in (
+        (dev, layer, rb, kb),
+        (dev, layer, rb, "*"),
+        (dev, layer, "*", kb),
+        (dev, layer, "*", "*"),
+        ("default", layer, rb, kb),
+        ("default", layer, rb, "*"),
+        ("default", layer, "*", kb),
+        ("default", layer, "*", "*"),
+    ):
+        if candidate_key in table:
+            entry = table[candidate_key]
+            break
+
+    if entry is None:
+        cfg = base
+    else:
+        cfg = entry
+
+    # Respect explicit env var overrides for sweeps and ablations.
+    env_min = os.environ.get("DEEPINFER_DOSA_MIN_KEYS")
+    min_keys = int(env_min) if env_min is not None else cfg.min_keys
+    # Explicit DEEPINFER_DOSA_MIN_KEYS or policy="force" overrides row-bucket dense gate.
+    use_dosa = True if (mode == "force" or env_min is not None) else cfg.use_dosa
+    anchors = int(os.environ.get("DEEPINFER_DOSA_ANCHORS", str(cfg.anchors)))
+    seed_k = int(os.environ.get("DEEPINFER_DOSA_SEED_K", str(cfg.seed_k)))
+    screen_p_env = "DEEPINFER_DOSA_L20_P" if is_candidate_source else "DEEPINFER_DOSA_P"
+    module_default_p = DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P
+    if screen_p_env in os.environ:
+        screen_p = _screen_width(screen_p_env, str(module_default_p))
+    elif cfg.screen_p is not None and module_default_p == (18 if is_candidate_source else 20):
+        screen_p = cfg.screen_p
+    else:
+        screen_p = module_default_p
+    cap_frac = float(os.environ.get("DEEPINFER_DOSA_CAP_FRAC", str(cfg.cap_frac)))
+    min_cosine = float(os.environ.get("DEEPINFER_DOSA_MIN_COSINE", str(cfg.min_cosine)))
+    if mode == "force":
+        min_cosine = -1.0
+    if anchors < 1:
+        raise ValueError("DEEPINFER_DOSA_ANCHORS must be >= 1")
+    if seed_k < 1:
+        raise ValueError("DEEPINFER_DOSA_SEED_K must be >= 1")
+    return DosaPolicyConfig(
+        use_dosa=use_dosa,
+        anchors=anchors,
+        seed_k=seed_k,
+        screen_p=screen_p,
+        cap_frac=cap_frac,
+        min_cosine=min_cosine,
+        pilot_margin=cfg.pilot_margin,
+        min_keys=min_keys,
+    )
+
+
+def _estimate_dosa_remaining_vs_dense(
+    rows: int,
+    t_slab: int,
+    sample_len: int,
+    est_survivor_rate: float,
+    est_overflow_frac: float,
+    screen_p: int,
+    is_candidate_source: bool,
+) -> tuple[float, float]:
+    """Return normalized `(est_sparse_remaining_cost, est_dense_cost)` in FLOP-equivalent units.
+
+    Models exact work remaining AFTER the 4096-key pilot:
+      - screen remaining: R * (T - sample) * P * 128 MACs + ballot bandwidth
+      - refine valid rows: R * (1 - ov) * est_survivor_rate * T * 32 * 128 MACs * gather_penalty
+      - recovery of overflow rows: R * ov * T * 32 * 128 MACs
+      - dense slab baseline: R * T * 32 * 128 MACs
+    """
+    rem_keys = max(0, t_slab - sample_len)
+    dense_macs = float(rows) * float(t_slab) * 32.0 * 128.0
+    screen_macs = float(rows) * float(rem_keys) * float(screen_p) * 128.0
+    # Scattered key gather in refine has ~2.2x effective cost per key vs contiguous GEMM on M4.
+    gather_factor = 2.4 if is_candidate_source else 2.2
+    valid_frac = max(0.0, 1.0 - est_overflow_frac)
+    refine_macs = float(rows) * valid_frac * max(0.0, min(1.0, est_survivor_rate)) * float(t_slab) * 32.0 * 128.0 * gather_factor
+    # Paged recovery of overflowing rows still scans exact survivors once; dense fallback costs 1.0x.
+    recover_macs = float(rows) * est_overflow_frac * float(t_slab) * 32.0 * 128.0
+    # Compaction + merge overhead modeled as small fraction of dense scan.
+    overhead_macs = float(rows) * float(t_slab) * 64.0
+    return screen_macs + refine_macs + recover_macs + overhead_macs, dense_macs
 
 
 def _dosa_min_keys(is_candidate_source: bool) -> int:
@@ -2128,6 +2339,106 @@ def _dense_slc_scores(q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_
     return mx.concatenate(parts, axis=-1)
 
 
+def _dense_chunked_topk(
+    q: mx.array,
+    w: mx.array,
+    vis: mx.array,
+    k_slab: mx.array,
+    topk: int,
+    chunk_keys: int | None = None,
+    cand_mask_slice: mx.array | None = None,
+    online_merge: bool = False,
+    profile=None,
+) -> mx.array:
+    """Exact chunked dense scoring + local Top-K fusion (#01).
+
+    Global Top-K winners cannot rank past K inside their contiguous chunk.
+    Merging local winners in ascending chunk order preserves exact BF16
+    `(score, -global_position)` tie-breaking while slashing intermediate
+    score-buffer peak memory from `O(R * T)` to `O(R * chunk_keys + R * num_chunks * K)`
+    (or `O(R * (chunk_keys + K))` with `online_merge=True`).
+    """
+    R = q.shape[0]
+    T_s = k_slab.shape[0]
+    if T_s == 0 or topk <= 0:
+        return mx.full((R, topk), -1, dtype=mx.int32)
+    ck = int(chunk_keys or os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", str(DENSE_CHUNK_KEYS)))
+    ck = max(512, ck)
+    k_eff = min(topk, T_s)
+    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
+    use_block_scorer = (
+        q.shape[1:] == (32, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and (2 * R * ck * (q.shape[1] + 1) >= 1 << 30
+             or os.environ.get("DEEPINFER_DENSE_MODE") == "block_chunked")
+    )
+
+    if online_merge:
+        run_ids: mx.array | None = None
+        run_sc: mx.array | None = None
+        for t0 in range(0, T_s, ck):
+            t1 = min(T_s, t0 + ck)
+            width = t1 - t0
+            vis_c = mx.clip(vis - t0, 0, width)
+            if use_block_scorer:
+                sc_c = _dense_block_scores(q, w, k_slab[t0:t1], vis_c)
+            else:
+                sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
+            if cand_mask_slice is not None:
+                sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+            loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
+            loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+            loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
+            if run_ids is None:
+                run_ids, run_sc = loc_gid, loc_sc
+            else:
+                # run_ids holds strictly smaller global IDs than loc_gid -> ascending concatenation!
+                cat_ids = mx.concatenate([run_ids, loc_gid], axis=1)
+                cat_sc = mx.concatenate([run_sc, loc_sc], axis=1)
+                sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
+                safe_sel = mx.maximum(sel, 0)
+                run_ids = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, safe_sel, axis=1))
+                run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(cat_sc, safe_sel, axis=1))
+        assert run_ids is not None
+        out = run_ids
+        if k_eff < topk:
+            out = mx.concatenate([out, mx.full((R, topk - k_eff), -1, dtype=mx.int32)], axis=-1)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("chunked_online")
+        return out
+
+    cand_ids_list: list[mx.array] = []
+    cand_sc_list: list[mx.array] = []
+    for t0 in range(0, T_s, ck):
+        t1 = min(T_s, t0 + ck)
+        width = t1 - t0
+        vis_c = mx.clip(vis - t0, 0, width)
+        if use_block_scorer:
+            sc_c = _dense_block_scores(q, w, k_slab[t0:t1], vis_c)
+        else:
+            sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
+        if cand_mask_slice is not None:
+            sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+        loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
+        loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+        loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
+        cand_ids_list.append(loc_gid)
+        cand_sc_list.append(loc_sc)
+
+    if len(cand_ids_list) == 1:
+        out = cand_ids_list[0]
+    else:
+        cat_ids = mx.concatenate(cand_ids_list, axis=1)
+        cat_sc = mx.concatenate(cand_sc_list, axis=1)
+        sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
+        out = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, mx.maximum(sel, 0), axis=1))
+    if out.shape[1] < topk:
+        out = mx.concatenate([out, mx.full((R, topk - out.shape[1]), -1, dtype=mx.int32)], axis=-1)
+    if profile is not None:
+        profile.setdefault("dense_mode", []).append("chunked_flat")
+    return out
+
+
 def _dense_slab(
     q: mx.array,
     w: mx.array,
@@ -2139,6 +2450,7 @@ def _dense_slab(
     cand_block_size: int,
     uses_candidates: bool,
     cand_mask_slice: mx.array | None,
+    profile=None,
 ) -> tuple[mx.array, mx.array | None]:
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -2147,16 +2459,46 @@ def _dense_slab(
         empty_cb = mx.full((R, 0), -1, dtype=mx.int32) if is_candidate_source else None
         return empty_idx, empty_cb
 
-    # Keep the fast GEMM path in the normal case. With several outstanding
-    # score tiles its peak can approach [R,H,T]; switch only when that
-    # working set would crowd out the model and its live caches.
+    dense_mode = os.environ.get("DEEPINFER_DENSE_MODE", "auto")
     score_bytes = 2 * R * T_s * (q.shape[1] + 1)
-    if (score_bytes >= 1 << 30 and q.shape[1:] == (32, 128)
-            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
-            and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]):
+    high_pressure = (
+        score_bytes >= 1 << 30
+        and q.shape[1:] == (32, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]
+    )
+    chunk_keys = int(os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", str(DENSE_CHUNK_KEYS)))
+    can_chunk_tokens = (
+        not is_candidate_source
+        and T_s > chunk_keys
+        and T_s >= 32768
+        and R >= 4
+        and topk <= 512
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+    )
+
+    # #01: For non-L20 slabs above chunk width, chunked scoring + local Top-K fusion
+    # cuts full [R, T] score traffic dramatically while preserving exact BF16 tie-breaking.
+    if can_chunk_tokens and dense_mode in ("auto", "chunked", "chunked_online", "block_chunked"):
+        mask_slice = cand_mask_slice[:, :T_s] if (uses_candidates and cand_mask_slice is not None) else None
+        idx = _dense_chunked_topk(
+            q, w, vis, k_slab, topk,
+            chunk_keys=chunk_keys,
+            cand_mask_slice=mask_slice,
+            online_merge=(dense_mode == "chunked_online"),
+            profile=profile,
+        )
+        return idx, None
+
+    # Legacy/L20/small-slab exact dense paths (kept intact as reference & fallback).
+    if dense_mode == "block" or (dense_mode == "auto" and high_pressure):
         scores = _dense_block_scores(q, w, k_slab, vis)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("block")
     else:
         scores = _dense_slc_scores(q, w, k_slab)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("tiled")
     cand_blocks = None
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
@@ -2186,6 +2528,187 @@ def _slab_cosines(q, w, visibility, threshold):
     return dict(zip(starts, mx.stack(scores).tolist())) if scores else {}
 
 
+def _paged_refine_overflow_rows(
+    q_sub: mx.array,
+    w_sub: mx.array,
+    vis_sub: mx.array,
+    k_slab: mx.array,
+    keep_words_sub: mx.array,
+    tile_counts_sub: mx.array,
+    hot_scores_sub: mx.array,
+    hot_keys: mx.array,
+    topk: int,
+    is_candidate_source: bool,
+    cand_topk_blocks: int,
+    page_budget: int,
+) -> tuple[mx.array, mx.array | None, int]:
+    """Exact multi-pass paged refinement for rows whose COMPLETE `keep_words` exceed `cap` (#07).
+
+    Never truncates IDs: splits the bitmap into contiguous 4096-key tile pages, scores every
+    surviving key exactly, and merges disjoint streams in ascending global ID order so exact
+    `(bf16_score, -global_position)` tie-breaking is strictly preserved. For L20, maintains an
+    independent 8-key block-max across HOT + all pages.
+    """
+    import numpy as np
+
+    B = q_sub.shape[0]
+    T_s = k_slab.shape[0]
+    n_tiles = tile_counts_sub.shape[1]
+    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
+    k_eff = min(topk, T_s)
+
+    # Seed running exact winners from visible HOT keys.
+    hot_valid = (hot_keys >= 0)[None, :] & (hot_keys[None, :] < vis_sub[:, None])
+    hot_masked_sc = mx.where(hot_valid, hot_scores_sub, neg_inf)
+    hot_vis_n = mx.full((B,), hot_keys.shape[0], mx.int32)
+    sel_h = radix_topk_sorted(hot_masked_sc, hot_vis_n, min(k_eff, hot_keys.shape[0]))
+    safe_h = mx.maximum(sel_h, 0)
+    run_ids = mx.where(sel_h < 0, -1, mx.take_along_axis(mx.broadcast_to(hot_keys[None, :], (B, hot_keys.shape[0])), safe_h, axis=1))
+    run_sc = mx.where(sel_h < 0, neg_inf, mx.take_along_axis(hot_masked_sc, safe_h, axis=1))
+
+    nb = (T_s + 7) // 8
+    blk_scores_acc: mx.array | None = None
+    if is_candidate_source:
+        empty_surv = mx.zeros((B, 1), dtype=mx.bfloat16)
+        empty_ids = mx.full((B, 1), -1, dtype=mx.int32)
+        zeros_b = mx.zeros((B,), dtype=mx.int32)
+        blk_scores_acc, _ = _l20_sparse_blockmax_mono_kernel()(
+            inputs=[hot_scores_sub, hot_keys, empty_surv, empty_ids, zeros_b, zeros_b, vis_sub, mx.array([nb], mx.int32)],
+            grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
+            output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
+        )
+
+    tc_np = np.asarray(tile_counts_sub)
+    row_max_per_tile = tc_np.max(axis=0) if B > 0 and n_tiles > 0 else np.zeros((0,), dtype=np.int32)
+    zeros_ov = mx.zeros((B,), dtype=mx.int32)
+
+    # Partition tiles [0, n_tiles) into pages where max survivors per row <= page_budget.
+    pages: list[tuple[int, int, int]] = []
+    t0 = 0
+    while t0 < n_tiles:
+        running_sum = 0
+        t1 = t0
+        while t1 < n_tiles:
+            nxt = int(row_max_per_tile[t1])
+            if t1 > t0 and running_sum + nxt > page_budget:
+                break
+            running_sum += nxt
+            t1 += 1
+        if running_sum > 0:
+            pages.append((t0, t1, running_sum))
+        t0 = t1
+
+    empty_hot_keys = mx.full((1,), -1, dtype=mx.int32)
+    empty_hot_sc = mx.full((B, 1), -mx.inf, dtype=mx.bfloat16)
+
+    for tile_lo, tile_hi, page_max in pages:
+        key_lo = tile_lo * 4096
+        key_hi = min(T_s, tile_hi * 4096)
+        w_lo = tile_lo * 128
+        w_hi = min(keep_words_sub.shape[1], tile_hi * 128)
+        words_p = keep_words_sub[:, w_lo:w_hi]
+        ends_p = mx.cumsum(tile_counts_sub[:, tile_lo:tile_hi], axis=1)
+        vis_local = mx.clip(vis_sub - key_lo, 0, key_hi - key_lo)
+        pitch = max(1, page_max)
+        p_scores, p_local_ids = _compact_refine_kernel()(
+            inputs=[q_sub, w_sub, k_slab[key_lo:key_hi], words_p, ends_p, zeros_ov, vis_local, mx.array([pitch], mx.int32)],
+            grid=((tile_hi - tile_lo) * 128, B, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(B, pitch), (B, pitch)],
+            output_dtypes=[mx.bfloat16, mx.int32],
+        )
+        cnt_p = ends_p[:, -1]
+        valid_slot = mx.arange(pitch, dtype=mx.int32)[None, :] < cnt_p[:, None]
+        p_ids = mx.where(valid_slot & (p_local_ids >= 0), p_local_ids + key_lo, -1)
+        p_sc = mx.where(p_ids >= 0, p_scores, neg_inf)
+
+        if is_candidate_source and blk_scores_acc is not None:
+            blk_p, _ = _l20_sparse_blockmax_mono_kernel()(
+                inputs=[empty_hot_sc, empty_hot_keys, p_sc, p_ids, cnt_p, zeros_ov, vis_sub, mx.array([nb], mx.int32)],
+                grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
+            )
+            blk_scores_acc = mx.maximum(blk_scores_acc, blk_p)
+
+        # Exact tie-breaking merge: sort concatenated disjoint IDs ascending before radix Top-K.
+        cat_ids = mx.concatenate([run_ids, p_ids], axis=1)
+        cat_sc = mx.concatenate([run_sc, p_sc], axis=1)
+        sort_key = mx.where(cat_ids < 0, T_s + 1, cat_ids)
+        order = mx.argsort(sort_key, axis=1)
+        sorted_ids = mx.take_along_axis(cat_ids, order, axis=1)
+        sorted_sc = mx.take_along_axis(cat_sc, order, axis=1)
+        sel = radix_topk_sorted(sorted_sc, mx.full((B,), sorted_sc.shape[1], mx.int32), k_eff)
+        safe_sel = mx.maximum(sel, 0)
+        run_ids = mx.where(sel < 0, -1, mx.take_along_axis(sorted_ids, safe_sel, axis=1))
+        run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(sorted_sc, safe_sel, axis=1))
+
+    if run_ids.shape[1] < topk:
+        run_ids = mx.concatenate([run_ids, mx.full((B, topk - run_ids.shape[1]), -1, dtype=mx.int32)], axis=-1)
+
+    cand_blocks = None
+    if is_candidate_source and blk_scores_acc is not None:
+        vis_nb = mx.minimum(nb, mx.maximum(0, (vis_sub + 7) // 8))
+        cand_blocks = radix_topk_sorted(blk_scores_acc, vis_nb, min(cand_topk_blocks, nb))
+    return run_ids, cand_blocks, len(pages)
+
+
+def _bucket_dense_recover(
+    q: mx.array,
+    w: mx.array,
+    vis: mx.array,
+    host_vis_slab,
+    bad_rows,
+    k_slab: mx.array,
+    topk: int,
+    is_candidate_source: bool,
+    cand_topk_blocks: int,
+    cand_block_size: int,
+    profile=None,
+) -> tuple[mx.array, mx.array | None, int]:
+    """Group failed rows by similar visible length for dense recovery, preserving exact order (#07)."""
+    import numpy as np
+
+    bad_arr = np.asarray(bad_rows, dtype=np.int32)
+    T_s = k_slab.shape[0]
+    row_vis = np.minimum(T_s, np.maximum(0, np.asarray(host_vis_slab[bad_arr], dtype=np.int32)))
+    order = np.argsort(row_vis, kind="stable")
+    sorted_bad = bad_arr[order]
+    sorted_vis = row_vis[order]
+
+    # Split into up to 4 length buckets when spread exceeds 16,384 keys so short rows trim early.
+    buckets: list[np.ndarray] = []
+    start = 0
+    while start < len(sorted_bad):
+        v_lo = int(sorted_vis[start])
+        end = start + 1
+        while end < len(sorted_bad) and (int(sorted_vis[end]) - v_lo <= 16384 or len(buckets) >= 3):
+            end += 1
+        buckets.append(sorted_bad[start:end])
+        start = end
+
+    out_idx = mx.full((len(bad_arr), topk), -1, dtype=mx.int32)
+    out_cb = mx.full((len(bad_arr), min(cand_topk_blocks, max(1, (T_s + cand_block_size - 1) // cand_block_size))), -1, dtype=mx.int32) if is_candidate_source else None
+    pos_map = {int(r): i for i, r in enumerate(bad_arr.tolist())}
+    recomputed_keys = 0
+
+    for b_rows in buckets:
+        b_len = int(np.minimum(T_s, np.maximum(0, host_vis_slab[b_rows])).max())
+        b_mx = mx.array(b_rows, dtype=mx.int32)
+        idx_b, cb_b = _dense_slab(
+            q[b_mx], w[b_mx], vis[b_mx], k_slab[:b_len], topk,
+            is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
+            profile=profile,
+        )
+        recomputed_keys += len(b_rows) * b_len
+        dst_pos = mx.array([pos_map[int(r)] for r in b_rows.tolist()], dtype=mx.int32)
+        out_idx[dst_pos] = idx_b
+        if is_candidate_source and out_cb is not None and cb_b is not None:
+            if cb_b.shape[1] < out_cb.shape[1]:
+                cb_b = mx.concatenate([cb_b, mx.full((len(b_rows), out_cb.shape[1] - cb_b.shape[1]), -1, dtype=mx.int32)], axis=-1)
+            out_cb[dst_pos] = cb_b
+    return out_idx, out_cb, recomputed_keys
+
+
 def _dosa_slab(
     q: mx.array,
     w: mx.array,
@@ -2201,41 +2724,58 @@ def _dosa_slab(
     common_vis: int,
     cosine: float | None,
     profile=None,
+    policy: DosaPolicyConfig | None = None,
 ) -> tuple[mx.array, mx.array | None, mx.array | None]:
     """Run GPU Certified DoSA-Metal on one causal query slab `[R, 32, 128]` over `k_slab [T_s, 128]`.
     Returns `(topk_idx, cand_blocks_or_None, next_vote_ids)`."""
     R = q.shape[0]
     T_s = k_slab.shape[0]
+    cfg = policy or _lookup_dosa_policy(R, T_s, is_candidate_source)
+
+    # Policy table may route small/unfavorable buckets directly to dense (#03).
+    if not cfg.use_dosa:
+        if profile is not None:
+            profile.setdefault("decisions", []).append(dict(decision="dense_policy", rows=R, keys=T_s, screen_p=cfg.screen_p))
+        idx, cb = _dense_slab(
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
+        )
+        return idx, cb, None
 
     # If common prefix is too small for HOT seed, fall back cleanly to exact dense SLC scan
     min_common = (cand_topk_blocks + 512) * 8 if is_candidate_source else 4096
     if common_vis < min_common or R < 4:
         idx, cb = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
         )
         return idx, cb, idx
 
     # HOT votes transfer poorly when queries point in unrelated directions.
     # The squared resultant gives mean pairwise cosine in O(R*H*D), with
     # no R x R matrix. This dispatch heuristic never masks a single key.
-    if T_s >= 131072:
+    if T_s >= 131072 and cosine is not None:
         if profile is not None:
             profile.setdefault("query_cosine", []).append(cosine)
-        # Smaller scans have less work to amortize seed and planner costs.
-        threshold = 0.60 if T_s < 524288 else 0.50
-        if cosine < threshold:
-            idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
+        if cosine < cfg.min_cosine:
+            if profile is not None:
+                profile.setdefault("decisions", []).append(dict(decision="dense_cosine", rows=R, keys=T_s, cosine=cosine, min_cosine=cfg.min_cosine))
+            idx, cb = _dense_slab(
+                q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
+            )
             return idx, cb, None
 
-    # 1. Choose HOT seed (reuse previous slab's voted Top-K IDs if available; else 4 anchor queries!)
+    # 1. Choose HOT seed (reuse previous slab's voted Top-K IDs if available; else `cfg.anchors` anchor queries!)
     if carry_vote_ids is None:
-        anchors = mx.array([0, R // 3, (2 * R) // 3, R - 1], dtype=mx.int32)
+        n_anc_q = min(R, max(1, cfg.anchors))
+        if n_anc_q == 1:
+            anc_idx = [R // 2]
+        else:
+            anc_idx = sorted({(i * (R - 1)) // (n_anc_q - 1) for i in range(n_anc_q)})
+        anchors = mx.array(anc_idx, dtype=mx.int32)
         q_anc = q[anchors]
         w_anc = w[anchors]
         sc_anc = _dense_slc_scores(q_anc, w_anc, k_slab[:common_vis])
-        vis_anc = mx.full((4,), common_vis, dtype=mx.int32)
-        vote_k = 2048 if is_candidate_source else 1024
+        vis_anc = mx.full((len(anc_idx),), common_vis, dtype=mx.int32)
+        vote_k = max(cfg.seed_k, 2048 if is_candidate_source else 1024)
         vote_ids = radix_topk_sorted(sc_anc, vis_anc, min(vote_k, common_vis))
     else:
         vote_ids = carry_vote_ids
@@ -2281,7 +2821,7 @@ def _dosa_slab(
     )
 
     # 3. Metal Direct-ABS + Multi-Anchor NNLS + Exact Hypercube Planner
-    P = DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P
+    P = cfg.screen_p if cfg.screen_p is not None else (DOSA_L20_P if is_candidate_source else DOSA_SCREEN_P)
     P_anc = P - 2
     q_scr, w_exact, w_cone, c_scale, u_scale, g_rho, eps_floor, admit = _plan_dosa_kernel()(
         inputs=[q, w, k_sample, seed_ok],
@@ -2312,12 +2852,12 @@ def _dosa_slab(
             output_dtypes=[mx.uint32],
         )[0]
 
-    surv_frac = float(os.environ.get("DEEPINFER_DOSA_CAP_FRAC", "0.14"))
+    surv_frac = cfg.cap_frac
     cap = min(T_s, max(2048, ((int(T_s * surv_frac) + 255) // 256) * 256))
     # A pilot only chooses an exact implementation. It never rejects a key.
     # Avoid paying for a full certificate pass followed by another dense
     # scan when many rows already saturate the refinement budget.
-    if T_s >= 131072:
+    if T_s >= 131072 and os.environ.get("DEEPINFER_DOSA_POLICY", "auto") != "force":
         sample = 4096
         start = (common_vis // 2 // 32) * 32
         pilot = screen(start, start + sample)
@@ -2325,13 +2865,52 @@ def _dosa_slab(
         # Count directly from ballot words; the pilot needs no survivor IDs.
         pilot_counts = _tile_counts(pilot)[:, 0]
         failed = (pilot_counts > limit) | (admit == 0)
-        rejected = int(mx.sum(failed).item())
+        mx.eval(pilot_counts, failed)
+        import numpy as np
+
+        pc_np = np.asarray(pilot_counts, dtype=np.float64)
+        fl_np = np.asarray(failed, dtype=bool)
+        rejected = int(fl_np.sum())
+        valid_mask = ~fl_np
+        est_surv_rate = float(pc_np[valid_mask].mean() / sample) if valid_mask.any() else 1.0
+        est_ov_frac = float(rejected) / float(R)
+        est_sparse, est_dense = _estimate_dosa_remaining_vs_dense(
+            R, T_s, sample, est_surv_rate, est_ov_frac, P, is_candidate_source
+        )
         if profile is not None:
             profile.setdefault("pilot_failed_rows", []).append(rejected)
-        if rejected * 8 > R:
-            idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
+            profile.setdefault("pilot_estimates", []).append(dict(
+                est_survivor_rate=est_surv_rate,
+                est_overflow_frac=est_ov_frac,
+                est_sparse_cost=est_sparse,
+                est_dense_cost=est_dense,
+                screen_p=P,
+                anchors=cfg.anchors,
+                seed_k=cfg.seed_k,
+            ))
+        cost_reject = (
+            os.environ.get("DEEPINFER_DOSA_POLICY", "auto") != "legacy"
+            and est_sparse >= est_dense * cfg.pilot_margin
+        )
+        if rejected * 8 > R or cost_reject:
+            if profile is not None:
+                profile.setdefault("decisions", []).append(dict(
+                    decision="dense_pilot_cost" if cost_reject else "dense_pilot_overflow",
+                    rows=R, keys=T_s, rejected=rejected,
+                ))
+            idx, cb = _dense_slab(
+                q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
+            )
             return idx, cb, None
+    elif T_s >= 131072:
+        sample = 4096
+        start = (common_vis // 2 // 32) * 32
+        pilot = screen(start, start + sample)
+        if profile is not None:
+            pilot_counts = _tile_counts(pilot)[:, 0]
+            limit = max(1, (cap * sample + T_s - 1) // T_s)
+            rejected = int(mx.sum((pilot_counts > limit) | (admit == 0)).item())
+            profile.setdefault("pilot_failed_rows", []).append(rejected)
 
     screen_kt = 32768
     # Both pilot boundaries are word aligned. Reuse its decisions in place.
@@ -2348,8 +2927,10 @@ def _dosa_slab(
     # would exceed Metal's working set, allocate only the observed peak.
     scratch = R * cap * 6  # int32 ID + BF16 score
     fused = mx.get_active_memory() + scratch > mx.device_info()["max_recommended_working_set_size"]
+    tile_counts_all = None
     if fused:
-        ends = mx.cumsum(_tile_counts(keep_words), axis=1)
+        tile_counts_all = _tile_counts(keep_words)
+        ends = mx.cumsum(tile_counts_all, axis=1)
         counts = ends[:, -1]
         overflow = ((counts > cap) | (admit == 0)).astype(mx.int32)
     else:
@@ -2362,81 +2943,172 @@ def _dosa_slab(
         )
     import numpy as np
 
-    mx.eval(counts, overflow)
-    bad_rows = np.flatnonzero(np.asarray(overflow))
+    mx.eval(counts, overflow, admit)
+    admit_np = np.asarray(admit, dtype=np.uint8)
+    counts_np = np.asarray(counts, dtype=np.int32)
+    ov_np = np.asarray(overflow, dtype=np.int32)
+
+    # #07: Classify every row into distinct failure reasons (never lump numerical & cap overflow!).
+    fail_reason = np.zeros(R, dtype=np.uint8)
+    fail_reason[admit_np == 0] |= FAIL_NUMERICAL
+    fail_reason[(admit_np != 0) & (ov_np != 0)] |= FAIL_CAP_OVERFLOW
+    if fused:
+        fail_reason[(admit_np != 0) & (counts_np > cap)] |= FAIL_CAP_OVERFLOW
+    bad_rows = np.flatnonzero(fail_reason != 0)
+    num_fail_rows = np.flatnonzero((fail_reason & FAIL_NUMERICAL) != 0)
+    cap_fail_rows = np.flatnonzero(((fail_reason & FAIL_CAP_OVERFLOW) != 0) & ((fail_reason & FAIL_NUMERICAL) == 0))
     ov_cnt = len(bad_rows)
-    survivors = np.asarray(counts).copy()
+    valid_cnt = R - ov_cnt
+
+    survivors = counts_np.copy()
     survivors[bad_rows] = 0
-    max_cnt = int(survivors.max())
-    if profile is not None:
-        profile.setdefault("slabs", []).append(dict(rows=R, keys=T_s, overflow=ov_cnt,
-            exact_survivors=int(survivors.sum()), peak=max_cnt, hot=S_hot, fused=fused,
-            dense_recovery=ov_cnt * 8 > R))
-    if ov_cnt * 8 > R:
-        # >12.5% of rows exceeded the profitable scattered-gather budget -> run streaming dense slab & signal caller!
+    max_cnt = int(survivors.max()) if valid_cnt > 0 else 0
+
+    recovery_policy = os.environ.get("DEEPINFER_DOSA_RECOVERY", "tiered")
+    # Post-screen decision: compare preserving valid rows + recovering failed rows vs full dense.
+    use_full_dense = False
+    if recovery_policy == "legacy":
+        use_full_dense = ov_cnt * 8 > R
+    elif ov_cnt == R:
+        use_full_dense = len(cap_fail_rows) == 0 or len(num_fail_rows) == R
+    elif ov_cnt * 8 > R:
+        # Estimate remaining work: preserving valid rows avoids re-scoring them!
+        valid_surv_sum = float(survivors.sum())
+        cost_keep_valid = valid_surv_sum * 2.2 + float(len(num_fail_rows)) * float(T_s)
+        cost_keep_valid += float(len(cap_fail_rows)) * float(T_s) * 0.9
+        cost_all_dense = float(R) * float(T_s)
+        # Keep tiered recovery whenever valid rows already save work vs full dense.
+        use_full_dense = (valid_cnt == 0) or (cost_keep_valid >= cost_all_dense)
+
+    if use_full_dense:
+        if profile is not None:
+            profile.setdefault("slabs", []).append(dict(
+                rows=R, keys=T_s, overflow=ov_cnt,
+                fail_numerical=len(num_fail_rows), fail_cap_overflow=len(cap_fail_rows), fail_scratch=0,
+                exact_survivors=int(survivors.sum()), peak=max_cnt, hot=S_hot, fused=fused,
+                dense_recovery=True, recovery_mode="full_dense",
+                valid_rows_preserved=0, recovered_paged_rows=0, recovered_dense_rows=R,
+                recomputed_keys=R * T_s, paged_refine_passes=0,
+            ))
         idx_d, cb_d = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
         )
         return idx_d, cb_d, None
 
     any_overflow = ov_cnt > 0
+    if valid_cnt > 0:
+        if fused:
+            pitch = max(1, max_cnt)
+            surv_scores, surv_ids = _compact_refine_kernel()(
+                inputs=[q, w, k_slab, keep_words, ends, overflow, vis, mx.array([pitch], dtype=mx.int32)],
+                grid=(ends.shape[1] * 128, R, 1),
+                threadgroup=(128, 1, 1),
+                output_shapes=[(R, pitch), (R, pitch)],
+                output_dtypes=[mx.bfloat16, mx.int32],
+            )
+        else:
+            groups = max(1, (max_cnt + 255) // 256)
+            surv_scores = _compact_refine_kernel(False)(
+                inputs=[q, w, k_slab, surv_ids, counts, overflow, vis],
+                grid=(groups * 128, R, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(R, cap)], output_dtypes=[mx.bfloat16])[0]
 
-    if fused:
-        # 6. No global ID round trip between ballot expansion and exact scoring.
-        pitch = max(1, max_cnt)
-        surv_scores, surv_ids = _compact_refine_kernel()(
-            inputs=[q, w, k_slab, keep_words, ends, overflow, vis, mx.array([pitch], dtype=mx.int32)],
-            grid=(ends.shape[1] * 128, R, 1),
-            threadgroup=(128, 1, 1),
-            output_shapes=[(R, pitch), (R, pitch)],
-            output_dtypes=[mx.bfloat16, mx.int32],
-        )
-    else:
-        groups = max(1, (max_cnt + 255) // 256)
-        surv_scores = _compact_refine_kernel(False)(
-            inputs=[q, w, k_slab, surv_ids, counts, overflow, vis],
-            grid=(groups * 128, R, 1), threadgroup=(128, 1, 1),
-            output_shapes=[(R, cap)], output_dtypes=[mx.bfloat16])[0]
-
-    # 7. Exact Sorted 2-Stream Merge Top-K (HOT + Survivors)
-    idx = _merge_hot_and_surv_topk_kernel()(
-        inputs=[
-            hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
-            mx.array([topk], dtype=mx.int32),
-        ],
-        grid=(R * 128, 1, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(R, topk)],
-        output_dtypes=[mx.int32],
-    )[0]
-
-    cand_blocks = None
-    if is_candidate_source:
-        nb = (T_s + 7) // 8
-        blk_scores, _ = _l20_sparse_blockmax_mono_kernel()(
+        idx = _merge_hot_and_surv_topk_kernel()(
             inputs=[
                 hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
-                mx.array([nb], dtype=mx.int32),
+                mx.array([topk], dtype=mx.int32),
             ],
             grid=(R * 128, 1, 1),
             threadgroup=(128, 1, 1),
-            output_shapes=[(R, nb), (R, nb)],
-            output_dtypes=[mx.bfloat16, mx.uint32],
-        )
-        vis_nb = mx.minimum(nb, mx.maximum(0, (vis + 7) // 8))
-        cand_blocks = radix_topk_sorted(blk_scores, vis_nb, min(cand_topk_blocks, nb))
+            output_shapes=[(R, topk)],
+            output_dtypes=[mx.int32],
+        )[0]
 
-    # 8. Exact Dense Recovery for any row that overflowed `cap` or failed admission (FilterRefineTopK.recover!)
+        cand_blocks = None
+        if is_candidate_source:
+            nb = (T_s + 7) // 8
+            blk_scores, _ = _l20_sparse_blockmax_mono_kernel()(
+                inputs=[
+                    hot_scores, hot_keys, surv_scores, surv_ids, counts, overflow, vis,
+                    mx.array([nb], dtype=mx.int32),
+                ],
+                grid=(R * 128, 1, 1),
+                threadgroup=(128, 1, 1),
+                output_shapes=[(R, nb), (R, nb)],
+                output_dtypes=[mx.bfloat16, mx.uint32],
+            )
+            vis_nb = mx.minimum(nb, mx.maximum(0, (vis + 7) // 8))
+            cand_blocks = radix_topk_sorted(blk_scores, vis_nb, min(cand_topk_blocks, nb))
+    else:
+        idx = mx.full((R, topk), -1, dtype=mx.int32)
+        nb = (T_s + 7) // 8
+        cand_blocks = mx.full((R, min(cand_topk_blocks, nb)), -1, dtype=mx.int32) if is_candidate_source else None
+
+    # #07: Tiered exact recovery without truncating any ID table.
+    recovered_paged = 0
+    recovered_dense = 0
+    recomputed_keys = 0
+    paged_passes = 0
     if any_overflow:
-        bad_mx = mx.array(bad_rows, dtype=mx.int32)
-        idx_bad, cb_bad = _dense_slab(
-            q[bad_mx], w[bad_mx], vis[bad_mx], k_slab, topk,
-            is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
-        )
-        # Unique destinations: touch only failed rows, not an R x K mask.
-        idx[bad_mx] = idx_bad
-        if is_candidate_source and cand_blocks is not None and cb_bad is not None:
-            cand_blocks[bad_mx] = cb_bad
+        host_vis_slab = np.asarray(vis, dtype=np.int32)
+        dense_recover_rows = num_fail_rows
+        if len(cap_fail_rows) > 0 and recovery_policy == "tiered":
+            # Compute exact tile counts once for cap-overflow rows.
+            if tile_counts_all is None:
+                tile_counts_all = _tile_counts(keep_words)
+            cap_mx = mx.array(cap_fail_rows, dtype=mx.int32)
+            tc_cap = tile_counts_all[cap_mx]
+            mx.eval(tc_cap)
+            cap_totals = np.asarray(tc_cap, dtype=np.int64).sum(axis=1)
+            # Only paged-refine rows whose exact survivor count is strictly cheaper than full dense.
+            # Rows above 45% of T_s route to length-bucketed dense to avoid extra pass overhead.
+            paged_mask = cap_totals <= int(T_s * 0.45)
+            paged_rows = cap_fail_rows[paged_mask]
+            too_wide_rows = cap_fail_rows[~paged_mask]
+            if len(paged_rows) > 0:
+                p_mx = mx.array(paged_rows, dtype=mx.int32)
+                idx_p, cb_p, paged_passes = _paged_refine_overflow_rows(
+                    q[p_mx], w[p_mx], vis[p_mx], k_slab,
+                    keep_words[p_mx], tile_counts_all[p_mx],
+                    hot_scores[p_mx], hot_keys,
+                    topk, is_candidate_source, cand_topk_blocks,
+                    page_budget=max(2048, cap),
+                )
+                idx[p_mx] = idx_p
+                if is_candidate_source and cand_blocks is not None and cb_p is not None:
+                    cand_blocks[p_mx] = cb_p
+                recovered_paged = len(paged_rows)
+                recomputed_keys += int(cap_totals[paged_mask].sum())
+            if len(too_wide_rows) > 0:
+                dense_recover_rows = np.concatenate([dense_recover_rows, too_wide_rows])
+        elif len(cap_fail_rows) > 0:
+            dense_recover_rows = bad_rows
+
+        if len(dense_recover_rows) > 0:
+            idx_bad, cb_bad, rec_keys = _bucket_dense_recover(
+                q, w, vis, host_vis_slab, dense_recover_rows, k_slab, topk,
+                is_candidate_source, cand_topk_blocks, cand_block_size, profile=profile,
+            )
+            bad_mx = mx.array(dense_recover_rows, dtype=mx.int32)
+            idx[bad_mx] = idx_bad
+            if is_candidate_source and cand_blocks is not None and cb_bad is not None:
+                cand_blocks[bad_mx] = cb_bad
+            recovered_dense = len(dense_recover_rows)
+            recomputed_keys += rec_keys
+
+    if profile is not None:
+        profile.setdefault("slabs", []).append(dict(
+            rows=R, keys=T_s, overflow=ov_cnt,
+            fail_numerical=len(num_fail_rows), fail_cap_overflow=len(cap_fail_rows), fail_scratch=0,
+            exact_survivors=int(survivors.sum()), peak=max_cnt, hot=S_hot, fused=fused,
+            dense_recovery=False,
+            recovery_mode="none" if not any_overflow else ("tiered" if recovery_policy == "tiered" else "legacy"),
+            valid_rows_preserved=valid_cnt,
+            recovered_paged_rows=recovered_paged,
+            recovered_dense_rows=recovered_dense,
+            recomputed_keys=recomputed_keys,
+            paged_refine_passes=paged_passes,
+        ))
 
     return idx, cand_blocks, idx
 
@@ -2481,8 +3153,15 @@ def run_flash_indexer(
 
     host_vis = np.asarray(vis32)
     max_vis_call = min(T, max(0, int(host_vis[-1]))) if L > 0 else 0
-    min_keys_dosa = _dosa_min_keys(attn.is_candidate_source)
-    use_dosa_call = is_full_shape and (not attn.uses_candidates) and (max_vis_call >= min_keys_dosa) and (L >= 16)
+    call_policy = _lookup_dosa_policy(min(L, SLAB_QUERIES), max_vis_call, attn.is_candidate_source)
+    min_keys_dosa = call_policy.min_keys
+    use_dosa_call = (
+        is_full_shape
+        and (not attn.uses_candidates)
+        and call_policy.use_dosa
+        and (max_vis_call >= min_keys_dosa)
+        and (L >= 16)
+    )
 
     k_rho_all = None
     k_sample = None
@@ -2508,8 +3187,9 @@ def run_flash_indexer(
         b1 = min(L, b0 + SLAB_QUERIES)
         vis_slab = vis32[b0:b1]
         T_slab = min(T, max(0, int(host_vis[b1 - 1])))
+        slab_policy = _lookup_dosa_policy(b1 - b0, T_slab, attn.is_candidate_source)
 
-        if use_dosa_call and T_slab >= min_keys_dosa and (b1 - b0) >= 16:
+        if use_dosa_call and slab_policy.use_dosa and T_slab >= slab_policy.min_keys and (b1 - b0) >= 16:
             idx, cb, carry_votes = _dosa_slab(
                 q_bf[b0:b1],
                 w_bf[b0:b1],
@@ -2522,6 +3202,7 @@ def run_flash_indexer(
                 a.candidate_topk_blocks,
                 a.candidate_block_size,
                 carry_votes, int(host_vis[b0]), cosines.get(b0), profile,
+                policy=slab_policy,
             )
             # Re-evaluate coherence on the next slab. A dense decision
             # invalidates the votes, not the remainder of this context.
@@ -2538,6 +3219,7 @@ def run_flash_indexer(
                 a.candidate_block_size,
                 attn.uses_candidates,
                 cand_slice,
+                profile=profile,
             )
 
         if attn.is_candidate_source and cb is not None:

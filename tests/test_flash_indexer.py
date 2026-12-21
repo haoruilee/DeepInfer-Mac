@@ -559,3 +559,149 @@ def test_parallel_merge_preserves_global_ties_and_tail():
     for row, limit in enumerate(visible):
         selected = np.argsort(-scores[row, :limit], kind="stable")[:k]
         assert got[row].tolist() == sorted(selected.tolist()) + [-1] * (k - len(selected))
+
+
+@pytest.mark.parametrize("online_merge", [False, True])
+def test_dense_chunked_topk_exact_ties_and_boundaries(online_merge):
+    """#01: chunked dense scoring + local Top-512 fusion matches full scores bit-for-bit."""
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_chunked_topk, _dense_slc_scores
+
+    rng = np.random.default_rng(101)
+    R, T, K = 8, 9001, 512  # spans 3 non-even 4096-key chunks
+    q = fp4_act_quant(mx.array(rng.standard_normal((R, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    k = fp4_act_quant(mx.array(rng.standard_normal((T, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = mx.array(rng.standard_normal((R, 32), dtype=np.float32) * 0.25).astype(mx.bfloat16)
+
+    # Force exact cross-chunk ties at positions 10, 4095, 4096, 8192
+    k_np = np.array(k.astype(mx.float32))
+    k_np[4095] = k_np[10]
+    k_np[4096] = k_np[10]
+    k_np[8192] = k_np[10]
+    k = mx.array(k_np).astype(mx.bfloat16)
+
+    # Cover 0, 1, 511, 512, 513, chunk-boundary, and full visibility
+    vis = mx.array([0, 1, 511, 512, 513, 4096, 4097, T], dtype=mx.int32)
+    ref_scores = _dense_slc_scores(q, w, k)
+    ref = radix_topk_sorted(ref_scores, vis, K, pad_to=K)
+    got = _dense_chunked_topk(q, w, vis, k, K, chunk_keys=4096, online_merge=online_merge)
+    mx.eval(ref, got)
+    np.testing.assert_array_equal(np.array(got), np.array(ref))
+
+
+def test_dosa_policy_table_and_pilot_cost_estimator(tmp_path, monkeypatch):
+    """#03: offline policy table routes r16 to dense, separates L20, and supports JSON overrides."""
+    import json
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.delenv("DEEPINFER_DOSA_MIN_KEYS", raising=False)
+    monkeypatch.delenv("DEEPINFER_DOSA_POLICY_FILE", raising=False)
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "auto")
+
+    p16 = flash._lookup_dosa_policy(16, 262144, False, arch="applegpu_g16g")
+    assert not p16.use_dosa
+
+    p256 = flash._lookup_dosa_policy(256, 524288, False, arch="applegpu_g16g")
+    assert p256.use_dosa and p256.anchors == 8 and p256.seed_k == 4096 and p256.screen_p == 22
+
+    pl20 = flash._lookup_dosa_policy(256, 262144, True, arch="applegpu_g16g")
+    assert pl20.min_keys == (1 << 22)
+
+    # Custom JSON policy override keyed by arch:layer:rows:keys
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps({
+        "applegpu_g16g:std:r64:k_128k": {
+            "use_dosa": True, "anchors": 8, "seed_k": 4096, "screen_p": 18, "cap_frac": 0.2, "min_cosine": 0.4,
+            "pilot_margin": 0.95, "min_keys": 65536
+        }
+    }))
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY_FILE", str(policy_path))
+    flash._load_policy_overrides.cache_clear()
+    p_ovr = flash._lookup_dosa_policy(64, 150000, False, arch="applegpu_g16g")
+    assert p_ovr.anchors == 8 and p_ovr.seed_k == 4096 and p_ovr.screen_p == 18 and p_ovr.min_keys == 65536
+
+    # Cost model must strictly favor dense at high survivor rate and sparse at low survivor rate.
+    sp_low, d_low = flash._estimate_dosa_remaining_vs_dense(256, 262144, 4096, 0.02, 0.0, 20, False)
+    sp_hi, d_hi = flash._estimate_dosa_remaining_vs_dense(256, 262144, 4096, 0.60, 0.0, 20, False)
+    assert sp_low < d_low and sp_hi > d_hi
+
+
+@pytest.mark.parametrize("is_l20", [False, True])
+def test_tiered_overflow_recovery_preserves_valid_rows_and_exact_l20(monkeypatch, is_l20):
+    """#07: mixed numerical + cap-overflow failures preserve valid rows with zero ID truncation."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
+    monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "force")
+    monkeypatch.setenv("DEEPINFER_DOSA_RECOVERY", "tiered")
+    # Small cap triggers genuine cap-overflow on harder rows while keeping easier rows valid.
+    monkeypatch.setenv("DEEPINFER_DOSA_CAP_FRAC", "0.08")
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+
+    rng = np.random.default_rng(777)
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    a.candidate_topk_blocks = 2048
+    attn = _make_dummy_attn(a, 3 if is_l20 else 1)
+
+    R, T = 32, 32768
+    q_np = rng.standard_normal((R, 32, 128), dtype=np.float32) * 0.5
+    k_np = rng.standard_normal((T, 128), dtype=np.float32) * 0.5
+    w_np = np.zeros((R, 32), dtype=np.float32)
+    # 12 positive heads -> exact anchor coverage (no omitted positive heads!)
+    w_np[:, :12] = 0.25
+    # Normal rows (14..31): pin strong distinct score on >=2048 distinct 8-key blocks (for L20 too!)
+    # Wait: put them on keys [0..2048) for L2, and stride 8 across [0..16384) for L20 so HOT finds them.
+    q_np[14:, :, :] = 0.0
+    for h in range(12):
+        q_np[14:, h, 1 + h] = 1.0
+    if is_l20:
+        # L20 pins 128 sink + 768 recent blocks and votes the rest; fill 128+1664+768 = 2560 strong distinct blocks!
+        common_nb = (T - 64) // 8
+        strong_blks = list(range(128)) + list(range(200, 200 + 1664)) + list(range(common_nb - 768, common_nb))
+        for b in strong_blks:
+            k_np[b * 8, 1:13] = 8.0
+    else:
+        k_np[0:2048, 1:13] = 8.0
+    # Inject 4 numerical failures (all-negative weights -> admit == 0)
+    w_np[0:4, :] = -0.25
+    # Inject 6 wide-survivor rows (q=0 -> all keys tie at 0 -> cap overflow > 45% -> bucketed dense!)
+    q_np[4:10, :, :] = 0.0
+    # Keep normal rows (14..31) with zero overlap on dim 1 -> use dim 13..24 instead so normal rows stay < cap!
+    if is_l20:
+        k_np[0:20480, 1:13] = np.where(k_np[0:20480, 1:13] == 8.0, 8.0, 0.0)
+    # Inject 4 exact cap-overflow rows (high score on 7,952 non-HOT keys -> > cap=2621, <= 45%*T -> paged refine!)
+    q_np[10:14, :, :] = 0.0
+    q_np[10:14, 0, 1] = 1.0
+    k_np[4097:20000:2, 1] = 10.0  # odd offsets avoid L20's b*8 strong keys; 7952 survivors!
+    q_np[14:, 0, 1] = 0.0
+    q_np[14:, 0, 13] = 1.0
+    if is_l20:
+        for b in strong_blks:
+            k_np[b * 8, 13] = 8.0
+    else:
+        k_np[0:2048, 13] = 8.0
+
+    q = mx.array(q_np).astype(mx.bfloat16)
+    k = mx.array(k_np).astype(mx.bfloat16)
+    w = mx.array(w_np).astype(mx.bfloat16)
+    vis = mx.array(np.linspace(T - 64, T, R, dtype=np.int32))
+    mx.eval(q, k, w, vis)
+
+    sh_ref = Shared()
+    idx_ref, cand_ref = attn._index_block(q, w, vis, k, T, sh_ref, 0, R)
+    sh_got = Shared()
+    profile = {}
+    idx_got = run_flash_indexer(attn, q, w, vis, k, T, sh_got, profile=profile)
+    mx.eval(idx_ref, idx_got)
+    np.testing.assert_array_equal(np.array(idx_got), np.array(idx_ref))
+    if is_l20:
+        mask_got = blocks_to_bool_mask(sh_got.candidate_blocks, T, a.candidate_block_size)
+        mx.eval(cand_ref, mask_got)
+        np.testing.assert_array_equal(np.array(mask_got), np.array(cand_ref))
+    assert profile["slabs"]
+    slab = profile["slabs"][0]
+    assert slab["fail_numerical"] >= 4
+    assert slab["fail_cap_overflow"] >= 4
+    assert slab["valid_rows_preserved"] > 0
+    assert slab["recovered_paged_rows"] >= 4
+    assert slab["recovery_mode"] == "tiered"
