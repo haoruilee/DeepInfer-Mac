@@ -23,7 +23,7 @@ import json
 import os
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -100,6 +100,7 @@ class ExpertStore:
     CYCLE_HALF_LIFE = float(os.environ.get("DEEPINFER_CYCLE_HALF_LIFE", "4"))  # in layer sweeps
     USE_RESERVE = os.environ.get("STORE_RESERVE", "1") == "1"
     LOOP_CUT = os.environ.get("STORE_LOOP_CUT", "1") == "1"
+    ADAPTIVE_PREFETCH = os.environ.get("DEEPINFER_ADAPTIVE_PREFETCH", "0") == "1"
 
     def __init__(self, root: Path, budget_bytes: int, threads: int = 8, max_request: int = 6, *, pack_gate_up=False):
         if threads < 1 or self.IO_SPLIT < 1:
@@ -133,7 +134,7 @@ class ExpertStore:
         self.used = sum(p.reserved_bytes for p in self.plan.values())
         self.array_bytes = sum(p.array_bytes for p in self.plan.values())
         self.inflight: dict[tuple[str, int], Future] = {}
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.io_threads = threads
         self.pool = ThreadPoolExecutor(threads, thread_name_prefix="expert-io")
         self.spec_pool = ThreadPoolExecutor(1, thread_name_prefix="expert-spec")
@@ -144,8 +145,26 @@ class ExpertStore:
                       "spec_skipped": 0, "spec_used_bytes": 0, "spec_wasted_bytes": 0,
                       "far_bytes": 0, "io_requests": 0, "wait_s": 0.0,
                       "ssd_bytes": 0, "remote_bytes": 0, "remote_hits": 0,
-                      "remote_fallbacks": 0, "shield_hits": 0}
+                      "remote_fallbacks": 0, "shield_hits": 0,
+                      "lifecycle_forecast": 0, "lifecycle_queued": 0, "lifecycle_done": 0,
+                      "lifecycle_first_use": 0, "lifecycle_evict": 0,
+                      "lifecycle_upgraded": 0, "lifecycle_deduped": 0,
+                      "demand_absorbed_bytes": 0, "prefetch_throttled": 0,
+                      "prefetch_queue_wait_s": 0.0}
         self._prefetched: set[tuple[str, int]] = set()
+        # #04 prefetch lifecycle tracking: forecast -> queued -> done -> first_use -> evict
+        self._lifecycle: dict[tuple[str, int], dict] = {}
+        self._inflight_priority: dict[tuple[str, int], str] = {}
+        self._queue_waits: deque[float] = deque(maxlen=64)
+        self._layer_lead_times: dict[str, deque[float]] = {}
+        self._adaptive_prefetch = self.ADAPTIVE_PREFETCH
+        self._prefetch_throttled = False
+        self._inflight_byte_cap = max(64 << 20, min(budget_bytes // 2, 256 << 20))
+        self._inflight_low_ratio = 0.6
+        self._queue_high_water_s = 0.008
+        self._queue_low_water_s = 0.004
+        self._min_lookahead_depth = 0
+        self._max_lookahead_depth = 4
         self._closed = False
         if self.POLICY not in ("lru", "cycle", "lfu", "partition"):
             raise ValueError(f"unknown cache policy {self.POLICY!r}")
@@ -388,10 +407,16 @@ class ExpertStore:
                 victims = self._cycle_victims(candidates, limit)
             for k, slot in victims:
                 self.inflight.pop(k, None)
+                self._inflight_priority.pop(k, None)
                 del slab.lru[k]
                 if k in self._prefetched:
                     self.stats["spec_wasted_bytes"] += self.layouts[k[0]].nbytes
                     self._prefetched.discard(k)
+                    self._mark_lifecycle_evict_locked(k)
+                else:
+                    lc = self._lifecycle.pop(k, None)
+                    if lc is not None and lc["state"] != "first_use":
+                        self.stats["lifecycle_evict"] += 1
                 count -= 1
                 yield slot
 
@@ -530,13 +555,226 @@ class ExpertStore:
         gc.collect()
         mx.clear_cache()
 
-    def prefetch(self, key: str, ids, optional: bool = False, cold: bool = False) -> None:
+    # -- #04 prefetch lifecycle, dynamic lookahead depth & inflight byte cap
+
+    def set_adaptive_prefetch(
+        self,
+        enabled: bool = True,
+        *,
+        max_inflight_bytes: int | None = None,
+        low_water_ratio: float = 0.6,
+        high_water_wait_s: float = 0.008,
+        low_water_wait_s: float = 0.004,
+        min_depth: int = 0,
+        max_depth: int = 4,
+    ) -> None:
+        """Configure dynamic lookahead depth and inflight byte cap with hysteresis."""
+        if min_depth < 0 or max_depth < min_depth:
+            raise ValueError("invalid lookahead depth bounds")
+        if not (0.0 < low_water_ratio <= 1.0):
+            raise ValueError("low_water_ratio must be in (0, 1]")
+        with self.lock:
+            self._adaptive_prefetch = bool(enabled)
+            if max_inflight_bytes is not None:
+                if max_inflight_bytes < 0:
+                    raise ValueError("max_inflight_bytes must be nonnegative")
+                self._inflight_byte_cap = int(max_inflight_bytes)
+            self._inflight_low_ratio = float(low_water_ratio)
+            self._queue_high_water_s = float(high_water_wait_s)
+            self._queue_low_water_s = float(low_water_wait_s)
+            self._min_lookahead_depth = int(min_depth)
+            self._max_lookahead_depth = int(max_depth)
+            if not enabled:
+                self._prefetch_throttled = False
+
+    def record_forecast(self, key: str, ids, *, ahead: int = 1, confidence: float = 1.0) -> None:
+        """Record forecasted experts entering the lifecycle before queueing."""
+        now = time.perf_counter()
+        nbytes = self.layouts[key].nbytes
+        with self.lock:
+            for e in dict.fromkeys(int(x) for x in ids):
+                k = (key, e)
+                lc = self._lifecycle.get(k)
+                if lc is None or lc["state"] in ("first_use", "evict"):
+                    self._lifecycle[k] = {
+                        "state": "forecast",
+                        "forecast_t": now,
+                        "queued_t": None,
+                        "done_t": None,
+                        "first_use_t": None,
+                        "evict_t": None,
+                        "bytes": nbytes,
+                        "ahead": int(ahead),
+                        "confidence": float(confidence),
+                        "priority": "optional",
+                    }
+                    self.stats["lifecycle_forecast"] += 1
+
+    def _mark_lifecycle_queued_locked(self, k: tuple[str, int], *, priority: str) -> None:
+        now = time.perf_counter()
+        nbytes = self.layouts[k[0]].nbytes
+        lc = self._lifecycle.get(k)
+        if lc is None:
+            lc = {
+                "state": "queued",
+                "forecast_t": None,
+                "queued_t": now,
+                "done_t": None,
+                "first_use_t": None,
+                "evict_t": None,
+                "bytes": nbytes,
+                "ahead": 0,
+                "confidence": 1.0,
+                "priority": priority,
+            }
+            self._lifecycle[k] = lc
+        else:
+            lc["state"] = "queued"
+            lc["queued_t"] = now
+            lc["priority"] = priority
+        self.stats["lifecycle_queued"] += 1
+
+    def _mark_lifecycle_done_locked(self, k: tuple[str, int], queued_t: float) -> None:
+        now = time.perf_counter()
+        wait_s = max(0.0, now - queued_t)
+        self._queue_waits.append(wait_s)
+        self.stats["prefetch_queue_wait_s"] += wait_s
+        lc = self._lifecycle.get(k)
+        if lc is not None and lc["state"] == "queued":
+            lc["state"] = "done"
+            lc["done_t"] = now
+            self.stats["lifecycle_done"] += 1
+
+    def _mark_lifecycle_first_use_locked(self, k: tuple[str, int]) -> None:
+        now = time.perf_counter()
+        lc = self._lifecycle.pop(k, None)
+        if lc is None:
+            return
+        lc["first_use_t"] = now
+        self.stats["lifecycle_first_use"] += 1
+        if lc["state"] in ("queued", "done", "forecast"):
+            self.stats["demand_absorbed_bytes"] += lc["bytes"]
+        done_t = lc.get("done_t")
+        if done_t is not None:
+            lead = max(0.0, now - done_t)
+            dq = self._layer_lead_times.setdefault(k[0], deque(maxlen=16))
+            dq.append(lead)
+
+    def _mark_lifecycle_evict_locked(self, k: tuple[str, int]) -> None:
+        lc = self._lifecycle.pop(k, None)
+        if lc is not None:
+            lc["evict_t"] = time.perf_counter()
+        self.stats["lifecycle_evict"] += 1
+
+    def _inflight_bytes_locked(self) -> int:
+        return sum(self.layouts[k[0]].nbytes for k, f in self.inflight.items() if not f.done())
+
+    def inflight_bytes(self) -> int:
+        """Total logical bytes across all currently unfinished inflight expert reads."""
+        with self.lock:
+            return self._inflight_bytes_locked()
+
+    def _queue_wait_p95_locked(self) -> float:
+        if not self._queue_waits:
+            return 0.0
+        vals = sorted(self._queue_waits)
+        idx = min(len(vals) - 1, int(0.95 * (len(vals) - 1)))
+        return vals[idx]
+
+    def queue_wait_p95_s(self) -> float:
+        with self.lock:
+            return self._queue_wait_p95_locked()
+
+    def absorbed_byte_ratio(self) -> float:
+        """Fraction of speculative/prefetched bytes that were absorbed by demand before eviction."""
+        with self.lock:
+            used = self.stats["spec_used_bytes"]
+            wasted = self.stats["spec_wasted_bytes"]
+            total = used + wasted
+            return used / total if total else 1.0
+
+    def layer_lead_time_s(self, key: str) -> float:
+        with self.lock:
+            dq = self._layer_lead_times.get(key)
+            if not dq:
+                return 0.0
+            return sum(dq) / len(dq)
+
+    def _update_prefetch_hysteresis_locked(self) -> bool:
+        """Hysteresis gate preventing oscillation between normal and throttled lookahead."""
+        if not self._adaptive_prefetch:
+            self._prefetch_throttled = False
+            return False
+        ib = self._inflight_bytes_locked()
+        p95 = self._queue_wait_p95_locked()
+        have_waits = len(self._queue_waits) >= 4
+        low_cap = int(self._inflight_byte_cap * self._inflight_low_ratio)
+        if not self._prefetch_throttled:
+            if ib > self._inflight_byte_cap or (have_waits and p95 > self._queue_high_water_s):
+                self._prefetch_throttled = True
+        else:
+            if ib <= low_cap and (not have_waits or p95 <= self._queue_low_water_s):
+                self._prefetch_throttled = False
+        return self._prefetch_throttled
+
+    def recommended_lookahead_depth(self, *, min_confidence: float = 0.0) -> int:
+        """Compute current safe lookahead width based on inflight headroom and absorbed ratio."""
+        with self.lock:
+            if not self._adaptive_prefetch:
+                return self._max_lookahead_depth
+            if self._update_prefetch_hysteresis_locked():
+                return self._min_lookahead_depth if min_confidence < 0.8 else min(1, self._max_lookahead_depth)
+            cap = max(1, self._inflight_byte_cap)
+            headroom = max(0.0, 1.0 - self._inflight_bytes_locked() / cap)
+            used = self.stats["spec_used_bytes"]
+            wasted = self.stats["spec_wasted_bytes"]
+            ratio = used / (used + wasted) if (used + wasted) else 1.0
+            span = self._max_lookahead_depth - self._min_lookahead_depth
+            scaled = self._min_lookahead_depth + int(round(span * min(1.0, headroom * max(0.25, ratio))))
+            return max(self._min_lookahead_depth, min(self._max_lookahead_depth, scaled))
+
+    def _allow_optional_locked(self, nbytes: int, *, confidence: float = 1.0) -> bool:
+        if not self._adaptive_prefetch:
+            return True
+        throttled = self._update_prefetch_hysteresis_locked()
+        if throttled:
+            if confidence < 0.8:
+                return False
+            # Even high-confidence forecasts cannot exceed cap.
+            return self._inflight_bytes_locked() + nbytes <= self._inflight_byte_cap
+        return self._inflight_bytes_locked() + nbytes <= self._inflight_byte_cap
+
+    def prefetch_lifecycle_summary(self) -> dict:
+        """Snapshot #04 lifecycle and hysteresis telemetry."""
+        with self.lock:
+            used = self.stats["spec_used_bytes"]
+            wasted = self.stats["spec_wasted_bytes"]
+            total = used + wasted
+            return {
+                "forecast": self.stats["lifecycle_forecast"],
+                "queued": self.stats["lifecycle_queued"],
+                "done": self.stats["lifecycle_done"],
+                "first_use": self.stats["lifecycle_first_use"],
+                "evict": self.stats["lifecycle_evict"],
+                "upgraded": self.stats["lifecycle_upgraded"],
+                "deduped": self.stats["lifecycle_deduped"],
+                "throttled": self.stats["prefetch_throttled"],
+                "demand_absorbed_bytes": self.stats["demand_absorbed_bytes"],
+                "absorbed_ratio": used / total if total else 1.0,
+                "inflight_bytes": self._inflight_bytes_locked(),
+                "inflight_byte_cap": self._inflight_byte_cap,
+                "queue_wait_p95_s": self._queue_wait_p95_locked(),
+                "adaptive_enabled": self._adaptive_prefetch,
+                "hysteresis_throttled": self._prefetch_throttled,
+                "live_lifecycle_entries": len(self._lifecycle),
+            }
+    def prefetch(self, key: str, ids, optional: bool = False, cold: bool = False, *, confidence: float = 1.0) -> None:
         """Start reads for experts not resident. `optional` (lookahead) never evicts pinned
         slots and silently skips when the slab is full. Experts of this same request that are
         already resident are never evicted to make room for the others. `cold` inserts at the
         LRU end that is evicted first. Call `demand` to protect hits until compute is submitted."""
         with self.lock:
-            self._prefetch_locked(key, [int(e) for e in ids], optional, cold)
+            self._prefetch_locked(key, [int(e) for e in ids], optional, cold, confidence=confidence)
 
     @staticmethod
     def _join_reads(parts):
@@ -587,8 +825,13 @@ class ExpertStore:
             fut, slot = self.inflight.get(k), slab.lru.get(k)
             if fut is not None and fut.done() and (fut.cancelled() or fut.exception() is not None) and slot not in slab.busy:
                 del self.inflight[k]
+                self._inflight_priority.pop(k, None)
                 del slab.lru[k]
-                self._prefetched.discard(k)
+                if k in self._prefetched:
+                    self._prefetched.discard(k)
+                    self._mark_lifecycle_evict_locked(k)
+                else:
+                    self._lifecycle.pop(k, None)
                 slab.free.append(slot)
 
     def _read_runs(self, missing):
@@ -603,9 +846,10 @@ class ExpertStore:
                 runs.append([e])
         return sorted(runs, key=lambda run: min(position[e] for e in run))
 
-    def _submit_records(self, key, records):
+    def _submit_records(self, key, records, *, priority: str = "demand"):
         if not records:
             return
+        queued_t = time.perf_counter()
         if self.IO_SPLIT > 1:
             e, slot = records[0]
             parts = [self.pool.submit(self._read_part, key, e, slot, i, self.IO_SPLIT)
@@ -618,22 +862,74 @@ class ExpertStore:
         else:
             future = self.pool.submit(self._read_records, key, records)
             self.stats["io_requests"] += 1
-        for e, _ in records:
-            self.inflight[key, e] = future
+        keys = [(key, e) for e, _ in records]
+        for k in keys:
+            self.inflight[k] = future
+            self._inflight_priority[k] = priority
+            if priority != "demand":
+                self._mark_lifecycle_queued_locked(k, priority=priority)
 
-    def _prefetch_locked(self, key: str, ids, optional: bool = False, cold: bool = False):
+        def _on_done(_fut, _keys=keys, _qt=queued_t):
+            with self.lock:
+                for k in _keys:
+                    if self.inflight.get(k) is _fut:
+                        self._inflight_priority.pop(k, None)
+                    if k in self._lifecycle:
+                        self._mark_lifecycle_done_locked(k, _qt)
+
+        future.add_done_callback(_on_done)
+
+    def _prefetch_locked(self, key: str, ids, optional: bool = False, cold: bool = False, *, confidence: float = 1.0):
         if self._closed:
             raise RuntimeError("expert store is closed")
         if any(e < 0 for e in ids):
             raise ValueError("expert ids must be nonnegative")
         slab = self.slabs[key]
         self._discard_failed(key, ids)
-        missing = [e for e in dict.fromkeys(ids) if (key, e) not in slab.lru]
+        dedup_ids = list(dict.fromkeys(ids))
+        missing = []
+        nbytes = self.layouts[key].nbytes
+        for e in dedup_ids:
+            k = (key, e)
+            if k in slab.lru:
+                fut = self.inflight.get(k)
+                if not optional:
+                    # Confirmed demand upgrades an existing optional/forecast future instead of re-reading.
+                    if fut is not None and not fut.done() and self._inflight_priority.get(k, "demand") != "demand":
+                        self._inflight_priority[k] = "demand"
+                        if k in self._lifecycle:
+                            self._lifecycle[k]["priority"] = "demand"
+                        slab.lru.move_to_end(k)
+                        self.stats["lifecycle_upgraded"] += 1
+                    elif fut is not None and not fut.done():
+                        self.stats["lifecycle_deduped"] += 1
+                else:
+                    self.stats["lifecycle_deduped"] += 1
+            else:
+                missing.append(e)
         if not missing:
             return
-        protect = {slab.lru[(key, e)] for e in ids if (key, e) in slab.lru}
+        if optional and self._adaptive_prefetch:
+            admitted = []
+            running_bytes = self._inflight_bytes_locked()
+            throttled = self._update_prefetch_hysteresis_locked()
+            for e in missing:
+                if throttled and confidence < 0.8:
+                    self.stats["prefetch_throttled"] += 1
+                    continue
+                if running_bytes + nbytes > self._inflight_byte_cap:
+                    self.stats["prefetch_throttled"] += 1
+                    continue
+                admitted.append(e)
+                running_bytes += nbytes
+            self.stats["spec_skipped"] += len(missing) - len(admitted)
+            missing = admitted
+            if not missing:
+                return
+        protect = {slab.lru[(key, e)] for e in dedup_ids if (key, e) in slab.lru}
         slots = self._take_slots(slab, len(missing), optional, protect, key)
         scheduled = 0
+        priority = "optional" if optional else "demand"
         for run in self._read_runs(missing):
             records = []
             pending = Future() if len(run) > 1 else None
@@ -651,14 +947,15 @@ class ExpertStore:
                     # the rest of the same contiguous run.
                     if pending is not None:
                         self.inflight[k] = pending
+                        self._inflight_priority[k] = priority
                     records.append((e, slot))
                     scheduled += 1
-                    self.stats["bytes"] += self.layouts[key].nbytes
+                    self.stats["bytes"] += nbytes
                     if optional:
-                        self.stats["spec_bytes"] += self.layouts[key].nbytes
+                        self.stats["spec_bytes"] += nbytes
                         self._prefetched.add(k)
             finally:
-                self._submit_records(key, records)
+                self._submit_records(key, records, priority=priority)
             if len(records) < len(run):
                 self.stats["spec_skipped"] += len(missing) - scheduled
                 return
@@ -719,17 +1016,55 @@ class ExpertStore:
 
     def _queue_lookahead_locked(self, lookahead, far_lookahead):
         if lookahead is not None:
-            self._prefetch_locked(*lookahead, optional=True, cold=True)
+            if len(lookahead) == 3:
+                lkey, lids, lconf = lookahead
+            else:
+                lkey, lids = lookahead
+                lconf = 1.0
+            if self._adaptive_prefetch:
+                # Compute inline while lock is held (self.lock is non-reentrant).
+                throttled = self._update_prefetch_hysteresis_locked()
+                if throttled and lconf < 0.8:
+                    self.stats["prefetch_throttled"] += len(lids)
+                    self.stats["spec_skipped"] += len(lids)
+                    lids = []
+                else:
+                    cap = max(1, self._inflight_byte_cap)
+                    headroom = max(0.0, 1.0 - self._inflight_bytes_locked() / cap)
+                    used, wasted = self.stats["spec_used_bytes"], self.stats["spec_wasted_bytes"]
+                    ratio = used / (used + wasted) if (used + wasted) else 1.0
+                    span = self._max_lookahead_depth - self._min_lookahead_depth
+                    depth = self._min_lookahead_depth + int(round(span * min(1.0, headroom * max(0.25, ratio))))
+                    depth = max(self._min_lookahead_depth, min(self._max_lookahead_depth, depth))
+                    if depth <= 0 and lconf < 0.8:
+                        self.stats["prefetch_throttled"] += len(lids)
+                        self.stats["spec_skipped"] += len(lids)
+                        lids = []
+                    elif len(lids) > max(1, depth) * 4 and lconf < 0.8:
+                        trimmed = len(lids) - max(1, depth) * 4
+                        self.stats["prefetch_throttled"] += trimmed
+                        self.stats["spec_skipped"] += trimmed
+                        lids = list(lids)[: max(1, depth) * 4]
+            if lids:
+                self._prefetch_locked(lkey, lids, optional=True, cold=True, confidence=lconf)
         if far_lookahead is not None:
             # The farther forecast only uses workers left idle by confirmed
             # demand and the nearest forecast, so it cannot build a long queue.
-            key, ids = far_lookahead
+            if len(far_lookahead) == 3:
+                key, ids, fconf = far_lookahead
+            else:
+                key, ids = far_lookahead
+                fconf = 0.5
+            if self._adaptive_prefetch and self._update_prefetch_hysteresis_locked():
+                self.stats["prefetch_throttled"] += len(ids)
+                self.stats["spec_skipped"] += len(ids)
+                return
             spare = self.io_threads - sum(not f.done() for f in self.inflight.values())
             if spare > 0:
                 slab = self.slabs[key]
                 missing = [e for e in ids if (key, e) not in slab.lru][:spare]
                 before = self.stats["bytes"]
-                self._prefetch_locked(key, missing, optional=True, cold=True)
+                self._prefetch_locked(key, missing, optional=True, cold=True, confidence=fconf)
                 self.stats["far_bytes"] += self.stats["bytes"] - before
 
     def get_slots(self, key: str, ids, *, lookahead=None, far_lookahead=None, observe=True) -> tuple[Slab, list[int]]:
@@ -756,6 +1091,8 @@ class ExpertStore:
                 ready = ready and available
                 if k in self._prefetched:
                     self.stats["spec_used_bytes"] += self.layouts[key].nbytes
+                if k in self._lifecycle:
+                    self._mark_lifecycle_first_use_locked(k)
                 self._prefetched.discard(k)
                 self._needed.discard(k)
                 self._shield.discard(k)
@@ -763,6 +1100,7 @@ class ExpertStore:
                 # Pin before releasing the lock; no I/O or lease is needed.
                 for e in ids:
                     self.inflight.pop((key, e), None)
+                    self._inflight_priority.pop((key, e), None)
                 slots = self._pin(slab, key, ids)
                 if lookahead is not None or far_lookahead is not None:
                     self._queue_lookahead_locked(lookahead, far_lookahead)
@@ -781,6 +1119,7 @@ class ExpertStore:
             with self.lock:
                 for e in ids:
                     self.inflight.pop((key, e), None)
+                    self._inflight_priority.pop((key, e), None)
                 return slab, self._pin(slab, key, ids)
 
     @staticmethod
@@ -822,7 +1161,12 @@ class ExpertStore:
         mx.synchronize()
         with self.lock:
             self.inflight.clear()
+            self._inflight_priority.clear()
             self._prefetched.clear()
+            self._lifecycle.clear()
+            self._queue_waits.clear()
+            self._layer_lead_times.clear()
+            self._prefetch_throttled = False
             self._needed.clear()
             self._anchors.clear()
             self._shield.clear()
