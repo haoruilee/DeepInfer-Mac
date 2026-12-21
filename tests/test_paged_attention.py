@@ -166,3 +166,67 @@ def test_paged_attention_borrows_full_prefix_pages(dim, heads, seed_tail):
     fresh = SeqKV(9, {0: rand(1, kv_heads, 9, dim)}, {0: rand(1, kv_heads, 9, dim)})
     wave.bind([SimpleNamespace(position=9, prompt_tokens=[1]*9, kv=fresh)])
     assert wave.prefix is None
+
+
+@pytest.mark.parametrize("positions,borrowed,expected", [
+    ([4096, 4127, 4159, 4160], 0, True),
+    ([4096, 4099, 4159, 4160], 64, True),
+    ([4095, 4096, 4159, 4160], 0, False),
+    ([4096] * 3, 0, False),
+])
+def test_direct_grouped_reads(monkeypatch, positions, borrowed, expected):
+    """PR #19: opt-in DEEPINFER_DIRECT_GQA=1 direct 8:1 BF16 reads match staged bit-for-bit."""
+    from deepinfer_mac import paged_attention as pa
+
+    mx.random.seed(408)
+    rows, kv, dim = len(positions), 2, 128
+    width = max(positions) // PAGE + 1 - borrowed
+    ids = np.random.default_rng(41).permutation(rows * width).reshape(rows, width)
+    prefix = None
+    if borrowed:
+        shared = np.tile(-2 - np.arange(borrowed), (rows, 1))
+        ids = np.concatenate([shared, ids], axis=1)
+        prefix = tuple(rand(1, kv, borrowed * PAGE + 3, dim) for _ in range(2))
+    table = mx.array(ids, mx.int32)
+    q = rand(rows, 8 * kv, 1, dim)
+    k, v = (rand(rows, kv, 1, dim) for _ in range(2))
+    pool = [rand(rows * width * PAGE, kv, dim) for _ in range(2)]
+    calls = []
+    orig_direct = pa._grouped_attention_direct_8to1
+
+    def record(borrowed=False, direct=False):
+        calls.append(direct)
+        return orig_direct(borrowed, direct)
+
+    monkeypatch.setattr(pa, "_grouped_attention_direct_8to1", record)
+    monkeypatch.setenv("DEEPINFER_DIRECT_GQA", "1")
+    cur = PageCursor(np.array(positions, np.int32), table)
+    out_direct = cur.attend(q, k, v, mx.array(pool[0]), mx.array(pool[1]), prefix)
+    assert calls == ([True] if expected else [])
+
+    # Compare bit-for-bit against the staged 8:1 reference kernel when eligible.
+    if expected:
+        p0, p1 = mx.array(pool[0]), mx.array(pool[1])
+        p0[cur.writes] = k.squeeze(2).astype(mx.bfloat16)
+        p1[cur.writes] = v.squeeze(2).astype(mx.bfloat16)
+        inputs = [q, p0, p1, table, cur.offsets]
+        if prefix is not None:
+            inputs.extend(prefix)
+        out_dtype = mx.float32 if cur.parts > 1 else q.dtype
+        tmpl = [
+            ("HEADS", 8 * kv), ("KV_HEADS", kv), ("DIM", dim),
+            ("PAGE_SIZE", PAGE), ("PARTS", cur.parts), ("OUT", out_dtype),
+            ("GROUP", 8), ("TILE", 32),
+        ]
+        o_st, lse_st = orig_direct(prefix is not None, False)(
+            inputs=inputs, template=tmpl,
+            grid=(256 * cur.parts, kv, rows), threadgroup=(256, 1, 1),
+            output_shapes=[(rows, 8 * kv, cur.parts, dim), (rows, 8 * kv, cur.parts)],
+            output_dtypes=[out_dtype, mx.float32],
+        )
+        out_staged = o_st if cur.parts == 1 else pa._merge_parts()(
+            inputs=[o_st, lse_st], template=[("PARTS", cur.parts), ("DIM", dim), ("OUT", q.dtype)],
+            grid=(dim, rows * 8 * kv, 1), threadgroup=(dim, 1, 1),
+            output_shapes=[q.shape], output_dtypes=[q.dtype],
+        )[0]
+        assert mx.array_equal(out_direct.view(mx.uint16), out_staged.view(mx.uint16)).item()
