@@ -60,6 +60,7 @@ def parse_stages(spec: str, n_layers: int) -> list[tuple[int, int]]:
 MARGIN = int(os.environ.get("PIPE_MARGIN", "4"))
 DYNAMIC = os.environ.get("PIPE_DYNAMIC", "0") == "1"
 SHADOW_COHORT = os.environ.get("PIPE_SHADOW_COHORT", "0") == "1"
+INVARIANT_MOE = os.environ.get("PIPE_INVARIANT_MOE", "0") == "1"
 PACK_BACKEND = os.environ.get("PIPE_PACK_BACKEND", "auto").strip().lower()
 _VALID_PACK_BACKENDS = ("auto", "cpu", "numpy", "metal")
 
@@ -104,13 +105,16 @@ class Stage:
     def __init__(self, model, st, mesh: BT.Mesh, stages, rows: int, waves: int, max_new: int, sampler, make_state=None,
                  ui_rank: int | None = None, ui_indices: list[int] | None = None,
                  reserve_states=None, on_wave_step=None, *, pack_activations=False,
-                 pack_backend: str | None = None, shadow_cohort: bool | None = None):
+                 pack_backend: str | None = None, shadow_cohort: bool | None = None,
+                 invariant_moe: bool | None = None, routing_recorder=None):
         """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
         self.reserve_states, self.on_wave_step = reserve_states, on_wave_step
         self.pack_activations = pack_activations
         self.pack_backend = _normalize_pack_backend(pack_backend)
         self.shadow_cohort = SHADOW_COHORT if shadow_cohort is None else shadow_cohort
+        self.invariant_moe = (INVARIANT_MOE or BT.INVARIANT_MOE) if invariant_moe is None else bool(invariant_moe)
+        self.routing_recorder = routing_recorder
         self.activation_bytes = self.activation_raw_bytes = self.activation_wire_bytes = 0
         self.rank, self.n = mesh.rank, mesh.world
         self.ui_rank = ui_rank
@@ -440,18 +444,22 @@ class Stage:
         nw = (w + 1) % len(self.states)
         nlo = self.rng[nw][0]
         next_wave_target = (model.layers[nlo].ffn.key, self.states[nw].last_ids.get(model.layers[nlo].ffn.key))
-        for i in range(lo, hi):
-            model.layers[i].ffn.next_moe = self.next_moe[i] if i + 1 < hi else None
-            t1 = time.perf_counter()
-            nxt = (model.layers[i + 1].ffn.key, bs.last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else next_wave_target
-            h, pre_mix = BT.step_layers(model, bs, h, pre_mix, sh, hash_ids, i, i + 1, next_target=nxt)
-            bs.pos = p.copy() if isinstance(p, np.ndarray) else p
-            mx.eval(h, pre_mix)
-            layer_s.append(time.perf_counter() - t1)
+        with BT.routing_recorder_scope(self.routing_recorder):
+            for i in range(lo, hi):
+                model.layers[i].ffn.next_moe = self.next_moe[i] if i + 1 < hi else None
+                t1 = time.perf_counter()
+                nxt = (model.layers[i + 1].ffn.key, bs.last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else next_wave_target
+                h, pre_mix = BT.step_layers(model, bs, h, pre_mix, sh, hash_ids, i, i + 1, next_target=nxt,
+                                            invariant=self.invariant_moe, step_idx=k, wave_idx=w)
+                bs.pos = p.copy() if isinstance(p, np.ndarray) else p
+                mx.eval(h, pre_mix)
+                layer_s.append(time.perf_counter() - t1)
         bs.pos = p + 1
         t1 = time.perf_counter()
         if self.last:
             toks = np.array(BT.step_end(model, h, pre_mix, self.sampler)).astype(np.int32)
+            if self.routing_recorder is not None:
+                self.routing_recorder.attach_tokens(k, w, toks)
             me = {"rank": self.rank, "range": (lo, hi), "layer_s": layer_s, "fixed_s": time.perf_counter() - t1 + t_fixed}
             self.tokens[(w, k)] = toks
             self.done_at.append((time.perf_counter(), w, k))
@@ -639,13 +647,20 @@ class Stage:
             ffn = layer.ffn
             if not hasattr(ffn, "_rs_c"):
                 ffn._rs_c = mx.compile(ffn._route_shared)
-            if h_ffn.shape[0] == 1 or not hasattr(ffn.experts, "get_slots"):
+            if (not self.invariant_moe and self.routing_recorder is None and h_ffn.shape[0] == 1) or not hasattr(ffn.experts, "get_slots"):
                 h_moe = ffn(h_ffn)
             else:
-                w_rt, idx_rt, xq, y = ffn._rs_c(h_ffn, ffn._bias(h_ffn, None))
+                bias = ffn._bias(h_ffn, None)
+                w_rt, idx_rt, xq, y = ffn._rs_c(h_ffn, bias)
+                router_scores = None
+                if self.routing_recorder is not None and hasattr(ffn, "gate_w"):
+                    router_scores = mx.sqrt(mx.logaddexp(h_ffn.astype(mx.float32) @ ffn.gate_w.T, 0.0)) + bias
                 nxt = (model.layers[i + 1].ffn.key, states[0].last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else None
-                h_moe = BT._moe_rows(ffn, h_ffn, xq, w_rt, np.array(idx_rt).astype(np.int64), y,
-                                     last_ids=states[0].last_ids, next_target=nxt).astype(h_ffn.dtype)
+                with BT.routing_recorder_scope(self.routing_recorder):
+                    h_moe = BT._moe_rows(ffn, h_ffn, xq, w_rt, np.array(idx_rt).astype(np.int64), y,
+                                         last_ids=states[0].last_ids, next_target=nxt,
+                                         invariant=self.invariant_moe, step_idx=k, wave_idx=first_wave,
+                                         layer_idx=i, router_scores=router_scores).astype(h_ffn.dtype)
             x_cat = hc_post(h_moe, x_cat, ffn_post, ffn_comb)
             pm_cat = ffn_pre
             mx.eval(x_cat, pm_cat)

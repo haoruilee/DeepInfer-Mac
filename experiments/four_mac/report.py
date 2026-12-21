@@ -316,7 +316,25 @@ def compare_pipeline(a, b):
     hits = sum(int(np.count_nonzero(sa[k] == sb[k])) for k in sa)
     total = sum(len(v) for v in sa.values())
     exact = sum(int(np.array_equal(sa[k], sb[k])) for k in sa)
+    first_step_hits = sum(int(sa[k][0] == sb[k][0]) for k in sa if len(sa[k]) > 0)
+    first_step_total = sum(1 for k in sa if len(sa[k]) > 0)
+    first_div = None
+    for k in sorted(sa):
+        diffs = np.flatnonzero(sa[k] != sb[k])
+        if diffs.size:
+            pos = int(diffs[0])
+            cand = {
+                "row_key": [k[0], k[1]],
+                "step": pos,
+                "a": int(sa[k][pos]),
+                "b": int(sb[k][pos]),
+            }
+            if first_div is None or pos < first_div["step"] or (pos == first_div["step"] and cand["row_key"] < first_div["row_key"]):
+                first_div = cand
     return dict(matched=True, exact_ids=hits==total, matching_ids=hits, total_ids=total,
+                first_step_matching_ids=first_step_hits, first_step_total_ids=first_step_total,
+                first_step_exact=first_step_hits==first_step_total,
+                first_divergence=first_div,
                 identical_rows=exact, total_rows=len(sa), sampled=ma["temp"]>0)
 
 
@@ -561,7 +579,13 @@ def write_report(root):
     for c in data["comparisons"]:
         if "prompt" not in c and "context" not in c and "capture" not in c:
             ratio=c.get("speedup")
-            evidence = c.get("exact_ids",c.get("id_agreement",c.get("same_token_budget","—")))
+            if "first_step_matching_ids" in c:
+                fd = c.get("first_divergence")
+                fd_s = "none" if fd is None else f"step={fd['step']} row={fd['row_key']}"
+                evidence = (f"step0={c['first_step_matching_ids']}/{c['first_step_total_ids']} "
+                            f"full={c['matching_ids']}/{c['total_ids']} first_div={fd_s}")
+            else:
+                evidence = c.get("exact_ids",c.get("id_agreement",c.get("same_token_budget","—")))
             lines.append(f"| {c['group']} | {c['baseline']} → {c['arm']} | "
                          f"{f'{ratio:.2f}×' if ratio is not None else '—'} | {evidence} |")
     lines += ["", "## Paged attention", "", "| Node / context | Arm | Decode tok/s | Warm seconds | Peak MLX GiB | Expansions | Swap Δ (MiB) | Same IDs |",
