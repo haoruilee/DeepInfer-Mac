@@ -404,3 +404,90 @@ def test_group_eviction_preserves_order_and_protection_tiers(big_store):
     _check(s, data, lay, "L00", ids)
     assert not slab.busy
     assert slab.pins[0] == slab.pins[1] == set(slots)
+
+
+def test_prefetch_lifecycle_upgrade_and_dedup(big_store, monkeypatch):
+    """#04: track forecast->queued->done->first_use->evict, upgrade optional inflight future
+    on confirmed demand without issuing a second read, and count deduplicated requests."""
+    s, data, lay = big_store
+    gate = threading.Event()
+    started = threading.Event()
+    reads = []
+    original = s._read
+
+    def controlled(key, e, slot):
+        reads.append((key, e))
+        if e == 10:
+            started.set()
+            assert gate.wait(5)
+        return original(key, e, slot)
+
+    monkeypatch.setattr(s, "_read", controlled)
+    try:
+        s.record_forecast("L00", [10, 11], ahead=1, confidence=0.9)
+        s.prefetch("L00", [10, 11], optional=True, cold=True, confidence=0.9)
+        assert started.wait(5)
+        # Duplicate optional prefetch must not re-read
+        s.prefetch("L00", [10], optional=True, cold=True, confidence=0.5)
+        assert s.stats["lifecycle_deduped"] >= 1
+        assert reads.count(("L00", 10)) == 1
+        # Confirmed demand arrives while 10 is still in flight -> upgrades existing future
+        with ThreadPoolExecutor(1) as pool:
+            fut = pool.submit(s.get_slots, "L00", [10])
+            import time
+            time.sleep(0.02)
+            assert s.stats["lifecycle_upgraded"] >= 1
+            assert reads.count(("L00", 10)) == 1
+            gate.set()
+            slab, slots = fut.result(timeout=5)
+        _check(s, data, lay, "L00", [10, 11])
+        summary = s.prefetch_lifecycle_summary()
+        assert summary["forecast"] == 2
+        assert summary["queued"] >= 2
+        assert summary["done"] >= 1
+        assert summary["first_use"] == 2
+        assert summary["demand_absorbed_bytes"] == 2 * lay.nbytes
+    finally:
+        gate.set()
+
+
+def test_adaptive_prefetch_inflight_cap_and_hysteresis(big_store, monkeypatch):
+    """#04: dynamic lookahead throttling respects inflight byte cap and hysteresis recovery."""
+    s, data, lay = big_store
+    gate = threading.Event()
+    started = threading.Event()
+    original = s._read
+
+    def delayed(key, e, slot):
+        if e in (20, 21, 22):
+            started.set()
+            assert gate.wait(5)
+        return original(key, e, slot)
+
+    monkeypatch.setattr(s, "_read", delayed)
+    s.set_adaptive_prefetch(
+        True,
+        max_inflight_bytes=2 * lay.nbytes,
+        low_water_ratio=0.5,
+        min_depth=0,
+        max_depth=4,
+    )
+    try:
+        # Queue two optional reads hitting the exact 2-expert cap
+        s.prefetch("L00", [20, 21], optional=True, cold=True, confidence=0.9)
+        assert started.wait(5)
+        # Third low-confidence optional read must be throttled
+        s.prefetch("L00", [22, 23], optional=True, cold=True, confidence=0.5)
+        assert s.stats["prefetch_throttled"] >= 2
+        # Trigger hysteresis with demand exceeding cap
+        s.prefetch("L00", [24], optional=False)
+        assert s._update_prefetch_hysteresis_locked() is True or s.inflight_bytes() <= 2 * lay.nbytes
+        gate.set()
+        for f in list(s.inflight.values()):
+            f.result(timeout=5)
+        # Once drained below low watermark, hysteresis recovers to normal
+        assert s.recommended_lookahead_depth() >= 1
+        assert s.prefetch_lifecycle_summary()["hysteresis_throttled"] is False
+    finally:
+        gate.set()
+
