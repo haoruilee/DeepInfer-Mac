@@ -6,6 +6,8 @@ panels from the verified single-node / loopback W1--W5 acceptance results
   - `paper/figures/nextgen_w2_subexpert.{pdf,png}` : W2 sub-expert cold I/O vs. pread fragmentation (real L20)
   - `paper/figures/nextgen_w3_w4_io.{pdf,png}`     : W3 stage-replay & W4 remote-RAM local SSD savings
   - `paper/figures/nextgen_w5_wire.{pdf,png}`      : W5 BF16 wire codec (NumPy, Hybrid Metal/CPU, GCD M3/M4)
+  - `paper/figures/nextgen_tb_w3_ds.{pdf,png}`     : 4-Mac TB W3 DeepSeek-V4.1 schedules (tok/s & SSD GB)
+  - `paper/figures/nextgen_tb_w4_wall.{pdf,png}`   : 4-Mac TB vs. loopback W4 donor RAM wall time & scatter GB/s
 
 Run from the repository root:
   .venv/bin/python paper/figures/make_nextgen.py
@@ -73,6 +75,17 @@ def write_macros(d: dict) -> None:
     m3b = d["w5_cross_chip"]["m3_clang21"]["deepseek_104_9MB_2560x4x5120"]
     m4aa = d["w5_cross_chip"]["m4a_clang17"]["deepseek_83_9MB_2048x4x5120"]
     m4ab = d["w5_cross_chip"]["m4a_clang17"]["deepseek_104_9MB_2560x4x5120"]
+
+    tb = d["four_mac_tb_20261221"]
+    tb_rtts = [n["rtt_4k_ms"] for lk in tb["links"] for n in lk["nodes"].values()]
+    tb_bws = [n["send_8m_mb_s"] / 1000.0 for lk in tb["links"] for n in lk["nodes"].values()]
+    tw5 = tb["w5_3way"]
+    tq = tb["w3_qwen_deepseek"]["qwen3_30b"]
+    tdf = tb["w3_qwen_deepseek"]["deepseek_fixed"]
+    tdl = tb["w3_qwen_deepseek"]["deepseek_live"]
+    tw4a = tb["w4_cross_mac"]["m4a_to_m3"]
+    tw4b = tb["w4_cross_mac"]["m3_to_m4b"]
+    tw4f = tb["w4_cross_mac"]["sigkill_fault_recovery_m3_to_m4b"]
 
     w4_wall_x = w4["local_wall_s"] / w4["remote_wall_s"]
 
@@ -253,6 +266,73 @@ def write_macros(d: dict) -> None:
         _macro("NGWFiveMFourABGCDGBS", f"{m4ab['gcd_arm64_gb_s']:.2f}"),
         _macro("NGWFiveMFourABGCDX", f"{m4ab['gcd_arm64_speedup_x']:.2f}"),
         _macro("NGWFiveMFourABMetalX", f"{m4ab['metal_mlx_speedup_x']:.2f}"),
+        # Four-Mac Thunderbolt campaign (nextgen-tb-20261221)
+        _macro("NGTBMinRTTMs", f"{min(tb_rtts):.2f}"),
+        _macro("NGTBMaxRTTMs", f"{max(tb_rtts):.2f}"),
+        _macro("NGTBMinBWGBS", f"{min(tb_bws):.2f}"),
+        _macro("NGTBMaxBWGBS", f"{max(tb_bws):.2f}"),
+        _macro("NGTBWFiveBFToKS", f"{tw5['bf16']['tok_s']:.3f}"),
+        _macro("NGTBWFiveCPUToKS", f"{tw5['cpu_gcd_arm64']['tok_s']:.3f}"),
+        _macro("NGTBWFiveCPUX", f"{tw5['cpu_gcd_arm64']['speedup_x']:.3f}"),
+        _macro("NGTBWFiveMetalToKS", f"{tw5['metal_hybrid']['tok_s']:.3f}"),
+        _macro("NGTBWFiveMetalX", f"{tw5['metal_hybrid']['speedup_x']:.3f}"),
+        _macro("NGTBWFiveWireSavedPct", f"{100.0 * (1.0 - tw5['cpu_gcd_arm64']['activation_wire_ratio']):.1f}"),
+        _macro("NGTBWFiveWireRatio", f"{tw5['cpu_gcd_arm64']['activation_wire_ratio']:.3f}"),
+        _macro("NGTBWFiveWireMB", f"{tw5['cpu_gcd_arm64']['activation_wire_bytes'] / 1e6:.2f}"),
+        _macro("NGTBWFiveRawMB", f"{tw5['cpu_gcd_arm64']['activation_raw_bytes'] / 1e6:.2f}"),
+        _macro("NGTBWFiveOldX", f"{tw5['baseline_round2_old_codec_x']:.3f}"),
+        _macro("NGTBQwenWaveToKS", f"{tq['wave']['tok_s']:.2f}"),
+        _macro("NGTBQwenWaveGB", f"{tq['wave']['gb_per_wave_step']:.2f}"),
+        _macro("NGTBQwenWaveSSD", f"{tq['wave']['ssd_gb_total']:.1f}"),
+        _macro("NGTBQwenWaveIdleS", f"{tq['wave']['idle_s']:.2f}"),
+        _macro("NGTBQwenShadowToKS", f"{tq['shadow']['tok_s']:.2f}"),
+        _macro("NGTBQwenShadowX", f"{tq['shadow']['speedup_x']:.3f}"),
+        _macro("NGTBQwenShadowGB", f"{tq['shadow']['gb_per_wave_step']:.2f}"),
+        _macro("NGTBQwenShadowSSD", f"{tq['shadow']['ssd_gb_total']:.1f}"),
+        _macro("NGTBQwenShadowIdleS", f"{tq['shadow']['idle_s']:.2f}"),
+        _macro("NGTBQwenShadowHits", f"{tq['shadow']['shield_hits']:,}"),
+        _macro("NGTBQwenFlexToKS", f"{tq['flexgen']['tok_s']:.2f}"),
+        _macro("NGTBQwenFlexX", f"{tq['flexgen']['speedup_x']:.3f}"),
+        _macro("NGTBQwenFlexSSD", f"{tq['flexgen']['ssd_gb_total']:.1f}"),
+        _macro("NGTBQwenFlexIdleS", f"{tq['flexgen']['idle_s']:.2f}"),
+        _macro("NGTBQwenMatchPct", f"{100.0 * tq['shadow']['matching_ids_vs_wave'] / tq['shadow']['total_ids']:.1f}"),
+        _macro("NGTBQwenMatchNum", f"{tq['shadow']['matching_ids_vs_wave']:,}"),
+        _macro("NGTBQwenMatchDen", f"{tq['shadow']['total_ids']:,}"),
+        _macro("NGTBDSFWaveToKS", f"{tdf['wave']['tok_s']:.3f}"),
+        _macro("NGTBDSFWaveSSD", f"{tdf['wave']['ssd_gb_total']:,.1f}"),
+        _macro("NGTBDSFShadowToKS", f"{tdf['shadow']['tok_s']:.3f}"),
+        _macro("NGTBDSFShadowX", f"{tdf['shadow']['speedup_x']:.3f}"),
+        _macro("NGTBDSFShadowSSD", f"{tdf['shadow']['ssd_gb_total']:,.1f}"),
+        _macro("NGTBDSFShadowSavedPct", f"{100.0 * (tdf['wave']['ssd_gb_total'] - tdf['shadow']['ssd_gb_total']) / tdf['wave']['ssd_gb_total']:.1f}"),
+        _macro("NGTBDSFShadowHits", f"{tdf['shadow']['shield_hits']:,}"),
+        _macro("NGTBDSFCohortToKS", f"{tdf['cohort']['tok_s']:.3f}"),
+        _macro("NGTBDSFCohortX", f"{tdf['cohort']['speedup_x']:.3f}"),
+        _macro("NGTBDSFCohortSSD", f"{tdf['cohort']['ssd_gb_total']:,.1f}"),
+        _macro("NGTBDSFCohortSavedPct", f"{100.0 * (tdf['wave']['ssd_gb_total'] - tdf['cohort']['ssd_gb_total']) / tdf['wave']['ssd_gb_total']:.1f}"),
+        _macro("NGTBDSLWaveToKS", f"{tdl['wave']['tok_s']:.3f}"),
+        _macro("NGTBDSLWaveSSD", f"{tdl['wave']['ssd_gb_total']:,.1f}"),
+        _macro("NGTBDSLShadowToKS", f"{tdl['shadow']['tok_s']:.3f}"),
+        _macro("NGTBDSLShadowX", f"{tdl['shadow']['speedup_x']:.3f}"),
+        _macro("NGTBDSLShadowSSD", f"{tdl['shadow']['ssd_gb_total']:,.1f}"),
+        _macro("NGTBDSLShadowSavedPct", f"{100.0 * (tdl['wave']['ssd_gb_total'] - tdl['shadow']['ssd_gb_total']) / tdl['wave']['ssd_gb_total']:.1f}"),
+        _macro("NGTBDSLShadowHits", f"{tdl['shadow']['shield_hits']:,}"),
+        _macro("NGTBDSLCohortToKS", f"{tdl['cohort']['tok_s']:.3f}"),
+        _macro("NGTBDSLCohortX", f"{tdl['cohort']['speedup_x']:.3f}"),
+        _macro("NGTBDSLCohortSSD", f"{tdl['cohort']['ssd_gb_total']:,.1f}"),
+        _macro("NGTBDSLCohortSavedPct", f"{100.0 * (tdl['wave']['ssd_gb_total'] - tdl['cohort']['ssd_gb_total']) / tdl['wave']['ssd_gb_total']:.1f}"),
+        _macro("NGTBWFourALocalS", f"{tw4a['local_wall_s']:.2f}"),
+        _macro("NGTBWFourARemoteS", f"{tw4a['remote_wall_s']:.2f}"),
+        _macro("NGTBWFourAX", f"{tw4a['speedup_x']:.3f}"),
+        _macro("NGTBWFourAGBS", f"{tw4a['zero_copy_scatter_gb_s']:.2f}"),
+        _macro("NGTBWFourBLocalS", f"{tw4b['local_wall_s']:.2f}"),
+        _macro("NGTBWFourBRemoteS", f"{tw4b['remote_wall_s']:.2f}"),
+        _macro("NGTBWFourBX", f"{tw4b['speedup_x']:.3f}"),
+        _macro("NGTBWFourBGBS", f"{tw4b['zero_copy_scatter_gb_s']:.2f}"),
+        _macro("NGTBWFourHits", f"{tw4a['remote_hits']:,}"),
+        _macro("NGTBWFourSavedPct", f"{tw4a['local_ssd_saved_pct']:.1f}"),
+        _macro("NGTBWFourFaultHits", f"{tw4f['remote_hits']}"),
+        _macro("NGTBWFourFaultFB", f"{tw4f['remote_fallbacks']}"),
+        _macro("NGTBWFourFaultTok", f"{tw4f['tokens']}"),
     ]
     (PAPER / "results_nextgen.tex").write_text("".join(lines))
 
@@ -578,6 +658,134 @@ def panel_w5_wire(d: dict) -> None:
     save_panel(fig, OUT, "nextgen_w5_wire")
 
 
+def panel_tb_w3_ds(d: dict) -> None:
+    """Four-Mac TB W3 DeepSeek-V4.1 schedules: throughput (bars) vs. total local SSD reads (markers)."""
+    tdf = d["four_mac_tb_20261221"]["w3_qwen_deepseek"]["deepseek_fixed"]
+    tdl = d["four_mac_tb_20261221"]["w3_qwen_deepseek"]["deepseek_live"]
+
+    labels = ["Wave\n(Fixed)", "Shadow\n(Fixed)", "Cohort\n(Fixed)", "Wave\n(Live)", "Shadow\n(Live)", "Cohort\n(Live)"]
+    toks = [tdf["wave"]["tok_s"], tdf["shadow"]["tok_s"], tdf["cohort"]["tok_s"], tdl["wave"]["tok_s"], tdl["shadow"]["tok_s"], tdl["cohort"]["tok_s"]]
+    ssds = [tdf["wave"]["ssd_gb_total"], tdf["shadow"]["ssd_gb_total"], tdf["cohort"]["ssd_gb_total"], tdl["wave"]["ssd_gb_total"], tdl["shadow"]["ssd_gb_total"], tdl["cohort"]["ssd_gb_total"]]
+    colors = [PALETTE["light_gray"], PALETTE["blue_light"], PALETTE["blue"], PALETTE["light_gray"], PALETTE["blue_light"], PALETTE["blue"]]
+
+    fig, ax = new_panel("half_dual")
+    ax2 = ax.twinx()
+    xs = np.array([0.0, 0.90, 1.80, 2.95, 3.85, 4.75])
+    w = 0.58
+
+    for i, (x, v, c) in enumerate(zip(xs, toks, colors, strict=True)):
+        if c == PALETTE["light_gray"]:
+            hatched_bars(ax, [x], [v], w, c)
+        else:
+            ax.bar([x], [v], w, color=c, edgecolor=PALETTE["hatch_edge"] if c == PALETTE["blue_light"] else c, linewidth=0.9)
+        ax.annotate(
+            f"{v:.1f}",
+            (x, v),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.8,
+            fontweight="bold",
+            color=PALETTE["blue_dark"] if i in (2, 5) else "black",
+        )
+
+    ax2.plot(xs[:3], ssds[:3], marker="o", ms=7.2, lw=2.2, color=PALETTE["pink_dark"], label="Local SSD (GB)", zorder=5)
+    ax2.plot(xs[3:], ssds[3:], marker="o", ms=7.2, lw=2.2, color=PALETTE["pink_dark"], zorder=5)
+    for i, (x, s) in enumerate(zip(xs, ssds, strict=True)):
+        dy = 7.5 if i in (0, 1, 2) else -16
+        if i == 3:
+            dy = 7.5
+        ax2.annotate(
+            f"{s:,.0f}",
+            (x, s),
+            xytext=(0, dy),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+            color=PALETTE["pink_dark"],
+            bbox={"boxstyle": "round,pad=0.06", "fc": "white", "ec": "none", "alpha": 0.90},
+            zorder=7,
+        )
+
+    ax.bar([], [], color=PALETTE["blue"], label="Decode (tok/s)")
+    ax.axvline(2.375, ls="--", lw=1.3, color=PALETTE["sep"])
+    ax.text(0.90, 23.0, "Fixed (2,176 tok)", ha="center", va="bottom", fontsize=9.8, fontweight="bold", color=PALETTE["dark_gray"])
+    ax.text(3.85, 23.0, "Live (1,408 tok)", ha="center", va="bottom", fontsize=9.8, fontweight="bold", color=PALETTE["dark_gray"])
+
+    ax2.grid(False)
+    ax.set_xlim(-0.55, 5.30)
+    ax.set_ylim(0, 29.0)
+    ax.set_yticks([0, 5, 10, 15, 20])
+    ax2.set_ylim(0, 2480)
+    ax2.set_yticks([0, 600, 1200, 1800])
+    color_yaxis(ax, PALETTE["blue_text"])
+    color_yaxis(ax2, PALETTE["pink_dark"])
+    ax.set_xticks(xs)
+    ax.set_xticklabels(labels, fontsize=9.4)
+    ax.set_xlabel("DeepSeek-V4.1 4-Mac Thunderbolt Schedule")
+    ax.set_ylabel("Decode Rate (tok/s)")
+    ax2.set_ylabel("Total Local SSD (GB)")
+
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels()
+    leg = ax.legend(h1 + h2, l1 + l2, loc="upper center", ncol=2, bbox_to_anchor=(0.50, 0.99), prop={"weight": "bold", "size": 9.4})
+    leg.get_frame().set_linewidth(1.4)
+    save_panel(fig, OUT, "nextgen_tb_w3_ds")
+
+
+def panel_tb_w4_wall(d: dict) -> None:
+    """W4 wall time & zero-copy scatter GB/s: loopback vs. two real Thunderbolt pairs."""
+    w4 = d["w4"]
+    tw4a = d["four_mac_tb_20261221"]["w4_cross_mac"]["m4a_to_m3"]
+    tw4b = d["four_mac_tb_20261221"]["w4_cross_mac"]["m3_to_m4b"]
+
+    fig, ax = new_panel("half")
+    xs = np.array([0.0, 1.15, 2.30])
+    w = 0.34
+
+    loc_s = [tw4a["local_wall_s"], tw4b["local_wall_s"], w4["local_wall_s"]]
+    rem_s = [tw4a["remote_wall_s"], tw4b["remote_wall_s"], w4["remote_wall_s"]]
+    gbs = [tw4a["zero_copy_scatter_gb_s"], tw4b["zero_copy_scatter_gb_s"], w4["zero_copy_recv_into_scatter_gb_s"]]
+    ratios = [tw4a["speedup_x"], tw4b["speedup_x"], w4["local_wall_s"] / w4["remote_wall_s"]]
+
+    b0 = hatched_bars(ax, xs - w / 2 - 0.025, loc_s, w, PALETTE["blue_light"], label="Local SSD Only")
+    b1 = ax.bar(xs + w / 2 + 0.025, rem_s, w, color=PALETTE["blue"], edgecolor=PALETTE["blue_dark"], linewidth=0.9, label="With Donor (−34.1% SSD)")
+
+    for bar in b0:
+        h = bar.get_height()
+        ax.annotate(f"{h:.2f}", (bar.get_x() + w / 2, h), xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=9.6, fontweight="bold", color=PALETTE["dark_gray"])
+    for bar, r in zip(b1, ratios, strict=True):
+        h = bar.get_height()
+        ax.annotate(f"{h:.2f}", (bar.get_x() + w / 2, h), xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=9.6, fontweight="bold", color=PALETTE["blue_dark"])
+    for x, g, r, h in zip(xs, gbs, ratios, [max(a, b) for a, b in zip(loc_s, rem_s, strict=True)], strict=True):
+        ax.annotate(
+            f"{g:.2f} GB/s\n({r:.2f}×)",
+            (x, h),
+            xytext=(0, 17),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.6,
+            fontweight="bold",
+            color=PALETTE["blue_dark"] if r > 1.0 else PALETTE["pink_dark"],
+            bbox={"boxstyle": "round,pad=0.12", "fc": "white", "ec": PALETTE["blue_light"] if r > 1.0 else PALETTE["pink_light"], "lw": 0.9, "alpha": 0.94},
+        )
+
+    ax.axvline(1.725, ls="--", lw=1.3, color=PALETTE["sep"])
+    ax.set_xlim(-0.52, 2.84)
+    ax.set_ylim(0, 15.8)
+    ax.set_yticks([0, 4, 8, 12])
+    ax.set_xticks(xs)
+    ax.set_xticklabels(["m4a→m3\n(TB 2.18 GB/s)", "m3→m4b\n(TB 1.79 GB/s)", "Loopback\n(Same Host)"], fontsize=10.8)
+    ax.set_xlabel("W4 L2 Donor RAM Pair (L00–L15, 2,048 Exp.)")
+    ax.set_ylabel("24-Token Wall Time (s)")
+    style_legend(ax, loc="upper center", ncol=2, bbox_to_anchor=(0.50, 0.99), fontsize=9.4, columnspacing=1.1)
+    save_panel(fig, OUT, "nextgen_tb_w4_wall")
+
+
 def main() -> None:
     apply_style()
     data = json.loads(SRC.read_text())
@@ -586,7 +794,9 @@ def main() -> None:
     panel_w2_subexpert(data)
     panel_w3_w4_io(data)
     panel_w5_wire(data)
-    print("Generated paper/results_nextgen.tex and paper/figures/nextgen_{w1_q8,w2_subexpert,w3_w4_io,w5_wire}.{pdf,png}")
+    panel_tb_w3_ds(data)
+    panel_tb_w4_wall(data)
+    print("Generated paper/results_nextgen.tex and paper/figures/nextgen_{w1_q8,w2_subexpert,w3_w4_io,w5_wire,tb_w3_ds,tb_w4_wall}.{pdf,png}")
 
 
 if __name__ == "__main__":
