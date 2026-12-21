@@ -1,6 +1,7 @@
 """Page-table GQA (BF16 and packed affine Q8) for Qwen decode on Apple Silicon."""
 from dataclasses import dataclass, field
 from functools import lru_cache
+from time import perf_counter
 
 import mlx.core as mx
 import numpy as np
@@ -2239,6 +2240,8 @@ class PagedWave:
         qgroup_override: int | None = None,
         simds_override: int | None = None,
         fused_slot_write: bool = False,
+        on_demand_growth: bool = False,
+        budget: "JointMemoryBudget | None" = None,
     ):
         if kv_bits not in (8, 16):
             raise ValueError(f"PagedWave supports kv_bits in (8, 16), got {kv_bits}")
@@ -2255,6 +2258,11 @@ class PagedWave:
         self.qgroup_override = qgroup_override
         self.simds_override = simds_override
         self.fused_slot_write = fused_slot_write
+        self.on_demand_growth = on_demand_growth
+        self.budget = budget
+        self.growth_events: list[dict] = []
+        self.reclaimed_pages = 0
+        self.peak_coexistence_bytes = 0
         if kv_bits == 8:
             if self.head_dim % Q8_GROUP != 0:
                 raise ValueError(f"Paged-Q8 requires head_dim divisible by {Q8_GROUP}")
@@ -2296,15 +2304,77 @@ class PagedWave:
             tags.append(parent)
         return tags
 
+    @property
+    def bytes_per_page(self) -> int:
+        elem_bytes = 4 if self.dtype == mx.uint32 else 2
+        per_tensor_page = PAGE * self.shape[0] * self.shape[1] * elem_bytes
+        return 2 * len(self.layers) * per_tensor_page
+
     def _grow(self, required):
         if required <= self.capacity:
             return
-        capacity = max(required, self.capacity + max(4, self.capacity // 4))
+        before = self.capacity
+        bpp = self.bytes_per_page
+        if self.budget is not None:
+            capacity = self.budget.plan_growth(
+                before, required, bpp, on_demand=self.on_demand_growth
+            )
+        elif self.on_demand_growth:
+            # Grow strictly to what live tokens need so short requests never starve expert slots.
+            capacity = required
+        else:
+            capacity = max(required, before + max(4, before // 4))
+        t0 = perf_counter()
+        old_bytes = self.arena_bytes
+        extra_bytes = (capacity - before) * bpp
+        coexistence = old_bytes + (old_bytes + extra_bytes if before > 0 else extra_bytes)
         for pool in (self.k_cache, self.v_cache):
             for i in self.layers:
-                extra = mx.zeros(((capacity - self.capacity) * PAGE, *self.shape), self.dtype)
-                pool[i] = mx.concatenate([pool[i], extra]) if self.capacity else extra
+                extra = mx.zeros(((capacity - before) * PAGE, *self.shape), self.dtype)
+                pool[i] = mx.concatenate([pool[i], extra]) if before else extra
         self.capacity = capacity
+        new_bytes = self.arena_bytes
+        if coexistence > self.peak_coexistence_bytes:
+            self.peak_coexistence_bytes = coexistence
+        self.growth_events.append({
+            "before": before,
+            "after": capacity,
+            "required": required,
+            "old_pool_bytes": old_bytes,
+            "new_pool_bytes": new_bytes,
+            "coexistence_peak_bytes": coexistence,
+            "seconds": perf_counter() - t0,
+        })
+
+    def reclaim_wave_boundary(self, active_blocks: set[int] | None = None) -> int:
+        """Reclaim trailing unused arena pages ONLY at a wave boundary.
+
+        Never moves borrowed negative prefix pages (`< 0`) or any positive page still
+        referenced by an active request.
+        """
+        if self.capacity == 0:
+            return 0
+        if active_blocks is None:
+            blocks_attr = getattr(self, "blocks", [])
+            active_blocks = {b for row_blocks in blocks_attr for b in row_blocks if b >= 0}
+        else:
+            active_blocks = {b for b in active_blocks if b >= 0}
+        new_cap = (max(active_blocks) + 1) if active_blocks else 0
+        if new_cap >= self.capacity:
+            return 0
+        reclaimed = self.capacity - new_cap
+        if new_cap == 0:
+            self.k_cache.clear()
+            self.v_cache.clear()
+        else:
+            end_tok = new_cap * PAGE
+            for pool in (self.k_cache, self.v_cache):
+                for i in self.layers:
+                    pool[i] = mx.contiguous(pool[i][:end_tok])
+        self.capacity = new_cap
+        self.free = [i for i in reversed(range(self.capacity)) if i not in active_blocks]
+        self.reclaimed_pages += reclaimed
+        return reclaimed
 
     def bind(self, states):
         # Live rows retain their page numbers. Rebuild ownership from live
@@ -2468,6 +2538,8 @@ class PagedQ8Wave(PagedWave):
         qgroup_override: int | None = None,
         simds_override: int | None = None,
         fused_slot_write: bool = False,
+        on_demand_growth: bool = False,
+        budget: "JointMemoryBudget | None" = None,
     ):
         super().__init__(
             model,
@@ -2481,4 +2553,75 @@ class PagedQ8Wave(PagedWave):
             qgroup_override=qgroup_override,
             simds_override=simds_override,
             fused_slot_write=fused_slot_write,
+            on_demand_growth=on_demand_growth,
+            budget=budget,
         )
+
+
+# ---------------------------------------------------------------------------
+# Roadmap #19: Joint KV / expert memory budget table
+# ---------------------------------------------------------------------------
+
+@dataclass
+class JointMemoryBudget:
+    """Shared unified-memory budget planner across resident weights, experts, #20 scratch, and KV."""
+
+    total_bytes: int
+    resident_weight_bytes: int = 0
+    min_expert_slot_bytes: int = 0
+    scratch_workspace_bytes: int = 0
+    system_headroom_bytes: int = 0
+    strict: bool = False
+
+    @property
+    def kv_budget_bytes(self) -> int:
+        reserved = (
+            self.resident_weight_bytes
+            + self.min_expert_slot_bytes
+            + self.scratch_workspace_bytes
+            + self.system_headroom_bytes
+        )
+        return max(0, self.total_bytes - reserved)
+
+    def max_kv_pages(self, bytes_per_page: int) -> int:
+        if bytes_per_page <= 0:
+            return 0
+        return self.kv_budget_bytes // bytes_per_page
+
+    def plan_growth(
+        self,
+        current_capacity: int,
+        required_pages: int,
+        bytes_per_page: int,
+        *,
+        on_demand: bool = True,
+    ) -> int:
+        """Compute target page capacity without crowding out reserved expert/system budgets."""
+        if required_pages <= current_capacity:
+            return current_capacity
+        max_pages = self.max_kv_pages(bytes_per_page)
+        if self.strict and required_pages > max_pages:
+            raise MemoryError(
+                f"KV demand ({required_pages} pages, {required_pages * bytes_per_page} B) exceeds "
+                f"joint KV budget ({max_pages} pages, {self.kv_budget_bytes} B)"
+            )
+        if on_demand:
+            target = required_pages
+        else:
+            target = max(required_pages, current_capacity + max(4, current_capacity // 4))
+            if max_pages >= required_pages:
+                target = min(target, max_pages)
+        return target
+
+    def to_dict(self, bytes_per_page: int | None = None) -> dict[str, int]:
+        out = {
+            "total_bytes": self.total_bytes,
+            "resident_weight_bytes": self.resident_weight_bytes,
+            "min_expert_slot_bytes": self.min_expert_slot_bytes,
+            "scratch_workspace_bytes": self.scratch_workspace_bytes,
+            "system_headroom_bytes": self.system_headroom_bytes,
+            "kv_budget_bytes": self.kv_budget_bytes,
+        }
+        if bytes_per_page is not None:
+            out["max_kv_pages"] = self.max_kv_pages(bytes_per_page)
+        return out
