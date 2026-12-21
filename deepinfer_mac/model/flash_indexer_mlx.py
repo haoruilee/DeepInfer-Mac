@@ -2139,6 +2139,7 @@ def _dense_slab(
     cand_block_size: int,
     uses_candidates: bool,
     cand_mask_slice: mx.array | None,
+    *, profile=None,
 ) -> tuple[mx.array, mx.array | None]:
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -2155,6 +2156,17 @@ def _dense_slab(
             and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
             and mx.get_active_memory() + score_bytes > mx.device_info()["max_recommended_working_set_size"]):
         scores = _dense_block_scores(q, w, k_slab, vis)
+    elif (not is_candidate_source and not uses_candidates and topk == 512
+          and R >= 64 and T_s >= 131072 and q.shape[1:] == (32, 128)
+          and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+          and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+          and os.environ.get("DEEPINFER_M5_EXACT_TILES") == "1"
+          and mx.metal.is_available() and mx.default_device() == mx.gpu
+          and mx.device_info()["device_name"].startswith("Apple M5")):
+        # Keep the memory-pressure fallback above and the existing candidate paths.
+        from ._m5_exact_tiles import run as exact_tiles
+        return exact_tiles(q, w, vis.astype(mx.int32), k_slab, radix_topk_sorted,
+                           _METAL_HEADER, profile), None
     else:
         scores = _dense_slc_scores(q, w, k_slab)
     cand_blocks = None
@@ -2211,7 +2223,7 @@ def _dosa_slab(
     min_common = (cand_topk_blocks + 512) * 8 if is_candidate_source else 4096
     if common_vis < min_common or R < 4:
         idx, cb = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
         )
         return idx, cb, idx
 
@@ -2225,7 +2237,7 @@ def _dosa_slab(
         threshold = 0.60 if T_s < 524288 else 0.50
         if cosine < threshold:
             idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
+                                  cand_topk_blocks, cand_block_size, False, None, profile=profile)
             return idx, cb, None
 
     # 1. Choose HOT seed (reuse previous slab's voted Top-K IDs if available; else 4 anchor queries!)
@@ -2330,7 +2342,7 @@ def _dosa_slab(
             profile.setdefault("pilot_failed_rows", []).append(rejected)
         if rejected * 8 > R:
             idx, cb = _dense_slab(q, w, vis, k_slab, topk, is_candidate_source,
-                                  cand_topk_blocks, cand_block_size, False, None)
+                                  cand_topk_blocks, cand_block_size, False, None, profile=profile)
             return idx, cb, None
 
     screen_kt = 32768
@@ -2375,7 +2387,7 @@ def _dosa_slab(
     if ov_cnt * 8 > R:
         # >12.5% of rows exceeded the profitable scattered-gather budget -> run streaming dense slab & signal caller!
         idx_d, cb_d = _dense_slab(
-            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None
+            q, w, vis, k_slab, topk, is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile
         )
         return idx_d, cb_d, None
 
@@ -2431,7 +2443,7 @@ def _dosa_slab(
         bad_mx = mx.array(bad_rows, dtype=mx.int32)
         idx_bad, cb_bad = _dense_slab(
             q[bad_mx], w[bad_mx], vis[bad_mx], k_slab, topk,
-            is_candidate_source, cand_topk_blocks, cand_block_size, False, None,
+            is_candidate_source, cand_topk_blocks, cand_block_size, False, None, profile=profile,
         )
         # Unique destinations: touch only failed rows, not an R x K mask.
         idx[bad_mx] = idx_bad
@@ -2537,7 +2549,7 @@ def run_flash_indexer(
                 a.candidate_topk_blocks,
                 a.candidate_block_size,
                 attn.uses_candidates,
-                cand_slice,
+                cand_slice, profile=profile,
             )
 
         if attn.is_candidate_source and cb is not None:
