@@ -10,9 +10,13 @@ from deepinfer_mac import format as F
 from deepinfer_mac.subexpert import (
     SubExpertLayout,
     SubExpertStore,
+    check_subexpert_acceptance,
     coalesce_tile_runs,
+    coalesce_tile_runs_with_gaps,
     convert_layer_to_subexpert,
     default_tile_inter,
+    moe_delta_cosine,
+    permute_expert_group_lossless,
 )
 
 
@@ -154,3 +158,81 @@ def test_subexpert_selective_tile_io_reduction_and_fidelity(tmp_path):
     finally:
         store_full.close()
         store_sparse.close()
+
+
+def test_subexpert_gap_discard_and_lossless_group_permutation(tmp_path):
+    """#30: gap-discard coalescing via separate discard buffer reduces pread calls with
+    exact outputs, and offline GROUP=64 W1/W3-row & W2-col-group permutation preserves
+    quant groups/scales/biases verbatim (full-tile relative error < 1e-4)."""
+    assert coalesce_tile_runs_with_gaps([0, 2, 3, 6], max_gap_tiles=1) == [
+        (0, 4, [0, 2, 3]),
+        (6, 1, [0]),
+    ]
+    layout = F.ExpertLayout(4, 4, 4, dim=256, inter=256)
+    src = tmp_path / "L12_orig.bin"
+    dst_plain = tmp_path / "L12_plain.bin"
+    dst_perm = tmp_path / "L12_perm.bin"
+    _write_synthetic_experts(src, layout, n_experts=4, seed=31)
+    sub = convert_layer_to_subexpert(src, dst_plain, layout, tile_inter=64)
+
+    # Lossless GROUP=64 permutation preserves exact scales/biases/quantized words
+    raw = src.read_bytes()
+    out_perm = bytearray()
+    for e in range(4):
+        rec = raw[e * layout.stride : (e + 1) * layout.stride]
+        repacked, perm = permute_expert_group_lossless(rec, sub)
+        assert len(perm) == layout.inter // F.GROUP
+        out_perm.extend(repacked)
+    dst_perm.write_bytes(bytes(out_perm))
+
+    s_plain = SubExpertStore({"L12": dst_plain}, {"L12": sub}, gate_slots=8, tile_slots=32, nocache=False)
+    s_perm = SubExpertStore({"L12": dst_perm}, {"L12": sub}, gate_slots=8, tile_slots=32, nocache=False, max_gap_tiles=1)
+    try:
+        mx.random.seed(77)
+        x = mx.random.normal((2, 256)).astype(mx.bfloat16)
+        eids = np.array([[0, 2], [1, 3]], dtype=np.int32)
+        w = mx.full((2, 2), 0.5, dtype=mx.bfloat16)
+
+        y_plain = s_plain.forward_exact("L12", x, eids, w)
+        y_perm = s_perm.forward_exact("L12", x, eids, w)
+        mx.eval(y_plain, y_perm)
+        a = np.asarray(y_plain.astype(mx.float32))
+        b = np.asarray(y_perm.astype(mx.float32))
+        rel_err = float(np.linalg.norm(a - b) / max(np.linalg.norm(a), 1e-9))
+        # Exact full-tile relative error across lossless GROUP=64 permutation must be < 1e-4 (#30)
+        assert rel_err < 1e-4, f"rel_err={rel_err}"
+        # Test exact/approx acceptance gates
+        assert check_subexpert_acceptance({"rel_err": 1e-5, "is_approximate": False}, track="exact")["passed"] is True
+        assert check_subexpert_acceptance({"rel_err": 1e-5, "is_approximate": True}, track="exact")["passed"] is False
+        assert check_subexpert_acceptance({"rel_err": 2e-4, "is_approximate": False}, track="exact")["passed"] is False
+
+        # Approximate experiment strictly requires explicit opt-in & never counts in exact leaderboard
+        with pytest.raises(ValueError, match="allow_approximate"):
+            s_perm.forward_approximate_experiment("L12", x, eids, w, energy_keep=0.95)
+        y_approx, meta = s_perm.forward_approximate_experiment(
+            "L12", x, eids, w, allow_approximate=True, energy_keep=0.95
+        )
+        mx.eval(y_approx)
+        assert meta["is_approximate"] is True
+        assert meta["counts_in_exact_leaderboard"] is False
+        cos = moe_delta_cosine(y_approx, y_plain)
+        approx_gate = check_subexpert_acceptance(
+            {"ssd_saving": 0.35, "delta_cosine": cos, "ppl_rel_increase": 0.005, "task_drop_pp": 0.5},
+            track="approximate",
+        )
+        assert approx_gate["counts_in_exact_leaderboard"] is False
+
+        # Verify gap-discard actually coalesces a 1-tile gap and records gap_bytes
+        s_gap = SubExpertStore({"L12": dst_plain}, {"L12": sub}, gate_slots=4, tile_slots=16, nocache=False, max_gap_tiles=1)
+        try:
+            before_pread = s_gap.stats["pread_calls"]
+            s_gap._acquire_tiles("L12", [(0, [0, 2])])
+            assert s_gap.stats["pread_calls"] - before_pread == 1
+            assert s_gap.stats["gap_bytes"] == sub.tile_stride
+            assert s_gap.stats["tile_bytes"] == 2 * sub.tile_stride
+        finally:
+            s_gap.close()
+    finally:
+        s_plain.close()
+        s_perm.close()
+
