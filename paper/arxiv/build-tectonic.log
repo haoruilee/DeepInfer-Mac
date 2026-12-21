@@ -123,9 +123,9 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
 warning: warnings were issued by the TeX engine; use --print and/or --keep-logs for details.
 note: Running xdvipdfmx ...
-note: Writing `main.pdf` (1.3490285873413086 MiB)
-note: Writing `main.log` (36.23828125 KiB)
+note: Writing `main.out` (12.7861328125 KiB)
+note: Writing `main.pdf` (1.3490142822265625 MiB)
 note: Writing `main.blg` (205 B)
 note: Writing `main.bbl` (16.3935546875 KiB)
+note: Writing `main.log` (36.23828125 KiB)
 note: Writing `main.aux` (58.5849609375 KiB)
-note: Writing `main.out` (12.7861328125 KiB)
