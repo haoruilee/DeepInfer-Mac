@@ -104,7 +104,7 @@ inline int ordered_slot(uint flag, uint tid, threadgroup uint* counts,
 
 
 @lru_cache(maxsize=None)
-def _radix_topk_kernel():
+def _radix_topk_kernel(banded: bool = False):
     src = """
         uint r = threadgroup_position_in_grid.x;
         uint tid = thread_position_in_threadgroup.x; // 0..127
@@ -113,7 +113,10 @@ def _radix_topk_kernel():
         int vis = min(T, max(0, (int)visible[r]));
         int K = K_param[0];
 
-        threadgroup uint whist[4][256];
+        // Two counters per high byte reduce contention on concentrated
+        // scores. The low pass needs just one and reuses the spare storage.
+        constexpr uint banks = banded ? 2 : 1;
+        threadgroup uint whist[4][256 * banks];
         threadgroup uint sc[3];
         threadgroup uint sg_counts[4];
 
@@ -135,7 +138,7 @@ def _radix_topk_kernel():
         }
 
         int invis = T - vis;
-        for (uint i = tid; i < 256; i += 128) {
+        for (uint i = tid; i < 256 * banks; i += 128) {
             whist[0][i] = (i == 0) ? (uint)invis : 0u;
             whist[1][i] = 0u;
             whist[2][i] = 0u;
@@ -143,29 +146,45 @@ def _radix_topk_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        int vis4 = vis & ~3;
-        for (int j = (int)tid * 4; j < vis4; j += 128 * 4) {
+        // With bands each SIMD group owns consecutive positions. This
+        // makes the four private histograms sufficient to rank whole bands.
+        uint lane = tid & 31u;
+        int span = banded ? ((vis + 511) / 512) * 128 : vis;
+        int lo = banded ? min(vis, (int)sg * span) : 0;
+        int end = min(vis, lo + span);
+        int end4 = end & ~3;
+        int offset = (int)(banded ? lane : tid);
+        int stride = banded ? 32 : 128;
+        auto counts = (threadgroup atomic_uint*)&whist[sg][lane & (banks - 1)];
+        for (int j = lo + offset * 4; j < end4; j += stride * 4) {
             ushort k0 = bf16_to_monotone_key(as_type<ushort>(row[j]));
             ushort k1 = bf16_to_monotone_key(as_type<ushort>(row[j + 1]));
             ushort k2 = bf16_to_monotone_key(as_type<ushort>(row[j + 2]));
             ushort k3 = bf16_to_monotone_key(as_type<ushort>(row[j + 3]));
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k0 >> 8], 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k1 >> 8], 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k2 >> 8], 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k3 >> 8], 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k0 >> 8) * banks, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k1 >> 8) * banks, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k2 >> 8) * banks, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k3 >> 8) * banks, 1u, memory_order_relaxed);
         }
-        for (int j = vis4 + (int)tid; j < vis; j += 128) {
+        for (int j = max(lo, end4) + offset; j < end; j += stride) {
             ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key >> 8], 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (key >> 8) * banks, 1u, memory_order_relaxed);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (banded) {
+            for (uint i = lane; i < 256; i += 32)
+                whist[sg][2 * i] += whist[sg][2 * i + 1];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
 
         // One SIMD group scans descending bins in 32-bin stripes.
         if (sg == 0) {
             uint skipped = 0;
             for (uint stripe = 0; stripe < 8; ++stripe) {
                 uint bin = 255 - stripe * 32 - tid;
-                uint n = whist[0][bin] + whist[1][bin] + whist[2][bin] + whist[3][bin];
+                uint digit = bin * banks;
+                uint n = whist[0][digit] + whist[1][digit] + whist[2][digit] + whist[3][digit];
                 uint before = skipped + simd_prefix_exclusive_sum(n);
                 if (before < (uint)K && before + n >= (uint)K) {
                     sc[0] = bin; sc[1] = before;
@@ -177,6 +196,12 @@ def _radix_topk_kernel():
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         uint hi_star = sc[0], gt_hi = sc[1];
+        uint above_hi = 0;
+        if (banded) {
+            for (uint b = hi_star + 1 + lane; b < 256; b += 32) above_hi += whist[sg][b * banks];
+            above_hi = simd_sum(above_hi);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
         for (uint i = tid; i < 256; i += 128) {
             whist[0][i] = (hi_star == 0u && i == 0x7Fu) ? (uint)invis : 0u;
             whist[1][i] = 0u;
@@ -185,7 +210,23 @@ def _radix_topk_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        for (int j = (int)tid * 4; j < vis4; j += 128 * 4) {
+        // The upper 256 uints of each expanded histogram hold maxima for
+        // 512 whole 128-key tiles. Partial and excess tiles take the usual path.
+        auto peaks = (threadgroup ushort*)(whist[sg] + 256);
+        int full = banded ? lo + min(512 * 128, (end - lo) & ~127) : 0;
+        for (int base = lo; base < full; base += 128) {
+            int j = base + (int)lane * 4;
+            ushort peak = 0;
+            for (int u = 0; u < 4; ++u) {
+                ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
+                peak = max(peak, key);
+                if ((uint)(key >> 8) == hi_star)
+                    atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
+            }
+            peak = simd_max(peak);
+            if (lane == 0) peaks[(base - lo) >> 7] = peak;
+        }
+        for (int j = full + offset * 4; j < end4; j += stride * 4) {
             for (int u = 0; u < 4; u++) {
                 ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
                 if ((uint)(key >> 8) == hi_star) {
@@ -193,7 +234,7 @@ def _radix_topk_kernel():
                 }
             }
         }
-        for (int j = vis4 + (int)tid; j < vis; j += 128) {
+        for (int j = max(lo, end4) + offset; j < end; j += stride) {
             ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
             if ((uint)(key >> 8) == hi_star) {
                 atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
@@ -221,6 +262,47 @@ def _radix_topk_kernel():
         ushort neg_inf_key = 0x007F;
         int scan_limit = (key_star > neg_inf_key) ? vis : max(vis, K);
 
+        // A negative-infinity cutoff includes padding. Preserve its original ordering.
+        if (banded && key_star > neg_inf_key) {
+            uint low_star = (uint)key_star & 255u;
+            uint count_lo = 0;
+            for (uint b = low_star + 1 + lane; b < 256; b += 32) count_lo += whist[sg][b];
+            uint above = above_hi + simd_sum(count_lo);
+            uint equal = whist[sg][low_star];
+            threadgroup uint2 ranges[4];
+            if (lane == 0) ranges[sg] = uint2(above, equal);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            // Exclusive band prefix: strict winners always count. Cutoff
+            // ties count only while there is room, in global position order.
+            uint2 prefix = 0;
+            for (uint g = 0; g < sg; ++g) prefix += ranges[g];
+            uint used = min(sc[1], prefix.y);
+            uint written = prefix.x + used, ties = sc[1] - used;
+            uint goal = written + above + min(ties, equal);
+            for (int tile = lo; tile < end && written < goal; tile += 128) {
+                // Equality still matters because the earliest ties win.
+                if (tile < full && peaks[(tile - lo) >> 7] < key_star) continue;
+                for (int base = tile; base < min(end, tile + 128); base += 32) {
+                    int j = base + (int)lane;
+                    ushort key = j < end ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+                    uint flag = key > key_star ? 1u : key == key_star ? 65536u : 0u;
+                    if (!simd_any(flag != 0u)) continue;
+                    uint prior = simd_prefix_exclusive_sum(flag);
+                    uint total = simd_sum(flag);
+                    uint rank = prior >> 16;
+                    if (flag == 1u || (flag && rank < ties)) {
+                        uint dest = written + (prior & 65535u) + min(ties, rank);
+                        out[(size_t)r * K + dest] = j;
+                    }
+                    uint take = min(ties, total >> 16);
+                    written += (total & 65535u) + take;
+                    ties -= take;
+                }
+            }
+            return;
+        }
+
         // Pack strict winners and ties into separate 16-bit counters.
         // Each tile has at most 128 entries, so neither field can carry.
         uint written = 0, ties = sc[1];
@@ -238,11 +320,11 @@ def _radix_topk_kernel():
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_radix_topk_bf16",
+        name="flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16",
         input_names=["scores", "visible", "K_param"],
         output_names=["out"],
         header=_METAL_HEADER,
-        source=src,
+        source="constexpr bool banded = " + ("true" if banded else "false") + ";\n" + src,
     )
 
 
@@ -269,7 +351,11 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
         winners = mx.where(ids < 0, mx.array(-mx.inf, mx.bfloat16), winners)
         selected = radix_topk_sorted(winners, mx.full((R,), parts * k_eff, mx.int32), k_eff, target_w)
         return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
-    idx = _radix_topk_kernel()(
+    # Opt in for dense prefill only. Keep short inputs and small batches
+    # on the existing path unless measurements justify widening the range.
+    banded = (R >= 16 and 16384 <= T <= 524288 and k_eff <= 512
+              and os.environ.get("DEEPINFER_RADIX_BANDS") == "1")
+    idx = _radix_topk_kernel(banded)(
         inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
         grid=(R * 128, 1, 1),
         threadgroup=(128, 1, 1),
@@ -3040,8 +3126,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
