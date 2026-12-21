@@ -37,6 +37,13 @@ from . import format as F
 F_NOCACHE = 48
 _DT = {"uint32": mx.uint32, "bfloat16": mx.uint16}
 
+# #30 Strict exact vs approximate quality acceptance gates
+EXACT_FULL_TILE_REL_ERR_LIMIT = 1e-4
+APPROX_MIN_SSD_SAVING = 0.30
+APPROX_MIN_DELTA_COSINE = 0.990
+APPROX_MAX_PPL_REL_INCREASE = 0.01
+APPROX_MAX_TASK_DROP_PP = 1.0
+
 
 def _align_up(n: int, align: int = F.ALIGN) -> int:
     return -(-n // align) * align
@@ -135,18 +142,130 @@ def default_tile_inter(layout: F.ExpertLayout) -> int:
     raise ValueError(f"Cannot tile inter={layout.inter} by multiples of {F.GROUP}")
 
 
+def compute_group_importance_perm(raw_record: bytes | memoryview, sub: SubExpertLayout) -> np.ndarray:
+    """Compute descending offline group-level (`GROUP=64`) importance permutation from
+    `||W1_g||_2 * ||W3_g||_2 * ||W2_{:,g}||_2` without modifying quantized bytes (#30)."""
+    mv = memoryview(raw_record)
+    parts = {name: mv[off : off + sz] for name, _, _, off, sz in sub.base.parts()}
+    d, inter = sub.base.dim, sub.base.inter
+    g = F.GROUP
+    n_groups = inter // g
+
+    def load_q(prefix: str, rows: int, cols: int, bits: int):
+        q = mx.array(np.frombuffer(parts[f"{prefix}.q"], dtype=np.uint32).reshape(rows, cols * bits // 32))
+        s = mx.array(np.frombuffer(parts[f"{prefix}.s"], dtype=np.uint16).reshape(rows, cols // g)).view(mx.bfloat16)
+        b = mx.array(np.frombuffer(parts[f"{prefix}.b"], dtype=np.uint16).reshape(rows, cols // g)).view(mx.bfloat16)
+        return mx.dequantize(q, s, b, group_size=g, bits=bits)
+
+    w1 = np.asarray(load_q("w1", inter, d, sub.base.bits_w1).astype(mx.float32)).reshape(n_groups, g, d)
+    w3 = np.asarray(load_q("w3", inter, d, sub.base.bits_w3).astype(mx.float32)).reshape(n_groups, g, d)
+    w2 = np.asarray(load_q("w2", d, inter, sub.base.bits_w2).astype(mx.float32)).reshape(d, n_groups, g)
+    scores = (
+        np.linalg.norm(w1.reshape(n_groups, -1), axis=1)
+        * np.linalg.norm(w3.reshape(n_groups, -1), axis=1)
+        * np.linalg.norm(w2.transpose(1, 0, 2).reshape(n_groups, -1), axis=1)
+    )
+    return np.argsort(-scores, kind="stable").astype(np.int32)
+
+
+def permute_expert_group_lossless(
+    raw_record: bytes | memoryview,
+    sub: SubExpertLayout,
+    group_perm: np.ndarray | None = None,
+) -> tuple[bytes, np.ndarray]:
+    """Losslessly permute `W1`/`W3` row groups and `W2` column groups of size `GROUP=64` (#30).
+
+    Copies every quantized word, scale, and bias VERBATIM (zero re-quantization!), so exact
+    full-tile evaluation matches the unpermuted layout algebraically. Returns
+    `(repacked_bytes, group_perm)`.
+    """
+    mv = memoryview(raw_record)
+    parts = {name: mv[off : off + sz] for name, _, _, off, sz in sub.base.parts()}
+    d, inter = sub.base.dim, sub.base.inter
+    g = F.GROUP
+    n_groups = inter // g
+    T = sub.n_tiles
+    ti = sub.tile_inter
+    groups_per_tile = ti // g
+
+    if group_perm is None:
+        perm = compute_group_importance_perm(raw_record, sub)
+    else:
+        perm = np.asarray(group_perm, dtype=np.int32)
+        if perm.shape != (n_groups,) or set(perm.tolist()) != set(range(n_groups)):
+            raise ValueError(f"group_perm must be a permutation of 0..{n_groups - 1}")
+
+    def permute_rows(prefix: str, cols: int, bits: int):
+        q = np.frombuffer(parts[f"{prefix}.q"], dtype=np.uint32).reshape(n_groups, g, cols * bits // 32)
+        s = np.frombuffer(parts[f"{prefix}.s"], dtype=np.uint16).reshape(n_groups, g, cols // g)
+        b = np.frombuffer(parts[f"{prefix}.b"], dtype=np.uint16).reshape(n_groups, g, cols // g)
+        return (
+            np.ascontiguousarray(q[perm].reshape(inter, cols * bits // 32)),
+            np.ascontiguousarray(s[perm].reshape(inter, cols // g)),
+            np.ascontiguousarray(b[perm].reshape(inter, cols // g)),
+        )
+
+    w1_q, w1_s, w1_b = permute_rows("w1", d, sub.base.bits_w1)
+    w3_q, w3_s, w3_b = permute_rows("w3", d, sub.base.bits_w3)
+
+    q2_per_g = g * sub.base.bits_w2 // 32
+    w2_q = np.frombuffer(parts["w2.q"], dtype=np.uint32).reshape(d, n_groups, q2_per_g)
+    w2_s = np.frombuffer(parts["w2.s"], dtype=np.uint16).reshape(d, n_groups)
+    w2_b = np.frombuffer(parts["w2.b"], dtype=np.uint16).reshape(d, n_groups)
+    w2_qp = np.ascontiguousarray(w2_q[:, perm, :].reshape(d, inter * sub.base.bits_w2 // 32))
+    w2_sp = np.ascontiguousarray(w2_s[:, perm])
+    w2_bp = np.ascontiguousarray(w2_b[:, perm])
+
+    out = bytearray(sub.expert_stride)
+    pos = 0
+    for arr in (w1_q, w1_s, w1_b):
+        raw = arr.tobytes()
+        out[pos : pos + len(raw)] = raw
+        pos += len(raw)
+
+    q2_tile_cols = groups_per_tile * q2_per_g
+    s2_tile_cols = groups_per_tile
+    for t in range(T):
+        cur = sub.gate_stride + t * sub.tile_stride
+        for arr in (
+            w3_q[t * ti : (t + 1) * ti],
+            w3_s[t * ti : (t + 1) * ti],
+            w3_b[t * ti : (t + 1) * ti],
+            np.ascontiguousarray(w2_qp[:, t * q2_tile_cols : (t + 1) * q2_tile_cols]),
+            np.ascontiguousarray(w2_sp[:, t * s2_tile_cols : (t + 1) * s2_tile_cols]),
+            np.ascontiguousarray(w2_bp[:, t * s2_tile_cols : (t + 1) * s2_tile_cols]),
+        ):
+            raw = arr.tobytes()
+            out[cur : cur + len(raw)] = raw
+            cur += len(raw)
+    return bytes(out), perm
+
+
 def repack_expert_record(
     raw_record: bytes | memoryview,
     sub: SubExpertLayout,
     *,
     sort_by_importance: bool = False,
+    permute_mode: str | None = None,
+    group_perm: np.ndarray | None = None,
 ) -> bytes:
     """Repack one `ExpertLayout` byte record into `SubExpertLayout` order.
-    When `sort_by_importance=False`, repacking is lossless (original quantized bytes are copied).
-    When `sort_by_importance=True`, weights are dequantized, intermediate SwiGLU channels are
-    permuted in descending order of `||W1_i||_2 * ||W3_i||_2 * ||W2_{:,i}||_2`, and `W1/W3/W2`
-    are re-quantized along `GROUP=64` boundaries (lossy due to re-quantization), concentrating
-    high-energy neurons into leading contiguous 16 KiB tiles."""
+
+    `permute_mode`:
+      - `"none"` (default when `sort_by_importance=False`): verbatim original layout.
+      - `"group_lossless"`: offline consistent `GROUP=64` W1/W3-row & W2-col-group
+        permutation preserving exact quant groups, scales, and biases (zero re-quant).
+      - `"approx_requant"` (legacy `sort_by_importance=True`): lossy dequantize+re-quantize
+        per-channel sort — **approximate only**, must never be counted as exact.
+    """
+    if permute_mode is None:
+        permute_mode = "approx_requant" if sort_by_importance else "none"
+    if permute_mode == "group_lossless":
+        packed, _ = permute_expert_group_lossless(raw_record, sub, group_perm=group_perm)
+        return packed
+    if permute_mode not in ("none", "approx_requant"):
+        raise ValueError(f"unknown permute_mode {permute_mode!r}")
+    sort_by_importance = permute_mode == "approx_requant"
     mv = memoryview(raw_record)
     parts = {name: mv[off : off + sz] for name, _, _, off, sz in sub.base.parts()}
     T = sub.n_tiles
@@ -328,6 +447,82 @@ def coalesce_tile_runs(tiles: list[int]) -> list[tuple[int, int]]:
     return runs
 
 
+def coalesce_tile_runs_with_gaps(
+    tiles: list[int],
+    *,
+    max_gap_tiles: int = 0,
+) -> list[tuple[int, int, list[int]]]:
+    """Group sorted tile IDs into `(start_tile, span_length, active_offsets)` runs (#30).
+
+    When `max_gap_tiles > 0`, runs separated by at most `max_gap_tiles` skipped tiles
+    are merged so one `preadv` reads across the small gap into a separate discard buffer.
+    """
+    if not tiles:
+        return []
+    ordered = sorted(dict.fromkeys(int(t) for t in tiles))
+    runs: list[tuple[int, int, list[int]]] = []
+    start = prev = ordered[0]
+    active = [0]
+    for t in ordered[1:]:
+        if t - prev - 1 <= max_gap_tiles:
+            active.append(t - start)
+            prev = t
+        else:
+            runs.append((start, prev - start + 1, active))
+            start = prev = t
+            active = [0]
+    runs.append((start, prev - start + 1, active))
+    return runs
+
+
+def moe_delta_cosine(y_approx: mx.array | np.ndarray, y_exact: mx.array | np.ndarray) -> float:
+    """Compute cosine similarity on raw MoE delta outputs (never post-residual) (#30)."""
+    a_in = y_approx.astype(mx.float32) if isinstance(y_approx, mx.array) else y_approx
+    b_in = y_exact.astype(mx.float32) if isinstance(y_exact, mx.array) else y_exact
+    a = np.asarray(a_in, dtype=np.float32).reshape(-1)
+    b = np.asarray(b_in, dtype=np.float32).reshape(-1)
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom <= 0.0:
+        return 1.0 if np.allclose(a, b) else 0.0
+    return float(np.dot(a, b) / denom)
+
+
+def check_subexpert_acceptance(metrics: dict, *, track: str) -> dict:
+    """Enforce #30 strict boundary between exact full-tile and approximate experiments."""
+    if track == "exact":
+        is_approx = bool(metrics.get("is_approximate", False))
+        rel_err = float(metrics.get("rel_err", float("inf")))
+        passed = (not is_approx) and rel_err < EXACT_FULL_TILE_REL_ERR_LIMIT
+        return {
+            "track": "exact",
+            "passed": passed,
+            "counts_in_exact_leaderboard": passed,
+            "reason": (
+                "rejected_approximate_entry"
+                if is_approx
+                else ("ok" if passed else f"rel_err={rel_err:.3e}>={EXACT_FULL_TILE_REL_ERR_LIMIT:.1e}")
+            ),
+        }
+    if track == "approximate":
+        ssd_saving = float(metrics.get("ssd_saving", 0.0))
+        cos = float(metrics.get("delta_cosine", 0.0))
+        ppl_inc = float(metrics.get("ppl_rel_increase", float("inf")))
+        task_drop = float(metrics.get("task_drop_pp", float("inf")))
+        checks = {
+            "ssd_saving": ssd_saving >= APPROX_MIN_SSD_SAVING,
+            "delta_cosine": cos >= APPROX_MIN_DELTA_COSINE,
+            "ppl_rel_increase": ppl_inc <= APPROX_MAX_PPL_REL_INCREASE,
+            "task_drop_pp": task_drop <= APPROX_MAX_TASK_DROP_PP,
+        }
+        return {
+            "track": "approximate_experiment",
+            "passed": all(checks.values()),
+            "counts_in_exact_leaderboard": False,  # NEVER count approximate in exact results!
+            "checks": checks,
+        }
+    raise ValueError(f"unknown subexpert track {track!r}")
+
+
 class SubExpertStore:
     """Two-stage gate-guided `F_NOCACHE` sub-expert streamer for single-stream / small-batch MoE."""
 
@@ -340,12 +535,15 @@ class SubExpertStore:
         tile_slots: int = 192,
         threads: int = 8,
         nocache: bool = True,
+        max_gap_tiles: int = 0,
     ):
         self.paths = {k: Path(p) for k, p in paths.items()}
         self.sub_layouts = dict(sub_layouts)
         self.nocache = nocache
+        self.max_gap_tiles = max(0, int(max_gap_tiles))
         self.fds: dict[str, int] = {}
         self._fd_lock = threading.Lock()
+        self._gap_local = threading.local()
         self.pool = ThreadPoolExecutor(max_workers=threads, thread_name_prefix="subexpert-io")
 
         # Group layers sharing identical SubExpertLayout into shared wired slabs
@@ -366,6 +564,7 @@ class SubExpertStore:
         self.stats = {
             "gate_bytes": 0,
             "tile_bytes": 0,
+            "gap_bytes": 0,
             "total_bytes": 0,
             "pread_calls": 0,
             "gate_hits": 0,
@@ -374,6 +573,9 @@ class SubExpertStore:
             "tile_misses": 0,
             "tiles_evaluated": 0,
             "tiles_possible": 0,
+            "exact_calls": 0,
+            "approx_calls": 0,
+            "is_last_call_exact": True,
             "io_wait_s": 0.0,
         }
         self._stats_lock = threading.Lock()
@@ -492,8 +694,8 @@ class SubExpertStore:
         protected: set[int] = set()
         used: set[int] = set(lru.values())
         slot_map: dict[tuple[int, int], int] = {}
-        # Group misses per expert so adjacent tiles coalesce into single preadv calls
-        jobs: list[tuple[int, int, list[int]]] = []
+        # Group misses per expert so adjacent (or near-adjacent w/ gap-discard) tiles coalesce
+        jobs: list[tuple[int, int, int, dict[int, int]]] = []
 
         for e, tiles in expert_tiles:
             miss_tiles: list[int] = []
@@ -517,37 +719,106 @@ class SubExpertStore:
                     slot_map[(e, t)] = sl
                     protected.add(sl)
                     miss_tiles.append(t)
-            for start_t, length in coalesce_tile_runs(miss_tiles):
-                run_slots = [slot_map[(e, start_t + j)] for j in range(length)]
-                jobs.append((e, start_t, run_slots))
+            for start_t, span_len, active_offsets in coalesce_tile_runs_with_gaps(
+                miss_tiles, max_gap_tiles=self.max_gap_tiles
+            ):
+                offset_to_slot = {off: slot_map[(e, start_t + off)] for off in active_offsets}
+                jobs.append((e, start_t, span_len, offset_to_slot))
 
         if jobs:
             t0 = time.perf_counter()
             fd = self._fd(key)
 
-            def load_run(job: tuple[int, int, list[int]]):
-                e, start_t, rslots = job
-                pad = bytearray(tslab.pad_bytes * len(rslots)) if tslab.pad_bytes else None
+            def load_run(job: tuple[int, int, int, dict[int, int]]):
+                e, start_t, span_len, off_slots = job
+                n_active = len(off_slots)
+                n_gap = span_len - n_active
+                pad = bytearray(tslab.pad_bytes * n_active) if tslab.pad_bytes else None
+                gap_need = n_gap * sub.tile_stride
+                if gap_need > 0:
+                    gbuf = getattr(self._gap_local, "buf", None)
+                    if gbuf is None or len(gbuf) < gap_need:
+                        gbuf = bytearray(gap_need)
+                        self._gap_local.buf = gbuf
+                else:
+                    gbuf = None
                 iovs: list[memoryview] = []
-                for idx, sl in enumerate(rslots):
-                    pmv = (
-                        memoryview(pad)[idx * tslab.pad_bytes : (idx + 1) * tslab.pad_bytes]
-                        if pad is not None
-                        else None
-                    )
-                    iovs.extend(tslab.iovecs(sl, pmv))
-                self._preadv_exact(fd, iovs, sub.tile_offset(e, start_t), len(rslots) * sub.tile_stride)
+                pad_idx = 0
+                gap_pos = 0
+                for off in range(span_len):
+                    if off in off_slots:
+                        pmv = (
+                            memoryview(pad)[pad_idx * tslab.pad_bytes : (pad_idx + 1) * tslab.pad_bytes]
+                            if pad is not None
+                            else None
+                        )
+                        pad_idx += 1
+                        iovs.extend(tslab.iovecs(off_slots[off], pmv))
+                    else:
+                        # Separate discard buffer guarantees gap tiles never overwrite any slot.
+                        iovs.append(memoryview(gbuf)[gap_pos : gap_pos + sub.tile_stride])
+                        gap_pos += sub.tile_stride
+                self._preadv_exact(fd, iovs, sub.tile_offset(e, start_t), span_len * sub.tile_stride)
 
             if len(jobs) == 1:
                 load_run(jobs[0])
             else:
                 list(self.pool.map(load_run, jobs))
             self.stats["io_wait_s"] += time.perf_counter() - t0
-            bytes_read = sum(len(rslots) * sub.tile_stride for _, _, rslots in jobs)
-            self.stats["tile_bytes"] += bytes_read
-            self.stats["total_bytes"] += bytes_read
+            active_bytes = sum(len(off_slots) * sub.tile_stride for _, _, _, off_slots in jobs)
+            gap_bytes = sum((span_len - len(off_slots)) * sub.tile_stride for _, _, span_len, off_slots in jobs)
+            self.stats["tile_bytes"] += active_bytes
+            self.stats["gap_bytes"] += gap_bytes
+            self.stats["total_bytes"] += active_bytes + gap_bytes
 
         return slot_map
+
+    def forward_exact(
+        self,
+        key: str,
+        x: mx.array,
+        expert_ids: np.ndarray,
+        weights: mx.array,
+    ) -> mx.array:
+        """Strictly exact full-tile SwiGLU evaluation (eligible for exact benchmarks) (#30)."""
+        return self.forward_routed(
+            key, x, expert_ids, weights, energy_keep=1.0, min_tiles=1, max_tiles=None, prefix_only=False
+        )
+
+    def forward_approximate_experiment(
+        self,
+        key: str,
+        x: mx.array,
+        expert_ids: np.ndarray,
+        weights: mx.array,
+        *,
+        allow_approximate: bool = False,
+        energy_keep: float = 0.98,
+        min_tiles: int = 1,
+        max_tiles: int | None = None,
+        prefix_only: bool = False,
+    ) -> tuple[mx.array, dict]:
+        """Isolated approximate subexpert experiment path — NEVER counted in exact results (#30)."""
+        if not allow_approximate:
+            raise ValueError("approximate subexpert experiment requires explicit allow_approximate=True")
+        y = self.forward_routed(
+            key,
+            x,
+            expert_ids,
+            weights,
+            energy_keep=energy_keep,
+            min_tiles=min_tiles,
+            max_tiles=max_tiles,
+            prefix_only=prefix_only,
+        )
+        return y, {
+            "track": "approximate_experiment",
+            "is_approximate": True,
+            "counts_in_exact_leaderboard": False,
+            "energy_keep": float(energy_keep),
+            "max_tiles": max_tiles,
+            "prefix_only": bool(prefix_only),
+        }
 
     def forward_routed(
         self,
@@ -563,6 +834,12 @@ class SubExpertStore:
     ) -> mx.array:
         """Evaluate routed SwiGLU MoE layer `key` on `x [B, D]` with `expert_ids [B, K]` and
         `weights [B, K]` by streaming only active `(W3_t, W2_t)` tiles."""
+        is_exact = energy_keep >= 1.0 and max_tiles is None and not prefix_only
+        self.stats["is_last_call_exact"] = is_exact
+        if is_exact:
+            self.stats["exact_calls"] += 1
+        else:
+            self.stats["approx_calls"] += 1
         sub = self.sub_layouts[key]
         base = sub.base
         gslab = self.gate_slabs[sub]

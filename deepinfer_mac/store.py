@@ -171,6 +171,7 @@ class ExpertStore:
         self._local_bw_bps: float = 2.5e9
         self._local_fixed_s: float = 8e-5
         self._local_io_samples: deque[tuple[int, float]] = deque(maxlen=64)
+        self._layer_read_s: dict[str, deque[float]] = {}
         self._auto_gap_discard = False
         self._prefetched: set[tuple[str, int]] = set()
         # #04 prefetch lifecycle tracking: forecast -> queued -> done -> first_use -> evict
@@ -187,7 +188,7 @@ class ExpertStore:
         self._min_lookahead_depth = 0
         self._max_lookahead_depth = 4
         self._closed = False
-        if self.POLICY not in ("lru", "cycle", "lfu", "partition"):
+        if self.POLICY not in ("lru", "cycle", "lfu", "partition", "cost"):
             raise ValueError(f"unknown cache policy {self.POLICY!r}")
         # sweep order: main layers L00..Lnn, then any draft layers
         keys = sorted(self.layouts, key=lambda k: (not k.startswith("L"), k))
@@ -268,11 +269,14 @@ class ExpertStore:
         if auto_gap is not None:
             self._auto_gap_discard = bool(auto_gap)
 
-    def _record_local_io_sample(self, total_bytes: int, elapsed_s: float) -> None:
+    def _record_local_io_sample(self, total_bytes: int, elapsed_s: float, *, key: str | None = None) -> None:
         if total_bytes <= 0 or elapsed_s <= 0.0:
             return
         with self.lock:
             self._local_io_samples.append((int(total_bytes), float(elapsed_s)))
+            if key is not None:
+                dq = self._layer_read_s.setdefault(key, deque(maxlen=32))
+                dq.append(float(elapsed_s))
             if len(self._local_io_samples) >= 4:
                 tot_b = sum(b for b, _ in self._local_io_samples)
                 tot_t = sum(t for _, t in self._local_io_samples)
@@ -459,7 +463,7 @@ class ExpertStore:
             if bufs and n:
                 bufs[0] = bufs[0][n:]
         elapsed = time.perf_counter() - t0
-        self._record_local_io_sample(total_span_bytes, elapsed)
+        self._record_local_io_sample(total_span_bytes, elapsed, key=key)
         with self.lock:
             self.stats["ssd_bytes"] += len(sorted_recs) * lay.nbytes
             self.stats["ssd_gap_bytes"] += gap_bytes
@@ -496,7 +500,7 @@ class ExpertStore:
             if sel and got:
                 sel[0] = sel[0][got:]
         elapsed = time.perf_counter() - t0
-        self._record_local_io_sample(span, elapsed)
+        self._record_local_io_sample(span, elapsed, key=key)
         logical = max(0, min(b, lay.nbytes) - a)
         if logical:
             with self.lock:
@@ -572,6 +576,8 @@ class ExpertStore:
                 victims = heapq.nsmallest(limit, candidates, key=lambda it: self._p(it[0]))
             elif self.POLICY == "partition":
                 victims = [self._victim_partition(slab, candidates, key)]
+            elif self.POLICY == "cost":
+                victims = self._cost_victims(candidates, limit)
             else:
                 victims = self._cycle_victims(candidates, limit)
             for k, slot in victims:
@@ -596,6 +602,94 @@ class ExpertStore:
 
     def _p(self, k) -> float:
         return self._p_at(k, self._sweep)
+
+    def set_cache_policy(self, policy: str) -> None:
+        """Select cache replacement policy: `lru` | `cycle` | `lfu` | `partition` | `cost` (#23)."""
+        if policy not in ("lru", "cycle", "lfu", "partition", "cost"):
+            raise ValueError(f"unknown cache policy {policy!r}")
+        with self.lock:
+            self.POLICY = policy
+
+    def _layer_read_ms_locked(self, key: str) -> float:
+        dq = self._layer_read_s.get(key)
+        if dq:
+            return (sum(dq) / len(dq)) * 1e3
+        lay = self.layouts[key]
+        return (lay.nbytes / max(1e6, self._local_bw_bps) + self._local_fixed_s) * 1e3
+
+    def _remote_congested_locked(self) -> bool:
+        rc = self.remote_client
+        if rc is None:
+            return False
+        if getattr(rc, "_degraded", False):
+            return True
+        if getattr(rc, "_activation_priority", False):
+            return True
+        return self._remote_inflight_count >= self._remote_max_queue
+
+    def _wait_saved_per_gib_locked(self, k: tuple[str, int]) -> float:
+        """#23 estimated wait time saved (ms/GiB) by keeping expert `k` resident."""
+        n = len(self._pos)
+        key, e = k
+        p = self._p(k)
+        dist = (self._pos[key] - self._at) % n or n
+        enu = dist + n * (1.0 - p) / p
+        read_ms = self._layer_read_ms_locked(key)
+        # Remote directory coverage lowers replacement cost when healthy & uncongested;
+        # under congestion, raise replaceability cost so peers don't evict the same hot expert.
+        rc = self.remote_client
+        if rc is not None and rc.contains(key, e):
+            remote_factor = 0.90 if self._remote_congested_locked() else 0.35
+        else:
+            remote_factor = 1.0
+        # Prefetch timeliness: if observed lead time covers read latency, wait saved is partly hidden.
+        lead_dq = self._layer_lead_times.get(key)
+        if lead_dq:
+            avg_lead_ms = (sum(lead_dq) / len(lead_dq)) * 1e3
+            timeliness_factor = max(0.5, 1.0 - 0.5 * min(1.0, avg_lead_ms / max(read_ms, 1e-3)))
+        else:
+            timeliness_factor = 1.0
+        slot_gib = max(self.layouts[key].stride / (1 << 30), 1e-9)
+        return (read_ms * remote_factor * timeliness_factor) / (enu * slot_gib)
+
+    def eviction_cost_breakdown(self, key: str, e: int) -> dict:
+        """Inspect #23 wait-time-saving components for `(key, e)`."""
+        with self.lock:
+            k = (key, int(e))
+            n = len(self._pos)
+            p = self._p(k)
+            dist = (self._pos[key] - self._at) % n or n
+            enu = dist + n * (1.0 - p) / p
+            read_ms = self._layer_read_ms_locked(key)
+            rc = self.remote_client
+            in_remote = bool(rc is not None and rc.contains(key, int(e)))
+            congested = self._remote_congested_locked()
+            remote_factor = (0.90 if congested else 0.35) if in_remote else 1.0
+            lead_dq = self._layer_lead_times.get(key)
+            avg_lead_ms = (sum(lead_dq) / len(lead_dq)) * 1e3 if lead_dq else 0.0
+            timeliness_factor = (
+                max(0.5, 1.0 - 0.5 * min(1.0, avg_lead_ms / max(read_ms, 1e-3))) if lead_dq else 1.0
+            )
+            slot_gib = max(self.layouts[key].stride / (1 << 30), 1e-9)
+            score = (read_ms * remote_factor * timeliness_factor) / (enu * slot_gib)
+            return {
+                "key": key,
+                "expert": int(e),
+                "enu": enu,
+                "p": p,
+                "read_ms": read_ms,
+                "in_remote": in_remote,
+                "remote_congested": congested,
+                "remote_factor": remote_factor,
+                "avg_lead_ms": avg_lead_ms,
+                "timeliness_factor": timeliness_factor,
+                "slot_bytes": self.layouts[key].stride,
+                "wait_saved_ms_per_gib": score,
+            }
+
+    def _cost_victims(self, candidates, limit):
+        """Evict candidates saving the fewest ms of wait per GiB of slot footprint (#23)."""
+        return heapq.nsmallest(limit, candidates, key=lambda item: self._wait_saved_per_gib_locked(item[0]))
 
     def _cycle_victims(self, candidates, limit):
         """The candidate with the largest expected next use, in layers: its layer comes round in
@@ -677,8 +771,9 @@ class ExpertStore:
             self._needed.update((key, int(e)) for e in ids)
 
     def anchor_cap(self, key: str) -> int:
-        """Per-layer loop-cut anchor budget leaving a 5-group streaming ring untouched."""
-        if not self.LOOP_CUT or self.POLICY != "cycle":
+        """Per-layer loop-cut anchor budget leaving a 5-group streaming ring untouched
+        (safeguards demand and recent `async_eval` pin windows even at minimum budget)."""
+        if not self.LOOP_CUT or self.POLICY not in ("cycle", "cost"):
             return 0
         slab = self.slabs[key]
         n_lay = max(1, self._layers_per_slab.get(id(slab), 1))
@@ -691,6 +786,33 @@ class ExpertStore:
             return
         with self.lock:
             self._anchors[key] = {(key, int(e)) for e in ids_ranked[:cap]}
+
+    def update_anchors_hysteresis(self, key: str, ids_ranked, *, max_delta: int = 1) -> int:
+        """Adjust at most `max_delta` anchors per call to prevent thrashing (#23).
+        Returns the number of anchors replaced."""
+        cap = self.anchor_cap(key)
+        if cap <= 0 or max_delta <= 0:
+            return 0
+        with self.lock:
+            target = {(key, int(e)) for e in ids_ranked[:cap]}
+            current = set(self._anchors.get(key, ()))
+            if not current:
+                self._anchors[key] = target
+                return len(target)
+            add_candidates = [(key, int(e)) for e in ids_ranked[:cap] if (key, int(e)) not in current]
+            drop_candidates = list(current - target)
+            swaps = 0
+            while swaps < max_delta and add_candidates and (len(current) < cap or drop_candidates):
+                if len(current) >= cap and drop_candidates:
+                    victim = min(drop_candidates, key=self._wait_saved_per_gib_locked)
+                    drop_candidates.remove(victim)
+                    current.discard(victim)
+                new_item = add_candidates.pop(0)
+                if new_item not in current:
+                    current.add(new_item)
+                    swaps += 1
+            self._anchors[key] = current
+            return swaps
 
     def replan_for_keys(self, keys, max_batch: int = 24) -> None:
         """Reallocate slabs strictly for the layer `keys` owned by this pipeline stage, reclaiming

@@ -528,3 +528,45 @@ def test_gap_discard_coalescing_and_short_read_byte_exact(store, monkeypatch):
     assert s.syscall_gap_bytes() >= 0
 
 
+def test_wait_time_saving_cost_eviction_and_hysteresis_anchors(big_store):
+    """#23: cost policy weights read latency, remote coverage, congestion, prefetch timeliness,
+    slot bytes; hysteresis adjusts only `max_delta` anchors per call while keeping demand &
+    async_eval safe slots intact."""
+    s, data, lay = big_store
+    s.set_cache_policy("cost")
+    _check(s, data, lay, "L00", list(range(12)))
+
+    class _FakeRemote:
+        _degraded = False
+        _activation_priority = False
+
+        def contains(self, key, e):
+            return e == 0
+
+    s.remote_client = _FakeRemote()
+    try:
+        # Healthy remote: expert 0 (backed by peer RAM) has lower wait saved than local-only expert 1
+        b0 = s.eviction_cost_breakdown("L00", 0)
+        b1 = s.eviction_cost_breakdown("L00", 1)
+        assert b0["in_remote"] and not b1["in_remote"]
+        assert b0["wait_saved_ms_per_gib"] < b1["wait_saved_ms_per_gib"]
+
+        # Under remote congestion (activation priority), replaceability cost rises toward local-only
+        s.remote_client._activation_priority = True
+        b0_cong = s.eviction_cost_breakdown("L00", 0)
+        assert b0_cong["remote_congested"] is True
+        assert b0_cong["wait_saved_ms_per_gib"] > b0["wait_saved_ms_per_gib"]
+
+        # Hysteresis anchors swap at most max_delta=1 per call
+        cap = s.anchor_cap("L00")
+        assert cap >= 4
+        s.update_anchors_hysteresis("L00", list(range(cap)), max_delta=1)
+        before_anchors = set(s._anchors["L00"])
+        swaps = s.update_anchors_hysteresis("L00", list(range(cap + 5, cap + 5 + cap)), max_delta=1)
+        assert swaps == 1
+        assert len(s._anchors["L00"] - before_anchors) == 1
+    finally:
+        s.remote_client = None
+
+
+
