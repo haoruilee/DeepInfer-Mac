@@ -61,6 +61,10 @@ MARGIN = int(os.environ.get("PIPE_MARGIN", "4"))
 DYNAMIC = os.environ.get("PIPE_DYNAMIC", "0") == "1"
 SHADOW_COHORT = os.environ.get("PIPE_SHADOW_COHORT", "0") == "1"
 INVARIANT_MOE = os.environ.get("PIPE_INVARIANT_MOE", "0") == "1"
+READY_COALESCE_MS = float(os.environ.get("PIPE_READY_COALESCE_MS", "0"))
+COALESCE_MODE = os.environ.get("PIPE_COALESCE_MODE", "off").strip().lower()
+READY_COALESCE_MAX_WAVES = int(os.environ.get("PIPE_READY_COALESCE_MAX_WAVES", "2"))
+_VALID_COALESCE_MODES = ("off", "slots_only", "merge_compute")
 PACK_BACKEND = os.environ.get("PIPE_PACK_BACKEND", "auto").strip().lower()
 _VALID_PACK_BACKENDS = ("auto", "cpu", "numpy", "metal")
 
@@ -106,7 +110,9 @@ class Stage:
                  ui_rank: int | None = None, ui_indices: list[int] | None = None,
                  reserve_states=None, on_wave_step=None, *, pack_activations=False,
                  pack_backend: str | None = None, shadow_cohort: bool | None = None,
-                 invariant_moe: bool | None = None, routing_recorder=None):
+                 invariant_moe: bool | None = None, routing_recorder=None,
+                 ready_coalesce_ms: float | None = None, coalesce_mode: str | None = None,
+                 ready_coalesce_max_waves: int | None = None):
         """make_state(layers) -> BatchState builds one wave's state (default: `rows` copies of st)."""
         self.model, self.mesh, self.sampler = model, mesh, sampler
         self.reserve_states, self.on_wave_step = reserve_states, on_wave_step
@@ -115,6 +121,14 @@ class Stage:
         self.shadow_cohort = SHADOW_COHORT if shadow_cohort is None else shadow_cohort
         self.invariant_moe = (INVARIANT_MOE or BT.INVARIANT_MOE) if invariant_moe is None else bool(invariant_moe)
         self.routing_recorder = routing_recorder
+        self.ready_coalesce_ms = max(0.0, READY_COALESCE_MS if ready_coalesce_ms is None else float(ready_coalesce_ms))
+        cm = (COALESCE_MODE if coalesce_mode is None else coalesce_mode).strip().lower()
+        if cm not in _VALID_COALESCE_MODES:
+            raise ValueError(f"coalesce_mode must be one of {_VALID_COALESCE_MODES}, got {cm!r}")
+        self.coalesce_mode = cm
+        self.ready_coalesce_max_waves = max(1, READY_COALESCE_MAX_WAVES if ready_coalesce_max_waves is None else int(ready_coalesce_max_waves))
+        self.ready_overlap = BT.ReadyOverlapTracker()
+        self._pending_msgs: collections.deque = collections.deque()
         self.activation_bytes = self.activation_raw_bytes = self.activation_wire_bytes = 0
         self.rank, self.n = mesh.rank, mesh.world
         self.ui_rank = ui_rank
@@ -521,6 +535,212 @@ class Stage:
             return False
         return m[0][0] == "tok" or m[0][3]["ver"] == self.ver[w]
 
+    def _collect_ready_waves(self, first_w: int, first_m) -> tuple[list[tuple[int, list]], float]:
+        """#26: collect already-ready same-layer waves within a short deadline anchored to the
+        oldest ready wave (`first_w`). Never stalls network `_receiver` threads; any unrelated
+        messages popped during the peek are buffered in `self._pending_msgs` in exact arrival order.
+        """
+        group = [(first_w, first_m)]
+        if self.coalesce_mode == "off" or self.ready_coalesce_max_waves <= 1 or len(self.states) <= 1:
+            return group, 0.0
+        base_kind = first_m[0][0]
+        base_rng = self.rng[first_w]
+        t_start = time.perf_counter()
+        deadline = t_start + self.ready_coalesce_ms / 1000.0
+
+        def _scan_held():
+            for cw in sorted(list(self.held)):
+                if len(group) >= self.ready_coalesce_max_waves:
+                    break
+                if cw == first_w or not self._ready(cw):
+                    continue
+                cm = self.held[cw]
+                if cm[0][0] == base_kind and self.rng[cw] == base_rng:
+                    group.append((cw, self.held.pop(cw)))
+
+        _scan_held()
+        while len(group) < self.ready_coalesce_max_waves:
+            if self._pending_msgs:
+                break
+            try:
+                raw_m = self.inq.get_nowait()
+            except queue.Empty:
+                rem = deadline - time.perf_counter()
+                if rem <= 0.0:
+                    break
+                try:
+                    raw_m = self.inq.get(timeout=rem)
+                except queue.Empty:
+                    break
+            if self._err:
+                raise self._err[0]
+            dec_m = self._decode_wire_message(raw_m)
+            kind = dec_m[0][0]
+            if kind == base_kind and kind == "h":
+                cw = dec_m[0][1]
+                if (cw not in {gw for gw, _ in group} and not self.pending[cw]
+                        and dec_m[0][3]["ver"] == self.ver[cw] and self.rng[cw] == base_rng):
+                    group.append((cw, dec_m))
+                    continue
+            # Preserve exact ordering for pack/plan/tok/ui_tok/stop or non-matching waves.
+            self._pending_msgs.append(dec_m)
+            if kind == "stop":
+                break
+        return group, time.perf_counter() - t_start
+
+    def _run_ready_group(self, group: list[tuple[int, list]], t_idle: float, window_wait_s: float) -> None:
+        """#26: execute multiple independently ready same-layer waves without forming a cohort barrier.
+
+        Each wave retains its own BatchState, position, ring KV, compressor state, and outgoing
+        wire frame. Only the MoE layer optionally shares resident slots (`slots_only`) or merges
+        computation (`merge_compute`) via `BT.coalesce_moe_waves`.
+        """
+        from .model.model import Block
+        from .model.ops import rms_norm
+
+        if len(group) == 1:
+            w, m = group[0]
+            if m[0][0] == "tok":
+                self._begin(w, m[0][2], m[1].tolist(), t_idle)
+            else:
+                (*up_args, swaps) = self._unpack(m)
+                self._run(*up_args, t_idle, m[0][3]["stats"], swaps=swaps)
+            return
+
+        model, a, eps = self.model, self.a, self.model.a.norm_eps
+        st = model.w.experts.stats
+        hc_post = BT._hc_post_rows if BT.HC_FAST else Block.hc_post
+        s0, t0 = dict(st), time.perf_counter()
+        lo, hi = self.rng[group[0][0]]
+        own_src = [L for L in a.kv_source_layers if lo <= L < hi]
+        src = max((L for L in a.kv_source_layers if L < lo), default=None)
+
+        meta = []
+        for w, m in group:
+            bs = self.states[w]
+            t_fixed = 0.0
+            if m[0][0] == "tok":
+                tf0 = time.perf_counter()
+                h, pre_mix, hash_ids, swaps = self._wave_input(w, m[0][2], m[1].tolist())
+                mx.eval(h)
+                t_fixed = time.perf_counter() - tf0
+                k, topk, cand, appends, stats = m[0][2], None, None, [], []
+            else:
+                _, k, h, pre_mix, hash_ids, topk, cand, appends, swaps = self._unpack(m)
+                stats = m[0][3]["stats"]
+                if not self.first and swaps and self.reserve_states is not None:
+                    tf0 = time.perf_counter()
+                    self._replace_slots(bs, swaps)
+                    t_fixed = time.perf_counter() - tf0
+            self._apply_appends(bs, appends)
+            for L in own_src:
+                bs.comp[L].new_kv = bs.comp[L].new_ik = None
+            sh = Shared()
+            if src is not None:
+                sh.comp = sh.index_k = bs.comp[src]
+            sh.topk, sh.candidates = topk, cand
+            p = bs.pos.copy() if isinstance(bs.pos, np.ndarray) else bs.pos
+            meta.append({
+                "w": w, "k": k, "bs": bs, "h": h, "pre_mix": pre_mix, "hash_ids": hash_ids,
+                "sh": sh, "appends": appends, "stats": stats, "swaps": swaps, "p": p,
+                "t_fixed": t_fixed, "layer_s": [],
+            })
+
+        step_map = {d["w"]: d["k"] for d in meta}
+        wave_last_ids = {d["w"]: d["bs"].last_ids for d in meta}
+        with BT.routing_recorder_scope(self.routing_recorder):
+            for i in range(lo, hi):
+                layer = model.layers[i]
+                t_lay = time.perf_counter()
+                ffn = layer.ffn
+                if not hasattr(ffn, "_rs_c"):
+                    ffn._rs_c = mx.compile(ffn._route_shared)
+                moe_items = []
+                saved_attn = []
+                for d in meta:
+                    x_w, pm_w = d["h"], d["pre_mix"]
+                    if layer.engram is not None:
+                        x_w = layer.engram(x_w, d["hash_ids"][:, a.engram_layer_ids.index(i)], None)
+                    apre, apost, acomb = layer.hc_mixes(x_w, "attn")
+                    h_in = rms_norm(layer.hc_pre(x_w, pm_w), layer.attn_norm, eps)
+                    h_att = BT._attention(layer.attn, h_in, d["p"], d["bs"], i, d["sh"])
+                    x_w = hc_post(h_att, x_w, apost, acomb)
+                    fpre, fpost, fcomb = layer.hc_mixes(x_w, "ffn")
+                    h_ffn = rms_norm(layer.hc_pre(x_w, apre), layer.ffn_norm, eps)
+                    bias = ffn._bias(h_ffn, None)
+                    w_rt, idx_rt, xq, y = ffn._rs_c(h_ffn, bias)
+                    moe_items.append((d["w"], h_ffn, xq, w_rt, np.array(idx_rt).astype(np.int64), y))
+                    saved_attn.append((x_w, fpre, fpost, fcomb))
+                nxt = (model.layers[i + 1].ffn.key, meta[0]["bs"].last_ids.get(model.layers[i + 1].ffn.key)) if i + 1 < hi else None
+                if hasattr(ffn.experts, "get_slots"):
+                    moe_outs = BT.coalesce_moe_waves(
+                        ffn,
+                        moe_items,
+                        mode=self.coalesce_mode,
+                        invariant=self.invariant_moe,
+                        step_map=step_map,
+                        layer_idx=i,
+                        wave_last_ids=wave_last_ids,
+                        next_target=nxt,
+                        overlap_tracker=self.ready_overlap,
+                        window_wait_s=window_wait_s if i == lo else 0.0,
+                    )
+                else:
+                    moe_outs = [ffn(it[1]) for it in moe_items]
+                for d, (x_w, fpre, fpost, fcomb), h_moe in zip(meta, saved_attn, moe_outs, strict=True):
+                    d["h"] = hc_post(h_moe.astype(x_w.dtype), x_w, fpost, fcomb)
+                    d["pre_mix"] = fpre
+                mx.eval(*[d["h"] for d in meta], *[d["pre_mix"] for d in meta])
+                dt_lay = (time.perf_counter() - t_lay) / len(meta)
+                for d in meta:
+                    d["layer_s"].append(dt_lay)
+
+        dt_total = time.perf_counter() - t0
+        gb_share = (st["bytes"] - s0["bytes"]) / 1e9 / len(meta)
+        wait_share = (st["wait_s"] - s0["wait_s"]) / len(meta)
+        for d in meta:
+            w, k, bs, sh = d["w"], d["k"], d["bs"], d["sh"]
+            bs.pos = d["p"] + 1
+            t1 = time.perf_counter()
+            if self.last:
+                toks = np.array(BT.step_end(model, d["h"], d["pre_mix"], self.sampler)).astype(np.int32)
+                if self.routing_recorder is not None:
+                    self.routing_recorder.attach_tokens(k, w, toks)
+                me = {"rank": self.rank, "range": (lo, hi), "layer_s": d["layer_s"],
+                      "fixed_s": time.perf_counter() - t1 + d["t_fixed"]}
+                self.tokens[(w, k)] = toks
+                self.done_at.append((time.perf_counter(), w, k))
+                full_stats = d["stats"] + [me]
+                self.outq[0].put([("tok", w, k + 1, full_stats), toks])
+                if self.ui_rank is not None:
+                    sub = toks[self.ui_indices] if self.ui_indices is not None else toks[:64]
+                    if self.ui_rank == self.rank:
+                        self.inq.put([("ui_tok", w, k, full_stats), sub])
+                    else:
+                        self.outq[self.ui_rank].put([("ui_tok", w, k, full_stats), sub])
+            else:
+                mine = [(L, bs.comp[L].new_kv, bs.comp[L].new_ik) for L in own_src]
+                arrays = [BT._wire_view(d["h"]), np.asarray(d["pre_mix"])]
+                flags = {"hash": d["hash_ids"] is not None, "topk": sh.topk is not None, "cand": sh.candidates is not None,
+                         "app": [], "ver": self.ver[w]}
+                if d["swaps"]:
+                    flags["swaps"] = list(d["swaps"])
+                if d["hash_ids"] is not None:
+                    arrays.append(np.asarray(d["hash_ids"]))
+                if sh.topk is not None:
+                    arrays.append(np.array(sh.topk))
+                if sh.candidates is not None:
+                    arrays.append(np.array(sh.candidates))
+                flags["app"] = self._encode_appends(list(d["appends"]) + mine, arrays)
+                flags["stats"] = d["stats"] + [{"rank": self.rank, "range": (lo, hi), "layer_s": d["layer_s"],
+                                                "fixed_s": time.perf_counter() - t1 + d["t_fixed"]}]
+                self._enqueue_activation(self.rank + 1, [("h", w, k, flags)] + arrays)
+            self.log.append({
+                "wave": w, "k": k, "s": dt_total / len(meta) + d["t_fixed"], "idle_s": t_idle / len(meta),
+                "GB": gb_share, "ssd_wait_s": wait_share, "t": time.perf_counter(), "range": (lo, hi),
+                "coalesced_waves": len(meta), "window_wait_s": window_wait_s,
+            })
+
     def run(self, steps: int, first_tokens=None, on_step=None, on_tokens=None):
         """Decode `steps` tokens per row of every wave. first_tokens (first machine): one id list
         per wave. Returns when the pipeline has drained."""
@@ -533,7 +753,10 @@ class Stage:
         stopped = False
         while True:
             t0 = time.perf_counter()
-            m = self.inq.get()
+            if self._pending_msgs:
+                m = self._pending_msgs.popleft()
+            else:
+                m = self.inq.get()
             dt_wait = time.perf_counter() - t0
             if self._err:
                 raise self._err[0]
@@ -583,6 +806,15 @@ class Stage:
             if not self._ready(w):
                 continue
             m = self.held.pop(w)
+            if self.coalesce_mode != "off":
+                ready_group, win_wait = self._collect_ready_waves(w, m)
+                if len(ready_group) > 1:
+                    self._run_ready_group(ready_group, t_idle, win_wait)
+                    t_idle = 0.0
+                    if on_step is not None:
+                        for entry in self.log[-len(ready_group):]:
+                            on_step(entry)
+                    continue
             if self.shadow_cohort and len(self.states) > 1 and hasattr(self.model.w.experts, "set_wave_shield"):
                 nxt_w = (w ^ 1) if ((w ^ 1) < len(self.states) and (w ^ 1) in self.held) else ((w + 1) % len(self.states))
                 self.model.w.experts.set_wave_shield(self.states[nxt_w].last_ids)
