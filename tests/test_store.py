@@ -491,3 +491,40 @@ def test_adaptive_prefetch_inflight_cap_and_hysteresis(big_store, monkeypatch):
     finally:
         gate.set()
 
+
+def test_gap_discard_coalescing_and_short_read_byte_exact(store, monkeypatch):
+    """#13: gap-discard scatter coalesces nearby experts via a separate discard buffer,
+    stays byte-identical under short reads, and urgent reads skip gap coalescing."""
+    import os
+
+    s, data, lay = store
+    s.set_coalesce_policy(enabled=True, gap_discard_bytes=lay.stride, max_run=4)
+    # Urgent read must NOT merge across a gap
+    assert s._read_runs([2, 4, 5], key="L00", urgent=True) == [[2], [4, 5]]
+    # Non-urgent read merges across the 1-record gap
+    assert s._read_runs([2, 4, 5], key="L00", urgent=False) == [[2, 4, 5]]
+
+    # Force short reads (at most 128 bytes per preadv call) to validate iovec advancement across gap buffer
+    real_preadv = os.preadv
+
+    def short_preadv(fd, buffers, offset):
+        capped = []
+        rem = 128
+        for b in buffers:
+            if rem <= 0:
+                break
+            take = min(len(b), rem)
+            capped.append(b[:take])
+            rem -= take
+        return real_preadv(fd, capped, offset)
+
+    monkeypatch.setattr(os, "preadv", short_preadv)
+    before_reqs = s.stats["io_requests"]
+    _check(s, data, lay, "L00", [2, 4, 5])
+    assert s.stats["io_requests"] - before_reqs == 1
+    assert s.stats["ssd_gap_bytes"] == lay.stride
+    assert s.stats["ssd_bytes"] == 3 * lay.nbytes
+    assert s.stats["ssd_total_read_bytes"] == 4 * lay.stride
+    assert s.syscall_gap_bytes() >= 0
+
+

@@ -443,7 +443,7 @@ class SpeculativeCostController:
             chosen_cost = 1.0
             for k in range(1, min(self.max_draft_len, len(probs)) + 1):
                 c = self.expected_cost_per_token(probs[:k], mode=mode)
-                threshold = 1.0 / self.min_gain_margin if k == 1 else chosen_cost
+                threshold = 1.0 / self.min_gain_margin if chosen_len == 0 else chosen_cost
                 if c < threshold:
                     chosen_len = k
                     chosen_cost = c

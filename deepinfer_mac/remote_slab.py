@@ -26,6 +26,8 @@ import queue
 import socket
 import struct
 import threading
+import time
+from collections import deque
 from typing import Iterable
 
 from . import format as F
@@ -270,6 +272,20 @@ class RemoteExpertClient:
         self._directory: frozenset[tuple[str, int]] = frozenset()
         self._sizes: dict[tuple[str, int], int] = {}
         self._degraded = False
+        # #09 activation-traffic priority & effective bandwidth/fixed-cost tracking
+        self._activation_priority = False
+        self._bw_samples: deque[tuple[int, float]] = deque(maxlen=64)
+        self._bw_bps: float = 2.0e9
+        self._fixed_s: float = 1.5e-4
+        self._active_socks: set[socket.socket] = set()
+        self.stats = {
+            "requests": 0,
+            "hits": 0,
+            "bytes": 0,
+            "errors": 0,
+            "aborted": 0,
+            "yielded_to_activation": 0,
+        }
         self.refresh_directory()
 
     def _connect(self) -> socket.socket:
@@ -347,9 +363,67 @@ class RemoteExpertClient:
             return False
         return (key, int(expert_id)) in self._directory
 
-    def fetch_into(self, key: str, expert_id: int, iovecs: list[memoryview], expected_bytes: int, offset: int = 0) -> bool:
+    def set_activation_priority(self, active: bool) -> None:
+        """Yield remote link bandwidth to higher-priority activation frames (#09)."""
+        with self._lock:
+            self._activation_priority = bool(active)
+
+    def allows_expert_traffic(self) -> bool:
+        """Return False when link is degraded or activation traffic holds priority."""
+        with self._lock:
+            if self._degraded:
+                return False
+            if self._activation_priority:
+                self.stats["yielded_to_activation"] += 1
+                return False
+            return True
+
+    def estimate_bw_and_fixed(self) -> tuple[float, float]:
+        """Return rolling `(effective_bytes_per_s, fixed_overhead_s)` for split scheduling (#09)."""
+        with self._lock:
+            return self._bw_bps, self._fixed_s
+
+    def _record_transfer_sample(self, nbytes: int, elapsed_s: float) -> None:
+        if nbytes <= 0 or elapsed_s <= 0.0:
+            return
+        with self._lock:
+            self._bw_samples.append((int(nbytes), float(elapsed_s)))
+            # Robust linear estimate when we have >= 4 samples spanning varying sizes
+            if len(self._bw_samples) >= 4:
+                tot_b = sum(b for b, _ in self._bw_samples)
+                tot_t = sum(t for _, t in self._bw_samples)
+                est_fixed = min(t for _, t in self._bw_samples) * 0.25
+                denom = max(tot_t - est_fixed * len(self._bw_samples), tot_t * 0.2, 1e-9)
+                self._bw_bps = max(1e6, tot_b / denom)
+                self._fixed_s = max(0.0, min(0.05, est_fixed))
+            else:
+                self._bw_bps = max(1e6, 0.7 * self._bw_bps + 0.3 * (nbytes / elapsed_s))
+
+    def _abort_sock(self, sock: socket.socket) -> None:
+        """Immediately shut down and close an in-flight writer socket so no bytes land later."""
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._close_sock(sock)
+
+    def fetch_into(
+        self,
+        key: str,
+        expert_id: int,
+        iovecs: list[memoryview],
+        expected_bytes: int,
+        offset: int = 0,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
         """Scatter remote RAM record directly into `Slab.iovecs(slot)` via `recv_into`.
-        Returns `False` on any miss or link fault so caller falls back to local NVMe."""
+        Guarantees the writer socket is aborted and closed before returning `False` on any
+        miss, cancellation, or link fault so the caller can safely overwrite the slot from SSD."""
+        if cancel_event is not None and cancel_event.is_set():
+            with self._lock:
+                self.stats["aborted"] += 1
+            return False
         if self._degraded or (key, int(expert_id)) not in self._directory:
             return False
         kidx = self._key_to_idx.get(key)
@@ -358,9 +432,15 @@ class RemoteExpertClient:
         try:
             sock = self._checkout()
         except OSError:
+            with self._lock:
+                self.stats["errors"] += 1
             self.close()
             return False
 
+        t0 = time.perf_counter()
+        with self._lock:
+            self.stats["requests"] += 1
+            self._active_socks.add(sock)
         try:
             sock.sendall(_HDR_REQ.pack(_MAGIC, _OP_GET, kidx, int(expert_id), offset, expected_bytes))
             rh = _recv_exact_bytes(sock, _HDR_RESP.size)
@@ -374,6 +454,10 @@ class RemoteExpertClient:
                 raise OSError("Remote slab framing mismatch")
             rem = length
             for mv in iovecs:
+                if cancel_event is not None and cancel_event.is_set():
+                    with self._lock:
+                        self.stats["aborted"] += 1
+                    raise OSError("Remote fetch aborted by cancel_event")
                 if rem <= 0:
                     break
                 target = mv if len(mv) <= rem else mv[:rem]
@@ -383,11 +467,23 @@ class RemoteExpertClient:
             if rem != 0:
                 raise OSError("Incomplete iovec capacity for remote slab record")
             self._checkin(sock)
+            elapsed = time.perf_counter() - t0
+            self._record_transfer_sample(expected_bytes, elapsed)
+            with self._lock:
+                self.stats["hits"] += 1
+                self.stats["bytes"] += expected_bytes
             return True
         except OSError:
-            self._close_sock(sock)
-            self.close()
+            with self._lock:
+                self.stats["errors"] += 1
+            # Abort writer socket strictly BEFORE returning False so caller can overwrite cleanly.
+            self._abort_sock(sock)
+            if cancel_event is None or not cancel_event.is_set():
+                self.close()
             return False
+        finally:
+            with self._lock:
+                self._active_socks.discard(sock)
 
     def close(self) -> None:
         self._degraded = True

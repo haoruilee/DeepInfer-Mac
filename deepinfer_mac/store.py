@@ -91,6 +91,9 @@ class ExpertStore:
     PAGE_CACHE = os.environ.get("DEEPINFER_PAGE_CACHE", "0") == "1"
     IO_SPLIT = int(os.environ.get("DEEPINFER_IO_SPLIT", "1"))  # parallel reads per expert record
     COALESCE_IO = False  # merge contiguous records when the serving path benefits
+    GAP_DISCARD_BYTES = int(os.environ.get("DEEPINFER_GAP_DISCARD_BYTES", "0"))  # #13 gap-discard scatter limit
+    MAX_COALESCE_RUN = int(os.environ.get("DEEPINFER_MAX_COALESCE_RUN", "4"))
+    REMOTE_POLICY = os.environ.get("DEEPINFER_REMOTE_POLICY", "remote_first")  # remote_first | split | static | local_only
     # Replacement among evictable slots. "lru": least recently used. "cycle": expected next use
     # (see _victim) -- decode sweeps the layers in order, so LRU's victim is the layer about to
     # run, and LRU collapses once capacity drops below one sweep (scripts/expert_policies.py).
@@ -144,13 +147,31 @@ class ExpertStore:
         self.stats = {"hits": 0, "misses": 0, "prefetch_hits": 0, "bytes": 0, "spec_bytes": 0,
                       "spec_skipped": 0, "spec_used_bytes": 0, "spec_wasted_bytes": 0,
                       "far_bytes": 0, "io_requests": 0, "wait_s": 0.0,
-                      "ssd_bytes": 0, "remote_bytes": 0, "remote_hits": 0,
+                      "ssd_bytes": 0, "ssd_gap_bytes": 0, "ssd_total_read_bytes": 0,
+                      "remote_bytes": 0, "remote_hits": 0,
                       "remote_fallbacks": 0, "shield_hits": 0,
+                      "split_local_count": 0, "split_remote_count": 0,
+                      "split_overlap_events": 0, "split_activation_yields": 0,
+                      "remote_abort_recoveries": 0,
                       "lifecycle_forecast": 0, "lifecycle_queued": 0, "lifecycle_done": 0,
                       "lifecycle_first_use": 0, "lifecycle_evict": 0,
                       "lifecycle_upgraded": 0, "lifecycle_deduped": 0,
                       "demand_absorbed_bytes": 0, "prefetch_throttled": 0,
                       "prefetch_queue_wait_s": 0.0}
+        # #09 parallel local NVMe + remote RAM split scheduler state
+        self._remote_policy = self.REMOTE_POLICY
+        self._static_remote_ratio = 0.58
+        self._remote_pool: ThreadPoolExecutor | None = None
+        self._remote_threads = max(1, min(4, threads))
+        self._remote_max_queue = max(2, self._remote_threads * 2)
+        self._local_backlog_bytes = 0
+        self._remote_backlog_bytes = 0
+        self._local_inflight_count = 0
+        self._remote_inflight_count = 0
+        self._local_bw_bps: float = 2.5e9
+        self._local_fixed_s: float = 8e-5
+        self._local_io_samples: deque[tuple[int, float]] = deque(maxlen=64)
+        self._auto_gap_discard = False
         self._prefetched: set[tuple[str, int]] = set()
         # #04 prefetch lifecycle tracking: forecast -> queued -> done -> first_use -> evict
         self._lifecycle: dict[tuple[str, int], dict] = {}
@@ -196,11 +217,121 @@ class ExpertStore:
         """IO thread: one preadv of the whole page-aligned record, scattered into the slab."""
         self._read_records(key, [(e, slot)])
 
-    def attach_remote(self, client, *, own: bool = False) -> None:
+    def attach_remote(self, client, *, own: bool = False, remote_threads: int | None = None) -> None:
         """Attach an L2 `RemoteExpertClient` peer-RAM donor pool (or `None` to detach)."""
+        old_pool = None
         with self.lock:
             self.remote_client = client
             self._own_remote = own
+            if remote_threads is not None and remote_threads >= 1:
+                self._remote_threads = int(remote_threads)
+                self._remote_max_queue = max(2, self._remote_threads * 2)
+            if client is not None and self._remote_pool is None:
+                self._remote_pool = ThreadPoolExecutor(
+                    self._remote_threads, thread_name_prefix="expert-remote-io"
+                )
+            elif client is None and self._remote_pool is not None:
+                old_pool = self._remote_pool
+                self._remote_pool = None
+        if old_pool is not None:
+            old_pool.shutdown(wait=True)
+
+    def set_remote_policy(self, policy: str, *, static_remote_ratio: float = 0.58) -> None:
+        """Select #09 split scheduling policy: `remote_first` | `split` | `static` | `local_only`."""
+        if policy not in ("remote_first", "split", "static", "local_only"):
+            raise ValueError(f"unknown remote policy {policy!r}")
+        if not (0.0 <= static_remote_ratio <= 1.0):
+            raise ValueError("static_remote_ratio must be in [0, 1]")
+        with self.lock:
+            self._remote_policy = policy
+            self._static_remote_ratio = float(static_remote_ratio)
+
+    def set_coalesce_policy(
+        self,
+        *,
+        enabled: bool | None = None,
+        gap_discard_bytes: int | None = None,
+        max_run: int | None = None,
+        auto_gap: bool | None = None,
+    ) -> None:
+        """Configure #13 read coalescing and separate-buffer gap-discard scatter."""
+        if enabled is not None:
+            self.COALESCE_IO = bool(enabled)
+        if gap_discard_bytes is not None:
+            if gap_discard_bytes < 0:
+                raise ValueError("gap_discard_bytes must be nonnegative")
+            self.GAP_DISCARD_BYTES = int(gap_discard_bytes)
+        if max_run is not None:
+            if max_run < 1:
+                raise ValueError("max_run must be >= 1")
+            self.MAX_COALESCE_RUN = int(max_run)
+        if auto_gap is not None:
+            self._auto_gap_discard = bool(auto_gap)
+
+    def _record_local_io_sample(self, total_bytes: int, elapsed_s: float) -> None:
+        if total_bytes <= 0 or elapsed_s <= 0.0:
+            return
+        with self.lock:
+            self._local_io_samples.append((int(total_bytes), float(elapsed_s)))
+            if len(self._local_io_samples) >= 4:
+                tot_b = sum(b for b, _ in self._local_io_samples)
+                tot_t = sum(t for _, t in self._local_io_samples)
+                est_fixed = min(t for _, t in self._local_io_samples) * 0.25
+                denom = max(tot_t - est_fixed * len(self._local_io_samples), tot_t * 0.2, 1e-9)
+                self._local_bw_bps = max(1e6, tot_b / denom)
+                self._local_fixed_s = max(0.0, min(0.05, est_fixed))
+            else:
+                self._local_bw_bps = max(1e6, 0.7 * self._local_bw_bps + 0.3 * (total_bytes / elapsed_s))
+
+    def syscall_gap_bytes(self) -> int:
+        """Estimated gap bytes equivalent to one extra local `preadv` syscall (#13)."""
+        with self.lock:
+            return int(self._local_bw_bps * self._local_fixed_s)
+
+    def _effective_gap_limit_locked(self) -> int:
+        if self._auto_gap_discard:
+            return max(self.GAP_DISCARD_BYTES, int(self._local_bw_bps * self._local_fixed_s))
+        return self.GAP_DISCARD_BYTES
+
+    def _estimate_finish_s_locked(self, target: str, nbytes: int) -> float:
+        if target == "local":
+            return (self._local_backlog_bytes + nbytes) / max(1e6, self._local_bw_bps) + self._local_fixed_s
+        rc = self.remote_client
+        if rc is None:
+            return float("inf")
+        if hasattr(rc, "estimate_bw_and_fixed"):
+            rbw, rfix = rc.estimate_bw_and_fixed()
+        else:
+            rbw, rfix = 2.0e9, 1.5e-4
+        return (self._remote_backlog_bytes + nbytes) / max(1e6, rbw) + rfix
+
+    def _read_single_remote_or_fallback(self, key: str, e: int, slot: int) -> None:
+        """Fetch one exclusive slot from remote RAM; on any partial/failed read, abort
+        the remote writer completely and overwrite the full slot from local SSD (#09)."""
+        slab, lay = self.slabs[key], self.layouts[key]
+        rc = self.remote_client
+        if rc is not None:
+            cancel_ev = threading.Event()
+            try:
+                try:
+                    ok = rc.fetch_into(key, e, slab.iovecs(slot), lay.nbytes, cancel_event=cancel_ev)
+                except TypeError:
+                    # Compatibility with duck-typed test doubles lacking cancel_event kwarg.
+                    ok = rc.fetch_into(key, e, slab.iovecs(slot), lay.nbytes)
+            except BaseException:
+                cancel_ev.set()
+                ok = False
+            if ok:
+                with self.lock:
+                    self.stats["remote_hits"] += 1
+                    self.stats["remote_bytes"] += lay.nbytes
+                return
+            cancel_ev.set()
+            with self.lock:
+                self.stats["remote_fallbacks"] += 1
+                self.stats["remote_abort_recoveries"] += 1
+        # Complete overwrite from local SSD guarantees zero torn/partial publishes.
+        self._read_local_run(key, slab, lay, [(e, slot)])
 
     def set_wave_shield(self, routes_by_key: dict | None, *, max_shield_frac: float = 0.5) -> None:
         """Protect upcoming partner-wave experts from eviction when spare slots exist
@@ -278,31 +409,65 @@ class ExpertStore:
         self._read_local_run(key, slab, lay, records)
 
     def _read_local_run(self, key: str, slab: Slab, lay: F.ExpertLayout, records) -> None:
+        """Scatter sorted records (contiguous or gap-discard #13) into exclusive slab slots."""
+        if not records:
+            return
+        t0 = time.perf_counter()
         pad = lay.stride - lay.nbytes
-        pad_total = pad * len(records)
-        if getattr(self._pad, "buf", None) is None or len(self._pad.buf) < pad_total:
+        sorted_recs = sorted(records, key=lambda pair: pair[0]) if len(records) > 1 else list(records)
+        bufs: list[memoryview] = []
+        gap_bytes = 0
+        total_span_bytes = 0
+        prev_e = sorted_recs[0][0]
+        # Compute required scratch buffer size (trailing pad + inter-record discarded gaps).
+        max_gap = 0
+        for e, _ in sorted_recs[1:]:
+            if e > prev_e + 1:
+                max_gap += (e - prev_e - 1) * lay.stride
+            prev_e = e
+        pad_total = pad * len(sorted_recs)
+        if pad_total > 0 and (getattr(self._pad, "buf", None) is None or len(self._pad.buf) < pad_total):
             self._pad.buf = bytearray(max(pad_total, 1))
-        bufs = []
-        for j, (_, slot) in enumerate(records):
+        if max_gap > 0 and (getattr(self._pad, "gap", None) is None or len(self._pad.gap) < max_gap):
+            self._pad.gap = bytearray(max(max_gap, 1))
+
+        gap_pos = 0
+        for j, (e, slot) in enumerate(sorted_recs):
+            if j > 0:
+                prev_e = sorted_recs[j - 1][0]
+                if e > prev_e + 1:
+                    g = (e - prev_e - 1) * lay.stride
+                    # Separate discard buffer guarantees slab slots never receive gap bytes.
+                    bufs.append(memoryview(self._pad.gap)[gap_pos : gap_pos + g])
+                    gap_pos += g
+                    gap_bytes += g
+                    total_span_bytes += g
             bufs.extend(slab.iovecs(slot))
+            total_span_bytes += lay.nbytes
             if pad:
-                bufs.append(memoryview(self._pad.buf)[j*pad:(j+1)*pad])
-        off, want = records[0][0] * lay.stride, len(records) * lay.stride
+                bufs.append(memoryview(self._pad.buf)[j * pad : (j + 1) * pad])
+                total_span_bytes += pad
+        off, want = sorted_recs[0][0] * lay.stride, total_span_bytes
         while want:
             n = os.preadv(self._fd(key), bufs, off)
             if n <= 0:
-                raise IOError(f"read failed on {key} expert {records[0][0]} at {off}")
+                raise IOError(f"read failed on {key} expert {sorted_recs[0][0]} at {off}")
             off, want = off + n, want - n
             while bufs and n >= len(bufs[0]):  # short read: drop what was filled, continue
                 n -= len(bufs[0])
                 bufs.pop(0)
             if bufs and n:
                 bufs[0] = bufs[0][n:]
+        elapsed = time.perf_counter() - t0
+        self._record_local_io_sample(total_span_bytes, elapsed)
         with self.lock:
-            self.stats["ssd_bytes"] += len(records) * lay.nbytes
+            self.stats["ssd_bytes"] += len(sorted_recs) * lay.nbytes
+            self.stats["ssd_gap_bytes"] += gap_bytes
+            self.stats["ssd_total_read_bytes"] += total_span_bytes
 
     def _read_part(self, key: str, e: int, slot: int, i: int, n: int) -> None:
         """Bytes [i/n, (i+1)/n) of a record (16 KB-aligned cut points), into the right iovecs."""
+        t0 = time.perf_counter()
         slab, lay = self.slabs[key], self.layouts[key]
         stride = lay.stride
         a = (stride * i // n) // F.ALIGN * F.ALIGN
@@ -319,6 +484,7 @@ class ExpertStore:
                 sel.append(v[lo - pos : hi - pos])
             pos += len(v)
         off, want = e * stride + a, b - a
+        span = want
         while want:
             got = os.preadv(self._fd(key), sel, off)
             if got <= 0:
@@ -329,10 +495,13 @@ class ExpertStore:
                 sel.pop(0)
             if sel and got:
                 sel[0] = sel[0][got:]
+        elapsed = time.perf_counter() - t0
+        self._record_local_io_sample(span, elapsed)
         logical = max(0, min(b, lay.nbytes) - a)
         if logical:
             with self.lock:
                 self.stats["ssd_bytes"] += logical
+                self.stats["ssd_total_read_bytes"] += span
 
     # -- slots
 
@@ -834,22 +1003,108 @@ class ExpertStore:
                     self._lifecycle.pop(k, None)
                 slab.free.append(slot)
 
-    def _read_runs(self, missing):
+    def _read_runs(self, missing, *, key: str | None = None, urgent: bool = False):
         if not self.COALESCE_IO or self.IO_SPLIT > 1:
             return [[e] for e in missing]
         position = {e: i for i, e in enumerate(missing)}
+        gap_limit = 0 if urgent else self._effective_gap_limit_locked()
+        stride = self.layouts[key].stride if (key is not None and key in self.layouts) else 0
+        max_run = max(1, self.MAX_COALESCE_RUN)
         runs = []
         for e in sorted(missing):
-            if runs and e == runs[-1][-1] + 1 and len(runs[-1]) < 4:
-                runs[-1].append(e)
-            else:
-                runs.append([e])
+            if runs and len(runs[-1]) < max_run:
+                gap = (e - runs[-1][-1] - 1) * stride
+                if e == runs[-1][-1] + 1 or (gap_limit > 0 and stride > 0 and gap <= gap_limit):
+                    runs[-1].append(e)
+                    continue
+            runs.append([e])
         return sorted(runs, key=lambda run: min(position[e] for e in run))
 
-    def _submit_records(self, key, records, *, priority: str = "demand"):
+    def _split_records_locked(self, key: str, records):
+        """#09 split directory-hit records between local NVMe and remote RAM BEFORE submission."""
+        rc = self.remote_client
+        if rc is None or self._remote_policy == "remote_first" or self._remote_pool is None:
+            return None  # legacy path handled inside _read_records
+        lay = self.layouts[key]
+        if self._remote_policy == "local_only":
+            return [], list(records)
+        allows = rc.allows_expert_traffic() if hasattr(rc, "allows_expert_traffic") else not getattr(rc, "_degraded", False)
+        if not allows:
+            self.stats["split_activation_yields"] += len(records)
+            return [], list(records)
+        remote_recs = []
+        local_recs = []
+        total_dir_hits = sum(1 for e, _ in records if rc.contains(key, e))
+        static_budget = int(round(total_dir_hits * self._static_remote_ratio))
+        for e, slot in records:
+            if not rc.contains(key, e):
+                local_recs.append((e, slot))
+                continue
+            if self._remote_inflight_count >= self._remote_max_queue:
+                local_recs.append((e, slot))
+                continue
+            if self._remote_policy == "static":
+                if len(remote_recs) < static_budget:
+                    remote_recs.append((e, slot))
+                else:
+                    local_recs.append((e, slot))
+            else:
+                # Dynamic completion-time split estimator: (backlog + nbytes) / bw + fixed_cost
+                t_local = self._estimate_finish_s_locked("local", lay.nbytes)
+                t_remote = self._estimate_finish_s_locked("remote", lay.nbytes)
+                if t_remote < t_local:
+                    remote_recs.append((e, slot))
+                    self._remote_backlog_bytes += lay.nbytes
+                else:
+                    local_recs.append((e, slot))
+                    self._local_backlog_bytes += lay.nbytes
+        # Undo speculative estimator increments; _submit_one_group updates real inflight backlog.
+        if self._remote_policy == "split":
+            self._remote_backlog_bytes -= len(remote_recs) * lay.nbytes
+            self._local_backlog_bytes -= len(local_recs) * lay.nbytes
+        return remote_recs, local_recs
+
+    def _submit_one_group(self, key: str, records, *, target: str, priority: str):
         if not records:
             return
+        lay = self.layouts[key]
         queued_t = time.perf_counter()
+        group_bytes = len(records) * lay.nbytes
+        if target == "remote" and self._remote_pool is not None:
+            # Submit each remote record independently to exclusive slot so a single failure
+            # aborts only that writer and performs full SSD overwrite cleanly.
+            for e, slot in records:
+                self._remote_backlog_bytes += lay.nbytes
+                self._remote_inflight_count += 1
+                if self._local_inflight_count > 0:
+                    self.stats["split_overlap_events"] += 1
+                self.stats["split_remote_count"] += 1
+                future = self._remote_pool.submit(self._read_single_remote_or_fallback, key, e, slot)
+                self.stats["io_requests"] += 1
+                k = (key, e)
+                self.inflight[k] = future
+                self._inflight_priority[k] = priority
+                if priority != "demand":
+                    self._mark_lifecycle_queued_locked(k, priority=priority)
+
+                def _on_remote_done(_fut, _k=k, _qt=queued_t, _nb=lay.nbytes):
+                    with self.lock:
+                        self._remote_backlog_bytes = max(0, self._remote_backlog_bytes - _nb)
+                        self._remote_inflight_count = max(0, self._remote_inflight_count - 1)
+                        if self.inflight.get(_k) is _fut:
+                            self._inflight_priority.pop(_k, None)
+                        if _k in self._lifecycle:
+                            self._mark_lifecycle_done_locked(_k, _qt)
+
+                future.add_done_callback(_on_remote_done)
+            return
+
+        # Local NVMe submission (or legacy remote_first inside _read_records)
+        self._local_backlog_bytes += group_bytes
+        self._local_inflight_count += 1
+        if self._remote_inflight_count > 0:
+            self.stats["split_overlap_events"] += 1
+        self.stats["split_local_count"] += len(records)
         if self.IO_SPLIT > 1:
             e, slot = records[0]
             parts = [self.pool.submit(self._read_part, key, e, slot, i, self.IO_SPLIT)
@@ -857,10 +1112,16 @@ class ExpertStore:
             future = self._join_parts(parts)
             self.stats["io_requests"] += self.IO_SPLIT
         elif len(records) == 1:
-            future = self.pool.submit(self._read, key, *records[0])
+            if self._remote_policy == "local_only":
+                future = self.pool.submit(self._read_local_run, key, self.slabs[key], lay, records)
+            else:
+                future = self.pool.submit(self._read, key, *records[0])
             self.stats["io_requests"] += 1
         else:
-            future = self.pool.submit(self._read_records, key, records)
+            if self._remote_policy == "remote_first":
+                future = self.pool.submit(self._read_records, key, records)
+            else:
+                future = self.pool.submit(self._read_local_run, key, self.slabs[key], lay, records)
             self.stats["io_requests"] += 1
         keys = [(key, e) for e, _ in records]
         for k in keys:
@@ -869,8 +1130,10 @@ class ExpertStore:
             if priority != "demand":
                 self._mark_lifecycle_queued_locked(k, priority=priority)
 
-        def _on_done(_fut, _keys=keys, _qt=queued_t):
+        def _on_done(_fut, _keys=keys, _qt=queued_t, _nb=group_bytes):
             with self.lock:
+                self._local_backlog_bytes = max(0, self._local_backlog_bytes - _nb)
+                self._local_inflight_count = max(0, self._local_inflight_count - 1)
                 for k in _keys:
                     if self.inflight.get(k) is _fut:
                         self._inflight_priority.pop(k, None)
@@ -878,6 +1141,28 @@ class ExpertStore:
                         self._mark_lifecycle_done_locked(k, _qt)
 
         future.add_done_callback(_on_done)
+
+    def _submit_records(self, key, records, *, priority: str = "demand"):
+        if not records:
+            return
+        split = self._split_records_locked(key, records)
+        if split is None:
+            self._submit_one_group(key, records, target="local", priority=priority)
+            return
+        remote_recs, local_recs = split
+        if remote_recs:
+            self._submit_one_group(key, remote_recs, target="remote", priority=priority)
+        if local_recs:
+            # Preserve contiguous local preadv runs among records assigned to local NVMe.
+            local_recs.sort(key=lambda pair: pair[0])
+            run = [local_recs[0]]
+            for pair in local_recs[1:]:
+                if pair[0] == run[-1][0] + 1 and len(run) < max(1, self.MAX_COALESCE_RUN):
+                    run.append(pair)
+                else:
+                    self._submit_one_group(key, run, target="local", priority=priority)
+                    run = [pair]
+            self._submit_one_group(key, run, target="local", priority=priority)
 
     def _prefetch_locked(self, key: str, ids, optional: bool = False, cold: bool = False, *, confidence: float = 1.0):
         if self._closed:
@@ -930,7 +1215,7 @@ class ExpertStore:
         slots = self._take_slots(slab, len(missing), optional, protect, key)
         scheduled = 0
         priority = "optional" if optional else "demand"
-        for run in self._read_runs(missing):
+        for run in self._read_runs(missing, key=key):
             records = []
             pending = Future() if len(run) > 1 else None
             try:
@@ -1022,7 +1307,7 @@ class ExpertStore:
                 lkey, lids = lookahead
                 lconf = 1.0
             if self._adaptive_prefetch:
-                # Compute inline while lock is held (self.lock is non-reentrant).
+                # Compute inline while lock is held.
                 throttled = self._update_prefetch_hysteresis_locked()
                 if throttled and lconf < 0.8:
                     self.stats["prefetch_throttled"] += len(lids)
@@ -1136,6 +1421,12 @@ class ExpertStore:
             return
         self.spec_pool.shutdown(wait=True)
         self.pool.shutdown(wait=True)
+        rpool = None
+        with self.lock:
+            rpool = self._remote_pool
+            self._remote_pool = None
+        if rpool is not None:
+            rpool.shutdown(wait=True)
         with self.lock, self._fd_lock:
             self._closed = True
             rc, own_rc = self.remote_client, self._own_remote
