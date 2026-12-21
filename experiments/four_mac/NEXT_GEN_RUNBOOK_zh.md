@@ -11,6 +11,7 @@
 ### 1.1 必查清单
 
 - [ ] **物理链路与地址**：确认 `192.168.2.1–.4` 互通，如启用直连返回链路则确认 `10.77.30.1` 可达；四台 Mac 均已开启 SSH 免密登录。
+  - **防环与 MAC-flap 永久提示**：若 4 条线缆成环，须断开一端避免 `bridge0` 广播风暴；在 `m4b:en1` 已断开时，建议同时在 `m4-local` 执行 `sudo ifconfig bridge0 deletem en1` 防止 `m4b:en1` 广播造成 `m4-local:bridge0` MAC-flap。macOS 26 上使用 `scripts/_tb_ring_endpoint.sh restore` 现已内置 `ipconfig set "$IFACE" NONE` 清理残余 L3 绑定（并支持 `--no-bridge` 保留断环口）。
 - [ ] **先提交 W1–W5 改动再分发**：`experiments/four_mac/__main__.py` 使用 `git archive --format=tar.gz revision` 打包分发代码，**未提交的改动与新文件（如 `remote_slab.py`、`subexpert.py`、`activation_wire.py`、`plan.py`、`report.py`）不会同步到远端节点**。启动前务必在控制机执行 `git status --short` 确认工作树干净且 `HEAD` 已包含 W1–W5。
 - [ ] **原生 C 编译器 `cc` 可用（W5 必需）**：四台 Mac 上均须能找到 `cc`（Xcode Command Line Tools），以在运行时编译 W5 的 GCD/ARM64 无损激活编解码动态库。
 - [ ] **磁盘余量**：`m4-local` 最近探测余量约 `109 GiB / 926 GiB`（88% 已用）。若执行 W2 子专家重排冷读测试，临时大文件统一放在 `~/runs/nextgen-verify/` 并在测后及时清理。

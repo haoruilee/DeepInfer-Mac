@@ -372,7 +372,7 @@ def build_plan(config, profile):
 
     for arm, sched, sh in (("wave", "wave", False), ("shadow", "shadow", True), ("flexgen", "flexgen", False)):
         qpipe(f"nextgen-qwen-schedule-{arm}", hosts, c["qwen_balanced"], wr, 4, wp, wc,
-              group="nextgen-qwen-shadow", arm=arm, matched=True, strict=True,
+              group="nextgen-qwen-shadow", arm=arm, matched=True, strict=False,
               schedule=sched, shadow_cohort=sh, phase="nextgen")
     for arm, sched, sh in (("wave", "wave", False), ("cohort", "cohort", False), ("shadow", "wave", True)):
         dpipe(f"nextgen-deepseek-fixed-{arm}", c["deepseek_stages"], base_rows, base_waves,
