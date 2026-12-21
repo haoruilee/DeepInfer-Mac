@@ -20,6 +20,7 @@ kernel). All paths are 100% bit-for-bit wire-compatible across all 65,536 BF16 b
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import os
@@ -27,6 +28,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 
 import numpy as np
 
@@ -473,3 +475,257 @@ def unpack_activation_mlx(shape, blocks, *, as_bfloat16: bool = True):
     ptrs = np.array([b.ctypes.data for b in c_blocks], dtype=np.uintp)
     lib.di_unpack_bf16_batch(ptrs.ctypes.data, len(c_blocks), dst_np.size, _CHUNK, dst_np.ctypes.data)
     return out_mx.view(mx.bfloat16) if as_bfloat16 else out_mx
+
+
+# -- #29 Session-Negotiated Link-Benefit Compression Gate
+
+SUPPORTED_WIRE_MODES: tuple[str, ...] = ("bf16", "cpu", "metal", "numpy")
+
+
+@dataclass(frozen=True)
+class LinkBenefitDecision:
+    """Result of comparing `(raw_bytes - compressed_bytes) / measured_bw` vs codec + queue overhead."""
+
+    selected_mode: str
+    compress: bool
+    raw_bytes: int
+    compressed_bytes: int
+    measured_bw_bytes_s: float
+    transfer_saving_s: float
+    unmasked_codec_s: float
+    queue_overhead_s: float
+    net_saving_s: float
+    reason: str
+    session_fixed: bool = True
+
+
+def evaluate_link_benefit(
+    raw_bytes: int,
+    compressed_bytes: int,
+    measured_bw_bytes_s: float,
+    unmasked_codec_s: float,
+    queue_overhead_s: float = 0.0,
+    *,
+    candidate_mode: str = "cpu",
+) -> LinkBenefitDecision:
+    """Enable compression only when saved transfer time strictly beats unmasked codec + queue time."""
+    if candidate_mode not in SUPPORTED_WIRE_MODES:
+        raise ValueError(f"unsupported wire mode {candidate_mode!r}; expected one of {SUPPORTED_WIRE_MODES}")
+    raw_b = int(raw_bytes)
+    comp_b = int(compressed_bytes)
+    bw = float(measured_bw_bytes_s)
+    codec_s = max(0.0, float(unmasked_codec_s))
+    queue_s = max(0.0, float(queue_overhead_s))
+    if candidate_mode == "bf16" or raw_b <= 0 or comp_b >= raw_b or bw <= 0.0:
+        return LinkBenefitDecision(
+            selected_mode="bf16",
+            compress=False,
+            raw_bytes=raw_b,
+            compressed_bytes=comp_b,
+            measured_bw_bytes_s=bw,
+            transfer_saving_s=0.0,
+            unmasked_codec_s=codec_s,
+            queue_overhead_s=queue_s,
+            net_saving_s=0.0,
+            reason="no_byte_savings_or_invalid_bw" if candidate_mode != "bf16" else "raw_mode_requested",
+        )
+    saving_s = (raw_b - comp_b) / bw
+    overhead_s = codec_s + queue_s
+    net_s = saving_s - overhead_s
+    if net_s > 0.0:
+        return LinkBenefitDecision(
+            selected_mode=candidate_mode,
+            compress=True,
+            raw_bytes=raw_b,
+            compressed_bytes=comp_b,
+            measured_bw_bytes_s=bw,
+            transfer_saving_s=saving_s,
+            unmasked_codec_s=codec_s,
+            queue_overhead_s=queue_s,
+            net_saving_s=net_s,
+            reason="transfer_saving_exceeds_codec_and_queue",
+        )
+    return LinkBenefitDecision(
+        selected_mode="bf16",
+        compress=False,
+        raw_bytes=raw_b,
+        compressed_bytes=comp_b,
+        measured_bw_bytes_s=bw,
+        transfer_saving_s=saving_s,
+        unmasked_codec_s=codec_s,
+        queue_overhead_s=queue_s,
+        net_saving_s=net_s,
+        reason="codec_and_queue_exceed_transfer_saving",
+    )
+
+
+class WireSession:
+    """Session-locked activation wire format (#29).
+
+    Once negotiated at session establishment, the format cannot be switched mid-frame without
+    explicitly creating a new `WireSession`.
+    """
+
+    def __init__(self, decision: LinkBenefitDecision, session_id: str = "default"):
+        self.decision = decision
+        self.mode = decision.selected_mode
+        self.compress = decision.compress
+        self.session_id = str(session_id)
+
+    def assert_frame_mode(self, mode: str) -> None:
+        if mode != self.mode:
+            raise ValueError(
+                f"wire session {self.session_id!r} is locked to {self.mode!r}; "
+                f"mid-frame switch to {mode!r} rejected without renegotiation"
+            )
+
+    def encode_frame(self, values: np.ndarray, *, frame_mode: str | None = None):
+        """Encode one uint16 BF16-bit activation using the locked session mode.
+
+        Returns `(tag, payload)` where `payload` is raw `values` under `"bf16"`, packed blocks
+        under a compressed mode, or `(f"{self.mode}:raw_passthrough", values)` when a single
+        incompressible tensor must pass raw inside the negotiated compressed session envelope.
+        """
+        if frame_mode is not None:
+            self.assert_frame_mode(frame_mode)
+        if not self.compress:
+            return ("bf16", values)
+        if self.mode == "cpu":
+            blocks = pack_activation(values)
+        elif self.mode == "numpy":
+            blocks = pack_activation_numpy(values)
+        elif self.mode == "metal":
+            import mlx.core as mx
+            blocks = pack_activation_mlx(mx.array(values).view(mx.bfloat16))
+        else:
+            raise ValueError(f"unsupported compressed mode {self.mode!r}")
+        if blocks is None:
+            # Incompressible chunk under a compressed session: carry raw payload explicitly inside
+            # the negotiated compressed framing envelope without renegotiating the session mode.
+            return (f"{self.mode}:raw_passthrough", values)
+        return (self.mode, blocks)
+
+    def decode_frame(self, shape, tag: str, payload, *, frame_mode: str | None = None) -> np.ndarray:
+        if frame_mode is not None:
+            self.assert_frame_mode(frame_mode)
+        if tag == f"{self.mode}:raw_passthrough" and self.compress:
+            return np.asarray(payload, dtype=np.uint16).reshape(shape)
+        self.assert_frame_mode(tag)
+        if not self.compress:
+            return np.asarray(payload, dtype=np.uint16).reshape(shape)
+        if self.mode == "cpu":
+            return unpack_activation(shape, payload)
+        if self.mode == "numpy":
+            return unpack_activation_numpy(shape, payload)
+        if self.mode == "metal":
+            return np.array(unpack_activation_mlx(shape, payload, as_bfloat16=False), copy=True)
+        raise ValueError(f"unsupported compressed mode {self.mode!r}")
+
+
+def negotiate_wire_session(
+    local_supported: tuple[str, ...] | list[str] | set[str],
+    remote_supported: tuple[str, ...] | list[str] | set[str],
+    *,
+    raw_bytes: int,
+    compressed_bytes: int,
+    measured_bw_bytes_s: float,
+    codec_costs_s: dict[str, float] | None = None,
+    queue_overhead_s: float = 0.0,
+    forced_mode: str | None = None,
+    session_id: str = "session-0",
+) -> WireSession:
+    """Negotiate and lock one mutually supported wire mode at session establishment."""
+    common = [m for m in SUPPORTED_WIRE_MODES if m in set(local_supported) and m in set(remote_supported)]
+    if not common:
+        raise ValueError(f"no mutually supported wire modes between {local_supported!r} and {remote_supported!r}")
+    costs = codec_costs_s or {}
+    if forced_mode is not None:
+        if forced_mode not in common:
+            raise ValueError(f"forced mode {forced_mode!r} not in mutually supported modes {common!r}")
+        dec = evaluate_link_benefit(
+            raw_bytes, compressed_bytes, measured_bw_bytes_s,
+            costs.get(forced_mode, 0.0), queue_overhead_s, candidate_mode=forced_mode,
+        )
+        if forced_mode == "bf16":
+            return WireSession(dec, session_id=session_id)
+        forced_dec = LinkBenefitDecision(
+            selected_mode=forced_mode, compress=True, raw_bytes=int(raw_bytes),
+            compressed_bytes=int(compressed_bytes), measured_bw_bytes_s=float(measured_bw_bytes_s),
+            transfer_saving_s=dec.transfer_saving_s, unmasked_codec_s=dec.unmasked_codec_s,
+            queue_overhead_s=dec.queue_overhead_s, net_saving_s=dec.net_saving_s,
+            reason="forced_negotiated_mode", session_fixed=True,
+        )
+        return WireSession(forced_dec, session_id=session_id)
+
+    best: LinkBenefitDecision | None = None
+    for mode in common:
+        if mode == "bf16":
+            continue
+        cand = evaluate_link_benefit(
+            raw_bytes, compressed_bytes, measured_bw_bytes_s,
+            costs.get(mode, float("inf")), queue_overhead_s, candidate_mode=mode,
+        )
+        if cand.compress and (best is None or cand.net_saving_s > best.net_saving_s):
+            best = cand
+    if best is None:
+        if "bf16" not in common:
+            raise ValueError(f"no beneficial compressed mode and 'bf16' unavailable in {common!r}")
+        best = evaluate_link_benefit(
+            raw_bytes, compressed_bytes, measured_bw_bytes_s, 0.0, queue_overhead_s, candidate_mode="bf16"
+        )
+    return WireSession(best, session_id=session_id)
+
+
+def benchmark_codec_on_activation(
+    values_u16: np.ndarray,
+    *,
+    modes: tuple[str, ...] = ("cpu", "metal"),
+    reps: int = 3,
+) -> dict:
+    """Measure exact compressed size and encode/decode wall time across codecs on `values_u16`."""
+    arr = np.ascontiguousarray(values_u16, dtype=np.uint16)
+    out = {"shape": list(arr.shape), "raw_bytes": int(arr.nbytes), "reps": int(reps), "modes": {}}
+    for mode in modes:
+        if mode == "cpu":
+            enc_fn = pack_activation
+            dec_fn = unpack_activation
+        elif mode == "numpy":
+            enc_fn = pack_activation_numpy
+            dec_fn = unpack_activation_numpy
+        elif mode == "metal":
+            import mlx.core as mx
+            enc_fn = lambda a: pack_activation_mlx(mx.array(a).view(mx.bfloat16))  # noqa: E731
+            dec_fn = lambda sh, bl: np.array(unpack_activation_mlx(sh, bl, as_bfloat16=False), copy=True)  # noqa: E731
+        else:
+            raise ValueError(f"unsupported benchmark mode {mode!r}")
+        # Warmup
+        wb = enc_fn(arr)
+        if wb is not None:
+            _ = dec_fn(arr.shape, wb)
+        enc_ts, dec_ts, wire_b, ok = [], [], arr.nbytes, True
+        for _ in range(reps):
+            t0 = time.perf_counter()
+            bl = enc_fn(arr)
+            t1 = time.perf_counter()
+            if bl is None:
+                enc_ts.append(t1 - t0)
+                dec_ts.append(0.0)
+                wire_b = arr.nbytes
+                continue
+            rt = dec_fn(arr.shape, bl)
+            t2 = time.perf_counter()
+            enc_ts.append(t1 - t0)
+            dec_ts.append(t2 - t1)
+            wire_b = sum(b.nbytes for b in bl)
+            ok = ok and bool(np.array_equal(rt, arr))
+        enc_med = float(np.median(enc_ts))
+        dec_med = float(np.median(dec_ts))
+        out["modes"][mode] = {
+            "wire_bytes": int(wire_b),
+            "ratio": float(wire_b) / max(1, arr.nbytes),
+            "encode_ms": enc_med * 1e3,
+            "decode_ms": dec_med * 1e3,
+            "total_codec_ms": (enc_med + dec_med) * 1e3,
+            "bit_exact": ok,
+        }
+    return out

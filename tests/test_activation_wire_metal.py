@@ -72,3 +72,40 @@ def test_wire_codec_exceeds_5x_speedup_over_numpy_baseline():
 
     np.testing.assert_array_equal(u_fast, u_np)
     assert dt_np / max(dt_fast, 1e-6) >= 5.0, f"speedup={dt_np / dt_fast:.2f}x ({dt_np*1e3:.1f} vs {dt_fast*1e3:.1f} ms)"
+
+
+def test_wire_session_all_bf16_patterns_and_benchmark_helper():
+    import pytest
+    from deepinfer_mac.activation_wire import benchmark_codec_on_activation, negotiate_wire_session
+
+    rng = np.random.default_rng(20261221)
+    n = 131_072
+    e = rng.integers(122, 126, size=n, dtype=np.uint16)
+    m = rng.integers(0, 128, size=n, dtype=np.uint16)
+    s = rng.integers(0, 2, size=n, dtype=np.uint16)
+    values = ((s << 15) | (e << 7) | m).astype(np.uint16)
+    values[:65536] = np.arange(65536, dtype=np.uint16)
+    shape = (256, 512)
+    values = values.reshape(shape)
+
+    bench = benchmark_codec_on_activation(values, modes=("cpu", "metal"), reps=1)
+    assert bench["raw_bytes"] == values.nbytes
+    for mode in ("cpu", "metal"):
+        assert bench["modes"][mode]["bit_exact"] is True
+        assert bench["modes"][mode]["wire_bytes"] < values.nbytes
+
+    for mode in ("cpu", "metal"):
+        sess = negotiate_wire_session(
+            ("bf16", mode),
+            ("bf16", mode),
+            raw_bytes=values.nbytes,
+            compressed_bytes=bench["modes"][mode]["wire_bytes"],
+            measured_bw_bytes_s=1.8e9,
+            forced_mode=mode,
+        )
+        tag, payload = sess.encode_frame(values)
+        assert tag == mode
+        np.testing.assert_array_equal(sess.decode_frame(shape, tag, payload), values)
+        other = "bf16"
+        with pytest.raises(ValueError, match="mid-frame switch"):
+            sess.decode_frame(shape, other, values)

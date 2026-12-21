@@ -20,3 +20,43 @@ def test_activation_wire_roundtrips_escaped_exponents_in_each_block():
 def test_activation_wire_keeps_small_or_incompressible_arrays_raw():
     assert pack_activation(np.zeros(4, dtype=np.uint16)) is None
     assert pack_activation(np.arange(1 << 16, dtype=np.uint16)) is None
+
+
+def test_link_benefit_gate_and_session_lock():
+    import pytest
+    from deepinfer_mac.activation_wire import evaluate_link_benefit, negotiate_wire_session
+
+    # 83.89 MB raw -> 60.0 MB compressed (~28.5% savings) on 1.8 GB/s link -> saves 13.27 ms.
+    raw_b, comp_b, bw = 83_890_000, 60_000_000, 1.8e9
+    dec_yes = evaluate_link_benefit(raw_b, comp_b, bw, unmasked_codec_s=0.005, queue_overhead_s=0.001, candidate_mode="cpu")
+    assert dec_yes.compress is True and dec_yes.selected_mode == "cpu"
+    assert dec_yes.net_saving_s > 0.0
+
+    # Same payload on faster 3.7 GB/s link (6.46 ms saved) with 8 ms codec+queue -> stays raw BF16.
+    dec_no = evaluate_link_benefit(raw_b, comp_b, 3.7e9, unmasked_codec_s=0.007, queue_overhead_s=0.001, candidate_mode="cpu")
+    assert dec_no.compress is False and dec_no.selected_mode == "bf16"
+    assert dec_no.net_saving_s <= 0.0
+
+    # Session negotiation intersects supported modes and refuses mid-frame switches.
+    sess = negotiate_wire_session(
+        ("bf16", "cpu", "metal"),
+        ("bf16", "cpu"),
+        raw_bytes=raw_b,
+        compressed_bytes=comp_b,
+        measured_bw_bytes_s=1.8e9,
+        codec_costs_s={"cpu": 0.005, "metal": 0.001},
+        queue_overhead_s=0.001,
+    )
+    assert sess.mode == "cpu"
+    with pytest.raises(ValueError, match="mid-frame switch"):
+        sess.assert_frame_mode("metal")
+    with pytest.raises(ValueError, match="mid-frame switch"):
+        sess.assert_frame_mode("bf16")
+
+    # Roundtrip incompressible tensor under compressed session via explicit raw_passthrough envelope.
+    incomp = np.arange(1 << 16, dtype=np.uint16)
+    tag, payload = sess.encode_frame(incomp)
+    assert tag == "cpu:raw_passthrough"
+    np.testing.assert_array_equal(sess.decode_frame(incomp.shape, tag, payload), incomp)
+    with pytest.raises(ValueError, match="no mutually supported"):
+        negotiate_wire_session(("metal",), ("cpu",), raw_bytes=raw_b, compressed_bytes=comp_b, measured_bw_bytes_s=bw)
