@@ -1293,7 +1293,7 @@ def _block(blk, x, pre_mix, p, bs, layer, sh, next_target=None, *,
     hc_post = _hc_post_rows if HC_FAST else blk.hc_post
     t = time.perf_counter()
     residual = x
-    attn_pre, attn_post, attn_comb = blk.hc_mixes(x, "attn")
+    attn_pre, attn_post, attn_comb = blk.hc_mixes(x, "attn", decode=True)
     t = _timed("mHC mixes", t, attn_pre, attn_post, attn_comb)
     h = rms_norm(blk.hc_pre(x, pre_mix), blk.attn_norm, eps)
     t = _timed("mHC pre + norm", t, h)
@@ -1302,7 +1302,7 @@ def _block(blk, x, pre_mix, p, bs, layer, sh, next_target=None, *,
     x = hc_post(h, residual, attn_post, attn_comb)
     t = _timed("mHC post", t, x)
     residual = x
-    ffn_pre, ffn_post, ffn_comb = blk.hc_mixes(x, "ffn")
+    ffn_pre, ffn_post, ffn_comb = blk.hc_mixes(x, "ffn", decode=True)
     t = _timed("mHC mixes", t, ffn_pre, ffn_post, ffn_comb)
     h = rms_norm(blk.hc_pre(x, attn_pre), blk.ffn_norm, eps)
     t = _timed("mHC pre + norm", t, h)
@@ -1431,6 +1431,7 @@ def prefill_equal_prompts(model, prompt_list: list[list[int]], keep_rings=None, 
     x_cat = mx.repeat(model.embed_tokens(flat_toks)[:, None, :], a.hc_mult, axis=1)
     pm_cat = mx.zeros((m_cnt * seq_len, a.hc_mult), dtype=mx.float32)
     pm_cat[:, 0] = 1.0
+    prompt_lengths = (seq_len,) * m_cnt
     positions = mx.arange(0, seq_len)
     signatures: list[list[list[int]]] = [[[] for _ in range(len(model.layers))] for _ in range(m_cnt)]
 
@@ -1438,7 +1439,7 @@ def prefill_equal_prompts(model, prompt_list: list[list[int]], keep_rings=None, 
         if layer.engram is not None:
             hid_cat = np.concatenate([hm[:, a.engram_layer_ids.index(i)] for hm in hashes], axis=0)
             x_cat = layer.engram(x_cat, hid_cat, None)
-        attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn")
+        attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn", prompt_lengths=prompt_lengths)
         h_in = rms_norm(layer.hc_pre(x_cat, pm_cat), layer.attn_norm, eps)
         attn_outs = [
             layer.attn(h_in[m * seq_len : (m + 1) * seq_len], positions, sts[m], sts[m].rings[i], shs[m], 0, 0)
@@ -1450,7 +1451,7 @@ def prefill_equal_prompts(model, prompt_list: list[list[int]], keep_rings=None, 
         h_attn = attn_outs[0] if m_cnt == 1 else mx.concatenate(attn_outs, axis=0)
         x_cat = hc_post(h_attn, x_cat, attn_post, attn_comb)
 
-        ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn")
+        ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn", prompt_lengths=prompt_lengths)
         h_ffn = rms_norm(layer.hc_pre(x_cat, attn_pre), layer.ffn_norm, eps)
         ffn = layer.ffn
         if not hasattr(ffn, "_rs_c"):
@@ -1508,6 +1509,7 @@ def prefill_ragged_prompts(model, prompt_list: list[list[int]], keep_rings=None,
     x_cat = mx.repeat(model.embed_tokens(flat_toks)[:, None, :], a.hc_mult, axis=1)
     pm_cat = mx.zeros((len(flat_toks), a.hc_mult), dtype=mx.float32)
     pm_cat[:, 0] = 1.0
+    prompt_lengths = tuple(lens)
     pos_per_m = [mx.arange(0, L_m) for L_m in lens]
     signatures: list[list[list[int]]] = [[[] for _ in range(len(model.layers))] for _ in range(m_cnt)]
 
@@ -1515,7 +1517,7 @@ def prefill_ragged_prompts(model, prompt_list: list[list[int]], keep_rings=None,
         if layer.engram is not None:
             hid_cat = np.concatenate([hm[:, a.engram_layer_ids.index(i)] for hm in hashes], axis=0)
             x_cat = layer.engram(x_cat, hid_cat, None)
-        attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn")
+        attn_pre, attn_post, attn_comb = layer.hc_mixes(x_cat, "attn", prompt_lengths=prompt_lengths)
         h_in = rms_norm(layer.hc_pre(x_cat, pm_cat), layer.attn_norm, eps)
         attn_outs = [
             layer.attn(h_in[offs[m] : offs[m + 1]], pos_per_m[m], sts[m], sts[m].rings[i], shs[m], 0, 0)
@@ -1527,7 +1529,7 @@ def prefill_ragged_prompts(model, prompt_list: list[list[int]], keep_rings=None,
         h_attn = attn_outs[0] if m_cnt == 1 else mx.concatenate(attn_outs, axis=0)
         x_cat = hc_post(h_attn, x_cat, attn_post, attn_comb)
 
-        ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn")
+        ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(x_cat, "ffn", prompt_lengths=prompt_lengths)
         h_ffn = rms_norm(layer.hc_pre(x_cat, attn_pre), layer.ffn_norm, eps)
         ffn = layer.ffn
         if not hasattr(ffn, "_rs_c"):

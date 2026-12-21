@@ -1094,6 +1094,38 @@ class Engram:
 # ------------------------------------------------------------------------------ blocks
 
 
+# Short M5 projections use one GEMV per token to keep the single-row
+# FP32 reduction. Keep large prefill on GEMM to reuse the mixing weights.
+_HC_GEMV_ROWS = 32
+_HC_TILE = 2048
+_HC_TILE_THRESHOLD = 8192
+
+
+@lru_cache(maxsize=1)
+def _is_m5_pro():
+    return mx.device_info().get("device_name") == "Apple M5 Pro"
+
+
+def _m5_hc_projection():
+    return mx.default_device() == mx.gpu and _is_m5_pro()
+
+
+@lru_cache(maxsize=32)
+def _hc_prompt_groups(lengths, projection_width):
+    """Choose mHC arithmetic before flattening prompts. Never reorder tokens."""
+    # In MLX 0.33 on M5 a large GEMM can leave split-K when M exceeds K/3.
+    # Limit combined GEMMs to that range. A single long prompt stays intact.
+    gemm_rows = min(_HC_TILE, projection_width // 3)
+    groups = []
+    for n in lengths:
+        mode = "gemv" if n <= _HC_GEMV_ROWS else "gemm"
+        limit = _HC_TILE if mode == "gemv" else gemm_rows
+        if groups and groups[-1][1] == mode and groups[-1][0] + n <= limit:
+            n += groups.pop()[0]
+        groups.append((n, mode))
+    return tuple(groups)
+
+
 class Block:
     def __init__(self, a: Args, layer_id: int, d: dict, experts, engram_table=None, key=None, is_backbone=True):
         self.a, self.layer_id = a, layer_id
@@ -1104,19 +1136,47 @@ class Block:
         self.hc = {k: d[f"hc_{k}"].astype(mx.float32) for k in ("attn_fn", "ffn_fn", "attn_base", "ffn_base", "attn_scale", "ffn_scale")}
         assert (a.hc_mult, a.hc_sinkhorn_iters, a.hc_eps) == (4, 20, 1e-6), "_hc_mixes_c is specialized"
 
-    def hc_mixes(self, x, kind):
+    def hc_mixes(self, x, kind, *, prompt_lengths=None, decode=False):
         a = self.a
         fn, sc, base = self.hc[f"{kind}_fn"], self.hc[f"{kind}_scale"], self.hc[f"{kind}_base"]
         eps = mx.array(a.norm_eps, dtype=mx.float32)
-        if len(x) < 8192:
-            return _hc_mixes_c(x, fn, sc, base, eps)
-        # Only the small mix coefficients survive each tile. Release the FP32
-        # residual conversion before constructing the next tile's graph.
+        m5 = _m5_hc_projection()
+        if m5 and prompt_lengths is not None:
+            assert sum(prompt_lengths) == len(x)
+            groups = _hc_prompt_groups(tuple(prompt_lengths), fn.shape[1])
+        else:
+            mode = "gemv" if m5 and (decode or len(x) <= _HC_GEMV_ROWS) else "gemm"
+            groups = ((len(x), mode),)
+        if len(x) < _HC_TILE_THRESHOLD:
+            if len(groups) == 1:
+                return _hc_mixes_c(x, fn, sc, base, eps, groups[0][1])
+            # Only split the projection. Share normalization and Sinkhorn.
+            # Keep the variable prompt layout out of the compiled graph cache.
+            xf = x.reshape(len(x), -1).astype(mx.float32)
+            parts = []
+            start = 0
+            for rows, mode in groups:
+                parts.append(_hc_project(xf[start:start + rows], fn, mode))
+                start += rows
+            return _hc_finish(xf, mx.concatenate(parts), sc, base, eps)
+
         mixes = []
-        for start in range(0, len(x), 2048):
-            part = _hc_mixes_c(x[start:start + 2048], fn, sc, base, eps)
-            mx.eval(*part)
-            mixes.append(part)
+        start = 0
+        for rows, mode in groups:
+            stop = start + rows
+            # Keep an unsplit GEMM unsplit even when a tile would select split-K.
+            if m5 and mode == "gemm" and rows > _HC_TILE and fn.shape[1] < 3 * rows:
+                mode = "batched"
+            while start < stop:
+                end = min(start + _HC_TILE, stop)
+                if m5 and mode != "gemv" and 0 < stop - end <= _HC_GEMV_ROWS:
+                    # Share the last two tiles so a tiny tail cannot select GEMV.
+                    end -= _HC_TILE // 2
+                part = _hc_mixes_c(x[start:end], fn, sc, base, eps, mode)
+                # Release the temporary FP32 input before the next tile.
+                mx.eval(*part)
+                mixes.append(part)
+                start = end
         return tuple(mx.concatenate(parts, axis=0) for parts in zip(*mixes, strict=True))
 
     @staticmethod
@@ -1154,11 +1214,27 @@ class Block:
         return x, ffn_pre
 
 
+def _hc_project(xf, fn, mode):
+    if mode == "gemv" and xf.shape[0] > 1:
+        return (fn @ xf[:, :, None]).squeeze(-1)
+    if mode == "batched":
+        # Batch the 24 outputs as two groups. A single group permits split-K.
+        weights = fn.reshape(2, 12, fn.shape[1])
+        products = xf @ weights.swapaxes(1, 2)
+        return products.swapaxes(0, 1).reshape(xf.shape[0], 24)
+    return xf @ fn.T
+
+
 @mx.compile
-def _hc_mixes_c(x, fn, sc, base, eps):
-    xf = x.reshape(x.shape[0], -1).astype(mx.float32)
+def _hc_finish(xf, projected, sc, base, eps):
     rs = mx.rsqrt(mx.square(xf).mean(-1, keepdims=True) + eps)
-    return ops._hc_split_sinkhorn((xf @ fn.T) * rs, sc, base, 4, 20, 1e-6)
+    return ops._hc_split_sinkhorn(projected * rs, sc, base, 4, 20, 1e-6)
+
+
+@mx.compile
+def _hc_mixes_c(x, fn, sc, base, eps, mode="gemm"):
+    xf = x.reshape(x.shape[0], -1).astype(mx.float32)
+    return _hc_finish(xf, _hc_project(xf, fn, mode), sc, base, eps)
 
 
 @mx.compile

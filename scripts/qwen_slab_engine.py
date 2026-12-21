@@ -151,6 +151,22 @@ class QwenLinear:
     def __call__(self, x: mx.array) -> mx.array:
         return _qwen_linear(x, self.w, self.s, self.b)
 
+    def short_prefill(self, x, rows):
+        """Keep each prompt's Q4 projection shape while batching attention."""
+        if self.s is None or self.b is None:
+            return self(x)
+
+        # MLX 0.33 on M5 uses QMV below 33 tokens for these widths.
+        # With N < 512 we also stay below wide QMV and split-K (M*N < 16384).
+        if x.shape[-1] <= 2048 and self.w.shape[0] < 512:
+            grouped = x.reshape(rows, -1, x.shape[-1])
+            out = _qwen_linear(grouped, self.w[None], self.s[None], self.b[None])
+            return out.reshape(x.shape[0], -1)
+
+        # Batched weights can change the kernel for wider projections.
+        # Spend the extra launches to match the individual requests.
+        return mx.concatenate([self(part) for part in mx.split(x, rows, axis=0)])
+
 
 class MmapExpertReader:
     """OS `mmap` baseline (`Prima.cpp` / `llama.cpp` paradigm): maps `.bin` files directly into
@@ -314,6 +330,11 @@ def _resident_decode_front(h, weight, projection, cuts, q_norm, k_norm, offsets,
     return q, k, v.reshape(h.shape[0], k.shape[1], 1, 128)
 
 
+@lru_cache(maxsize=1)
+def _m5_short_prefill_limit():
+    return 32 if mx.device_info().get("device_name", "").startswith("Apple M5") else 0
+
+
 class QwenGQA:
     """Standard Grouped-Query Attention with Qwen3 per-head RMSNorm (`q_norm`, `k_norm`) and RoPE."""
 
@@ -374,10 +395,13 @@ class QwenGQA:
             grid=(pairs, 1, 1), threadgroup=(min(256, pairs), 1, 1),
             output_shapes=[x.shape], output_dtypes=[x.dtype])[0]
 
-    def _prefill_qkv(self, x, rows, offset):
+    def _prefill_qkv(self, x, rows, offset, *, per_prompt=False):
         a = self.a
         L = x.shape[0] // rows
-        q, k, v = self.project_qkv(x)
+        if per_prompt:
+            q, k, v = (p.short_prefill(x, rows) for p in (self.q_proj, self.k_proj, self.v_proj))
+        else:
+            q, k, v = self.project_qkv(x)
         q = q.reshape(rows, L, a.n_heads, a.head_dim)
         q = mx.fast.rms_norm(q, self.q_norm, a.rms_norm_eps).transpose(0, 2, 1, 3)
         k = k.reshape(rows, L, a.n_kv_heads, a.head_dim)
@@ -397,7 +421,10 @@ class QwenGQA:
             o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
             return self.o_proj(o), k, v
         offset = 0 if past is None else past[0].shape[2]
-        q, k, v = self._prefill_qkv(x, rows, offset)
+        # Flattening short prompts together can cross the QMV/QMM boundary,
+        # changing rounding and sometimes the greedy token.
+        per_prompt = rows > 1 and fork_mask is None and L <= _m5_short_prefill_limit()
+        q, k, v = self._prefill_qkv(x, rows, offset, per_prompt=per_prompt)
         if fork_mask is not None:
             # Pack the query rows along time, not the batch axis: every
             # branch can address the same prefix, with private causal tails.
@@ -417,7 +444,8 @@ class QwenGQA:
         mask = "causal" if L > 1 else None
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
         o = o.transpose(0, 2, 1, 3).reshape(rows * L, a.n_heads * a.head_dim)
-        return self.o_proj(o), append_k if keep_append else k, append_v if keep_append else v
+        out = self.o_proj.short_prefill(o, rows) if per_prompt else self.o_proj(o)
+        return out, append_k if keep_append else k, append_v if keep_append else v
 
     def verify_block(self, x, k_cache, v_cache, position):
         """Causal attention over a tentative block written into free KV slots."""
