@@ -1,6 +1,7 @@
 """Page-table GQA (BF16 and packed affine Q8) for Qwen decode on Apple Silicon."""
 from dataclasses import dataclass, field
 from functools import lru_cache
+import os
 from time import perf_counter
 
 import mlx.core as mx
@@ -636,6 +637,97 @@ def _attention(borrowed=False):
                 if (!tid) lse[dst] = denom > 0 ? top + log(denom) : -INFINITY;
             }
         """)
+
+
+@lru_cache(maxsize=4)
+def _grouped_attention_direct_8to1(borrowed=False, direct=False):
+    """PR #19: 8:1 BF16 grouped GQA with staged 32x128 tiles or direct page reads (skip 16 KiB TG + 2 barriers)."""
+    return mx.fast.metal_kernel(
+        name=f"qwen_paged_gqa_8to1_{int(borrowed)}_{int(direct)}",
+        input_names=["query", "keys", "values", "pages", "positions"]
+                    + (["prefix_keys", "prefix_values"] if borrowed else []),
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n#define DIRECT {int(direct)}\n" + _PREFIX_ADDRESS,
+        source="""
+            uint row = threadgroup_position_in_grid.z, kv = threadgroup_position_in_grid.y;
+            uint part = threadgroup_position_in_grid.x, tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint h = kv * GROUP + sg;
+            constexpr uint N = DIM / 32;
+            #if !DIRECT
+            threadgroup bfloat k_tile[TILE * DIM], v_tile[TILE * DIM];
+            #endif
+            float q[N], acc[N] = {};
+            for (uint j = 0; j < N; ++j) q[j] = float(query[(row * HEADS + h) * DIM + lane * N + j]);
+            float peak = -INFINITY, mass = 0;
+            for (uint p = part; p <= uint(positions[row]) / PAGE_SIZE; p += PARTS) {
+                int page = pages[row * pages_shape[1] + p];
+                uint count = min(uint(PAGE_SIZE), uint(positions[row]) + 1 - p * PAGE_SIZE);
+                for (uint base = 0; base < count; base += TILE) {
+                    uint n = min(uint(TILE), count - base);
+                    #if DIRECT
+                    // Prefix rows are [kv, token, dim], arena rows are [token, kv, dim].
+                    const device bfloat *k_tile, *v_tile;
+                    uint stride;
+                    #if BORROWED
+                    if (page < 0) {
+                        size_t off = prefix_offset(page, base, kv, 0, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                        k_tile = prefix_keys + off;
+                        v_tile = prefix_values + off;
+                        stride = DIM;
+                    } else
+                    #endif
+                    {
+                        size_t off = ((size_t(page) * PAGE_SIZE + base) * KV_HEADS + kv) * DIM;
+                        k_tile = keys + off;
+                        v_tile = values + off;
+                        stride = KV_HEADS * DIM;
+                    }
+                    #else
+                    constexpr uint stride = DIM;
+                    for (uint i = tid; i < n * DIM; i += GROUP * 32) {
+                        size_t offset = ((size_t(page) * PAGE_SIZE + base + i / DIM) * KV_HEADS + kv) * DIM + i % DIM;
+                        const device bfloat* read_k = keys;
+                        const device bfloat* read_v = values;
+                        #if BORROWED
+                        if (page < 0) {
+                            offset = prefix_offset(page, base + i / DIM, kv, i % DIM, prefix_keys_shape[2], PAGE_SIZE, DIM);
+                            read_k = prefix_keys;
+                            read_v = prefix_values;
+                        }
+                        #endif
+                        k_tile[i] = read_k[offset];
+                        v_tile[i] = read_v[offset];
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    #endif
+                    for (uint i = 0; i < n; ++i) {
+                        uint off = i * stride + lane * N;
+                        float dotp = 0;
+                        for (uint j = 0; j < N; ++j) dotp += q[j] * float(k_tile[off + j]);
+                        float score = simd_sum(dotp) * rsqrt(float(DIM));
+                        float top = max(peak, score);
+                        float old = exp(peak - top), weight = exp(score - top);
+                        for (uint j = 0; j < N; ++j)
+                            acc[j] = acc[j] * old + weight * float(v_tile[off + j]);
+                        mass = mass * old + weight;
+                        peak = top;
+                    }
+                    #if !DIRECT
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    #endif
+                }
+            }
+            uint dst = (row * HEADS + h) * PARTS + part;
+            if (mass > 0) {
+                for (uint j = 0; j < N; ++j) result[dst * DIM + lane * N + j] = OUT(acc[j] / mass);
+                if (!lane) lse[dst] = peak + log(mass);
+            } else {
+                for (uint j = 0; j < N; ++j) result[dst * DIM + lane * N + j] = OUT(0);
+                if (!lane) lse[dst] = -INFINITY;
+            }
+        """,
+    )
 
 
 @lru_cache(maxsize=2)
@@ -2009,6 +2101,13 @@ class PageCursor:
         self.table = table
         self.writes = table[mx.arange(len(self.positions_np)), self.offsets // PAGE] * PAGE + self.offsets % PAGE
         self.max_pos = int(self.positions_np.max())
+        self.min_pos = int(self.positions_np.min())
+        # PR #19: opt-in direct 8:1 BF16 reads (strictly >=4 rows, all 0-based positions >= 4096).
+        self.direct_gqa = (
+            len(self.positions_np) >= 4
+            and os.environ.get("DEEPINFER_DIRECT_GQA") == "1"
+            and self.min_pos >= 4096
+        )
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
         self.cascade_groups = cascade_groups or []
         self.adaptive_split = adaptive_split
@@ -2117,8 +2216,30 @@ class PageCursor:
                 output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
                 output_dtypes=[out_dtype, mx.float32])
         else:
-            use_reggroup = qgroup > 1 and max_pos >= 512
-            if use_reggroup:
+            # PR #19: opt-in direct 8:1 BF16 reads (no TG staging or tile barriers).
+            eligible_direct = (
+                self.direct_gqa
+                and row_indices is None
+                and keys.dtype == values.dtype == mx.bfloat16
+                and dim == 128
+                and heads == 8 * n_kv
+                and (prefix is None or prefix[0].dtype == prefix[1].dtype == mx.bfloat16)
+            )
+            if eligible_direct:
+                template = [
+                    ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
+                    ("PAGE_SIZE", PAGE), ("PARTS", parts), ("OUT", out_dtype),
+                    ("GROUP", 8), ("TILE", PAGE),
+                ]
+                inputs = [q_sub, keys, values, table_sub, off_sub]
+                if prefix is not None:
+                    inputs.extend(prefix)
+                out, lse = _grouped_attention_direct_8to1(prefix is not None, True)(
+                    inputs=inputs, template=template,
+                    grid=(256 * parts, n_kv, rows), threadgroup=(256, 1, 1),
+                    output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
+                    output_dtypes=[out_dtype, mx.float32])
+            elif qgroup > 1 and max_pos >= 512:
                 template = [
                     ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
                     ("PAGE_SIZE", PAGE), ("PARTS", parts), ("QGROUP", qgroup),
