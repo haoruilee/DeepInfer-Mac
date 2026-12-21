@@ -167,6 +167,12 @@ def test_06_direct_read_q8_prefill_matches_dequant_reference(dim, heads, hkv, q_
 
     out = direct_read_q8_prefill(q, k_cur, v_cur, slabs, q_tile=q_tile)
     mx.eval(out)
+    # Also verify explicit scalar_metal kernel path matches on small/medium shapes.
+    if dim == 128 and q_tile == 8 and hist_len == 65:
+        out_sc = direct_read_q8_prefill(q, k_cur, v_cur, slabs, q_tile=q_tile, backend="scalar_metal")
+        mx.eval(out_sc)
+        diff_sc = float(np.max(np.abs(np.asarray(out_sc.astype(mx.float32)) - np.asarray(out.astype(mx.float32)))))
+        assert diff_sc < 0.025, f"scalar_metal vs fused_deq_sdpa diff={diff_sc}"
 
     all_k = mx.concatenate([*deq_ks, k_cur], axis=2) if deq_ks else k_cur
     all_v = mx.concatenate([*deq_vs, v_cur], axis=2) if deq_vs else v_cur
