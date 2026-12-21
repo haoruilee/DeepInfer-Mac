@@ -166,7 +166,7 @@ class Backend:
                  q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False,
                  adaptive_split: bool = False, allow_split_64: bool = False,
                  fused_slot_write: bool = False, qgroup_override: int | None = None,
-                 simds_override: int | None = None, chip: str = "m4",
+                 simds_override: int | None = None, chip: str | None = None,
                  on_demand_growth: bool = False, memory_budget: JointMemoryBudget | None = None,
                  latency_budget_ms: float | None = None):
         self.paged = paged
