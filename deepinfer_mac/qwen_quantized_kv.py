@@ -585,3 +585,84 @@ def direct_read_q8_prefill(
         output_dtypes=[q.dtype],
     )[0]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Roadmap #15: Compact slot-ready Q8 decode packing (zero intermediate transpose)
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def _quantize_pair_slot_kernel():
+    """Quantize decode `[B, Hkv, 1, D]` BF16 K/V directly to slot-ready `[B, Hkv, W]` uint32.
+
+    Uses the exact same affine zero-point, rounding, and BF16 scale/bias packing
+    as `_quantize_pair_kernel`, matching one-shot `quantize_pair` byte-for-byte
+    while avoiding the intermediate `[B, Hkv, 1, W]` -> `squeeze(2)` tensor view.
+    """
+    return mx.fast.metal_kernel(
+        name="qwen_pack_q8_pair_slot",
+        input_names=["keys", "values"],
+        output_names=["slot_k", "slot_v"],
+        ensure_row_contiguous=False,
+        header="#pragma clang fp contract(off)\n",
+        source="""
+            uint d = thread_position_in_grid.x, lane = d & 31;
+            uint rowhead = thread_position_in_grid.y;
+            uint vectors = keys_shape[0] * HEADS;
+            bool value = rowhead >= vectors;
+            rowhead = value ? rowhead - vectors : rowhead;
+            uint r = rowhead / HEADS, h = rowhead % HEADS;
+            size_t index = size_t(rowhead) * (DIM / 32) + d / 32;
+            size_t offset = value
+                ? r * values_strides[0] + h * values_strides[1] + d * values_strides[3]
+                : r * keys_strides[0] + h * keys_strides[1] + d * keys_strides[3];
+            float x = value ? float(values[offset]) : float(keys[offset]);
+            float lo = simd_min(x), hi = simd_max(x);
+            float magnitude = max((hi - lo) / 255.0f, 1.0e-7f);
+            bool negative_edge = abs(lo) > abs(hi);
+            float scale = negative_edge ? magnitude : -magnitude;
+            float edge = negative_edge ? lo : hi;
+            float zero = round(edge / scale);
+            float bias = 0.0f;
+            if (zero != 0.0f) {
+                scale = edge / zero;
+                bias = edge;
+            }
+            uint code = uint(clamp(round((x - bias) / scale), 0.0f, 255.0f));
+            uint codes = code | (simd_shuffle_down(code, ushort(1)) << 8)
+                              | (simd_shuffle_down(code, ushort(2)) << 16)
+                              | (simd_shuffle_down(code, ushort(3)) << 24);
+            device uint* out = value ? slot_v : slot_k;
+            if ((lane & 3u) == 0) out[index * 9 + lane / 4] = codes;
+            if (!lane) {
+                uint s = uint(as_type<ushort>(static_cast<bfloat>(scale)));
+                uint b = uint(as_type<ushort>(static_cast<bfloat>(bias)));
+                out[index * 9 + 8] = s | (b << 16);
+            }
+        """,
+    )
+
+
+def quantize_pair_for_slots(keys: mx.array, values: mx.array) -> tuple[mx.array, mx.array]:
+    """Pack single-step `[B, Hkv, 1, D]` BF16 K/V directly into `[B, Hkv, W]` uint32 slot layout."""
+    if keys.shape[2] != 1 or values.shape[2] != 1:
+        pk, pv = quantize_pair(keys, values)
+        return pk.squeeze(2), pv.squeeze(2)
+    keys, values = keys.astype(mx.bfloat16), values.astype(mx.bfloat16)
+    rows, heads, _, dim = keys.shape
+    out_shape = (rows, heads, (dim // GROUP) * WORDS)
+    return _quantize_pair_slot_kernel()(
+        inputs=[keys, values],
+        template=[("HEADS", heads), ("DIM", dim)],
+        grid=(dim, 2 * rows * heads, 1),
+        threadgroup=(dim, 1, 1),
+        output_shapes=[out_shape, out_shape],
+        output_dtypes=[mx.uint32, mx.uint32],
+    )
+
+
+def assert_exclusive_writes(writes: mx.array) -> None:
+    """Verify decode slot indices are unique so parallel writes never collide."""
+    vals = writes.tolist()
+    if len(vals) != len(set(vals)):
+        raise ValueError(f"Non-exclusive write slots detected: {vals}")

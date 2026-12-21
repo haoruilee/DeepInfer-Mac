@@ -43,7 +43,8 @@ def common_prefix(prompts):
 
 
 def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy", requests=4,
-        decode_tokens=64, cache_gb=16, q8_prefill_mode="legacy", q8_q_tile=8, cascade=False):
+        decode_tokens=64, cache_gb=16, q8_prefill_mode="legacy", q8_q_tile=8, cascade=False,
+        adaptive_split=False, fused_slot_write=False, qgroup_override=None, simds_override=None):
     texts, expected = workload(rows, task, requests)
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
@@ -164,6 +165,8 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             root, cache_gb, 0, None, paged=is_paged, kv_bits=eff_kv_bits,
             q8_prefill_mode=q8_prefill_mode if eff_kv_bits == 8 else None,
             q8_q_tile=q8_q_tile, cascade=cascade,
+            adaptive_split=adaptive_split, fused_slot_write=fused_slot_write,
+            qgroup_override=qgroup_override, simds_override=simds_override,
         )
         q8_page_stats = None
         emit = Row.emit
@@ -270,6 +273,8 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
                 decode_tok_s=subsequent / window if subsequent and window > 0 else None,
                 token_times_s=token_times, page_growth=page_growth,
                 q8_prefill_mode=q8_prefill_mode, q8_q_tile=q8_q_tile, cascade=cascade,
+                adaptive_split=adaptive_split, fused_slot_write=fused_slot_write,
+                qgroup_override=qgroup_override, simds_override=simds_override,
                 q8_page_stats=q8_page_stats,
                 cache_gib=None if mode.startswith("mlx-") else cache_gb)
 
@@ -289,10 +294,16 @@ if __name__ == "__main__":
     p.add_argument("--q8-prefill-mode", choices=("legacy", "paged_write", "direct_read"), default="legacy")
     p.add_argument("--q8-q-tile", type=int, choices=(8, 16, 32), default=8)
     p.add_argument("--cascade", action="store_true", help="Enable shared-prefix Cascade Attention (#08)")
+    p.add_argument("--adaptive-split", action="store_true", help="Enable adaptive ragged split-KV (#11)")
+    p.add_argument("--fused-slot-write", action="store_true", help="Enable compact Q8 slot packing (#15)")
+    p.add_argument("--qgroup", type=int, choices=(1, 2, 4), default=None, help="Override QGROUP (1/2/4; 8 banned)")
+    p.add_argument("--simds", type=int, choices=(4, 8), default=None, help="Override SIMDS (4/8)")
     a = p.parse_args()
     if a.kv_bits is not None and a.mode != "mlx-single":
         p.error("--kv-bits requires mlx-single")
     print(json.dumps(run(a.model.expanduser(), a.mode, a.document_rows, a.mlx_width,
                          a.kv_bits, a.prefill_chunk, a.task, a.requests, a.decode_tokens, a.cache_gb,
                          q8_prefill_mode=a.q8_prefill_mode, q8_q_tile=a.q8_q_tile,
-                         cascade=a.cascade)), flush=True)
+                         cascade=a.cascade, adaptive_split=a.adaptive_split,
+                         fused_slot_write=a.fused_slot_write,
+                         qgroup_override=a.qgroup, simds_override=a.simds)), flush=True)
