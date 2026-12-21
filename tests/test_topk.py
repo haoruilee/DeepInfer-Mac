@@ -60,6 +60,23 @@ def test_index_head_sum_matches_elementwise():
         assert bool(mx.all(index_head_sum(sv, w) == ref))
 
 
+def test_four_key_head_sum_matches_scalar_bits():
+    from deepinfer_mac.model.ops import _index_head_sum_kernel, _index_head_sum4_kernel
+
+    # Exercise the kernel on every test GPU without allocating a full prefill slab.
+    rows, heads, keys = 5, 32, 1024
+    size = rows * heads * keys
+    flat = mx.random.normal((2 * size + 1,), key=mx.random.key(41)).astype(mx.bfloat16)
+    w = mx.random.normal((rows, heads * 2), key=mx.random.key(42)).astype(mx.bfloat16)[:, ::2]
+    for values in (flat[1:size + 1], flat[1::2]):
+        s = values.reshape(rows, heads, keys)
+        args = dict(inputs=[s, w], threadgroup=(256, 1, 1),
+                    output_shapes=[(rows, keys)], output_dtypes=[mx.bfloat16])
+        expected = _index_head_sum_kernel()(grid=(keys, rows, 1), **args)[0]
+        actual = _index_head_sum4_kernel()(grid=(keys // 4, rows, 1), **args)[0]
+        assert mx.array_equal(actual.view(mx.uint16), expected.view(mx.uint16)).item()
+
+
 def test_nan_scores_are_never_selected():
     s = np.array([[np.nan, 1.0, -np.nan, 2.0, 0.5, np.nan]], dtype=np.float32)
     got = set(np.array(topk_positions(mx.array(s), 3))[0].tolist())

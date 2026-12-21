@@ -1074,3 +1074,96 @@ def test_short_query_exact_decode_batch_invariance():
     got_s = run_flash_indexer(attn, q[:2], w[:2], mx.array([12, 200], mx.int32), k[:256], 256, Shared(), profile=p_short)
     assert p_short["dense_mode"] == ["short_direct"]
     assert got_s[0, :12].tolist() == list(range(12)) and got_s[0, 12:].tolist() == [-1] * 500
+
+
+def test_radix_scan4_matches_baseline(monkeypatch):
+    """Issue #12 comment #7 (holyeng): 4-pos/thread scan matches baseline across ties/NaN/tails."""
+    rng = np.random.default_rng(1207)
+    for T in (37, 511, 512, 513, 8195):
+        R, K = 24, 512
+        arr = rng.standard_normal((R, T)).astype(np.float32) * 8.0
+        if T > 20:
+            arr[:, 3:19] = arr[:, 3:4]
+        arr[0, :] = 0.0  # full-row tie
+        arr[1, ::2] = -0.0
+        arr[1, 1::2] = +0.0
+        arr[2, :min(10, T)] = np.nan
+        if T > 25:
+            arr[:, 25] = -np.inf
+        sc = mx.array(arr).astype(mx.bfloat16)
+        vis_np = rng.integers(0, T + 1, size=R, dtype=np.int32)
+        vis_np[0] = 0
+        vis_np[1] = 1
+        vis_np[2] = min(511, T)
+        vis_np[3] = min(512, T)
+        vis_np[4] = min(513, T)
+        vis = mx.array(vis_np)
+
+        monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "0")
+        ref = radix_topk_sorted(sc, vis, K, pad_to=K)
+        monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "1")
+        got = radix_topk_sorted(sc, vis, K, pad_to=K)
+        mx.eval(ref, got)
+        np.testing.assert_array_equal(np.array(got), np.array(ref), err_msg=f"Mismatch at T={T}")
+
+
+@pytest.mark.parametrize("mode", ["1", "recompute"])
+def test_block_prescreen_32_exact_ties_and_boundaries(monkeypatch, mode):
+    """PR #20 chip-agnostic 32-key block-max exact pre-screen (gather & no-score-buffer recompute)."""
+    rng = np.random.default_rng(20020)
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+
+    R, T = 10, 17003  # > 16896 and non-multiple of 32 & 8
+    q_np = rng.standard_normal((R, 32, 128), dtype=np.float32)
+    k_np = rng.standard_normal((T, 128), dtype=np.float32)
+    w_np = rng.standard_normal((R, 32), dtype=np.float32) * 0.25
+    # Force cross-block ties by duplicating keys across blocks
+    k_np[600:640] = k_np[100:140]
+    k_np[10000:10040] = k_np[100:140]
+    # Full-row tie (all zeros)
+    q_np[8] = 0.0
+    q = fp4_act_quant(mx.array(q_np).astype(mx.bfloat16)).astype(mx.bfloat16)
+    k = fp4_act_quant(mx.array(k_np).astype(mx.bfloat16)).astype(mx.bfloat16)
+    w = mx.array(w_np).astype(mx.bfloat16)
+    vis = mx.array([0, 1, 31, 32, 511, 512, 513, 1000, T - 5, T], dtype=mx.int32)
+    mx.eval(q, k, w, vis)
+
+    monkeypatch.setenv("DEEPINFER_SHORT_QUERY_FAST", "0")
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", str(1 << 30))
+    monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", "0")
+    ref = run_flash_indexer(attn, q, w, vis, k, T, Shared())
+    monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", mode)
+    profile = {}
+    got = run_flash_indexer(attn, q, w, vis, k, T, Shared(), profile=profile)
+    mx.eval(ref, got)
+    np.testing.assert_array_equal(np.array(got), np.array(ref))
+    assert any("block_prescreen" in m for m in profile.get("dense_mode", []))
+
+
+def test_m5_paths_are_opt_in_and_strictly_gated(monkeypatch):
+    """PR #16 & PR #20 M5 MPP kernels stay opt-in and never dispatch on non-M5 GPUs."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setattr(flash, "_m5_dense_kernel", lambda: pytest.fail("unexpected M5 dense dispatch"))
+    q = mx.ones((flash.M5_MIN_ROWS, 32, 128), mx.bfloat16)
+    w = mx.ones(q.shape[:2], mx.bfloat16)
+    keys = mx.ones((flash.SLC_KEY_TILE, 128), mx.bfloat16)
+    monkeypatch.delenv("DEEPINFER_M5_DENSE", raising=False)
+    ref = flash._dense_slc_scores(q, w, keys)
+    monkeypatch.setenv("DEEPINFER_M5_DENSE", "1")
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4", "max_recommended_working_set_size": 1 << 34})
+    assert mx.array_equal(flash._dense_slc_scores(q, w, keys), ref).item()
+
+    # M5 exact tiles also never runs on non-M5
+    monkeypatch.setenv("DEEPINFER_M5_EXACT_TILES", "1")
+    monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", str(1 << 30))
+    a = _tiny_indexer_args()
+    a.index_topk = 512
+    attn = _make_dummy_attn(a, 1)
+    profile = {}
+    out = run_flash_indexer(attn, q, w, mx.full((flash.M5_MIN_ROWS,), flash.SLC_KEY_TILE, mx.int32),
+                            keys, flash.SLC_KEY_TILE, None, profile=profile)
+    mx.eval(out)
+    assert not profile.get("m5_partition_rows")
