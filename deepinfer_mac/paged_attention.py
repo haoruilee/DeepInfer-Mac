@@ -1351,6 +1351,49 @@ def _merge_parts_lse():
         """)
 
 
+@lru_cache(maxsize=1)
+def _merge_parts_and_tail_lse():
+    """Fused split-KV prefix reducer + exact float32 `logaddexp` tail merge in ONE dispatch.
+
+    Handles `PARTS == 1..32` and empty segments (`-INFINITY` tail or prefix LSE) with zero
+    per-row Python loop or intermediate elementwise kernels.
+    """
+    return mx.fast.metal_kernel(
+        name="qwen_merge_parts_and_tail_lse",
+        input_names=["partial", "lse", "tail_out", "tail_lse"],
+        output_names=["result"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            float z = lane < PARTS ? lse[row * PARTS + lane] : -INFINITY;
+            float top = simd_max(z);
+            float w = (top > -INFINITY && lane < PARTS) ? exp(z - top) : 0.0f;
+            float denom = simd_sum(w);
+            float norm_w = denom > 0.0f ? (w / denom) : 0.0f;
+            float op = 0.0f;
+            for (uint i = 0; i < PARTS; ++i)
+                op += simd_shuffle(norm_w, ushort(i)) * float(partial[(row * PARTS + i) * DIM + d]);
+            float lp = denom > 0.0f ? (top + log(denom)) : -INFINITY;
+            float lt = tail_lse[row];
+            float ot = float(tail_out[row * DIM + d]);
+            bool vp = isfinite(lp);
+            bool vt = isfinite(lt);
+            float out_val = 0.0f;
+            if (vp && vt) {
+                float m = max(lp, lt);
+                float L = m + log(exp(lp - m) + exp(lt - m));
+                out_val = exp(lp - L) * op + exp(lt - L) * ot;
+            } else if (vp) {
+                out_val = op;
+            } else if (vt) {
+                out_val = ot;
+            }
+            result[row * DIM + d] = OUT(out_val);
+        """,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Roadmap #08: Shared-prefix Cascade Attention (Q2/Q4 threadgroups + LSE merge)
 # ---------------------------------------------------------------------------
@@ -2112,7 +2155,7 @@ class PageCursor:
             output_shapes=[q_sub.shape], output_dtypes=[q.dtype])[0]
 
     def _attend_cascade(self, q, keys, values, prefix):
-        """Cascade Attention (#08): Q2/Q4 shared full pages + private tail + logaddexp LSE merge."""
+        """Cascade Attention (#08): Q2/Q4 shared full pages + fused LSE tail merge (zero row loop)."""
         rows, heads, _, dim = q.shape
         n_kv = keys.shape[1]
         repeats = heads // n_kv
@@ -2122,10 +2165,11 @@ class PageCursor:
 
         for grp in self.cascade_groups:
             g_rows = grp["rows"]
+            n_g = len(g_rows)
             shared_pages = grp["shared_pages"]
             shared_len = grp["shared_len"]
             has_tail = grp["has_tail"]
-            row_tile, qgroup, simds = _choose_cascade_config(len(g_rows), repeats, dim)
+            row_tile, qgroup, simds = _choose_cascade_config(n_g, repeats, dim)
             if row_tile < 2 or shared_len <= 0:
                 continue
             covered.update(g_rows)
@@ -2134,7 +2178,7 @@ class PageCursor:
             sp_arr = mx.array(shared_pages, mx.int32)
             rid_arr = mx.array(g_rows, mx.int32)
             h_subs = heads // qgroup
-            r_blks = (len(g_rows) + row_tile - 1) // row_tile
+            r_blks = (n_g + row_tile - 1) // row_tile
             tg = 32 * simds
             inputs = [q, keys, values, sp_arr, rid_arr]
             if use_borrowed:
@@ -2148,54 +2192,70 @@ class PageCursor:
             p_out, p_lse = kernel_fn(use_borrowed)(
                 inputs=inputs, template=template,
                 grid=(tg * parts, h_subs, r_blks), threadgroup=(tg, 1, 1),
-                output_shapes=[(len(g_rows), heads, parts, dim), (len(g_rows), heads, parts)],
+                output_shapes=[(n_g, heads, parts, dim), (n_g, heads, parts)],
                 output_dtypes=[mx.float32, mx.float32])
-            if parts == 1:
-                op = p_out
-                lp = p_lse[:, :, 0]
-            else:
-                op, lp = _merge_parts_lse()(
-                    inputs=[p_out, p_lse],
-                    template=[("PARTS", parts), ("DIM", dim)],
-                    grid=(dim, len(g_rows) * heads, 1), threadgroup=(dim, 1, 1),
-                    output_shapes=[(len(g_rows), heads, 1, dim), (len(g_rows), heads)],
-                    output_dtypes=[mx.float32, mx.float32])
 
-            tail_rows_local = [idx for idx, ht in enumerate(has_tail) if ht]
-            if tail_rows_local:
-                t_g_rows = [g_rows[idx] for idx in tail_rows_local]
-                t_rid = mx.array(t_g_rows, mx.int32)
-                t_start = mx.array([shared_len] * len(t_g_rows), mx.int32)
+            any_tail = any(has_tail)
+            if any_tail:
+                # Run tail kernel for all rows in group that have tails (or all rows if dense).
+                all_tail = all(has_tail)
                 t_qgroup, t_simds = _choose_qgroup_simds(heads, n_kv, dim)
                 t_use_borrowed = prefix is not None
-                t_inputs = [q, keys, values, self.table, self.offsets, t_rid, t_start]
-                if t_use_borrowed:
-                    t_inputs.extend(prefix)
                 t_template = [
                     ("HEADS", heads), ("KV_HEADS", n_kv), ("DIM", dim),
                     ("PAGE_SIZE", PAGE), ("QGROUP", t_qgroup), ("SIMDS", t_simds),
                 ]
                 t_kernel = _paged_tail_q8_kernel if is_q8 else _paged_tail_bf16_kernel
-                t_out, t_lse = t_kernel(t_use_borrowed)(
-                    inputs=t_inputs, template=t_template,
-                    grid=(32 * t_simds, heads // t_qgroup, len(t_g_rows)),
-                    threadgroup=(32 * t_simds, 1, 1),
-                    output_shapes=[(len(t_g_rows), heads, 1, dim), (len(t_g_rows), heads)],
-                    output_dtypes=[mx.float32, mx.float32])
-                t_map = {local_i: ti for ti, local_i in enumerate(tail_rows_local)}
-                for local_i, global_r in enumerate(g_rows):
-                    if local_i in t_map:
-                        ti = t_map[local_i]
-                        outputs[global_r] = logaddexp_merge_lse(
-                            op[local_i:local_i + 1], lp[local_i:local_i + 1],
-                            t_out[ti:ti + 1], t_lse[ti:ti + 1],
-                            q.dtype,
-                        )
-                    else:
-                        outputs[global_r] = op[local_i:local_i + 1].astype(q.dtype)
+                if all_tail:
+                    t_start = mx.array([shared_len] * n_g, mx.int32)
+                    t_inputs = [q, keys, values, self.table, self.offsets, rid_arr, t_start]
+                    if t_use_borrowed:
+                        t_inputs.extend(prefix)
+                    t_out, t_lse = t_kernel(t_use_borrowed)(
+                        inputs=t_inputs, template=t_template,
+                        grid=(32 * t_simds, heads // t_qgroup, n_g),
+                        threadgroup=(32 * t_simds, 1, 1),
+                        output_shapes=[(n_g, heads, 1, dim), (n_g, heads)],
+                        output_dtypes=[mx.float32, mx.float32])
+                else:
+                    # Set start_page past max_p for empty-tail rows so the tail kernel emits -INFINITY LSE.
+                    start_list = [
+                        shared_len if ht else (int(self.positions_np[r]) // PAGE + 1)
+                        for r, ht in zip(g_rows, has_tail)
+                    ]
+                    t_start = mx.array(start_list, mx.int32)
+                    t_inputs = [q, keys, values, self.table, self.offsets, rid_arr, t_start]
+                    if t_use_borrowed:
+                        t_inputs.extend(prefix)
+                    t_out, t_lse = t_kernel(t_use_borrowed)(
+                        inputs=t_inputs, template=t_template,
+                        grid=(32 * t_simds, heads // t_qgroup, n_g),
+                        threadgroup=(32 * t_simds, 1, 1),
+                        output_shapes=[(n_g, heads, 1, dim), (n_g, heads)],
+                        output_dtypes=[mx.float32, mx.float32])
+                merged_grp = _merge_parts_and_tail_lse()(
+                    inputs=[p_out, p_lse, t_out, t_lse],
+                    template=[("PARTS", parts), ("DIM", dim), ("OUT", q.dtype)],
+                    grid=(dim, n_g * heads, 1), threadgroup=(dim, 1, 1),
+                    output_shapes=[(n_g, heads, 1, dim)],
+                    output_dtypes=[q.dtype],
+                )[0]
+            elif parts == 1:
+                merged_grp = p_out.astype(q.dtype)
             else:
-                for local_i, global_r in enumerate(g_rows):
-                    outputs[global_r] = op[local_i:local_i + 1].astype(q.dtype)
+                merged_grp = _merge_parts()(
+                    inputs=[p_out, p_lse],
+                    template=[("PARTS", parts), ("DIM", dim), ("OUT", q.dtype)],
+                    grid=(dim, n_g * heads, 1), threadgroup=(dim, 1, 1),
+                    output_shapes=[(n_g, heads, 1, dim)],
+                    output_dtypes=[q.dtype],
+                )[0]
+
+            # Fast path: single group covers the entire batch in natural order (zero concat).
+            if n_g == rows and g_rows == list(range(rows)):
+                return merged_grp
+            for local_i, global_r in enumerate(g_rows):
+                outputs[global_r] = merged_grp[local_i:local_i + 1]
 
         uncovered = [r for r in range(rows) if r not in covered]
         if uncovered:
