@@ -58,11 +58,17 @@ class ReplyQueue(asyncio.Queue):
 
 
 class Backend:
-    def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False, *, prefill_chunk=None, kv_bits=16):
+    def __init__(self, root, cache_gb, draft_tokens, draft_root, paged=False, *, prefill_chunk=None, kv_bits=16,
+                 q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False):
         self.paged = paged
         self.kv_bits = kv_bits
         if kv_bits not in (8, 16):
             raise ValueError("Qwen KV precision is 8 or 16 bits")
+        if q8_prefill_mode not in (None, "legacy", "paged_write", "direct_read"):
+            raise ValueError(f"Unsupported q8_prefill_mode: {q8_prefill_mode}")
+        self.q8_prefill_mode = q8_prefill_mode
+        self.q8_q_tile = q8_q_tile
+        self.cascade = cascade
         self.prefill_chunk = prefill_chunk
         self.peak_shared_pages = 0
         self.peak_borrowed_pages = 0
@@ -290,6 +296,7 @@ class RollingBatch:
                     model,
                     kv_bits=self.backend.kv_bits,
                     reclaim_borrowed_prefix=(self.backend.kv_bits == 8),
+                    cascade=self.backend.cascade,
                 )
             self.order = list(self.rows)
             self.wave.bind(list(self.rows.values()))
@@ -443,11 +450,22 @@ class RollingBatch:
             # can replace a long layer at a time without duplicating the arena.
             reclaim = (past is not None and past.base is None
                        and state.cursor > len(chunk) and past.length >= _RECLAIM_PREFILL_CONTEXT)
-            h, session.kv = qwen._extend_resident(backend.model, self.slots, chunk, session.kv,
-                                                  route_sample=sample, split_prefix=split, reclaim_private=reclaim)
+            q8_mode = (
+                backend.q8_prefill_mode
+                if backend.kv_bits == 8 and backend.q8_prefill_mode in ("paged_write", "direct_read")
+                else None
+            )
+            h, session.kv = qwen._extend_resident(
+                backend.model, self.slots, chunk, session.kv,
+                route_sample=sample, split_prefix=split, reclaim_private=reclaim,
+                q8_mode=q8_mode, q8_q_tile=backend.q8_q_tile,
+            )
             session.prefix.extend(chunk)
             if not last:
-                mx.eval(*session.kv.k.values(), *session.kv.v.values())
+                if hasattr(session.kv, "q8_layer"):
+                    mx.eval(h)
+                else:
+                    mx.eval(*session.kv.k.values(), *session.kv.v.values())
                 break
             model = backend.model
             logits = model.head(mx.fast.rms_norm(h[-1:], model.norm, model.a.rms_norm_eps))
@@ -540,7 +558,12 @@ class RollingBatch:
             self.slots = backend.model.resident_slot_table()
         for row in cancelled:
             self.rows.pop(row, None)
-            self.prefills.pop(row, None)
+            dropped = self.prefills.pop(row, None)
+            if dropped is not None and getattr(dropped, "session", None) is not None:
+                dkv = getattr(dropped.session, "kv", None)
+                live_kv = getattr(getattr(backend, "session", None), "kv", None)
+                if dkv is not None and dkv is not live_kv and hasattr(dkv, "cancel"):
+                    dkv.cancel()
         for row, chat in additions:
             self.prefills[row] = Row(chat)
         events = []
@@ -609,7 +632,8 @@ def choose_request(backlog, history, active):
 
 
 def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_affinity=False,
-                    paged=False, prefill_chunk=None, compact_rows=16, resident_compact_rows=4, kv_bits=16):
+                    paged=False, prefill_chunk=None, compact_rows=16, resident_compact_rows=4, kv_bits=16,
+                    q8_prefill_mode: str | None = None, q8_q_tile: int = 8, cascade: bool = False):
     root = Path(root)
     pending = asyncio.Queue()
     stats = dict(active=0, queued=0, completed=0, batches=0, refills=0, max_rows=1, store_bytes=0, affinity_picks=0)
@@ -620,7 +644,8 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
             loop = asyncio.get_running_loop()
             backend = await loop.run_in_executor(
                 worker, partial(Backend, root, cache_gb, draft_tokens, draft_root, paged,
-                                prefill_chunk=prefill_chunk, kv_bits=kv_bits))
+                                prefill_chunk=prefill_chunk, kv_bits=kv_bits,
+                                q8_prefill_mode=q8_prefill_mode, q8_q_tile=q8_q_tile, cascade=cascade))
             if resident_compact_rows > 4 and (not backend.resident or draft_tokens or expert_affinity):
                 await loop.run_in_executor(worker, backend.model.close)
                 raise ValueError("wide resident waves require resident greedy Qwen without expert affinity")
@@ -645,8 +670,16 @@ def create_qwen_app(root, cache_gb, draft_tokens=0, draft_root=None, *, expert_a
         stats["peak_contiguous_kv_bytes"] = backend.peak_contiguous_kv_bytes
         forecast = dict(predicted=sum(layer.forecast.predicted for layer in backend.model.layers.values()),
                         matched=sum(layer.forecast.matched for layer in backend.model.layers.values()))
+        q8_page_stats = (
+            backend.session.kv.stats()
+            if backend.session is not None and hasattr(backend.session.kv, "stats")
+            else None
+        )
         return dict(scheduler=stats, resident=backend.resident, reused_tokens=backend.reused, prefix_bytes=backend.pages.used,
-                    paged=backend.paged, kv_bits=backend.kv_bits, streamed_lookup=vars(backend.lookup_stats),
+                    paged=backend.paged, kv_bits=backend.kv_bits,
+                    q8_prefill_mode=backend.q8_prefill_mode, cascade=backend.cascade,
+                    q8_page_stats=q8_page_stats,
+                    streamed_lookup=vars(backend.lookup_stats),
                     expert_io=expert_io, route_forecast=forecast,
                     peak_shared_pages=backend.peak_shared_pages,
                     peak_borrowed_pages=backend.peak_borrowed_pages)

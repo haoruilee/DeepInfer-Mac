@@ -43,7 +43,7 @@ def common_prefix(prompts):
 
 
 def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy", requests=4,
-        decode_tokens=64, cache_gb=16):
+        decode_tokens=64, cache_gb=16, q8_prefill_mode="legacy", q8_q_tile=8, cascade=False):
     texts, expected = workload(rows, task, requests)
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     eos = tokenizer.token_to_id("<|im_end|>")
@@ -160,7 +160,12 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
 
         is_paged = mode in ("paged", "paged_q8")
         eff_kv_bits = 8 if mode == "paged_q8" else (kv_bits or 16)
-        backend = Backend(root, cache_gb, 0, None, paged=is_paged, kv_bits=eff_kv_bits)
+        backend = Backend(
+            root, cache_gb, 0, None, paged=is_paged, kv_bits=eff_kv_bits,
+            q8_prefill_mode=q8_prefill_mode if eff_kv_bits == 8 else None,
+            q8_q_tile=q8_q_tile, cascade=cascade,
+        )
+        q8_page_stats = None
         emit = Row.emit
         grow = PagedWave._grow
 
@@ -187,7 +192,13 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
             step_log = max(1, len(chunks) // 10)
             for idx, lo in enumerate(chunks):
                 if eff_kv_bits == 8:
-                    _, kv = extend_resident_q8(backend.model, slots, prefix[lo:lo + prefill_chunk], kv)
+                    if q8_prefill_mode in ("paged_write", "direct_read"):
+                        _, kv = qwen._extend_resident(
+                            backend.model, slots, prefix[lo:lo + prefill_chunk], kv,
+                            q8_mode=q8_prefill_mode, q8_q_tile=q8_q_tile,
+                        )
+                    else:
+                        _, kv = extend_resident_q8(backend.model, slots, prefix[lo:lo + prefill_chunk], kv)
                 else:
                     reclaim = kv is not None and kv.length >= 16384
                     _, kv = qwen._extend_resident(
@@ -203,6 +214,8 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
                     )
             backend.session.prefix = prefix.copy()
             backend.session.kv = kv
+            if hasattr(kv, "stats"):
+                q8_page_stats = kv.stats()
             prep_s = perf_counter() - started
             prep_peak = mx.get_peak_memory()
             mx.clear_cache()
@@ -256,6 +269,8 @@ def run(root, mode, rows, mlx_width, kv_bits=None, prefill_chunk=256, task="copy
                 decode_tokens=subsequent, decode_window_s=window,
                 decode_tok_s=subsequent / window if subsequent and window > 0 else None,
                 token_times_s=token_times, page_growth=page_growth,
+                q8_prefill_mode=q8_prefill_mode, q8_q_tile=q8_q_tile, cascade=cascade,
+                q8_page_stats=q8_page_stats,
                 cache_gib=None if mode.startswith("mlx-") else cache_gb)
 
 
@@ -271,8 +286,13 @@ if __name__ == "__main__":
     p.add_argument("--requests", type=int, choices=(4, 8), default=4)
     p.add_argument("--decode-tokens", type=int, default=64)
     p.add_argument("--cache-gb", type=float, default=16)
+    p.add_argument("--q8-prefill-mode", choices=("legacy", "paged_write", "direct_read"), default="legacy")
+    p.add_argument("--q8-q-tile", type=int, choices=(8, 16, 32), default=8)
+    p.add_argument("--cascade", action="store_true", help="Enable shared-prefix Cascade Attention (#08)")
     a = p.parse_args()
     if a.kv_bits is not None and a.mode != "mlx-single":
         p.error("--kv-bits requires mlx-single")
     print(json.dumps(run(a.model.expanduser(), a.mode, a.document_rows, a.mlx_width,
-                         a.kv_bits, a.prefill_chunk, a.task, a.requests, a.decode_tokens, a.cache_gb)), flush=True)
+                         a.kv_bits, a.prefill_chunk, a.task, a.requests, a.decode_tokens, a.cache_gb,
+                         q8_prefill_mode=a.q8_prefill_mode, q8_q_tile=a.q8_q_tile,
+                         cascade=a.cascade)), flush=True)
