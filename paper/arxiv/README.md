@@ -34,7 +34,7 @@
 
 参考：[替换说明](https://info.arxiv.org/help/replace.html) · [TeX 提交](https://info.arxiv.org/help/submit_tex.html) · [附件规则](https://info.arxiv.org/help/ancillary_files.html)。
 
-作者：Haorui Li（Southeast University）、Taosong Fang（Dots Studio, Xiaohongshu Inc.）和 Ruiyan Ma（NVIDIA），共同一作。首页保留三位作者邮箱及 Equal contribution 标注。新提交的许可由作者选择。
+作者：Haorui Li（Southeast University）和 Taosong Fang（Dots Studio, Xiaohongshu Inc.）共同一作，Ruiyan Ma（NVIDIA）为第三作者。首页保留三位作者邮箱及 Haorui Li、Taosong Fang 的 Equal contribution 标注。新提交的许可由作者选择。
 
 ## 从当前提交重新构建
 
