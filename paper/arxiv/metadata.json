@@ -1,6 +1,6 @@
 {
   "snapshot_date": "2026-12-21",
-  "source_git_commit": "a5ede83c92e0641de0631089ee767bba971f4d25",
+  "source_git_commit": "ac4134638b14d25316120cea746c3bc9b7260d82",
   "title": "DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop",
   "authors": "Haorui Li (Southeast University), Taosong Fang (Dots Studio, Xiaohongshu Inc.), Ruiyan Ma (NVIDIA)",
   "equal_contribution": [
@@ -11,9 +11,9 @@
   "correspondence_email_from_manuscript": "haoruileee@gmail.com, fangtaosong@xiaohongshu.com, ruiyanm@nvidia.com",
   "abstract": "Sparse Mixture-of-Experts models activate only a small fraction of their weights per token, making 750B-class inference feasible on a 24 GB laptop when inactive experts stay on flash. Existing engines waste this tight memory budget: OS page caches and LRU eviction discard early-layer experts before the next token's layer cycle revisits them, while naive batching duplicates SSD reads and shared KV prefixes. We present DeepInfer-Mac, an Apple Silicon inference engine that aligns storage, memory, and cluster execution with the live working set. DeepInfer-Mac streams page-aligned experts directly into uncached Metal slabs, reserves active-layer demand before lookahead, and evicts the expert whose expected cyclic reuse is furthest away. Metal Paged Attention shares immutable prompt pages in place, Certified DoSA-Metal prunes sparse-attention keys without Top-K changes, and circulating two-wave cohorts amortize flash reads across Thunderbolt stages. On one 24 GB Air, DeepInfer-Mac runs the 338 GiB DeepSeek-V4.1-Flash checkpoint, prefills 524,288 tokens within 16.52 GiB, lifts 3.0 GiB M3 cache hits from 7.2% to 41.0% (1.34x decode), and accelerates 2M-token indexing by 7.89x. On Qwen3-30B-A3B, DeepInfer-Mac beats MLX-LM (53.71-141.41 versus 50.43-129.16 tok/s) and llama.cpp (1.24-1.43x) across batch widths 1-32. Paged Attention finishes four 26.9K shared continuations in 28.47 s (19.15 GiB, zero swap) where contiguous KV stalls past 1,800 s. Across four Thunderbolt Airs, Qwen3-30B-A3B scales 4.63x to 358.13 tok/s (3.03x over FlexGen), DeepSeek live-refill cohorts reach 15.11 tok/s with 3.55x smaller 8K KV wire traffic, and cohorts save 30.0 TB (43.7%) of flash reads over 2.05M tokens.",
   "abstract_characters": 1706,
-  "comments": "53 pages, 13 figures. Equal contribution: Haorui Li, Taosong Fang, and Ruiyan Ma. Updated real 524K-token model replay, ordinary SSD decode, matched Qwen3 serving and four-Mac experiments. Code and data: https://github.com/haoruilee/DeepInfer-Mac",
+  "comments": "53 pages, 14 figures. Equal contribution: Haorui Li, Taosong Fang, and Ruiyan Ma. Updated real 524K-token model replay, ordinary SSD decode, matched Qwen3 serving and four-Mac experiments. Code and data: https://github.com/haoruilee/DeepInfer-Mac",
   "pages": 53,
-  "figures": 13,
+  "figures": 14,
   "primary_category_recommended": "cs.PF",
   "cross_lists_recommended": [],
   "cross_lists_optional": [
