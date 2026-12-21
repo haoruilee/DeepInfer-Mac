@@ -10,6 +10,9 @@ warning: sections/nextgen:37: Underfull \hbox (badness 10000) in paragraph at li
 warning: sections/nextgen:44: Underfull \hbox (badness 10000) in paragraph at lines 44--44
 warning: sections/nextgen:44: Underfull \hbox (badness 1048) in paragraph at lines 44--44
 warning: sections/nextgen:87: Underfull \hbox (badness 1715) in paragraph at lines 86--87
+warning: sections/roadmap:21: Underfull \hbox (badness 7704) in paragraph at lines 21--21
+warning: sections/roadmap:28: Underfull \hbox (badness 10000) in paragraph at lines 28--28
+warning: sections/roadmap:28: Underfull \hbox (badness 2150) in paragraph at lines 28--28
 warning: sections/related_work:1: Underfull \hbox (badness 5490) in paragraph at lines 27--1
 warning: sections/related_work:1: Underfull \hbox (badness 10000) in paragraph at lines 27--1
 warning: sections/related_work:1: Underfull \hbox (badness 6559) in paragraph at lines 27--1
@@ -51,6 +54,9 @@ warning: sections/nextgen:37: Underfull \hbox (badness 10000) in paragraph at li
 warning: sections/nextgen:44: Underfull \hbox (badness 10000) in paragraph at lines 44--44
 warning: sections/nextgen:44: Underfull \hbox (badness 1048) in paragraph at lines 44--44
 warning: sections/nextgen:87: Underfull \hbox (badness 1715) in paragraph at lines 86--87
+warning: sections/roadmap:21: Underfull \hbox (badness 7704) in paragraph at lines 21--21
+warning: sections/roadmap:28: Underfull \hbox (badness 10000) in paragraph at lines 28--28
+warning: sections/roadmap:28: Underfull \hbox (badness 2150) in paragraph at lines 28--28
 warning: sections/related_work:1: Underfull \hbox (badness 5490) in paragraph at lines 27--1
 warning: sections/related_work:1: Underfull \hbox (badness 10000) in paragraph at lines 27--1
 warning: sections/related_work:1: Underfull \hbox (badness 6559) in paragraph at lines 27--1
@@ -91,6 +97,9 @@ warning: sections/nextgen:37: Underfull \hbox (badness 10000) in paragraph at li
 warning: sections/nextgen:44: Underfull \hbox (badness 10000) in paragraph at lines 44--44
 warning: sections/nextgen:44: Underfull \hbox (badness 1048) in paragraph at lines 44--44
 warning: sections/nextgen:87: Underfull \hbox (badness 1715) in paragraph at lines 86--87
+warning: sections/roadmap:21: Underfull \hbox (badness 7704) in paragraph at lines 21--21
+warning: sections/roadmap:28: Underfull \hbox (badness 10000) in paragraph at lines 28--28
+warning: sections/roadmap:28: Underfull \hbox (badness 2150) in paragraph at lines 28--28
 warning: sections/related_work:1: Underfull \hbox (badness 5490) in paragraph at lines 27--1
 warning: sections/related_work:1: Underfull \hbox (badness 10000) in paragraph at lines 27--1
 warning: sections/related_work:1: Underfull \hbox (badness 6559) in paragraph at lines 27--1
@@ -123,9 +132,9 @@ warning: sections/measurement_details:59: Underfull \hbox (badness 4531) in para
 warning: sections/measurement_details:59: Underfull \hbox (badness 3271) in paragraph at lines 58--59
 warning: warnings were issued by the TeX engine; use --print and/or --keep-logs for details.
 note: Running xdvipdfmx ...
-note: Writing `main.out` (12.7861328125 KiB)
-note: Writing `main.pdf` (1.3490142822265625 MiB)
-note: Writing `main.blg` (205 B)
+note: Writing `main.log` (36.9912109375 KiB)
 note: Writing `main.bbl` (16.3935546875 KiB)
-note: Writing `main.log` (36.23828125 KiB)
-note: Writing `main.aux` (58.5849609375 KiB)
+note: Writing `main.blg` (205 B)
+note: Writing `main.pdf` (1.4111461639404297 MiB)
+note: Writing `main.out` (13.1328125 KiB)
+note: Writing `main.aux` (61.3623046875 KiB)
