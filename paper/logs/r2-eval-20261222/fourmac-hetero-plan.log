@@ -1,0 +1,5693 @@
+{
+  "profile": "core",
+  "nodes": [
+    {
+      "name": "studio",
+      "ssh": "LOCAL",
+      "mesh": "192.168.2.1",
+      "python": "~/DeepInfer-Mac/.venv/bin/python",
+      "run_root": "~/runs/deepinfer-fourmac-round2",
+      "pythonpath": [],
+      "models": {
+        "qwen": "~/models/qwen3-30b-a3b-slab",
+        "draft": "~/models/qwen_raw/Qwen3-0.6B-4bit",
+        "qwen_raw": "~/models/qwen_raw/Qwen3-30B-A3B-4bit",
+        "qwen14": "~/models/qwen3-14b-slab",
+        "deepseek": "~/models/dsv41-mac",
+        "llama_server": "",
+        "llama_gguf": ""
+      },
+      "qwen_cache_gib": 4.0,
+      "deepseek_cache_gib": 18.0
+    },
+    {
+      "name": "m3",
+      "ssh": "deepinfer@192.168.2.2",
+      "mesh": "192.168.2.2",
+      "python": "~/DeepInfer-Mac/.venv/bin/python",
+      "run_root": "~/runs/deepinfer-fourmac-round2",
+      "pythonpath": [],
+      "models": {
+        "qwen": "~/models/qwen3-30b-a3b-slab",
+        "draft": "~/models/qwen_raw/Qwen3-0.6B-4bit",
+        "qwen_raw": "~/models/qwen_raw/Qwen3-30B-A3B-4bit",
+        "qwen14": "~/models/qwen3-14b-slab",
+        "deepseek": "~/models/dsv41-mac",
+        "llama_server": "",
+        "llama_gguf": ""
+      },
+      "qwen_cache_gib": 0.6,
+      "deepseek_cache_gib": 3.9
+    },
+    {
+      "name": "m4a",
+      "ssh": "test-ds-2@192.168.2.3",
+      "mesh": "192.168.2.3",
+      "python": "~/DeepInfer-Mac/.venv/bin/python",
+      "run_root": "~/runs/deepinfer-fourmac-round2",
+      "pythonpath": [],
+      "models": {
+        "qwen": "~/models/qwen3-30b-a3b-slab",
+        "draft": "~/models/qwen_raw/Qwen3-0.6B-4bit",
+        "qwen_raw": "~/models/qwen_raw/Qwen3-30B-A3B-4bit",
+        "qwen14": "~/models/qwen3-14b-slab",
+        "deepseek": "~/models/dsv41-mac",
+        "llama_server": "",
+        "llama_gguf": ""
+      },
+      "qwen_cache_gib": 0.6,
+      "deepseek_cache_gib": 4.5
+    },
+    {
+      "name": "m4b",
+      "ssh": "deepinfer@192.168.2.4",
+      "mesh": "192.168.2.4",
+      "python": "~/DeepInfer-Mac/.venv/bin/python",
+      "run_root": "~/runs/deepinfer-fourmac-round2",
+      "pythonpath": [],
+      "models": {
+        "qwen": "~/models/qwen3-30b-a3b-slab",
+        "draft": "~/models/qwen_raw/Qwen3-0.6B-4bit",
+        "qwen_raw": "~/models/qwen_raw/Qwen3-30B-A3B-4bit",
+        "qwen14": "~/models/qwen3-14b-slab",
+        "deepseek": "~/models/dsv41-mac",
+        "llama_server": "",
+        "llama_gguf": ""
+      },
+      "qwen_cache_gib": 0.6,
+      "deepseek_cache_gib": 4.5
+    }
+  ],
+  "cases": [
+    {
+      "id": "link-studio-m3",
+      "phase": "links",
+      "kind": "link",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5900",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.1,192.168.2.2"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5900",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.1,192.168.2.2"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "link-studio-m4a",
+      "phase": "links",
+      "kind": "link",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5908",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.1,192.168.2.3"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5908",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.1,192.168.2.3"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "link-studio-m4b",
+      "phase": "links",
+      "kind": "link",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5916",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.1,192.168.2.4"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5916",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.1,192.168.2.4"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "link-m3-m4a",
+      "phase": "links",
+      "kind": "link",
+      "jobs": [
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5924",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.2,192.168.2.3"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5924",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.2,192.168.2.3"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "link-m3-m4b",
+      "phase": "links",
+      "kind": "link",
+      "jobs": [
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5932",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.2,192.168.2.4"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5932",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.2,192.168.2.4"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "link-m4a-m4b",
+      "phase": "links",
+      "kind": "link",
+      "jobs": [
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5940",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.3,192.168.2.4"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/mesh_exchange.py",
+              "args": [
+                "5940",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.3,192.168.2.4"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [],
+              "after": [],
+              "timeout_s": 180.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "paged-continuous",
+      "phase": "paged",
+      "kind": "paged",
+      "jobs": [
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "short-1-contiguous",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "contiguous",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "480",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "256",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            },
+            {
+              "name": "short-2-paged",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "paged",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "480",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "256",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            },
+            {
+              "name": "short-3-paged",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "paged",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "480",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "256",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            },
+            {
+              "name": "short-4-contiguous",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "contiguous",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "480",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "256",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "long-1-contiguous",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "contiguous",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "2000",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "1024",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            },
+            {
+              "name": "long-2-paged",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "paged",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "2000",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "1024",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            },
+            {
+              "name": "long-3-paged",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "paged",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "2000",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "1024",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            },
+            {
+              "name": "long-4-contiguous",
+              "script": "experiments/qwen_shared_document_ab.py",
+              "args": [
+                "contiguous",
+                "@qwen@",
+                "--task",
+                "continuation",
+                "--document-rows",
+                "2000",
+                "--decode-tokens",
+                "128",
+                "--requests",
+                "4",
+                "--prefill-chunk",
+                "1024",
+                "--cache-gb",
+                "16.0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "ssd-ordinary-abba",
+      "phase": "ssd",
+      "kind": "ssd",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "explain",
+                "--case",
+                "story",
+                "--activation",
+                "0",
+                "--activation",
+                "8",
+                "--activation",
+                "8",
+                "--activation",
+                "0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "explain",
+                "--case",
+                "story",
+                "--activation",
+                "0",
+                "--activation",
+                "8",
+                "--activation",
+                "8",
+                "--activation",
+                "0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "explain",
+                "--case",
+                "story",
+                "--activation",
+                "0",
+                "--activation",
+                "8",
+                "--activation",
+                "8",
+                "--activation",
+                "0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "explain",
+                "--case",
+                "story",
+                "--activation",
+                "0",
+                "--activation",
+                "8",
+                "--activation",
+                "8",
+                "--activation",
+                "0"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "ssd-ordinary-heldout",
+      "phase": "ssd",
+      "kind": "ssd",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "science",
+                "--case",
+                "history",
+                "--activation",
+                "0",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "science",
+                "--case",
+                "history",
+                "--activation",
+                "0",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "science",
+                "--case",
+                "history",
+                "--activation",
+                "0",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "forecast",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "64",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "science",
+                "--case",
+                "history",
+                "--activation",
+                "0",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "ssd-neural",
+      "phase": "ssd",
+      "kind": "ssd",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "neural",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8",
+                "--draft",
+                "@draft@",
+                "--draft-width",
+                "0",
+                "--draft-width",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                },
+                {
+                  "model": "draft"
+                },
+                {
+                  "package": "mlx-lm"
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "neural",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8",
+                "--draft",
+                "@draft@",
+                "--draft-width",
+                "0",
+                "--draft-width",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                },
+                {
+                  "model": "draft"
+                },
+                {
+                  "package": "mlx-lm"
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "neural",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8",
+                "--draft",
+                "@draft@",
+                "--draft-width",
+                "0",
+                "--draft-width",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                },
+                {
+                  "model": "draft"
+                },
+                {
+                  "package": "mlx-lm"
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "neural",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8",
+                "--draft",
+                "@draft@",
+                "--draft-width",
+                "0",
+                "--draft-width",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                },
+                {
+                  "model": "draft"
+                },
+                {
+                  "package": "mlx-lm"
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "ssd-larger-cache",
+      "phase": "ssd",
+      "kind": "ssd",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "direct",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "1.0",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "direct",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "1.0",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "direct",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "1.0",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "direct",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "1.0",
+                "--tokens",
+                "80",
+                "--case",
+                "explain",
+                "--case",
+                "code",
+                "--case",
+                "zh",
+                "--case",
+                "story",
+                "--activation",
+                "8"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "ssd-read-geometry",
+      "phase": "ssd",
+      "kind": "io",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "capture",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "48",
+                "--case",
+                "explain",
+                "--activation",
+                "0",
+                "--trace",
+                "--predict"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            },
+            {
+              "name": "read",
+              "script": "experiments/qwen_expert_io_replay.py",
+              "args": [
+                "@qwen@",
+                "@out@/capture.stdout.log",
+                "--cache",
+                "0.5",
+                "--steps",
+                "32"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [
+                "capture"
+              ],
+              "timeout_s": 900.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "capture",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "48",
+                "--case",
+                "explain",
+                "--activation",
+                "0",
+                "--trace",
+                "--predict"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            },
+            {
+              "name": "read",
+              "script": "experiments/qwen_expert_io_replay.py",
+              "args": [
+                "@qwen@",
+                "@out@/capture.stdout.log",
+                "--cache",
+                "0.5",
+                "--steps",
+                "32"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [
+                "capture"
+              ],
+              "timeout_s": 900.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "capture",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "48",
+                "--case",
+                "explain",
+                "--activation",
+                "0",
+                "--trace",
+                "--predict"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            },
+            {
+              "name": "read",
+              "script": "experiments/qwen_expert_io_replay.py",
+              "args": [
+                "@qwen@",
+                "@out@/capture.stdout.log",
+                "--cache",
+                "0.5",
+                "--steps",
+                "32"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [
+                "capture"
+              ],
+              "timeout_s": 900.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "capture",
+              "script": "experiments/qwen_ssd_decode_ab.py",
+              "args": [
+                "@qwen@",
+                "--cache",
+                "0.5",
+                "--tokens",
+                "48",
+                "--case",
+                "explain",
+                "--activation",
+                "0",
+                "--trace",
+                "--predict"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1200.0
+            },
+            {
+              "name": "read",
+              "script": "experiments/qwen_expert_io_replay.py",
+              "args": [
+                "@qwen@",
+                "@out@/capture.stdout.log",
+                "--cache",
+                "0.5",
+                "--steps",
+                "32"
+              ],
+              "env": {},
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [
+                "capture"
+              ],
+              "timeout_s": 900.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "qwen-strong-1",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "single",
+                "@qwen@",
+                "--rows",
+                "256",
+                "--prompts",
+                "64",
+                "--steps",
+                "14",
+                "--cache-gb",
+                "4.0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": "qwen-strong",
+      "arm": "1-mac",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-strong-2",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.4",
+                "0-23,24-47",
+                "128",
+                "2",
+                "14",
+                "--port",
+                "5996",
+                "--prompts",
+                "32",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    23
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.4",
+                "0-23,24-47",
+                "128",
+                "2",
+                "14",
+                "--port",
+                "5996",
+                "--prompts",
+                "32",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    24,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-strong",
+      "arm": "2-mac",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-strong-3",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.4",
+                "0-15,16-31,32-47",
+                "64",
+                "4",
+                "14",
+                "--port",
+                "6004",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    15
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.4",
+                "0-15,16-31,32-47",
+                "64",
+                "4",
+                "14",
+                "--port",
+                "6004",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    16,
+                    31
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.4",
+                "0-15,16-31,32-47",
+                "64",
+                "4",
+                "14",
+                "--port",
+                "6004",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    32,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-strong",
+      "arm": "3-mac",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-strong-4",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "64",
+                "4",
+                "14",
+                "--port",
+                "6012",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    16
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "64",
+                "4",
+                "14",
+                "--port",
+                "6012",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    17,
+                    25
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "64",
+                "4",
+                "14",
+                "--port",
+                "6012",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    26,
+                    36
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "64",
+                "4",
+                "14",
+                "--port",
+                "6012",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    37,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-strong",
+      "arm": "4-mac",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-weak-1",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "single",
+                "@qwen@",
+                "--rows",
+                "256",
+                "--prompts",
+                "16",
+                "--steps",
+                "14",
+                "--cache-gb",
+                "4.0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": "qwen-weak",
+      "arm": "1-mac",
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "qwen-weak-2",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.4",
+                "0-23,24-47",
+                "256",
+                "2",
+                "14",
+                "--port",
+                "6028",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    23
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.4",
+                "0-23,24-47",
+                "256",
+                "2",
+                "14",
+                "--port",
+                "6028",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    24,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-weak",
+      "arm": "2-mac",
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "qwen-weak-3",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.4",
+                "0-15,16-31,32-47",
+                "256",
+                "3",
+                "14",
+                "--port",
+                "6036",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    15
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.4",
+                "0-15,16-31,32-47",
+                "256",
+                "3",
+                "14",
+                "--port",
+                "6036",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    16,
+                    31
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.4",
+                "0-15,16-31,32-47",
+                "256",
+                "3",
+                "14",
+                "--port",
+                "6036",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    32,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-weak",
+      "arm": "3-mac",
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "qwen-weak-4",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6044",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    11
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6044",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    12,
+                    23
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6044",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    24,
+                    35
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6044",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    36,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-weak",
+      "arm": "4-mac",
+      "matched": false,
+      "strict": false
+    },
+    {
+      "id": "qwen-schedule-wave",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6052",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    11
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6052",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    12,
+                    23
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6052",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    24,
+                    35
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6052",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    36,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-schedule",
+      "arm": "wave",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-schedule-flexgen",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6060",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "flexgen",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    11
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6060",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "flexgen",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    12,
+                    23
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6060",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "flexgen",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    24,
+                    35
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6060",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "flexgen",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    36,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-schedule",
+      "arm": "flexgen",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-affinity-off",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6068",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    16
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6068",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    17,
+                    25
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6068",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    26,
+                    36
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6068",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    37,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-affinity",
+      "arm": "off",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-affinity-on",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6076",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "1"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    16
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6076",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "1"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    17,
+                    25
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6076",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "1"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    26,
+                    36
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6076",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "1"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    37,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-affinity",
+      "arm": "on",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-stages-equal",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6084",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    11
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6084",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    12,
+                    23
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6084",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    24,
+                    35
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-11,12-23,24-35,36-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6084",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    36,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-stages",
+      "arm": "equal",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "qwen-stages-balanced",
+      "phase": "qwen-pipe",
+      "kind": "qwen-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6092",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "4.0",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    0,
+                    16
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6092",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    17,
+                    25
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6092",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    26,
+                    36
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/qwen_slab_engine.py",
+              "args": [
+                "pipe",
+                "@qwen@",
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-16,17-25,26-36,37-47",
+                "256",
+                "4",
+                "14",
+                "--port",
+                "6092",
+                "--prompts",
+                "16",
+                "--cache-gb",
+                "0.6",
+                "--schedule",
+                "wave",
+                "--distinct-waves",
+                "1",
+                "--affinity",
+                "0"
+              ],
+              "env": {
+                "PIPE_TEMP": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_qwen",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "qwen",
+                  "layers": [
+                    37,
+                    47
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "qwen-stages",
+      "arm": "balanced",
+      "matched": true,
+      "strict": false
+    },
+    {
+      "id": "deepseek-fixed-wave",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "18.0",
+                "PIPE_PORT": "6100",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "3.9",
+                "PIPE_PORT": "6100",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6100",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6100",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-cohort",
+      "arm": "wave",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-fixed-cohort",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "18.0",
+                "PIPE_PORT": "6108",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "3.9",
+                "PIPE_PORT": "6108",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6108",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6108",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-cohort",
+      "arm": "cohort",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-activations-0",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "18.0",
+                "PIPE_PORT": "6116",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "3.9",
+                "PIPE_PORT": "6116",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6116",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6116",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-wire",
+      "arm": "bf16",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-activations-1",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "18.0",
+                "PIPE_PORT": "6124",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "1",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "3.9",
+                "PIPE_PORT": "6124",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "1",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6124",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "1",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "16"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6124",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "1",
+                "PIPE_RAGGED": "0",
+                "PIPE_SHARDED_PREFILL": "0",
+                "PIPE_CONTINUOUS_EOS": "0",
+                "PIPE_FIXED_REFILLS": "0",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-wire",
+      "arm": "packed",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-refill-wave",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "18.0",
+                "PIPE_PORT": "6132",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "3.9",
+                "PIPE_PORT": "6132",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6132",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6132",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "wave",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-live",
+      "arm": "wave",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-refill-cohort",
+      "phase": "deepseek-pipe",
+      "kind": "deepseek-pipe",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "0",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "18.0",
+                "PIPE_PORT": "6140",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "1",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "3.9",
+                "PIPE_PORT": "6140",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "2",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6140",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "scripts/batch_pipe.py",
+              "args": [
+                "3",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "0-13,14-21,22-30,31-39",
+                "16",
+                "8",
+                "10"
+              ],
+              "env": {
+                "DEEPINFER_HF_MODEL_DIR": "@deepseek@",
+                "CACHE_GB": "4.5",
+                "PIPE_PORT": "6140",
+                "PROMPTS": "4",
+                "PIPE_SEED": "7",
+                "PIPE_TEMP": "0",
+                "PIPE_DISTINCT_WAVES": "1",
+                "PIPE_AFFINITY": "0",
+                "PIPE_SCHEDULE": "cohort",
+                "PIPE_COHORT": "2",
+                "PIPE_DYNAMIC": "0",
+                "PIPE_PACK_ACTIVATIONS": "0",
+                "PIPE_RAGGED": "1",
+                "PIPE_SHARDED_PREFILL": "1",
+                "PIPE_CONTINUOUS_EOS": "1",
+                "PIPE_FIXED_REFILLS": "1",
+                "PIPE_TOKEN_DUMP": "@out@/tokens_deepseek",
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-live",
+      "arm": "cohort",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-mesh-replicated",
+      "phase": "deepseek-pipe",
+      "kind": "mesh",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6148",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "18.0"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6148",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "3.9"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "2",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6148",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "4.5"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "3",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6148",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "4.5"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-kv",
+      "arm": "replicated",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-mesh-striped",
+      "phase": "deepseek-pipe",
+      "kind": "mesh",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6156",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "18.0",
+                "--shard-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6156",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "3.9",
+                "--shard-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "2",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6156",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "4.5",
+                "--shard-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "3",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6156",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "4.5",
+                "--shard-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-kv",
+      "arm": "striped",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "deepseek-mesh-packed",
+      "phase": "deepseek-pipe",
+      "kind": "mesh",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "0",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6164",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "18.0",
+                "--shard-kv",
+                "--packed-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "1",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6164",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "3.9",
+                "--shard-kv",
+                "--packed-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "2",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6164",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "4.5",
+                "--shard-kv",
+                "--packed-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/deepseek_mesh_replay.py",
+              "args": [
+                "--model",
+                "@deepseek@",
+                "--rank",
+                "3",
+                "--hosts",
+                "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+                "--port",
+                "6164",
+                "--context",
+                "8192",
+                "--tokens",
+                "12",
+                "--cache-gb",
+                "4.5",
+                "--shard-kv",
+                "--packed-kv"
+              ],
+              "env": {
+                "MESH_DIRECT": ""
+              },
+              "need": [
+                {
+                  "model": "deepseek",
+                  "layers": [
+                    0,
+                    39
+                  ]
+                }
+              ],
+              "after": [],
+              "timeout_s": 1800.0
+            }
+          ]
+        }
+      ],
+      "coupled": true,
+      "group": "deepseek-kv",
+      "arm": "packed",
+      "matched": true,
+      "strict": true
+    },
+    {
+      "id": "dosa-real-index",
+      "phase": "dosa",
+      "kind": "dosa",
+      "jobs": [
+        {
+          "node": "studio",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/dosa_captured_ab.py",
+              "args": [],
+              "env": {},
+              "need": [],
+              "after": [],
+              "timeout_s": 900.0
+            }
+          ]
+        },
+        {
+          "node": "m3",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/dosa_captured_ab.py",
+              "args": [],
+              "env": {},
+              "need": [],
+              "after": [],
+              "timeout_s": 900.0
+            }
+          ]
+        },
+        {
+          "node": "m4a",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/dosa_captured_ab.py",
+              "args": [],
+              "env": {},
+              "need": [],
+              "after": [],
+              "timeout_s": 900.0
+            }
+          ]
+        },
+        {
+          "node": "m4b",
+          "commands": [
+            {
+              "name": "run",
+              "script": "experiments/dosa_captured_ab.py",
+              "args": [],
+              "env": {},
+              "need": [],
+              "after": [],
+              "timeout_s": 900.0
+            }
+          ]
+        }
+      ],
+      "coupled": false,
+      "group": null,
+      "arm": null,
+      "matched": false,
+      "strict": false
+    }
+  ]
+}

@@ -29,5 +29,6 @@ def hook(self, q, w, visible, index_k, T, sh, b0, b1):
 
 Attention._index_block = hook
 llm._prefill(ids, False)
+Path(out).parent.mkdir(parents=True, exist_ok=True)
 np.savez(out, **{f"L{i}_{k}": v for i, d in saved.items() for k, v in d.items()})
 print("saved layers", sorted(saved), {i: d["q"].shape + d["k"].shape for i, d in saved.items()})

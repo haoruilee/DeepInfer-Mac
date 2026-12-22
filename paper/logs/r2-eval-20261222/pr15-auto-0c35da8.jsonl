@@ -1,0 +1,6 @@
+{"capture": "m4-layer2-262144.npz", "arm": "auto_queue0", "dense_mode": ["tiled"], "median_ms": 125.95, "min_ms": 114.54, "max_ms": 138.4, "peak_mib": 2214.3, "exact_ref": true, "exact_truth": true}
+{"capture": "m4-layer2-262144.npz", "arm": "auto_queue1", "dense_mode": ["queued"], "median_ms": 126.33, "min_ms": 118.4, "max_ms": 135.3, "peak_mib": 692.8, "exact_ref": true, "exact_truth": true}
+{"capture": "m4-layer2-393216.npz", "arm": "auto_queue0", "dense_mode": ["tiled"], "median_ms": 202.11, "min_ms": 196.15, "max_ms": 239.67, "peak_mib": 3213.6, "exact_ref": true, "exact_truth": true}
+{"capture": "m4-layer2-393216.npz", "arm": "auto_queue1", "dense_mode": ["queued"], "median_ms": 206.61, "min_ms": 198.49, "max_ms": 220.31, "peak_mib": 1036.8, "exact_ref": true, "exact_truth": true}
+{"capture": "m4-layer2-524288.npz", "arm": "auto_queue0", "dense_mode": ["tiled"], "median_ms": 294.03, "min_ms": 279.67, "max_ms": 297.8, "peak_mib": 4253.6, "exact_ref": true, "exact_truth": true}
+{"capture": "m4-layer2-524288.npz", "arm": "auto_queue1", "dense_mode": ["queued"], "median_ms": 286.94, "min_ms": 278.49, "max_ms": 292.37, "peak_mib": 1380.8, "exact_ref": true, "exact_truth": true}

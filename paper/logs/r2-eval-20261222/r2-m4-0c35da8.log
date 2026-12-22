@@ -1,0 +1,43 @@
+SAVED 42 records to /Users/harvey/DeepInfer-Mac/paper/logs/r2-eval-20261222/r2-m4-0c35da8.jsonl
+pr22_bands_full        m3-layer2-32768.npz                  default              med=  14.90ms [ 14.43.. 17.53] peak=  282.2MiB exact=True/True
+pr22_bands_full        m3-layer2-32768.npz                  scan4                med=  14.71ms [ 14.39.. 15.02] peak=  282.2MiB exact=True/True
+pr22_bands_full        m3-layer2-32768.npz                  bands                med=  14.59ms [ 14.37.. 15.08] peak=  282.2MiB exact=True/True
+pr22_bands_radix       m3-layer2-32768.npz                  default              med=   0.57ms [  0.57..  0.58] peak=   15.7MiB exact=True/None
+pr22_bands_radix       m3-layer2-32768.npz                  scan4                med=   0.51ms [  0.50..  0.51] peak=   15.7MiB exact=True/None
+pr22_bands_radix       m3-layer2-32768.npz                  bands                med=   0.49ms [  0.49..  0.50] peak=   15.7MiB exact=True/None
+pr22_bands_full        m4-layer2-262144.npz                 default              med= 116.02ms [114.05..128.41] peak= 2215.2MiB exact=True/True
+pr22_bands_full        m4-layer2-262144.npz                 scan4                med= 115.26ms [114.26..116.15] peak= 2215.2MiB exact=True/True
+pr22_bands_full        m4-layer2-262144.npz                 bands                med= 114.64ms [112.12..117.31] peak= 2215.2MiB exact=True/True
+pr22_bands_radix       m4-layer2-262144.npz                 default              med=   3.31ms [  3.22..  3.39] peak=   99.6MiB exact=True/None
+pr22_bands_radix       m4-layer2-262144.npz                 scan4                med=   2.84ms [  2.69..  3.11] peak=   99.6MiB exact=True/None
+pr22_bands_radix       m4-layer2-262144.npz                 bands                med=   2.34ms [  2.14..  2.47] peak=   99.7MiB exact=True/None
+pr22_bands_full        m4-layer2-393216-coherent16.npz      default              med=  11.84ms [ 11.66.. 12.97] peak=  253.4MiB exact=True/True
+pr22_bands_full        m4-layer2-393216-coherent16.npz      scan4                med=  11.57ms [ 11.42.. 12.00] peak=  253.4MiB exact=True/True
+pr22_bands_full        m4-layer2-393216-coherent16.npz      bands                med=  11.43ms [ 11.15.. 11.61] peak=  253.4MiB exact=True/True
+pr22_bands_radix       m4-layer2-393216-coherent16.npz      default              med=   1.17ms [  1.14..  1.24] peak=   54.3MiB exact=True/None
+pr22_bands_radix       m4-layer2-393216-coherent16.npz      scan4                med=   0.87ms [  0.84..  0.93] peak=   54.3MiB exact=True/None
+pr22_bands_radix       m4-layer2-393216-coherent16.npz      bands                med=   0.71ms [  0.68..  0.73] peak=   54.3MiB exact=True/None
+pr22_bands_full        m4-layer2-524288.npz                 default              med= 244.23ms [239.21..270.80] peak= 4253.7MiB exact=True/True
+pr22_bands_full        m4-layer2-524288.npz                 scan4                med= 239.04ms [232.71..253.92] peak= 4253.7MiB exact=True/True
+pr22_bands_full        m4-layer2-524288.npz                 bands                med= 236.05ms [227.62..250.17] peak= 4253.7MiB exact=True/True
+pr22_bands_radix       m4-layer2-524288.npz                 default              med=   6.33ms [  6.08..  6.66] peak=  195.6MiB exact=True/None
+pr22_bands_radix       m4-layer2-524288.npz                 scan4                med=   5.31ms [  5.12..  5.69] peak=  195.7MiB exact=True/None
+pr22_bands_radix       m4-layer2-524288.npz                 bands                med=   3.70ms [  3.62..  3.76] peak=  195.7MiB exact=True/None
+pr15_indexer_queue     m4-layer2-262144.npz                 queue_0              med= 118.70ms [116.73..121.33] peak= 2214.2MiB exact=True/True
+pr15_indexer_queue     m4-layer2-262144.npz                 queue_1              med= 116.88ms [114.87..122.62] peak= 2214.2MiB exact=True/True
+pr15_indexer_queue     m4-layer2-393216.npz                 queue_0              med= 177.47ms [173.91..184.58] peak= 3213.6MiB exact=True/True
+pr15_indexer_queue     m4-layer2-393216.npz                 queue_1              med= 178.53ms [173.15..187.07] peak= 3213.6MiB exact=True/True
+pr15_indexer_queue     m4-layer2-524288.npz                 queue_0              med= 238.13ms [235.65..250.95] peak= 4253.6MiB exact=True/True
+pr15_indexer_queue     m4-layer2-524288.npz                 queue_1              med= 240.48ms [234.27..245.72] peak= 4253.6MiB exact=True/True
+dosa_pp_token          m4-layer2-262144.npz                 tiled                med= 121.42ms [116.00..127.01] peak= 2214.2MiB approx=False eng=None tokR=1.0000 blkR=1.0000 lb=None
+dosa_pp_token          m4-layer2-262144.npz                 dosa_pp              med=  63.43ms [ 57.91.. 65.22] peak=  325.1MiB approx=True eng=None tokR=0.9790 blkR=1.0000 lb=None
+dosa_pp_token          m4-layer2-393216.npz                 tiled                med= 178.15ms [173.70..201.92] peak= 3213.6MiB approx=False eng=None tokR=1.0000 blkR=1.0000 lb=None
+dosa_pp_token          m4-layer2-393216.npz                 dosa_pp              med=  67.78ms [ 62.65.. 78.43] peak=  393.1MiB approx=True eng=None tokR=0.9683 blkR=1.0000 lb=None
+dosa_pp_token          m4-layer2-393216-coherent16.npz      tiled                med=  16.38ms [ 13.56.. 17.40] peak=  252.4MiB approx=False eng=None tokR=1.0000 blkR=1.0000 lb=None
+dosa_pp_token          m4-layer2-393216-coherent16.npz      dosa_pp              med=   8.77ms [  6.42..  9.17] peak=   72.3MiB approx=True eng=None tokR=0.9810 blkR=1.0000 lb=None
+dosa_pp_token          m4-layer2-524288.npz                 tiled                med= 235.10ms [231.89..241.06] peak= 4253.6MiB approx=False eng=None tokR=1.0000 blkR=1.0000 lb=None
+dosa_pp_token          m4-layer2-524288.npz                 dosa_pp              med=  75.32ms [ 68.57.. 81.52] peak=  446.1MiB approx=True eng=None tokR=0.9638 blkR=1.0000 lb=None
+dosa_pp_l20_batched    m4-layer2-262144.npz(as_L20_geom)    exact_tiled_l20      med= 117.88ms [115.76..121.56] peak= 2230.7MiB approx=False eng=None tokR=1.0000 blkR=1.0000 lb=True
+dosa_pp_l20_batched    m4-layer2-262144.npz(as_L20_geom)    dosa_pp_l20_batched  med= 121.21ms [117.50..127.98] peak=  333.6MiB approx=True eng=gpu_batched_bitpack_mma tokR=0.9879 blkR=0.9594 lb=True
+dosa_pp_l20_batched    m4-layer2-524288.npz(as_L20_geom)    exact_tiled_l20      med= 239.54ms [233.56..242.16] peak= 4260.1MiB approx=False eng=None tokR=1.0000 blkR=1.0000 lb=True
+dosa_pp_l20_batched    m4-layer2-524288.npz(as_L20_geom)    dosa_pp_l20_batched  med= 156.48ms [146.94..169.69] peak=  454.6MiB approx=True eng=gpu_batched_bitpack_mma tokR=0.9776 blkR=0.9433 lb=True
