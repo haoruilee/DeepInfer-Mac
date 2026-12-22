@@ -18,7 +18,7 @@ import time
 from uuid import uuid4
 
 from .plan import ROOT, EXAMPLE, PHASES, PROFILES, build_plan, load_config
-from .report import pipeline_tokens, read_job, successes, write_report
+from .report import command_cache_gib, pipeline_tokens, read_job, successes, write_report
 
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
        "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3"]
@@ -54,6 +54,11 @@ def needs(job, info):
         return [info.get("reason", "inventory unavailable")]
     reasons = []
     for cmd in job["commands"]:
+        budget = command_cache_gib(cmd)
+        if (budget is not None and info.get("memory_bytes") and budget >= info["memory_bytes"]/2**30
+                and cmd.get("script") in ("scripts/batch_pipe.py", "scripts/qwen_slab_engine.py",
+                                          "experiments/deepseek_mesh_replay.py")):
+            reasons.append(f"{cmd['name']}: {budget:g} GiB cache leaves no RAM for the model or OS")
         for req in cmd["need"]:
             if "package" in req:
                 if not info["packages"].get(req["package"]):
@@ -374,6 +379,7 @@ def main():
                     blocked.append((case["id"], n, "; ".join(reasons)))
         for item in blocked:
             print("%s / %s: %s" % item)
+        write_report(path)
         print(f"{len(selected)} selected cases; {len(blocked)} jobs blocked.")
         return int(bool(blocked))
     ok=True
