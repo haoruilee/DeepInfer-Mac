@@ -316,6 +316,40 @@ def test_yoco_skipped_source_preserves_cache_and_logits(tmp_path, monkeypatch):
     llm.close()
 
 
+def test_base_m2_dense_tile_evaluation(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    # Scale down the key tile so the threshold cases fit on small devices.
+    kt = 128
+    monkeypatch.setattr(flash, "SLC_KEY_TILE", kt)
+    rng = np.random.default_rng(42)
+
+    def sample(shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q = sample((flash.SLAB_QUERIES, 32, 128))
+    w = sample((flash.SLAB_QUERIES, 32))
+    keys = sample((8 * kt + 1, 128))
+    evaluate = mx.eval
+    evaluated = []
+
+    def record(tile):
+        evaluated.append(tile.shape)
+        evaluate(tile)
+
+    monkeypatch.setattr(mx, "eval", record)
+    for width, count in [(8 * kt - 1, 0), (8 * kt, 7), (8 * kt + 1, 8)]:
+        evaluated.clear()
+        monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M2 Pro"})
+        expected = flash._dense_slc_scores(q, w, keys[:width], kt)
+        evaluate(expected)
+        assert not evaluated
+        monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M2"})
+        actual = flash._dense_slc_scores(q, w, keys[:width], kt)
+        assert evaluated == [(len(q), kt)] * count
+        np.testing.assert_array_equal(np.asarray(actual.view(mx.uint16)), np.asarray(expected.view(mx.uint16)))
+
+
 def test_long_slab_dispatch_preserves_topk(monkeypatch):
     monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "131072")
     a = _tiny_indexer_args()

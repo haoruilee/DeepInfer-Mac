@@ -2980,10 +2980,19 @@ def _dense_slc_scores(
             output_shapes=[(1, nb * 8)], output_dtypes=[mx.bfloat16])[0][:, :T_s]
     if T_s <= kt:
         return index_head_sum(mx.einsum("lhd,td->lht", q, k_slab), w)
+    # Bound live GEMM intermediates on long base M2 prefills.
+    eval_tiles = (
+        q.shape == (SLAB_QUERIES, 32, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and kt == SLC_KEY_TILE and T_s >= 8 * kt
+        and mx.device_info().get("device_name") == "Apple M2"
+    )
     parts = []
     for t0 in range(0, T_s, kt):
         t1 = min(T_s, t0 + kt)
         parts.append(index_head_sum(mx.einsum("lhd,td->lht", q, k_slab[t0:t1]), w))
+        if eval_tiles and t1 < T_s:
+            mx.eval(parts[-1])
     return mx.concatenate(parts, axis=-1)
 
 
