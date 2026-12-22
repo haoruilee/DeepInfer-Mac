@@ -48,6 +48,9 @@ DEFAULT_MR = 4096
 DEFAULT_TAIL_RHO = 0.02
 DEFAULT_HIST_BINS = 512
 DEFAULT_SEED_KEY = 2027
+DEFAULT_SEED_VOTE_WINDOW = 1536
+DEFAULT_ADAPT_MIX_MARGIN = 0.002
+FP8_E4M3_MAX = 448.0
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,11 @@ class DoSAPPConfig:
     scan_chunk_keys: int = 65536
     probe_seed: int = DEFAULT_SEED_KEY
     l20_block_target: int = 2048
+    dynamic_seed: bool = True
+    seed_vote_window: int = DEFAULT_SEED_VOTE_WINDOW
+    adapt_mix: bool = False
+    adapt_mix_margin: float = DEFAULT_ADAPT_MIX_MARGIN
+    fp8_scan: bool = False
 
     @classmethod
     def from_env(cls, mode_override: str | None = None, topk: int = 512) -> "DoSAPPConfig":
@@ -91,7 +99,112 @@ class DoSAPPConfig:
             scan_chunk_keys=max(1024, int(os.environ.get("DEEPINFER_DOSA_PP_SCAN_CHUNK", "65536"))),
             probe_seed=int(os.environ.get("DEEPINFER_DOSA_PP_SEED", str(DEFAULT_SEED_KEY))),
             l20_block_target=max(256, int(os.environ.get("DEEPINFER_DOSA_PP_L20_BLOCKS", "2048"))),
+            dynamic_seed=os.environ.get("DEEPINFER_DOSA_PP_DYN_SEED", "1").strip().lower() not in ("0", "false", "no", "off"),
+            seed_vote_window=max(1, int(os.environ.get("DEEPINFER_DOSA_PP_VOTE_WINDOW", str(DEFAULT_SEED_VOTE_WINDOW)))),
+            adapt_mix=os.environ.get("DEEPINFER_DOSA_PP_ADAPT_MIX", "0").strip().lower() in ("1", "true", "yes", "on"),
+            adapt_mix_margin=max(0.0, float(os.environ.get("DEEPINFER_DOSA_PP_ADAPT_MARGIN", str(DEFAULT_ADAPT_MIX_MARGIN)))),
+            fp8_scan=os.environ.get("DEEPINFER_DOSA_PP_FP8_SCAN", "0").strip().lower() in ("1", "true", "yes", "on"),
         )
+
+
+def pool_seed_votes(
+    votes_list: list,
+    seed_s: int,
+    valid_len: int,
+) -> np.ndarray:
+    """TP-ready Appendix A dynamic seed voter.
+
+    Pools winning key vote counts across any combination of per-rank vote dicts
+    (`{key_id: count}`) and 1D/2D `int32` winner arrays strictly inside `[0, valid_len)`.
+    Picks the top `seed_s` most frequent keys (ties broken by smaller key index),
+    padding with the earliest remaining non-voted prefix keys if fewer than `seed_s`
+    distinct keys have votes. Returns a strictly ascending `int32` array.
+    """
+    eff_s = max(0, min(int(seed_s), int(valid_len)))
+    if eff_s == 0 or valid_len <= 0:
+        return np.empty(0, dtype=np.int32)
+    counts = np.zeros((int(valid_len),), dtype=np.int64)
+    for item in votes_list or ():
+        if isinstance(item, dict):
+            for k, c in item.items():
+                ki = int(k)
+                if 0 <= ki < valid_len and c > 0:
+                    counts[ki] += int(c)
+        else:
+            arr = np.asarray(item, dtype=np.int64).ravel()
+            if arr.size == 0:
+                continue
+            valid = arr[(arr >= 0) & (arr < valid_len)]
+            if valid.size > 0:
+                np.add.at(counts, valid, 1)
+    voted = np.flatnonzero(counts > 0).astype(np.int32)
+    if voted.size > 0:
+        order = np.lexsort((voted, -counts[voted]))
+        ranked = voted[order][:eff_s]
+    else:
+        ranked = np.empty(0, dtype=np.int32)
+    if ranked.size < eff_s:
+        need = eff_s - int(ranked.size)
+        chosen = np.zeros((int(valid_len),), dtype=bool)
+        if ranked.size > 0:
+            chosen[ranked] = True
+        fill = np.flatnonzero(~chosen)[:need].astype(np.int32)
+        ranked = np.concatenate([ranked, fill]) if ranked.size > 0 else fill
+    return np.sort(ranked).astype(np.int32)
+
+
+def quantize_fp8_e4m3_np(x: np.ndarray) -> tuple[np.ndarray, float]:
+    """Emulate Appendix A FP8 E4M3-scaled direction quantization (`max finite = 448.0`).
+
+    Uses `gamma = max(|x|) / 448.0` (`1.0` if all zeros) and rounds `x / gamma` onto
+    the exact IEEE-like E4M3 grid (4 exponent bits, 3 mantissa bits, subnormals `2^-9 * m`,
+    normals `2^(e-7) * (1 + m/8)` for finite values `<= 448.0`).
+    Returns `(q_e4m3_f32_unscaled, gamma)` such that `x ≈ gamma * q_e4m3`.
+    """
+    arr = np.asarray(x, dtype=np.float32)
+    if arr.size == 0:
+        return arr.copy(), 1.0
+    amax = float(np.max(np.abs(arr)))
+    if not np.isfinite(amax) or amax == 0.0:
+        return np.zeros_like(arr, dtype=np.float32), 1.0
+    gamma = amax / FP8_E4M3_MAX
+    y = np.clip(arr / gamma, -FP8_E4M3_MAX, FP8_E4M3_MAX)
+    sign = np.sign(y)
+    ay = np.abs(y)
+    # Normal threshold: 2^-6 = 0.015625; subnormal step: 2^-9 = 1/512.
+    sub_step = np.float32(2.0 ** -9)
+    normal_mask = ay >= np.float32(2.0 ** -6)
+    q = np.zeros_like(ay, dtype=np.float32)
+    if np.any(~normal_mask):
+        q[~normal_mask] = np.round(ay[~normal_mask] / sub_step) * sub_step
+    if np.any(normal_mask):
+        vals = ay[normal_mask]
+        exp = np.floor(np.log2(vals))
+        step = np.exp2(exp - 3.0)
+        q[normal_mask] = np.minimum(np.float32(FP8_E4M3_MAX), np.round(vals / step) * step)
+    return (sign * q).astype(np.float32), float(gamma)
+
+
+def quantize_fp8_e4m3_mlx(x: mx.array) -> tuple[mx.array, mx.array]:
+    """Row-wise FP8 E4M3-scaled direction emulation on GPU (`gamma` shape `[..., 1]`).
+
+    Returns `(q_e4m3_bf16, gamma_f32)` such that `x ≈ gamma * q_e4m3`.
+    """
+    xf = x.astype(mx.float32)
+    amax = mx.max(mx.abs(xf), axis=-1, keepdims=True)
+    gamma = mx.where(amax > 0.0, amax / FP8_E4M3_MAX, 1.0)
+    y = mx.clip(xf / gamma, -FP8_E4M3_MAX, FP8_E4M3_MAX)
+    sign = mx.where(y < 0.0, -1.0, mx.where(y > 0.0, 1.0, 0.0))
+    ay = mx.abs(y)
+    sub_step = mx.array(2.0 ** -9, dtype=mx.float32)
+    norm_min = mx.array(2.0 ** -6, dtype=mx.float32)
+    q_sub = mx.round(ay / sub_step) * sub_step
+    safe_ay = mx.maximum(ay, norm_min)
+    exp = mx.floor(mx.log2(safe_ay))
+    step = mx.power(mx.array(2.0, dtype=mx.float32), exp - 3.0)
+    q_norm = mx.minimum(mx.round(safe_ay / step) * step, FP8_E4M3_MAX)
+    q = sign * mx.where(ay >= norm_min, q_norm, q_sub)
+    return q.astype(mx.bfloat16), gamma
 
 
 def _uint32_uniforms(n: int, seed: int = DEFAULT_SEED_KEY) -> np.ndarray:
@@ -481,6 +594,66 @@ def _exact_rerank_group_bf16(
     return sc
 
 
+def update_adapt_mix(
+    n_global_used: int,
+    rescue_by_global_rate: float,
+    rescue_by_local_rate: float,
+    margin: float = DEFAULT_ADAPT_MIX_MARGIN,
+) -> int:
+    """Section 7 adaptive 2G/2L mix controller with hysteresis and `{1, 2, 3}` clamp."""
+    cur = max(1, min(3, int(n_global_used)))
+    m = max(0.0, float(margin))
+    if float(rescue_by_local_rate) > float(rescue_by_global_rate) + m:
+        return max(1, cur - 1)
+    if float(rescue_by_global_rate) > float(rescue_by_local_rate) + m:
+        return min(3, cur + 1)
+    return cur
+
+
+def _resolve_dosa_pp_runtime(
+    cfg: DoSAPPConfig,
+    n_keys: int,
+    common_all: int,
+    comp_state,
+    layer_id: int,
+) -> tuple[int, np.ndarray | None, bool, int]:
+    """Resolve `(n_global_used, seed_ids_np, is_dynamic, seed_vote_queries)`."""
+    if (
+        cfg.adapt_mix
+        and comp_state is not None
+        and layer_id >= 0
+        and hasattr(comp_state, "get_dosa_pp_n_global")
+    ):
+        n_global_used = max(1, min(3, int(comp_state.get_dosa_pp_n_global(layer_id, default=cfg.n_global))))
+    else:
+        n_global_used = max(0, min(DEFAULT_GROUP_SIZE, int(cfg.n_global)))
+
+    seed_n = min(cfg.seed_s, n_keys, max(0, common_all))
+    seed_ids_np: np.ndarray | None = None
+    is_dynamic = False
+    seed_vote_queries = 0
+    if (
+        cfg.dynamic_seed
+        and comp_state is not None
+        and layer_id >= 0
+        and hasattr(comp_state, "get_dosa_pp_seed_votes")
+    ):
+        votes = comp_state.get_dosa_pp_seed_votes(layer_id, valid_len=None)
+        if votes:
+            for item in votes:
+                if isinstance(item, dict):
+                    seed_vote_queries += 1
+                else:
+                    arr = np.asarray(item)
+                    seed_vote_queries += int(arr.shape[0]) if arr.ndim >= 2 else (1 if arr.size > 0 else 0)
+            pooled = pool_seed_votes(votes, seed_n, common_all)
+            if pooled.size > 0:
+                seed_ids_np = pooled
+                prefix = np.arange(min(seed_n, n_keys), dtype=np.int32)
+                is_dynamic = not np.array_equal(pooled, prefix)
+    return n_global_used, seed_ids_np, is_dynamic, seed_vote_queries
+
+
 def _batched_fold_and_bitpack(
     q_bf: mx.array,
     w_bf: mx.array,
@@ -490,22 +663,40 @@ def _batched_fold_and_bitpack(
     *,
     seed_n: int,
     seed_score_len: int | None = None,
+    seed_ids_np: np.ndarray | None = None,
+    seed_score_ids_np: np.ndarray | None = None,
+    n_global_used: int | None = None,
 ):
     """Shared single-pass GPU query folding, quantile cutoffs, 1-dot BF16 MMA scan,
     and SIMD-ballot bitpacking used by both `dosa_pp_topk` and `dosa_pp_l20_dual_topk`.
 
-    Also computes exact BF16 seed scores `k_bf[:seed_score_len]` in the same GPU eval.
+    Supports both static prefix seeds (`seed_ids_np is None` or equal to `0..seed_n-1`)
+    and Appendix A dynamic non-contiguous seeds (zero physical shuffle of `index_k`,
+    bitmask-cleared so zero keys are duplicated), plus optional FP8 E4M3 direction
+    emulation (`cfg.fp8_scan=True`) with `gamma` folded into `theta_r / gamma`.
     """
     R, _, D = q_bf.shape
     T = int(k_bf.shape[0])
     s_len = seed_n if seed_score_len is None else min(T, max(seed_n, int(seed_score_len)))
     common_all = min(T, int(host_vis.min()))
-    scan_n = common_all - seed_n
+    eff_n_global = max(
+        0, min(DEFAULT_GROUP_SIZE, cfg.n_global if n_global_used is None else int(n_global_used))
+    )
+    is_dynamic = (
+        seed_ids_np is not None
+        and seed_ids_np.size > 0
+        and (
+            seed_ids_np.shape[0] != seed_n
+            or not np.array_equal(seed_ids_np, np.arange(seed_n, dtype=np.int32))
+        )
+    )
+    scan_base = 0 if is_dynamic else seed_n
+    scan_n = common_all - scan_base
     n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
 
     pos_in_g = np.arange(R, dtype=np.int32) % DEFAULT_GROUP_SIZE
-    global_idx_arr = np.flatnonzero(pos_in_g < cfg.n_global).astype(np.int32)
-    local_idx_arr = np.flatnonzero(pos_in_g >= cfg.n_global).astype(np.int32)
+    global_idx_arr = np.flatnonzero(pos_in_g < eff_n_global).astype(np.int32)
+    local_idx_arr = np.flatnonzero(pos_in_g >= eff_n_global).astype(np.int32)
 
     g_probes = global_probe_indices(T, common_all, ma=cfg.ma)
     segs, seg_probes = local_stratified_probes(
@@ -578,13 +769,18 @@ def _batched_fold_and_bitpack(
         qg_act_bf = qg_all_bf
         ql_act_segs_bf = ql_all_segs_bf
 
-    mr_idx = seed_n + global_probe_indices(scan_n, scan_n, ma=cfg.mr)
+    mr_idx = scan_base + global_probe_indices(scan_n, scan_n, ma=cfg.mr)
     k_mr_bf = k_bf[mx.array(mr_idx, dtype=mx.int32)]
     th_g_mx = None
+    qg_scan_bf = qg_act_bf
     if act_global_rows.size > 0:
         mr_sg = (qg_act_bf @ k_mr_bf.T).astype(mx.float32)
         th_g_mx = _order_stat_cutoffs_mlx(mr_sg, cfg.target_b, scan_n)
+        if cfg.fp8_scan:
+            qg_scan_bf, gamma_g = quantize_fp8_e4m3_mlx(qg_act_bf)
+            th_g_mx = th_g_mx / gamma_g[:, 0]
     th_l_mx = None
+    ql_scan_segs_bf = ql_act_segs_bf
     if act_local_rows.size > 0:
         mr_sl_parts = []
         for b, (lo, hi) in enumerate(segs):
@@ -594,18 +790,29 @@ def _batched_fold_and_bitpack(
                 mr_sl_parts.append((ql_act_segs_bf[b] @ kb_bf.T).astype(mx.float32))
         mr_sl = mr_sl_parts[0] if len(mr_sl_parts) == 1 else mx.concatenate(mr_sl_parts, axis=1)
         th_l_mx = _order_stat_cutoffs_mlx(mr_sl, cfg.target_b, scan_n)
+        if cfg.fp8_scan:
+            ql_cat = mx.concatenate(ql_act_segs_bf, axis=1)
+            ql_cat_q, gamma_l = quantize_fp8_e4m3_mlx(ql_cat)
+            ql_scan_segs_bf = [ql_cat_q[:, b * D : (b + 1) * D] for b in range(cfg.n_segments)]
+            th_l_mx = th_l_mx / gamma_l[:, 0]
 
     total_words = (scan_n + 31) // 32
     chunk_sz = max(1024, (cfg.scan_chunk_keys // 32) * 32)
     g_bits_chunks = []
     l_bits_chunks = []
-    all_seed_sc = index_head_sum(mx.einsum("lhd,td->lht", q_bf, k_bf[:s_len]), w_bf)
+    if seed_score_ids_np is not None:
+        k_seed_sc = k_bf[mx.array(seed_score_ids_np, dtype=mx.int32)]
+    elif is_dynamic:
+        k_seed_sc = k_bf[mx.array(seed_ids_np, dtype=mx.int32)]
+    else:
+        k_seed_sc = k_bf[:s_len]
+    all_seed_sc = index_head_sum(mx.einsum("lhd,td->lht", q_bf, k_seed_sc), w_bf)
 
-    for c0 in range(seed_n, common_all, chunk_sz):
+    for c0 in range(scan_base, common_all, chunk_sz):
         c1 = min(common_all, c0 + chunk_sz)
         kc = k_bf[c0:c1]
         if act_global_rows.size > 0:
-            g_bits_chunks.append(_bitpack_chunk_bf16(qg_act_bf @ kc.T, th_g_mx))
+            g_bits_chunks.append(_bitpack_chunk_bf16(qg_scan_bf @ kc.T, th_g_mx))
         if act_local_rows.size > 0:
             sl_parts = []
             for b, (lo, hi) in enumerate(segs):
@@ -613,7 +820,7 @@ def _batched_fold_and_bitpack(
                 s1 = min(c1, hi)
                 if s1 <= s0:
                     continue
-                sl_parts.append(ql_act_segs_bf[b] @ kc[s0 - c0 : s1 - c0].T)
+                sl_parts.append(ql_scan_segs_bf[b] @ kc[s0 - c0 : s1 - c0].T)
             sl_bf = sl_parts[0] if len(sl_parts) == 1 else mx.concatenate(sl_parts, axis=1)
             l_bits_chunks.append(_bitpack_chunk_bf16(sl_bf, th_l_mx))
 
@@ -648,18 +855,36 @@ def _batched_fold_and_bitpack(
     if l_bits_all is not None:
         row_words[act_local_rows] = np.asarray(l_bits_all)[:, :total_words]
 
+    # Dynamic seed: clear seed IDs from scanned bitsets with bitwise_and.at (handles shared uint32 words).
+    if is_dynamic and seed_ids_np is not None and total_words > 0:
+        valid_s = seed_ids_np[(seed_ids_np >= 0) & (seed_ids_np < common_all)]
+        if valid_s.size > 0:
+            seed_clear = np.full((total_words,), np.uint32(0xFFFFFFFF), dtype=np.uint32)
+            np.bitwise_and.at(
+                seed_clear,
+                valid_s >> 5,
+                ~(np.uint32(1) << (valid_s & 31).astype(np.uint32)),
+            )
+            row_words &= seed_clear[None, :]
+
     per_row_props: dict[int, np.ndarray | None] = {}
     group_unions: list[np.ndarray] = []
     group_cands: list[np.ndarray] = []
+    g_or_by_group: list[np.ndarray] = []
+    l_or_by_group: list[np.ndarray] = []
     for g in range(n_groups):
         if group_escalate[g]:
             group_unions.append(np.empty(0, dtype=np.int32))
             group_cands.append(np.empty(0, dtype=np.int32))
+            g_or_by_group.append(np.zeros((total_words,), dtype=np.uint32))
+            l_or_by_group.append(np.zeros((total_words,), dtype=np.uint32))
             continue
         g0 = g * DEFAULT_GROUP_SIZE
         g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
         rows_g = row_words[g0:g1]
         counts = _popcount_u32_rows(rows_g)
+        g_or_w = np.zeros((total_words,), dtype=np.uint32)
+        l_or_w = np.zeros((total_words,), dtype=np.uint32)
         if np.any(counts > cfg.c_max):
             or_words = np.zeros((total_words,), dtype=np.uint32)
             for off in range(g1 - g0):
@@ -667,16 +892,27 @@ def _batched_fold_and_bitpack(
                 if counts[off] > cfg.c_max:
                     rel = _unpack_bits_u32(rows_g[off], scan_n)
                     rel = regular_interval_thin(rel, cfg.c_max)
-                    or_words |= _pack_ids_u32(rel, total_words)
-                    per_row_props[r] = rel + seed_n
+                    w_r = _pack_ids_u32(rel, total_words)
+                    per_row_props[r] = rel + scan_base
                 else:
-                    or_words |= rows_g[off]
+                    w_r = rows_g[off]
                     per_row_props[r] = None
+                or_words |= w_r
+                if off < eff_n_global:
+                    g_or_w |= w_r
+                else:
+                    l_or_w |= w_r
         else:
             or_words = np.bitwise_or.reduce(rows_g, axis=0)
             for off in range(g1 - g0):
                 per_row_props[g0 + off] = None
-        union_ids = _unpack_bits_u32(or_words, scan_n) + seed_n
+                if off < eff_n_global:
+                    g_or_w |= rows_g[off]
+                else:
+                    l_or_w |= rows_g[off]
+        g_or_by_group.append(g_or_w)
+        l_or_by_group.append(l_or_w)
+        union_ids = _unpack_bits_u32(or_words, scan_n) + scan_base
         group_unions.append(union_ids)
         max_vis_g = min(T, int(host_vis[g0:g1].max()))
         if max_vis_g > common_all:
@@ -695,6 +931,9 @@ def _batched_fold_and_bitpack(
         probe_recalls,
         group_escalate,
         common_all,
+        scan_base,
+        g_or_by_group,
+        l_or_by_group,
     )
 
 
@@ -709,6 +948,10 @@ def _dosa_pp_topk_batched(
     exact_fallback: Callable[[mx.array, mx.array, mx.array, mx.array, int], mx.array] | None,
     select: Callable[[mx.array, mx.array, int], mx.array],
     profile: dict | None,
+    *,
+    comp_state=None,
+    layer_id: int = -1,
+    record_votes: bool = True,
 ) -> mx.array:
     """Single-pass GPU-native batched DoSA++ for Apple Silicon unified memory.
 
@@ -721,6 +964,12 @@ def _dosa_pp_topk_batched(
     R = int(q_bf.shape[0])
     T = int(k_bf.shape[0])
     seed_n = min(cfg.seed_s, T)
+    common_all_pre = min(T, int(host_vis.min()))
+    n_global_used, seed_ids_np, is_dynamic, seed_vote_queries = _resolve_dosa_pp_runtime(
+        cfg, T, common_all_pre, comp_state, layer_id
+    )
+    active_seed_ids = seed_ids_np if is_dynamic and seed_ids_np is not None else np.arange(seed_n, dtype=np.int32)
+    seed_id_set = set(int(x) for x in active_seed_ids.tolist())
     n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
 
     (
@@ -732,7 +981,19 @@ def _dosa_pp_topk_batched(
         probe_recalls,
         group_escalate,
         common_all,
-    ) = _batched_fold_and_bitpack(q_bf, w_bf, k_bf, host_vis, cfg, seed_n=seed_n)
+        scan_base,
+        g_or_by_group,
+        l_or_by_group,
+    ) = _batched_fold_and_bitpack(
+        q_bf,
+        w_bf,
+        k_bf,
+        host_vis,
+        cfg,
+        seed_n=seed_n,
+        seed_ids_np=seed_ids_np if is_dynamic else None,
+        n_global_used=n_global_used,
+    )
 
     # 5. Exact rerank of each group's shared union U in micro-batches (low peak memory + fast BF16 MMA!),
     #    then run ONE batched `radix_topk_sorted` across all non-escalated rows!
@@ -740,6 +1001,9 @@ def _dosa_pp_topk_batched(
     outs_by_group: dict[int, mx.array] = {}
     escalated = int(group_escalate.sum())
     rescue_sum = 0.0
+    rescue_g_sum = 0.0
+    rescue_l_sum = 0.0
+    overlap_sum = 0.0
     rescue_cnt = 0
     union_sizes = [int(group_unions[g].shape[0]) for g in non_esc_groups]
 
@@ -768,7 +1032,6 @@ def _dosa_pp_topk_batched(
         active_all_ids = []
         sc_rows_list = []
         neg_inf = mx.array(-float("inf"), dtype=mx.bfloat16)
-        seed_arange = np.arange(seed_n, dtype=np.int32)
         for g in non_esc_groups:
             g0 = g * DEFAULT_GROUP_SIZE
             g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
@@ -778,13 +1041,22 @@ def _dosa_pp_topk_batched(
             if c_np.size > 0:
                 u_g = cand_sc_map[g]
                 pad_n = max_cand - int(c_np.shape[0])
-                if pad_n > 0:
-                    u_g = mx.concatenate([u_g, mx.broadcast_to(neg_inf, (G, pad_n))], axis=1)
-                row_sc = mx.concatenate([s_g, u_g], axis=1)
-                full_ids = np.concatenate([seed_arange, c_np])
+                if is_dynamic:
+                    # Reorder merged (seed_ids, c_np) strictly ascending so radix tie-break matches exact global IDs.
+                    full_ids = np.concatenate([active_seed_ids, c_np])
+                    order_ids = np.argsort(full_ids, kind="stable")
+                    full_ids = full_ids[order_ids]
+                    row_sc = mx.take(mx.concatenate([s_g, u_g], axis=1), mx.array(order_ids, dtype=mx.int32), axis=1)
+                    if pad_n > 0:
+                        row_sc = mx.concatenate([row_sc, mx.broadcast_to(neg_inf, (G, pad_n))], axis=1)
+                else:
+                    if pad_n > 0:
+                        u_g = mx.concatenate([u_g, mx.broadcast_to(neg_inf, (G, pad_n))], axis=1)
+                    row_sc = mx.concatenate([s_g, u_g], axis=1)
+                    full_ids = np.concatenate([active_seed_ids, c_np])
             else:
                 row_sc = mx.concatenate([s_g, mx.broadcast_to(neg_inf, (G, max_cand))], axis=1) if max_cand > 0 else s_g
-                full_ids = seed_arange
+                full_ids = active_seed_ids
             sc_rows_list.append(row_sc)
             active_all_ids.append(full_ids)
             vis_np = host_vis[g0:g1]
@@ -807,23 +1079,44 @@ def _dosa_pp_topk_batched(
             global_ids[valid] = full_ids[pos_g[valid]]
             outs_by_group[g] = mx.array(global_ids, dtype=mx.int32)
 
+            g_or_w = g_or_by_group[g]
+            l_or_w = l_or_by_group[g]
             for off in range(G):
                 r = g0 + off
                 winners = global_ids[off]
                 denom = max(1, int((winners >= 0).sum()))
-                cand_w = winners[(winners >= seed_n) & (winners < common_all)]
+                ov = sum(1 for x in winners if x >= 0 and int(x) in seed_id_set)
+                overlap_sum += ov / denom
+                if is_dynamic:
+                    cand_w = np.array(
+                        [x for x in winners if x >= 0 and x < common_all and int(x) not in seed_id_set],
+                        dtype=np.int32,
+                    )
+                else:
+                    cand_w = winners[(winners >= seed_n) & (winners < common_all)]
+                rescued = 0
+                rescued_g = 0
+                rescued_l = 0
                 if cand_w.size > 0:
                     prop_r = per_row_props[r]
                     if prop_r is not None:
                         own_set = set(int(x) for x in prop_r)
-                        rescued = sum(1 for x in cand_w if int(x) not in own_set)
+                        resc_ids = np.array([x for x in cand_w if int(x) not in own_set], dtype=np.int32)
                     else:
-                        rel_w = cand_w - seed_n
+                        rel_w = cand_w - scan_base
                         rw = row_words[r]
-                        rescued = int(np.sum(((rw[rel_w >> 5] >> (rel_w & 31).astype(np.uint32)) & np.uint32(1)) == 0))
-                else:
-                    rescued = 0
+                        miss = ((rw[rel_w >> 5] >> (rel_w & 31).astype(np.uint32)) & np.uint32(1)) == 0
+                        resc_ids = cand_w[miss]
+                    rescued = int(resc_ids.size)
+                    if rescued > 0:
+                        rel_r = resc_ids - scan_base
+                        in_g = ((g_or_w[rel_r >> 5] >> (rel_r & 31).astype(np.uint32)) & np.uint32(1)) != 0
+                        in_l = ((l_or_w[rel_r >> 5] >> (rel_r & 31).astype(np.uint32)) & np.uint32(1)) != 0
+                        rescued_g = int(np.sum(in_g & ~in_l))
+                        rescued_l = int(np.sum(in_l & ~in_g))
                 rescue_sum += rescued / denom
+                rescue_g_sum += rescued_g / denom
+                rescue_l_sum += rescued_l / denom
                 rescue_cnt += 1
 
     # 6. Run exact fallback only for escalated hybrid groups.
@@ -840,6 +1133,25 @@ def _dosa_pp_topk_batched(
 
     outs = [outs_by_group[g] for g in range(n_groups)]
     res = outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
+    r_total = float(rescue_sum / max(1, rescue_cnt))
+    r_global = float(rescue_g_sum / max(1, rescue_cnt))
+    r_local = float(rescue_l_sum / max(1, rescue_cnt))
+    seed_overlap = float(overlap_sum / max(1, rescue_cnt))
+    n_global_next = (
+        update_adapt_mix(n_global_used, r_global, r_local, margin=cfg.adapt_mix_margin)
+        if cfg.adapt_mix
+        else n_global_used
+    )
+    if comp_state is not None and layer_id >= 0:
+        if cfg.adapt_mix and hasattr(comp_state, "set_dosa_pp_n_global"):
+            comp_state.set_dosa_pp_n_global(layer_id, n_global_next)
+        if cfg.dynamic_seed and record_votes and hasattr(comp_state, "append_dosa_pp_seed_votes"):
+            comp_state.append_dosa_pp_seed_votes(
+                layer_id,
+                np.asarray(res),
+                min(T, int(host_vis.max())),
+                max_queries=cfg.seed_vote_window,
+            )
     if profile is not None:
         profile.update({
             "path": "dosa_pp_hybrid" if cfg.hybrid else "dosa_pp",
@@ -850,7 +1162,15 @@ def _dosa_pp_topk_batched(
             "escalated_groups": escalated,
             "mean_union": float(np.mean(union_sizes)) if union_sizes else 0.0,
             "mean_probe_tail_recall": float(np.mean(probe_recalls)) if probe_recalls else 0.0,
-            "neighbor_rescue_rate": float(rescue_sum / max(1, rescue_cnt)),
+            "neighbor_rescue_rate": r_total,
+            "rescue_by_global_rate": r_global,
+            "rescue_by_local_rate": r_local,
+            "seed_mode": "dynamic" if is_dynamic else "static",
+            "seed_vote_queries": seed_vote_queries,
+            "seed_overlap_frac": seed_overlap,
+            "n_global_used": n_global_used,
+            "n_global_next": n_global_next,
+            "fp8_scan_emul": bool(cfg.fp8_scan),
             "target_b": cfg.target_b,
             "c_max": cfg.c_max,
             "seed_s": cfg.seed_s,
@@ -865,6 +1185,9 @@ def _fold_and_scan_group(
     vis_np: np.ndarray,
     cfg: DoSAPPConfig,
     n_keys: int,
+    *,
+    seed_ids_np: np.ndarray | None = None,
+    n_global_used: int | None = None,
 ) -> tuple[np.ndarray, list[np.ndarray], float, dict]:
     """Fold queries (`n_global` global + rest local across `L` segments), run 1-dot scan
     in chunks, estimate 512-bin cutoffs, thin to `c_max`, and bitwise-OR share on `V`.
@@ -874,11 +1197,24 @@ def _fold_and_scan_group(
     G = int(q_np.shape[0])
     seed_n = min(cfg.seed_s, n_keys)
     common_vis = int(vis_np.min()) if G > 0 else 0
-    if common_vis <= seed_n:
+    eff_n_global = max(
+        0, min(DEFAULT_GROUP_SIZE, cfg.n_global if n_global_used is None else int(n_global_used))
+    )
+    is_dynamic = (
+        seed_ids_np is not None
+        and seed_ids_np.size > 0
+        and (
+            seed_ids_np.shape[0] != seed_n
+            or not np.array_equal(seed_ids_np, np.arange(seed_n, dtype=np.int32))
+        )
+    )
+    if (not is_dynamic and common_vis <= seed_n) or common_vis <= 0:
         return np.empty(0, dtype=np.int32), [np.empty(0, dtype=np.int32) for _ in range(G)], 1.0, {
             "fold_ms": 0.0, "scan_ms": 0.0, "n_union": 0, "private_extra": 0,
+            "g_union_set": set(), "l_union_set": set(),
         }
 
+    scan_base = 0 if is_dynamic else seed_n
     # Global probe indices (shared across global rows in the group).
     g_probes = global_probe_indices(n_keys, common_vis, ma=cfg.ma)
     # Local stratified probes on each local row's segment boundaries (use common_vis for aligned chunk scan,
@@ -900,7 +1236,7 @@ def _fold_and_scan_group(
         for p in seg_probes
     ]
 
-    # Fold each query: first `n_global` global, remainder local across `L` segments.
+    # Fold each query: first `eff_n_global` global, remainder local across `L` segments.
     D = q_np.shape[2]
     q_global = np.zeros((G, D), dtype=np.float32)
     q_local = np.zeros((G, cfg.n_segments, D), dtype=np.float32)
@@ -908,7 +1244,7 @@ def _fold_and_scan_group(
     min_recall = 1.0
 
     for r in range(G):
-        if r < min(cfg.n_global, G):
+        if r < min(eff_n_global, G):
             qf, _, rec = fold_direction_numpy(q_np[r], w_np[r], kg_np, rho=cfg.tail_rho)
             q_global[r] = qf
             min_recall = min(min_recall, rec)
@@ -927,11 +1263,12 @@ def _fold_and_scan_group(
     if cfg.hybrid and min_recall < cfg.min_probe_recall:
         return np.empty(0, dtype=np.int32), [np.empty(0, dtype=np.int32) for _ in range(G)], min_recall, {
             "escalate": True, "n_union": 0, "private_extra": 0,
+            "g_union_set": set(), "l_union_set": set(),
         }
 
-    # Estimate cutoffs via 512-bin histogram over `mr` evenly spaced non-seed positions in [seed_n, common_vis).
-    scan_n = common_vis - seed_n
-    mr_idx = seed_n + global_probe_indices(scan_n, scan_n, ma=cfg.mr)
+    # Estimate cutoffs via 512-bin histogram over `mr` evenly spaced non-seed positions in [scan_base, common_vis).
+    scan_n = common_vis - scan_base
+    mr_idx = scan_base + global_probe_indices(scan_n, scan_n, ma=cfg.mr)
     k_mr_mx = k_mx[mx.array(mr_idx, dtype=mx.int32)]  # [mr, D]
     k_mr_f = k_mr_mx.astype(mx.float32)
 
@@ -939,9 +1276,16 @@ def _fold_and_scan_group(
     qg_mx = mx.array(q_global, dtype=mx.float32)  # [G, D]
     mr_scores_g = np.asarray(qg_mx @ k_mr_f.T)  # [G, mr]
     thetas = np.empty((G,), dtype=np.float32)
+    q_global_scan = q_global.copy()
+    q_local_scan = q_local.copy()
     for r in range(G):
         if not is_local[r]:
-            thetas[r] = estimate_histogram_cutoff(mr_scores_g[r], cfg.target_b, scan_n)
+            th_r = estimate_histogram_cutoff(mr_scores_g[r], cfg.target_b, scan_n)
+            if cfg.fp8_scan:
+                qr, gamma_r = quantize_fp8_e4m3_np(q_global[r])
+                q_global_scan[r] = qr
+                th_r = float(th_r) / gamma_r
+            thetas[r] = th_r
         else:
             sc_l = np.empty((mr_idx.shape[0],), dtype=np.float32)
             for b, (lo, hi) in enumerate(segs):
@@ -949,17 +1293,22 @@ def _fold_and_scan_group(
                 if m_seg.any():
                     kb = np.asarray(k_mr_f[mx.array(np.flatnonzero(m_seg), dtype=mx.int32)])
                     sc_l[m_seg] = kb @ q_local[r, b]
-            thetas[r] = estimate_histogram_cutoff(sc_l, cfg.target_b, scan_n)
+            th_r = estimate_histogram_cutoff(sc_l, cfg.target_b, scan_n)
+            if cfg.fp8_scan:
+                qr, gamma_r = quantize_fp8_e4m3_np(q_local[r].reshape(-1))
+                q_local_scan[r] = qr.reshape(cfg.n_segments, D)
+                th_r = float(th_r) / gamma_r
+            thetas[r] = th_r
 
-    # 1-dot-per-key chunked scan over [seed_n, common_vis): hardware MMA on M4, tiny memory!
+    # 1-dot-per-key chunked scan over [scan_base, common_vis): hardware MMA on M4, tiny memory!
     # Keep a compact bool mask `[G, scan_n]` -> OR across G yields the shared union U!
     local_rows = np.flatnonzero(is_local)
     global_rows = np.flatnonzero(~is_local)
     keep_chunks = []
     if global_rows.size > 0:
-        qg_sub = mx.array(q_global[global_rows], dtype=mx.bfloat16)
+        qg_sub = mx.array(q_global_scan[global_rows], dtype=mx.bfloat16)
         th_g = mx.array(thetas[global_rows], dtype=mx.float32)[:, None]
-    for c0 in range(seed_n, common_vis, cfg.scan_chunk_keys):
+    for c0 in range(scan_base, common_vis, cfg.scan_chunk_keys):
         c1 = min(common_vis, c0 + cfg.scan_chunk_keys)
         kc = k_mx[c0:c1]  # [cw, D] bf16
         cw = c1 - c0
@@ -973,29 +1322,44 @@ def _fold_and_scan_group(
                 s1 = min(c1, hi)
                 if s1 <= s0:
                     continue
-                ql_b = mx.array(q_local[local_rows, b], dtype=mx.bfloat16)
+                ql_b = mx.array(q_local_scan[local_rows, b], dtype=mx.bfloat16)
                 th_l = mx.array(thetas[local_rows], dtype=mx.float32)[:, None]
                 sl = (ql_b @ k_mx[s0:s1].T).astype(mx.float32)
                 chunk_keep[local_rows, s0 - c0 : s1 - c0] = np.asarray(sl >= th_l)
         keep_chunks.append(chunk_keep)
 
     keep_all = np.concatenate(keep_chunks, axis=1) if len(keep_chunks) > 1 else keep_chunks[0]
+    if is_dynamic and seed_ids_np is not None:
+        valid_s = seed_ids_np[(seed_ids_np >= 0) & (seed_ids_np < common_vis)]
+        if valid_s.size > 0:
+            keep_all[:, valid_s] = False
+
     # Per-row regular-interval thinning cap (Eq. 10) BEFORE bitwise-OR sharing (Eq. 6)!
     per_row_props: list[np.ndarray] = []
     shared_bits = np.zeros((scan_n,), dtype=bool)
+    g_bits = np.zeros((scan_n,), dtype=bool)
+    l_bits = np.zeros((scan_n,), dtype=bool)
     for r in range(G):
         rel = np.flatnonzero(keep_all[r])
         if rel.shape[0] > cfg.c_max:
             rel = regular_interval_thin(rel, cfg.c_max)
         shared_bits[rel] = True
-        per_row_props.append((rel + seed_n).astype(np.int32))
-    union_ids = (np.flatnonzero(shared_bits) + seed_n).astype(np.int32)
+        if is_local[r]:
+            l_bits[rel] = True
+        else:
+            g_bits[rel] = True
+        per_row_props.append((rel + scan_base).astype(np.int32))
+    union_ids = (np.flatnonzero(shared_bits) + scan_base).astype(np.int32)
+    g_union_set = set(int(x) for x in (np.flatnonzero(g_bits) + scan_base).tolist())
+    l_union_set = set(int(x) for x in (np.flatnonzero(l_bits) + scan_base).tolist())
     return union_ids, per_row_props, min_recall, {
         "escalate": False,
         "n_union": int(union_ids.shape[0]),
         "mean_proposed": float(np.mean([p.shape[0] for p in per_row_props])),
         "union_frac": float(union_ids.shape[0]) / float(max(1, scan_n)),
         "private_extra": int(max(0, int(vis_np.max()) - common_vis)),
+        "g_union_set": g_union_set,
+        "l_union_set": l_union_set,
     }
 
 
@@ -1006,10 +1370,13 @@ def dosa_pp_topk(
     index_k: mx.array,
     topk: int,
     *,
+    comp_state=None,
+    layer_id: int = -1,
     cfg: DoSAPPConfig | None = None,
     exact_fallback: Callable[[mx.array, mx.array, mx.array, mx.array, int], mx.array] | None = None,
     radix_fn: Callable[[mx.array, mx.array, int], mx.array] | None = None,
     profile: dict | None = None,
+    record_votes: bool = True,
 ) -> mx.array:
     """Run DoSA++ (Algorithm 1) in groups of 4 adjacent queries.
 
@@ -1043,7 +1410,19 @@ def dosa_pp_topk(
     max_all_vis = min(T, int(host_vis.max()))
     if min_all_vis > cfg.seed_s and (max_all_vis - min_all_vis) <= max(2048, cfg.seed_s // 2) and R >= DEFAULT_GROUP_SIZE:
         return _dosa_pp_topk_batched(
-            q_bf, w_bf, k_bf, vis32, host_vis, topk, cfg, exact_fallback, select, profile
+            q_bf,
+            w_bf,
+            k_bf,
+            vis32,
+            host_vis,
+            topk,
+            cfg,
+            exact_fallback,
+            select,
+            profile,
+            comp_state=comp_state,
+            layer_id=layer_id,
+            record_votes=record_votes,
         )
 
     q_np = np.asarray(q_bf.astype(mx.float32))
@@ -1051,11 +1430,19 @@ def dosa_pp_topk(
 
     # Pre-score the shared seed set S once across all rows (exact BF16).
     seed_n = min(cfg.seed_s, T)
-    k_seed = k_bf[:seed_n]
+    n_global_used, seed_ids_np, is_dynamic, seed_vote_queries = _resolve_dosa_pp_runtime(
+        cfg, T, min_all_vis, comp_state, layer_id
+    )
+    active_seed_ids = seed_ids_np if is_dynamic and seed_ids_np is not None else np.arange(seed_n, dtype=np.int32)
+    seed_id_set = set(int(x) for x in active_seed_ids.tolist())
+    k_seed = k_bf[mx.array(active_seed_ids, dtype=mx.int32)] if is_dynamic else k_bf[:seed_n]
     outs = []
     n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
     escalated = 0
     rescue_sum = 0.0
+    rescue_g_sum = 0.0
+    rescue_l_sum = 0.0
+    overlap_sum = 0.0
     rescue_cnt = 0
     union_sizes = []
     probe_recalls = []
@@ -1071,7 +1458,14 @@ def dosa_pp_topk(
 
         # If group is too small for sharing or hybrid escalates, run exact fallback for this group.
         union_ids_np, per_row_props, min_rec, gstats = _fold_and_scan_group(
-            q_np[g0:g1], w_np[g0:g1], k_bf, vis_np, cfg, T
+            q_np[g0:g1],
+            w_np[g0:g1],
+            k_bf,
+            vis_np,
+            cfg,
+            T,
+            seed_ids_np=seed_ids_np if is_dynamic else None,
+            n_global_used=n_global_used,
         )
         probe_recalls.append(min_rec)
         if gstats.get("escalate", False):
@@ -1091,20 +1485,23 @@ def dosa_pp_topk(
         else:
             cand_np = union_ids_np
 
-        # Exact multi-head score on seed S (always exact on [0, seed_n)) and shared union U (1 gather per key!).
+        # Exact multi-head score on seed S (always exact) and shared union U (1 gather per key!).
         seed_sc = index_head_sum(mx.einsum("lhd,td->lht", qg, k_seed), wg)
         if cand_np.size > 0:
             cand_mx = mx.array(cand_np, dtype=mx.int32)
             cand_sc = shared_gather_rerank_bf16(qg, wg, k_bf, cand_mx, vg)
-            all_ids_np = np.concatenate([np.arange(seed_n, dtype=np.int32), cand_np])
+            all_ids_np = np.concatenate([active_seed_ids, cand_np])
             all_sc = mx.concatenate([seed_sc, cand_sc], axis=1)
+            if is_dynamic:
+                order_ids = np.argsort(all_ids_np, kind="stable")
+                all_ids_np = all_ids_np[order_ids]
+                all_sc = mx.take(all_sc, mx.array(order_ids, dtype=mx.int32), axis=1)
         else:
-            all_ids_np = np.arange(seed_n, dtype=np.int32)
+            all_ids_np = active_seed_ids
             all_sc = seed_sc
 
         # Final Top-K over S U U using exact repo tie-breaking (smaller global ID wins!).
         # Since all_ids_np is strictly increasing, relative rank order == global ID order!
-        M_tot = all_ids_np.shape[0]
         local_vis = mx.array(
             np.searchsorted(all_ids_np, np.minimum(vis_np, T), side="left").astype(np.int32)
         )
@@ -1115,17 +1512,49 @@ def dosa_pp_topk(
         global_ids[valid_pos] = all_ids_np[pos_np[valid_pos]]
         outs.append(mx.array(global_ids, dtype=mx.int32))
 
-        # Section 7 diagnostic: neighbor-rescue rate (keys in final Top-K proposed ONLY by siblings!).
+        # Section 7 diagnostic: neighbor-rescue rate + global-only vs local-only origin.
+        g_set = gstats.get("g_union_set", set())
+        l_set = gstats.get("l_union_set", set())
         for r in range(G):
             own_set = set(int(x) for x in per_row_props[r])
             winners = global_ids[r]
-            rescued = sum(1 for x in winners if x >= seed_n and x < common_vis and int(x) not in own_set)
             denom = max(1, int((winners >= 0).sum()))
+            ov = sum(1 for x in winners if x >= 0 and int(x) in seed_id_set)
+            overlap_sum += ov / denom
+            resc_ids = [
+                int(x)
+                for x in winners
+                if x >= 0 and x < common_vis and int(x) not in seed_id_set and int(x) not in own_set
+            ]
+            rescued = len(resc_ids)
+            rescued_g = sum(1 for x in resc_ids if x in g_set and x not in l_set)
+            rescued_l = sum(1 for x in resc_ids if x in l_set and x not in g_set)
             rescue_sum += rescued / denom
+            rescue_g_sum += rescued_g / denom
+            rescue_l_sum += rescued_l / denom
             rescue_cnt += 1
         union_sizes.append(int(union_ids_np.shape[0]))
 
     res = outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
+    r_total = float(rescue_sum / max(1, rescue_cnt))
+    r_global = float(rescue_g_sum / max(1, rescue_cnt))
+    r_local = float(rescue_l_sum / max(1, rescue_cnt))
+    seed_overlap = float(overlap_sum / max(1, rescue_cnt))
+    n_global_next = (
+        update_adapt_mix(n_global_used, r_global, r_local, margin=cfg.adapt_mix_margin)
+        if cfg.adapt_mix
+        else n_global_used
+    )
+    if comp_state is not None and layer_id >= 0:
+        if cfg.adapt_mix and hasattr(comp_state, "set_dosa_pp_n_global"):
+            comp_state.set_dosa_pp_n_global(layer_id, n_global_next)
+        if cfg.dynamic_seed and record_votes and hasattr(comp_state, "append_dosa_pp_seed_votes"):
+            comp_state.append_dosa_pp_seed_votes(
+                layer_id,
+                np.asarray(res),
+                max_all_vis,
+                max_queries=cfg.seed_vote_window,
+            )
     if profile is not None:
         profile.update({
             "path": "dosa_pp_hybrid" if cfg.hybrid else "dosa_pp",
@@ -1135,7 +1564,15 @@ def dosa_pp_topk(
             "escalated_groups": escalated,
             "mean_union": float(np.mean(union_sizes)) if union_sizes else 0.0,
             "mean_probe_tail_recall": float(np.mean(probe_recalls)) if probe_recalls else 0.0,
-            "neighbor_rescue_rate": float(rescue_sum / max(1, rescue_cnt)),
+            "neighbor_rescue_rate": r_total,
+            "rescue_by_global_rate": r_global,
+            "rescue_by_local_rate": r_local,
+            "seed_mode": "dynamic" if is_dynamic else "static",
+            "seed_vote_queries": seed_vote_queries,
+            "seed_overlap_frac": seed_overlap,
+            "n_global_used": n_global_used,
+            "n_global_next": n_global_next,
+            "fp8_scan_emul": bool(cfg.fp8_scan),
             "target_b": cfg.target_b,
             "c_max": cfg.c_max,
             "seed_s": cfg.seed_s,
@@ -1158,6 +1595,7 @@ def dosa_pp_decode_step(
 ) -> mx.array:
     """Causal decode DoSA++ (Appendix A): shares proposals across the current query
     and up to 3 previous decode tokens cached inside `comp_state.dosa_pp_hist`."""
+    eff_cfg = cfg or DoSAPPConfig.from_env(topk=topk)
     hist = []
     if comp_state is not None and hasattr(comp_state, "get_dosa_pp_history"):
         hist = comp_state.get_dosa_pp_history(layer_id, max_len=3)
@@ -1168,15 +1606,27 @@ def dosa_pp_decode_step(
         q_grp = mx.concatenate(qs, axis=0)
         w_grp = mx.concatenate(ws, axis=0)
         v_grp = mx.array(vs, dtype=mx.int32)
-        out_grp = dosa_pp_topk(q_grp, w_grp, v_grp, index_k, topk, cfg=cfg, radix_fn=radix_fn, profile=profile)
+        out_grp = dosa_pp_topk(
+            q_grp, w_grp, v_grp, index_k, topk,
+            comp_state=comp_state, layer_id=layer_id,
+            cfg=eff_cfg, radix_fn=radix_fn, profile=profile,
+            record_votes=False,
+        )
         out = out_grp[-1:]
     else:
         out = dosa_pp_topk(
             q_cur, w_cur, mx.array([int(vis_cur)], dtype=mx.int32), index_k, topk,
-            cfg=cfg, radix_fn=radix_fn, profile=profile,
+            comp_state=comp_state, layer_id=layer_id,
+            cfg=eff_cfg, radix_fn=radix_fn, profile=profile,
+            record_votes=False,
         )
-    if comp_state is not None and hasattr(comp_state, "append_dosa_pp_history"):
-        comp_state.append_dosa_pp_history(layer_id, q_cur, w_cur, int(vis_cur), max_len=3)
+    if comp_state is not None:
+        if hasattr(comp_state, "append_dosa_pp_history"):
+            comp_state.append_dosa_pp_history(layer_id, q_cur, w_cur, int(vis_cur), max_len=3)
+        if eff_cfg.dynamic_seed and layer_id >= 0 and hasattr(comp_state, "append_dosa_pp_seed_votes"):
+            comp_state.append_dosa_pp_seed_votes(
+                layer_id, np.asarray(out), int(vis_cur), max_queries=eff_cfg.seed_vote_window
+            )
     return out
 
 
@@ -1192,6 +1642,9 @@ def _dosa_pp_l20_dual_topk_batched(
     cfg: DoSAPPConfig,
     select: Callable[[mx.array, mx.array, int], mx.array],
     profile: dict | None,
+    *,
+    comp_state=None,
+    layer_id: int = -1,
 ) -> tuple[mx.array, mx.array]:
     """Single-pass GPU-batched L20 dual-output DoSA++ (token Top-K + independent 8-key block-max Top-K).
 
@@ -1204,8 +1657,29 @@ def _dosa_pp_l20_dual_topk_batched(
     nb_total = (T + block_size - 1) // block_size
     max_blk_k = min(cand_topk_blocks, nb_total)
     seed_n = min(cfg.seed_s, T)
-    seed_nb = (seed_n + block_size - 1) // block_size
-    seed_end = min(T, seed_nb * block_size)
+    common_all_pre = min(T, int(host_vis.min()))
+    n_global_used, seed_ids_np, is_dynamic, seed_vote_queries = _resolve_dosa_pp_runtime(
+        cfg, T, common_all_pre, comp_state, layer_id
+    )
+    offsets_blk = np.arange(block_size, dtype=np.int32)[None, :]
+    if is_dynamic and seed_ids_np is not None:
+        seed_blks = np.unique((seed_ids_np // block_size).astype(np.int32))
+        seed_blks = seed_blks[(seed_blks >= 0) & (seed_blks < nb_total)]
+        seed_tok_ids = (seed_blks[:, None] * block_size + offsets_blk).reshape(-1)
+        seed_tok_ids = seed_tok_ids[seed_tok_ids < T].astype(np.int32)
+        seed_nb = int(seed_blks.shape[0])
+        seed_end = int(seed_tok_ids.shape[0])
+        seed_blk_mask = np.zeros((nb_total,), dtype=bool)
+        if seed_blks.size > 0:
+            seed_blk_mask[seed_blks] = True
+        seed_id_set = set(int(x) for x in seed_tok_ids.tolist())
+    else:
+        seed_nb = (seed_n + block_size - 1) // block_size
+        seed_end = min(T, seed_nb * block_size)
+        seed_blks = np.arange(seed_nb, dtype=np.int32)
+        seed_tok_ids = np.arange(seed_end, dtype=np.int32)
+        seed_blk_mask = None
+        seed_id_set = set(int(x) for x in seed_tok_ids.tolist())
     n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
     neg_inf = mx.array(-float("inf"), dtype=mx.bfloat16)
     pos_inf = mx.array(float("inf"), dtype=mx.bfloat16)
@@ -1217,7 +1691,7 @@ def _dosa_pp_l20_dual_topk_batched(
         target_b=cfg.target_b,
         c_max=cfg.c_max,
         seed_s=cfg.seed_s,
-        n_global=cfg.n_global,
+        n_global=n_global_used,
         n_segments=cfg.n_segments,
         ma=cfg.ma,
         mr=cfg.mr,
@@ -1226,6 +1700,11 @@ def _dosa_pp_l20_dual_topk_batched(
         scan_chunk_keys=cfg.scan_chunk_keys,
         probe_seed=cfg.probe_seed,
         l20_block_target=cfg.l20_block_target,
+        dynamic_seed=cfg.dynamic_seed,
+        seed_vote_window=cfg.seed_vote_window,
+        adapt_mix=cfg.adapt_mix,
+        adapt_mix_margin=cfg.adapt_mix_margin,
+        fp8_scan=cfg.fp8_scan,
     )
     (
         all_seed_sc,
@@ -1236,24 +1715,40 @@ def _dosa_pp_l20_dual_topk_batched(
         probe_recalls,
         _group_escalate,
         _common_all,
+        _scan_base,
+        _g_or_by_group,
+        _l_or_by_group,
     ) = _batched_fold_and_bitpack(
-        q_bf, w_bf, k_bf, host_vis, scan_cfg, seed_n=seed_n, seed_score_len=seed_end
+        q_bf,
+        w_bf,
+        k_bf,
+        host_vis,
+        scan_cfg,
+        seed_n=seed_n,
+        seed_score_len=seed_end if not is_dynamic else None,
+        seed_ids_np=seed_ids_np if is_dynamic else None,
+        seed_score_ids_np=seed_tok_ids if is_dynamic else None,
+        n_global_used=n_global_used,
     )
 
-    # GPU block-max pool over the aligned seed blocks [0, seed_nb).
+    # Mask any future tokens in a partial last visible block before GPU block-max pooling.
+    if seed_end > 0:
+        seed_tok_mx = mx.array(seed_tok_ids, dtype=mx.int32)[None, :]
+        all_seed_sc_vis = mx.where(seed_tok_mx < vis32[:, None], all_seed_sc, neg_inf)
+    else:
+        all_seed_sc_vis = all_seed_sc
     seed_pad_len = seed_nb * block_size
     if seed_end < seed_pad_len:
         seed_padded = mx.concatenate(
-            [all_seed_sc, mx.broadcast_to(neg_inf, (R, seed_pad_len - seed_end))], axis=1
+            [all_seed_sc_vis, mx.broadcast_to(neg_inf, (R, seed_pad_len - seed_end))], axis=1
         )
     else:
-        seed_padded = all_seed_sc
-    all_seed_blk_sc = mx.max(seed_padded.reshape(R, seed_nb, block_size), axis=2)
+        seed_padded = all_seed_sc_vis
+    all_seed_blk_sc = mx.max(seed_padded.reshape(R, seed_nb, block_size), axis=2) if seed_nb > 0 else mx.zeros((R, 0), dtype=mx.bfloat16)
 
     # Build unique aligned non-seed blocks per 4-query group (forcing every row's last_blk active!).
     group_prop_blks: list[np.ndarray] = []
     group_tok_ids: list[np.ndarray] = []
-    offsets_blk = np.arange(block_size, dtype=np.int32)[None, :]
     for g in range(n_groups):
         g0 = g * DEFAULT_GROUP_SIZE
         g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
@@ -1262,11 +1757,19 @@ def _dosa_pp_l20_dual_topk_batched(
         parts = []
         if cand_np.size > 0:
             pblks = (cand_np // block_size).astype(np.int32)
-            pblks = pblks[pblks >= seed_nb]
+            pblks = pblks[(pblks >= 0) & (pblks < nb_total)]
+            if seed_blk_mask is not None:
+                pblks = pblks[~seed_blk_mask[pblks]]
+            else:
+                pblks = pblks[pblks >= seed_nb]
             if pblks.size > 0:
                 parts.append(pblks)
         last_blks_g = np.array([(max(1, int(v)) - 1) // block_size for v in vis_np], dtype=np.int32)
-        last_non_seed = last_blks_g[last_blks_g >= seed_nb]
+        last_blks_g = last_blks_g[(last_blks_g >= 0) & (last_blks_g < nb_total)]
+        if seed_blk_mask is not None:
+            last_non_seed = last_blks_g[~seed_blk_mask[last_blks_g]]
+        else:
+            last_non_seed = last_blks_g[last_blks_g >= seed_nb]
         if last_non_seed.size > 0:
             parts.append(last_non_seed)
         if parts:
@@ -1312,8 +1815,6 @@ def _dosa_pp_l20_dual_topk_batched(
     # Assemble padded token & block score matrices for ONE batched radix_topk_sorted each.
     max_tok_cand = max((int(t.shape[0]) for t in group_tok_ids), default=0)
     max_blk_cand = max((int(b.shape[0]) for b in group_prop_blks), default=0)
-    seed_tok_arange = np.arange(seed_end, dtype=np.int32)
-    seed_blk_arange = np.arange(seed_nb, dtype=np.int32)
 
     tok_rows_list = []
     blk_rows_list = []
@@ -1331,30 +1832,46 @@ def _dosa_pp_l20_dual_topk_batched(
         toks = group_tok_ids[g]
         blks = group_prop_blks[g]
 
-        s_tok = all_seed_sc[g0:g1]
+        s_tok = all_seed_sc_vis[g0:g1]
         s_blk = all_seed_blk_sc[g0:g1]
 
         if toks.size > 0:
             u_tok = cand_sc_map[g]
             pad_t = max_tok_cand - int(toks.size)
-            if pad_t > 0:
-                u_tok = mx.concatenate([u_tok, mx.broadcast_to(neg_inf, (G, pad_t))], axis=1)
-            tok_row = mx.concatenate([s_tok, u_tok], axis=1)
-            full_toks = np.concatenate([seed_tok_arange, toks])
+            if is_dynamic:
+                full_toks = np.concatenate([seed_tok_ids, toks])
+                ord_t = np.argsort(full_toks, kind="stable")
+                full_toks = full_toks[ord_t]
+                tok_row = mx.take(mx.concatenate([s_tok, u_tok], axis=1), mx.array(ord_t, dtype=mx.int32), axis=1)
+                if pad_t > 0:
+                    tok_row = mx.concatenate([tok_row, mx.broadcast_to(neg_inf, (G, pad_t))], axis=1)
+            else:
+                if pad_t > 0:
+                    u_tok = mx.concatenate([u_tok, mx.broadcast_to(neg_inf, (G, pad_t))], axis=1)
+                tok_row = mx.concatenate([s_tok, u_tok], axis=1)
+                full_toks = np.concatenate([seed_tok_ids, toks])
         else:
             tok_row = mx.concatenate([s_tok, mx.broadcast_to(neg_inf, (G, max_tok_cand))], axis=1) if max_tok_cand > 0 else s_tok
-            full_toks = seed_tok_arange
+            full_toks = seed_tok_ids
 
         if blks.size > 0:
             u_blk = cand_blk_sc_map[g]
             pad_b = max_blk_cand - int(blks.size)
-            if pad_b > 0:
-                u_blk = mx.concatenate([u_blk, mx.broadcast_to(neg_inf, (G, pad_b))], axis=1)
-            blk_row = mx.concatenate([s_blk, u_blk], axis=1)
-            full_blks = np.concatenate([seed_blk_arange, blks])
+            if is_dynamic:
+                full_blks = np.concatenate([seed_blks, blks])
+                ord_b = np.argsort(full_blks, kind="stable")
+                full_blks = full_blks[ord_b]
+                blk_row = mx.take(mx.concatenate([s_blk, u_blk], axis=1), mx.array(ord_b, dtype=mx.int32), axis=1)
+                if pad_b > 0:
+                    blk_row = mx.concatenate([blk_row, mx.broadcast_to(neg_inf, (G, pad_b))], axis=1)
+            else:
+                if pad_b > 0:
+                    u_blk = mx.concatenate([u_blk, mx.broadcast_to(neg_inf, (G, pad_b))], axis=1)
+                blk_row = mx.concatenate([s_blk, u_blk], axis=1)
+                full_blks = np.concatenate([seed_blks, blks])
         else:
             blk_row = mx.concatenate([s_blk, mx.broadcast_to(neg_inf, (G, max_blk_cand))], axis=1) if max_blk_cand > 0 else s_blk
-            full_blks = seed_blk_arange
+            full_blks = seed_blks
 
         # Force each row's global last visible block to +inf on GPU (before batched radix).
         full_blks_pad_len = seed_nb + max_blk_cand
@@ -1395,6 +1912,18 @@ def _dosa_pp_l20_dual_topk_batched(
         ok_b = bp >= 0
         blk_global[g0:g1, :max_blk_k][ok_b] = fb[bp[ok_b]]
 
+    overlap_sum = 0.0
+    for r in range(R):
+        w_r = tok_global[r]
+        denom = max(1, int((w_r >= 0).sum()))
+        overlap_sum += sum(1 for x in w_r if x >= 0 and int(x) in seed_id_set) / denom
+    seed_overlap = float(overlap_sum / max(1, R))
+
+    if comp_state is not None and layer_id >= 0 and cfg.dynamic_seed and hasattr(comp_state, "append_dosa_pp_seed_votes"):
+        comp_state.append_dosa_pp_seed_votes(
+            layer_id, tok_global, min(T, int(host_vis.max())), max_queries=cfg.seed_vote_window
+        )
+
     if profile is not None:
         profile.update({
             "path": "dosa_pp_l20_dual",
@@ -1404,6 +1933,11 @@ def _dosa_pp_l20_dual_topk_batched(
             "groups": n_groups,
             "mean_union_blocks": float(np.mean([int(b.shape[0]) for b in group_prop_blks])) if group_prop_blks else 0.0,
             "mean_probe_tail_recall": float(np.mean(probe_recalls)) if probe_recalls else 0.0,
+            "seed_mode": "dynamic" if is_dynamic else "static",
+            "seed_vote_queries": seed_vote_queries,
+            "seed_overlap_frac": seed_overlap,
+            "n_global_used": n_global_used,
+            "fp8_scan_emul": bool(cfg.fp8_scan),
             "target_b": cfg.target_b,
             "c_max": cfg.c_max,
             "seed_s": cfg.seed_s,
@@ -1420,6 +1954,8 @@ def dosa_pp_l20_dual_topk(
     cand_topk_blocks: int = 2048,
     block_size: int = 8,
     *,
+    comp_state=None,
+    layer_id: int = -1,
     cfg: DoSAPPConfig | None = None,
     radix_fn: Callable[[mx.array, mx.array, int], mx.array] | None = None,
     profile: dict | None = None,
@@ -1457,11 +1993,34 @@ def dosa_pp_l20_dual_topk(
         and R >= DEFAULT_GROUP_SIZE
     ):
         return _dosa_pp_l20_dual_topk_batched(
-            q_bf, w_bf, k_bf, vis32, host_vis, topk, cand_topk_blocks, block_size, cfg, select, profile
+            q_bf,
+            w_bf,
+            k_bf,
+            vis32,
+            host_vis,
+            topk,
+            cand_topk_blocks,
+            block_size,
+            cfg,
+            select,
+            profile,
+            comp_state=comp_state,
+            layer_id=layer_id,
         )
 
     q_np = np.asarray(q_bf.astype(mx.float32))
     w_np = np.asarray(w_bf.astype(mx.float32))
+    n_global_used, seed_ids_np, is_dynamic, seed_vote_queries = _resolve_dosa_pp_runtime(
+        cfg, T, min_all_vis, comp_state, layer_id
+    )
+    if is_dynamic and seed_ids_np is not None:
+        seed_blks = np.unique((seed_ids_np // block_size).astype(np.int32))
+        seed_blks = seed_blks[(seed_blks >= 0) & (seed_blks < nb_total)]
+    else:
+        seed_blks = np.arange((seed_n + block_size - 1) // block_size, dtype=np.int32)
+    seed_tok_ids = (seed_blks[:, None] * block_size + np.arange(block_size, dtype=np.int32)[None, :]).reshape(-1)
+    seed_tok_ids = seed_tok_ids[seed_tok_ids < T].astype(np.int32)
+    seed_id_set = set(int(x) for x in seed_tok_ids.tolist())
 
     # Fallback per-group loop for R < 4, T <= seed_end, or wildly heterogeneous visibility.
     tok_outs = []
@@ -1471,8 +2030,16 @@ def dosa_pp_l20_dual_topk(
         g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
         G = g1 - g0
         vis_np = host_vis[g0:g1]
-        union_ids_np, _, _, _ = _fold_and_scan_group(q_np[g0:g1], w_np[g0:g1], k_bf, vis_np, cfg, T)
-        seed_blks = np.arange((seed_n + block_size - 1) // block_size, dtype=np.int32)
+        union_ids_np, _, _, _ = _fold_and_scan_group(
+            q_np[g0:g1],
+            w_np[g0:g1],
+            k_bf,
+            vis_np,
+            cfg,
+            T,
+            seed_ids_np=seed_ids_np if is_dynamic else None,
+            n_global_used=n_global_used,
+        )
         prop_blks = (union_ids_np // block_size).astype(np.int32) if union_ids_np.size > 0 else np.empty(0, dtype=np.int32)
         last_blks = np.array([(max(1, int(v)) - 1) // block_size for v in vis_np], dtype=np.int32)
         cand_blks = np.unique(np.concatenate([seed_blks, prop_blks, last_blks]))
@@ -1512,11 +2079,27 @@ def dosa_pp_l20_dual_topk(
 
     tok_res = tok_outs[0] if len(tok_outs) == 1 else mx.concatenate(tok_outs, axis=0)
     blk_res = blk_outs[0] if len(blk_outs) == 1 else mx.concatenate(blk_outs, axis=0)
+    tok_res_np = np.asarray(tok_res)
+    overlap_sum = 0.0
+    for r in range(R):
+        w_r = tok_res_np[r]
+        denom = max(1, int((w_r >= 0).sum()))
+        overlap_sum += sum(1 for x in w_r if x >= 0 and int(x) in seed_id_set) / denom
+    seed_overlap = float(overlap_sum / max(1, R))
+    if comp_state is not None and layer_id >= 0 and cfg.dynamic_seed and hasattr(comp_state, "append_dosa_pp_seed_votes"):
+        comp_state.append_dosa_pp_seed_votes(
+            layer_id, tok_res_np, max_all_vis, max_queries=cfg.seed_vote_window
+        )
     if profile is not None:
         profile.update({
             "path": "dosa_pp_l20_dual",
             "engine": "group_loop_fallback",
             "approximate": True,
             "exact_guarantee": False,
+            "seed_mode": "dynamic" if is_dynamic else "static",
+            "seed_vote_queries": seed_vote_queries,
+            "seed_overlap_frac": seed_overlap,
+            "n_global_used": n_global_used,
+            "fp8_scan_emul": bool(cfg.fp8_scan),
         })
     return tok_res, blk_res

@@ -4966,6 +4966,7 @@ def run_flash_indexer(
         if attn.is_candidate_source:
             tok_out, blk_out = dosa_pp_l20_dual_topk(
                 q_bf, w_bf, vis32, index_k[:T], topk, a.candidate_topk_blocks, a.candidate_block_size,
+                comp_state=c_state_pp, layer_id=lid_pp,
                 cfg=pp_cfg, radix_fn=radix_topk_sorted, profile=profile,
             )
             if sh is not None:
@@ -4990,6 +4991,7 @@ def run_flash_indexer(
                 return idx_fb
             return dosa_pp_topk(
                 q_bf, w_bf, vis32, index_k[:T], topk,
+                comp_state=c_state_pp, layer_id=lid_pp,
                 cfg=pp_cfg, exact_fallback=_exact_grp, radix_fn=radix_topk_sorted, profile=profile,
             )
 

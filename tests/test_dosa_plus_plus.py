@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from deepinfer_mac.model.dosa_plus_plus import (
+    FP8_E4M3_MAX,
     DoSAPPConfig,
     dosa_pp_decode_step,
     dosa_pp_l20_dual_topk,
@@ -15,8 +16,12 @@ from deepinfer_mac.model.dosa_plus_plus import (
     fold_direction_numpy,
     global_probe_indices,
     local_stratified_probes,
+    pool_seed_votes,
+    quantize_fp8_e4m3_mlx,
+    quantize_fp8_e4m3_np,
     regular_interval_thin,
     shared_gather_rerank_bf16,
+    update_adapt_mix,
 )
 from deepinfer_mac.model.flash_indexer_mlx import radix_topk_sorted
 from deepinfer_mac.model.model import CompressorState
@@ -358,3 +363,332 @@ def test_l20_dual_topk_fallback_on_small_batch_and_wide_vis_spread():
     for r, vr in enumerate((120, 400, 700, 1024)):
         lb = (vr - 1) // blk_sz
         assert lb in set(np.asarray(b4[r])[np.asarray(b4[r]) >= 0].tolist())
+
+
+def test_dosa_pp_config_env_defaults(monkeypatch):
+    for name in (
+        "DEEPINFER_DOSA_PP",
+        "DEEPINFER_DOSA_PP_DYN_SEED",
+        "DEEPINFER_DOSA_PP_ADAPT_MIX",
+        "DEEPINFER_DOSA_PP_FP8_SCAN",
+        "DEEPINFER_DOSA_PP_VOTE_WINDOW",
+        "DEEPINFER_DOSA_PP_ADAPT_MARGIN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    cfg = DoSAPPConfig.from_env(topk=512)
+    assert cfg.enabled is False
+    assert cfg.dynamic_seed is True
+    assert cfg.adapt_mix is False
+    assert cfg.fp8_scan is False
+    assert cfg.seed_vote_window == 1536
+    assert cfg.adapt_mix_margin == pytest.approx(0.002)
+
+    monkeypatch.setenv("DEEPINFER_DOSA_PP", "1")
+    monkeypatch.setenv("DEEPINFER_DOSA_PP_DYN_SEED", "0")
+    monkeypatch.setenv("DEEPINFER_DOSA_PP_ADAPT_MIX", "1")
+    monkeypatch.setenv("DEEPINFER_DOSA_PP_FP8_SCAN", "1")
+    monkeypatch.setenv("DEEPINFER_DOSA_PP_VOTE_WINDOW", "512")
+    monkeypatch.setenv("DEEPINFER_DOSA_PP_ADAPT_MARGIN", "0.01")
+    cfg2 = DoSAPPConfig.from_env(topk=512)
+    assert cfg2.enabled is True
+    assert cfg2.dynamic_seed is False
+    assert cfg2.adapt_mix is True
+    assert cfg2.fp8_scan is True
+    assert cfg2.seed_vote_window == 512
+    assert cfg2.adapt_mix_margin == pytest.approx(0.01)
+
+
+def test_pool_seed_votes_ranking_tiebreak_tp_and_masking():
+    # Empty / zero seed_s edge cases.
+    assert pool_seed_votes([], seed_s=8, valid_len=100).size == 0 or np.array_equal(
+        pool_seed_votes([], seed_s=8, valid_len=100), np.arange(8, dtype=np.int32)
+    )
+    assert pool_seed_votes([], seed_s=0, valid_len=100).size == 0
+    assert pool_seed_votes([], seed_s=8, valid_len=0).size == 0
+
+    # Combine TP rank vote dict + 2D winner array; key 999 >= valid_len must be dropped.
+    rank0_dict = {500: 4, 200: 2, 100: 2, 999: 100, -1: 50}
+    rank1_arr = np.array([[500, 300, 300, 200], [400, 100, 999, 300]], dtype=np.int32)
+    # Totals: 500->5, 200->3, 100->3, 300->3, 400->1.
+    # For seed_s=3: top is 500 (5), then smaller-ID tie-break picks 100 and 200 over 300!
+    got = pool_seed_votes([rank0_dict, rank1_arr], seed_s=3, valid_len=600)
+    np.testing.assert_array_equal(got, np.array([100, 200, 500], dtype=np.int32))
+
+    # When fewer than seed_s distinct voted keys exist, fill with earliest remaining prefix keys.
+    got_fill = pool_seed_votes([{0: 2, 50: 5}], seed_s=5, valid_len=100)
+    np.testing.assert_array_equal(got_fill, np.array([0, 1, 2, 3, 50], dtype=np.int32))
+
+
+def test_dynamic_seed_multichunk_promotion_tiebreak_and_lifecycle():
+    rng = np.random.default_rng(314)
+    R, H, D, T, topk = 4, 32, 128, 1200, 32
+    q_base = rng.standard_normal((R, H, D)).astype(np.float32) * 0.15
+    w = mx.array(rng.uniform(0.2, 1.0, size=(R, H)).astype(np.float32)).astype(mx.bfloat16)
+    k_np = rng.standard_normal((T, D)).astype(np.float32) * 0.15
+    # Plant 40 hot keys far past the initial prefix seed_s=128 (shared across rows 0..3).
+    hot_start, hot_end = 700, 740
+    shared_dir = (np.asarray(w[0].astype(mx.float32))[:, None] * q_base[0]).sum(axis=0)
+    shared_dir /= np.linalg.norm(shared_dir) + 1e-6
+    k_np[hot_start:hot_end] = shared_dir[None, :] * 3.0
+    # Give all 40 hot keys identical vectors so exact global-ID tie-breaking is exercised!
+    # For row 0..3 align head 0 with shared_dir so hot keys dominate chunk 0 AND chunk 1.
+    q_base[:, 0] = shared_dir[None, :] * 2.5
+    keys = mx.array(k_np).astype(mx.bfloat16)
+    q = mx.array(q_base).astype(mx.bfloat16)
+    vis = mx.full((R,), T, dtype=mx.int32)
+
+    state = CompressorState(ratio=1, kv=mx.zeros((0, D), dtype=mx.bfloat16), index_k=mx.zeros((0, D), dtype=mx.bfloat16))
+    cfg = DoSAPPConfig(enabled=True, dynamic_seed=True, target_b=128, c_max=256, seed_s=128, ma=64, mr=256, scan_chunk_keys=512)
+
+    p0: dict = {}
+    out0 = dosa_pp_topk(q, w, vis, keys, topk, comp_state=state, layer_id=1, cfg=cfg, radix_fn=radix_topk_sorted, profile=p0)
+    mx.eval(out0)
+    assert p0["seed_mode"] == "static"
+    assert p0["seed_vote_queries"] == 0
+    assert p0["approximate"] is True and p0["exact_guarantee"] is False
+    ov0 = p0["seed_overlap_frac"]
+
+    # Chunk 1 promotes hot non-prefix keys [700..731] into the dynamic seed set!
+    p1: dict = {}
+    out1 = dosa_pp_topk(q, w, vis, keys, topk, comp_state=state, layer_id=1, cfg=cfg, radix_fn=radix_topk_sorted, profile=p1)
+    mx.eval(out1)
+    out1_np = np.asarray(out1)
+    assert p1["seed_mode"] == "dynamic"
+    assert p1["seed_vote_queries"] == R
+    assert p1["seed_overlap_frac"] > ov0
+    assert p1["seed_overlap_frac"] >= 0.85
+    for r in range(R):
+        assert len(set(out1_np[r].tolist())) == topk
+        assert np.all((out1_np[r] >= 0) & (out1_np[r] < T))
+    # Exact tie-break over identical hot vectors [700..739]: smallest 32 global IDs must win!
+    np.testing.assert_array_equal(np.sort(out1_np[0]), np.arange(hot_start, hot_start + topk, dtype=np.int32))
+
+    # Opt-out ablation flag keeps seed_mode == "static" even with populated votes.
+    cfg_static = DoSAPPConfig(enabled=True, dynamic_seed=False, target_b=128, c_max=256, seed_s=128, ma=64, mr=256, scan_chunk_keys=512)
+    p_st: dict = {}
+    out_st = dosa_pp_topk(q, w, vis, keys, topk, comp_state=state, layer_id=1, cfg=cfg_static, radix_fn=radix_topk_sorted, profile=p_st)
+    mx.eval(out_st)
+    assert p_st["seed_mode"] == "static"
+    assert p_st["seed_vote_queries"] == 0
+
+    # State lifecycle: truncate drops vis_end > new_len (keeps per-layer mix preference);
+    # fork/clear wipe both seed votes and adapt mix.
+    state.set_dosa_pp_n_global(1, 3)
+    state.truncate_indexer_cache(900)
+    assert state.get_dosa_pp_seed_votes(1) == []
+    assert state.get_dosa_pp_n_global(1, default=2) == 3
+
+    state.append_dosa_pp_seed_votes(1, out1_np, vis_end=T)
+    state.set_dosa_pp_n_global(1, 1)
+    snap = state.fork_indexer_cache()
+    fork_st = CompressorState(ratio=1, kv=mx.zeros((0, D), dtype=mx.bfloat16), index_k=mx.zeros((0, D), dtype=mx.bfloat16))
+    fork_st.attach_forked_rho(snap)
+    assert fork_st.get_dosa_pp_seed_votes(1) == []
+    assert fork_st.get_dosa_pp_n_global(1, default=2) == 2
+
+    state.clear_indexer_cache()
+    assert state.get_dosa_pp_seed_votes(1) == []
+    assert state.get_dosa_pp_n_global(1, default=2) == 2
+
+
+def test_dynamic_seed_fallback_and_l20_dual_topk():
+    rng = np.random.default_rng(404)
+    R, H, D, T, topk, cand_blocks, blk_sz = 4, 32, 128, 1200, 32, 64, 8
+    k_np = rng.standard_normal((T, D)).astype(np.float32) * 0.15
+    q_np = rng.standard_normal((R, H, D)).astype(np.float32) * 0.15
+    w_np = rng.uniform(0.2, 1.0, size=(R, H)).astype(np.float32)
+    hot_dir = q_np[0, 0].copy()
+    hot_dir /= np.linalg.norm(hot_dir) + 1e-6
+    q_np[:, 0] = hot_dir[None, :] * 3.0
+    k_np[640:672] = hot_dir[None, :] * 3.0
+    keys = mx.array(k_np).astype(mx.bfloat16)
+    q = mx.array(q_np).astype(mx.bfloat16)
+    w = mx.array(w_np).astype(mx.bfloat16)
+
+    # Wide visibility spread forces group_loop_fallback on dosa_pp_topk.
+    vis_wide = mx.array([200, 500, 900, 1200], dtype=mx.int32)
+    st_fb = CompressorState(ratio=1, kv=mx.zeros((0, D), dtype=mx.bfloat16), index_k=mx.zeros((0, D), dtype=mx.bfloat16))
+    st_fb.append_dosa_pp_seed_votes(3, np.arange(640, 672, dtype=np.int32)[None, :], vis_end=1200)
+    # Use seed_s=64 so non-prefix keys [640..671] are promoted only for rows with common_vis=200? No, use 800..1200!
+    vis_wide = mx.array([800, 950, 1100, 1200], dtype=mx.int32)
+    # Set seed_s=64 and spread 400 > max(2048, 32)? Spread must be > 2048; test R=3 for guaranteed fallback.
+    cfg_fb = DoSAPPConfig(enabled=True, dynamic_seed=True, target_b=128, c_max=256, seed_s=128, ma=64, mr=256)
+    p_fb: dict = {}
+    out_fb = dosa_pp_topk(q[:3], w[:3], vis_wide[:3], keys, topk, comp_state=st_fb, layer_id=3, cfg=cfg_fb, radix_fn=radix_topk_sorted, profile=p_fb)
+    mx.eval(out_fb)
+    assert p_fb["seed_mode"] == "dynamic"
+    assert p_fb["seed_vote_queries"] == 1
+    assert p_fb["approximate"] is True and p_fb["exact_guarantee"] is False
+    for r in range(3):
+        row = np.asarray(out_fb[r])
+        assert len(set(row.tolist())) == topk
+        assert np.all((row >= 0) & (row < int(vis_wide[r])))
+
+    # L20 dual-output batched path with dynamic seed (including hot non-prefix blocks).
+    vis_l20 = mx.array([1101, 1133, 1165, 1197], dtype=mx.int32)
+    st_l20 = CompressorState(ratio=1, kv=mx.zeros((0, D), dtype=mx.bfloat16), index_k=mx.zeros((0, D), dtype=mx.bfloat16))
+    p_l0: dict = {}
+    t0, b0 = dosa_pp_l20_dual_topk(
+        q, w, vis_l20, keys, topk=topk, cand_topk_blocks=cand_blocks, block_size=blk_sz,
+        comp_state=st_l20, layer_id=24, cfg=cfg_fb, radix_fn=radix_topk_sorted, profile=p_l0,
+    )
+    mx.eval(t0, b0)
+    assert p_l0["seed_mode"] == "static"
+    p_l1: dict = {}
+    t1, b1 = dosa_pp_l20_dual_topk(
+        q, w, vis_l20, keys, topk=topk, cand_topk_blocks=cand_blocks, block_size=blk_sz,
+        comp_state=st_l20, layer_id=24, cfg=cfg_fb, radix_fn=radix_topk_sorted, profile=p_l1,
+    )
+    mx.eval(t1, b1)
+    assert p_l1["seed_mode"] == "dynamic"
+    assert p_l1["seed_vote_queries"] == R
+    assert p_l1["seed_overlap_frac"] >= p_l0["seed_overlap_frac"]
+    t1_np, b1_np = np.asarray(t1), np.asarray(b1)
+    for r in range(R):
+        vr = int(vis_l20[r])
+        lb = (vr - 1) // blk_sz
+        assert len(set(t1_np[r].tolist())) == topk
+        assert np.all((t1_np[r] >= 0) & (t1_np[r] < vr))
+        valid_b = b1_np[r][b1_np[r] >= 0]
+        assert len(set(valid_b.tolist())) == len(valid_b)
+        assert np.all(valid_b <= lb)
+        assert lb in set(valid_b.tolist())
+
+
+def test_adapt_mix_controller_hysteresis_clamp_and_persistence():
+    # Hysteresis band holds current value.
+    assert update_adapt_mix(2, 0.010, 0.011, margin=0.002) == 2
+    assert update_adapt_mix(2, 0.012, 0.010, margin=0.002) == 2
+    # Local rescues higher -> reduce global count, clamped at 1.
+    assert update_adapt_mix(2, 0.010, 0.020, margin=0.002) == 1
+    assert update_adapt_mix(1, 0.010, 0.020, margin=0.002) == 1
+    # Global rescues higher -> raise global count, clamped at 3.
+    assert update_adapt_mix(2, 0.020, 0.010, margin=0.002) == 3
+    assert update_adapt_mix(3, 0.020, 0.010, margin=0.002) == 3
+
+    # End-to-end diagnostic + CompressorState persistence (mirrors rescue test).
+    rng = np.random.default_rng(99)
+    R, H, D, T, topk = 4, 32, 128, 1200, 16
+    q = mx.array(rng.standard_normal((R, H, D)).astype(np.float32) * 0.1).astype(mx.bfloat16)
+    decoy = rng.standard_normal((D,)).astype(np.float32)
+    needle = rng.standard_normal((D,)).astype(np.float32)
+    needle /= np.linalg.norm(needle)
+    decoy -= (decoy @ needle) * needle
+    decoy /= np.linalg.norm(decoy)
+
+    w_np = np.zeros((R, H), dtype=np.float32)
+    w_np[:, 0] = 1.0
+    w_np[0, 1] = 1.0
+    q_np = np.asarray(q.astype(mx.float32))
+    q_np[0, 0] = needle * 4.0
+    q_np[0, 1] = -needle * 4.0
+    q_np[2, 0] = needle * 4.0
+    q_np[1, 0] = decoy * 4.0
+    q_np[3, 0] = decoy * 4.0
+    k_np = rng.standard_normal((T, D)).astype(np.float32) * 0.1
+    k_np[100:400] = decoy[None, :] * 0.4
+    k_np[740:756] = needle[None, :] * 2.0
+    keys = mx.array(k_np).astype(mx.bfloat16)
+    q = mx.array(q_np).astype(mx.bfloat16)
+    w = mx.array(w_np).astype(mx.bfloat16)
+    vis = mx.full((R,), T, dtype=mx.int32)
+
+    state = CompressorState(ratio=1, kv=mx.zeros((0, D), dtype=mx.bfloat16), index_k=mx.zeros((0, D), dtype=mx.bfloat16))
+    cfg = DoSAPPConfig(
+        enabled=True, dynamic_seed=False, adapt_mix=True, adapt_mix_margin=0.002,
+        target_b=24, c_max=32, seed_s=64, n_global=2, n_segments=4, ma=64, mr=256,
+    )
+    p0: dict = {}
+    out0 = dosa_pp_topk(q, w, vis, keys, topk, comp_state=state, layer_id=5, cfg=cfg, radix_fn=radix_topk_sorted, profile=p0)
+    mx.eval(out0)
+    assert p0["n_global_used"] == 2
+    assert p0["rescue_by_local_rate"] > p0["rescue_by_global_rate"] + 0.002
+    assert p0["n_global_next"] == 1
+    assert state.get_dosa_pp_n_global(5, default=2) == 1
+
+    # Next call picks up persisted n_global=1 automatically.
+    p1: dict = {}
+    out1 = dosa_pp_topk(q, w, vis, keys, topk, comp_state=state, layer_id=5, cfg=cfg, radix_fn=radix_topk_sorted, profile=p1)
+    mx.eval(out1)
+    assert p1["n_global_used"] == 1
+    assert p1["neighbor_rescue_rate"] >= p1["rescue_by_local_rate"] + p1["rescue_by_global_rate"] - 1e-6
+
+
+def test_fp8_e4m3_quantization_and_scan_emulation():
+    # All-zero input returns zeros and gamma == 1.0.
+    z_np, g_np = quantize_fp8_e4m3_np(np.zeros((16,), dtype=np.float32))
+    assert g_np == 1.0
+    np.testing.assert_array_equal(z_np, np.zeros((16,), dtype=np.float32))
+    z_mx, g_mx = quantize_fp8_e4m3_mlx(mx.zeros((2, 16), dtype=mx.bfloat16))
+    mx.eval(z_mx, g_mx)
+    np.testing.assert_array_equal(np.asarray(g_mx), np.ones((2, 1), dtype=np.float32))
+    np.testing.assert_array_equal(np.asarray(z_mx.astype(mx.float32)), np.zeros((2, 16), dtype=np.float32))
+
+    # Exact E4M3 max finite bound and NumPy/MLX parity across subnormals + normals.
+    rng = np.random.default_rng(1234)
+    vec = np.concatenate([
+        np.array([0.0, 1e-6, -1e-6, 1e-3, -1e-3, 1.0, -3.5, 448.0, -224.0], dtype=np.float32),
+        rng.standard_normal((55,)).astype(np.float32) * 2.0,
+    ])
+    q_np, gamma = quantize_fp8_e4m3_np(vec)
+    assert gamma == pytest.approx(448.0 / FP8_E4M3_MAX)
+    assert float(np.max(np.abs(q_np))) == pytest.approx(FP8_E4M3_MAX)
+    # Check relative accuracy on normals (<= 1/16 step for 3 mantissa bits).
+    recon = gamma * q_np
+    big = np.abs(vec) >= 1.0
+    np.testing.assert_allclose(recon[big], vec[big], rtol=0.07, atol=0.0)
+
+    q_mx, gamma_mx = quantize_fp8_e4m3_mlx(mx.array(vec[None, :], dtype=mx.float32))
+    mx.eval(q_mx, gamma_mx)
+    assert float(np.asarray(gamma_mx)[0, 0]) == pytest.approx(gamma, rel=1e-5)
+    np.testing.assert_allclose(np.asarray(q_mx.astype(mx.float32))[0], q_np, rtol=1e-2, atol=1e-2)
+
+    # Verify gamma folding identity: (gamma * q_fp8) . k >= theta  <=>  q_fp8 . k >= theta / gamma.
+    k_test = rng.standard_normal((32, 64)).astype(np.float32)
+    theta = 1.25
+    lhs = (k_test @ (gamma * q_np)) >= theta
+    rhs = (k_test @ q_np) >= (theta / gamma)
+    np.testing.assert_array_equal(lhs, rhs)
+
+    # End-to-end fp8_scan=True in batched dosa_pp_topk & L20 dual-topk.
+    R, H, D, T, topk = 4, 32, 128, 1200, 32
+    q = mx.array(rng.standard_normal((R, H, D)).astype(np.float32) * 0.2).astype(mx.bfloat16)
+    w = mx.array(rng.uniform(0.1, 1.0, size=(R, H)).astype(np.float32)).astype(mx.bfloat16)
+    k_arr = rng.standard_normal((T, D)).astype(np.float32) * 0.25
+    q0_dir = (np.asarray(w[0].astype(mx.float32))[:, None] * np.asarray(q[0].astype(mx.float32))).sum(axis=0)
+    k_arr[900:912] = q0_dir * 4.0
+    keys = mx.array(k_arr).astype(mx.bfloat16)
+    vis = mx.full((R,), T, dtype=mx.int32)
+    cfg_fp8 = DoSAPPConfig(enabled=True, fp8_scan=True, dynamic_seed=False, target_b=128, c_max=256, seed_s=128, ma=64, mr=256)
+
+    p_tok: dict = {}
+    out_tok = dosa_pp_topk(q, w, vis, keys, topk, cfg=cfg_fp8, radix_fn=radix_topk_sorted, profile=p_tok)
+    mx.eval(out_tok)
+    assert p_tok["fp8_scan_emul"] is True
+    assert p_tok["approximate"] is True and p_tok["exact_guarantee"] is False
+    assert set(range(900, 912)).issubset(set(np.asarray(out_tok[0]).tolist()))
+
+    p_l20: dict = {}
+    t_l20, b_l20 = dosa_pp_l20_dual_topk(q, w, vis, keys, topk=topk, cand_topk_blocks=64, block_size=8, cfg=cfg_fp8, radix_fn=radix_topk_sorted, profile=p_l20)
+    mx.eval(t_l20, b_l20)
+    assert p_l20["fp8_scan_emul"] is True
+    assert set(range(900, 912)).issubset(set(np.asarray(t_l20[0]).tolist()))
+
+
+def test_decode_step_no_double_vote_counting():
+    rng = np.random.default_rng(21)
+    H, D, T, topk = 32, 128, 1024, 32
+    keys = mx.array(rng.standard_normal((T, D)).astype(np.float32) * 0.25).astype(mx.bfloat16)
+    state = CompressorState(ratio=1, kv=mx.zeros((0, D), dtype=mx.bfloat16), index_k=mx.zeros((0, D), dtype=mx.bfloat16))
+    cfg = DoSAPPConfig(enabled=True, dynamic_seed=True, target_b=128, c_max=256, seed_s=128, ma=64, mr=256)
+
+    for step in range(4):
+        q = mx.array(rng.standard_normal((1, H, D)).astype(np.float32) * 0.2).astype(mx.bfloat16)
+        w = mx.array(rng.uniform(0.1, 1.0, size=(1, H)).astype(np.float32)).astype(mx.bfloat16)
+        prof: dict = {}
+        out = dosa_pp_decode_step(q, w, 900 + step * 5, keys, topk, comp_state=state, layer_id=7, cfg=cfg, radix_fn=radix_topk_sorted, profile=prof)
+        mx.eval(out)
+        assert prof["seed_vote_queries"] == step
+
+    votes = state.get_dosa_pp_seed_votes(7)
+    assert sum(int(v.shape[0]) for v in votes) == 4

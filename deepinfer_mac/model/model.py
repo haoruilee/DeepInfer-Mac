@@ -382,6 +382,10 @@ class CompressorState:
     hot_votes_by_layer: dict[tuple[int, bool], tuple[int, int, int, mx.array]] = field(default_factory=dict)
     # DoSA++ causal decode history: layer_id -> up to 3 recent (q [1,H,D], w [1,H], vis_end).
     dosa_pp_hist: dict[int, list[tuple[int, int, mx.array, mx.array, int]]] = field(default_factory=dict)
+    # DoSA++ Appendix A dynamic seed votes: layer_id -> list[(seq_id, ver, winners_2d_np, vis_end)].
+    dosa_pp_seed_votes: dict[int, list[tuple[int, int, object, int]]] = field(default_factory=dict)
+    # DoSA++ Sec. 7 adaptive 2G/2L mix: layer_id -> (seq_id, ver, n_global).
+    dosa_pp_n_global: dict[int, tuple[int, int, int]] = field(default_factory=dict)
 
     def truncate_indexer_cache(self, new_len: int):
         """Truncate cached key norms and drop any votes / DoSA++ history invalidated by rollback."""
@@ -405,13 +409,28 @@ class CompressorState:
                 self.dosa_pp_hist[lid] = kept
             else:
                 del self.dosa_pp_hist[lid]
+        for lid in list(self.dosa_pp_seed_votes):
+            kept_v = [
+                e for e in self.dosa_pp_seed_votes[lid]
+                if e[0] == self.seq_id and e[1] == self.history_version and e[3] <= new_len
+            ]
+            if kept_v:
+                self.dosa_pp_seed_votes[lid] = kept_v
+            else:
+                del self.dosa_pp_seed_votes[lid]
+        for lid in list(self.dosa_pp_n_global):
+            sid, ver, _ = self.dosa_pp_n_global[lid]
+            if sid != self.seq_id or ver != self.history_version:
+                del self.dosa_pp_n_global[lid]
 
     def clear_indexer_cache(self):
-        """Drop all cached key norms, HOT votes, and DoSA++ decode history."""
+        """Drop all cached key norms, HOT votes, and DoSA++ caches."""
         self.index_k_rho = None
         self.index_k_rho_len = 0
         self.hot_votes_by_layer.clear()
         self.dosa_pp_hist.clear()
+        self.dosa_pp_seed_votes.clear()
+        self.dosa_pp_n_global.clear()
         self.history_version += 1
 
     def fork_indexer_cache(self) -> dict:
@@ -431,7 +450,56 @@ class CompressorState:
         self.index_k_rho_len = rlen if buf is not None else 0
         self.hot_votes_by_layer.clear()
         self.dosa_pp_hist.clear()
+        self.dosa_pp_seed_votes.clear()
+        self.dosa_pp_n_global.clear()
         self.history_version += 1
+
+    def get_dosa_pp_seed_votes(self, layer_id: int, valid_len: int | None = None) -> list:
+        entries = self.dosa_pp_seed_votes.get(int(layer_id), [])
+        out = []
+        for sid, ver, winners, vis_end in entries:
+            if sid != self.seq_id or ver != self.history_version:
+                continue
+            if valid_len is not None and vis_end > valid_len:
+                continue
+            out.append(winners)
+        return out
+
+    def append_dosa_pp_seed_votes(self, layer_id: int, winners, vis_end: int, max_queries: int = 1536):
+        lid = int(layer_id)
+        entries = [
+            e for e in self.dosa_pp_seed_votes.get(lid, [])
+            if e[0] == self.seq_id and e[1] == self.history_version
+        ]
+        arr = winners if getattr(winners, "ndim", 1) == 2 else winners[None, :]
+        entries.append((self.seq_id, self.history_version, arr, int(vis_end)))
+        total = 0
+        kept = []
+        for e in reversed(entries):
+            q_cnt = int(e[2].shape[0])
+            if total >= max_queries:
+                break
+            if total + q_cnt > max_queries:
+                take = max_queries - total
+                kept.append((e[0], e[1], e[2][-take:], e[3]))
+                total = max_queries
+                break
+            kept.append(e)
+            total += q_cnt
+        kept.reverse()
+        self.dosa_pp_seed_votes[lid] = kept
+
+    def get_dosa_pp_n_global(self, layer_id: int, default: int = 2) -> int:
+        entry = self.dosa_pp_n_global.get(int(layer_id))
+        if entry is None:
+            return int(default)
+        sid, ver, val = entry
+        if sid != self.seq_id or ver != self.history_version:
+            return int(default)
+        return int(val)
+
+    def set_dosa_pp_n_global(self, layer_id: int, n_global: int):
+        self.dosa_pp_n_global[int(layer_id)] = (self.seq_id, self.history_version, int(n_global))
 
     def get_dosa_pp_history(self, layer_id: int, max_len: int = 3) -> list[tuple[mx.array, mx.array, int]]:
         entries = self.dosa_pp_hist.get(int(layer_id), [])
