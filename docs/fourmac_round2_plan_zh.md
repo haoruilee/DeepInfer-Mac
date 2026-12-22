@@ -25,6 +25,7 @@ PYTHONPATH=. .venv/bin/python experiments/fourmac_round2.py --suite all --dry-ru
 | `regression` | `r2-reg-deepseek-exact-4mac` | `0-10,11-21,22-31,32-39`，`DEEPINFER_DOSA_PP=0`，`wave` | 四机 16×8×16 精确回归，对比 `ce9396d` Round-3 基线（12.85 tok/s） |
 | `regression`（可选） | `r2-capture-l20-opt-in` | `scripts/capture_indexer.py OUT.npz 8192` | 仅在缺失真实 L20 输入时手工执行；不修改 `flash_indexer_mlx.py` / `dosa_plus_plus.py` |
 | `dosa_pp` | `r2-dosapp-replay-{128k,262k}-*` | `DEEPINFER_DOSA_PP=0` vs `1`（`B=S=4096 / 8192 / 12288`） | 真实 Layer-2 捕获（`262144` / `524288`）：延迟、峰值 Metal、相对精确集合召回率 |
+| `dosa_pp` | `r2-dosapp-ablation-262k-*` | `DYN_SEED=0`（静态前缀）vs `DYN_SEED=1`（动态投票）、`ADAPT_MIX=1`（自适应 2G/2L）、`FP8_SCAN=1`（E4M3 方向仿真） | Appendix A / Section 7 单变量消融：seed 重合率、按来源救援率与 `n_global` 迁移、FP8 扫描召回率 |
 | `dosa_pp` | `r2-dosapp-e2e-{128k,262k}-*` | `deepseek_mesh_replay.py --shard-kv --packed-kv`，同上 4 组开关 | 端到端 `ttft_s`、`decode_tok_s`、`peak_mlx_bytes`、`swap` 与逐 ID 对比 |
 | `niah` | `r2-niah-{exact,dosa_pp_4k,dosa_pp_8k}` | `bench_quality_and_niah.py --only-niah --niah-contexts 16384,32768,65536,131072 --chunk 8192` | 长上下文精确口令检索率（exact vs 近似 `DoSA++ B=4K/8K`） |
 | `hetero` | `r2-hetero-plan-export` | `experiments/four_mac_hetero.example.toml`，`--profile core --plan` | PR #17 异构集群 per-rank `deepseek_cache_gib` / `qwen_cache_gib` 与总预算验证 |

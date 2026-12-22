@@ -315,6 +315,10 @@ def test_round2_suite_dry_run_and_hetero_example(tmp_path):
         "r2-capture-l20-opt-in",
         "r2-dosapp-replay-128k-exact",
         "r2-dosapp-replay-262k-dosa_pp_12k",
+        "r2-dosapp-ablation-262k-static_seed",
+        "r2-dosapp-ablation-262k-dyn_seed",
+        "r2-dosapp-ablation-262k-adapt_mix",
+        "r2-dosapp-ablation-262k-fp8_scan",
         "r2-dosapp-e2e-128k-dosa_pp_4k",
         "r2-dosapp-e2e-262k-dosa_pp_8k",
         "r2-niah-exact",
@@ -328,8 +332,14 @@ def test_round2_suite_dry_run_and_hetero_example(tmp_path):
     # Verify exact B/S env vars for DoSA++ arms and exact=0 labeling.
     assert by_id["r2-dosapp-e2e-262k-dosa_pp_12k"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_B"] == "12288"
     assert by_id["r2-dosapp-e2e-262k-dosa_pp_12k"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_SEED_S"] == "12288"
+    assert by_id["r2-dosapp-ablation-262k-static_seed"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_DYN_SEED"] == "0"
+    assert by_id["r2-dosapp-ablation-262k-dyn_seed"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_DYN_SEED"] == "1"
+    assert by_id["r2-dosapp-ablation-262k-adapt_mix"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_ADAPT_MIX"] == "1"
+    assert by_id["r2-dosapp-ablation-262k-fp8_scan"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_FP8_SCAN"] == "1"
     assert by_id["r2-dosapp-e2e-128k-exact"]["meta"]["approximate"] is False
     assert by_id["r2-dosapp-e2e-128k-dosa_pp_4k"]["meta"]["approximate"] is True
+    assert by_id["r2-dosapp-ablation-262k-fp8_scan"]["meta"]["approximate"] is True
+    assert by_id["r2-dosapp-ablation-262k-fp8_scan"]["meta"]["ablation"] is True
     # PR #17 hetero example summary preserves per-node overrides.
     hs = plan["hetero_summary"]
     assert hs is not None and hs["core_case_count"] > 0

@@ -38,6 +38,14 @@ NIAH_CONFIGS = (
     ("dosa_pp_8k", {"DEEPINFER_DOSA_PP": "1", "DEEPINFER_DOSA_PP_B": "8192", "DEEPINFER_DOSA_PP_SEED_S": "8192"}),
 )
 
+# Lean DoSA++ Appendix A / Section 7 ablation arms (replay at 262K; exact vs approximate kept separate).
+DOSA_PP_ABLATIONS = (
+    ("static_seed", {"DEEPINFER_DOSA_PP": "1", "DEEPINFER_DOSA_PP_B": "4096", "DEEPINFER_DOSA_PP_SEED_S": "4096", "DEEPINFER_DOSA_PP_DYN_SEED": "0"}),
+    ("dyn_seed", {"DEEPINFER_DOSA_PP": "1", "DEEPINFER_DOSA_PP_B": "4096", "DEEPINFER_DOSA_PP_SEED_S": "4096", "DEEPINFER_DOSA_PP_DYN_SEED": "1"}),
+    ("adapt_mix", {"DEEPINFER_DOSA_PP": "1", "DEEPINFER_DOSA_PP_B": "4096", "DEEPINFER_DOSA_PP_SEED_S": "4096", "DEEPINFER_DOSA_PP_DYN_SEED": "1", "DEEPINFER_DOSA_PP_ADAPT_MIX": "1"}),
+    ("fp8_scan", {"DEEPINFER_DOSA_PP": "1", "DEEPINFER_DOSA_PP_B": "4096", "DEEPINFER_DOSA_PP_SEED_S": "4096", "DEEPINFER_DOSA_PP_DYN_SEED": "1", "DEEPINFER_DOSA_PP_FP8_SCAN": "1"}),
+)
+
 
 def _fmt_cmd(env: dict[str, str], argv: list[str]) -> str:
     env_str = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in env.items())
@@ -205,6 +213,16 @@ def build_round2_plan(
                     argv=[py, "experiments/dosa_captured_ab.py", "--capture", cap_file, "--mode", mode_flag, "--reps", "6"],
                     meta={"approximate": arm_name != "exact", "capture": cap_file, "arm": arm_name},
                 ))
+        for abl_name, abl_env in DOSA_PP_ABLATIONS:
+            cases.append(_case(
+                f"r2-dosapp-ablation-262k-{abl_name}",
+                "dosa_pp",
+                "local",
+                f"DoSA++ Appendix A / Sec 7 ablation ({abl_name}) on 262K capture: recall, seed overlap, mix & FP8 scan diagnostics",
+                env=abl_env,
+                argv=[py, "experiments/dosa_captured_ab.py", "--capture", "m4-layer2-524288.npz", "--mode", "dosa_pp", "--reps", "6"],
+                meta={"approximate": True, "ablation": True, "capture": "m4-layer2-524288.npz", "arm": abl_name},
+            ))
         for ctx_label, ctx_tokens in (("128k", 131072), ("262k", 262144)):
             for arm_name, env_cfg in DOSA_PP_CONFIGS:
                 cases.append(_case(
