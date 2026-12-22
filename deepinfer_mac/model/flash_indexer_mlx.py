@@ -104,7 +104,13 @@ inline int ordered_slot(uint flag, uint tid, threadgroup uint* counts,
 
 
 @lru_cache(maxsize=None)
-def _radix_topk_kernel():
+def _radix_topk_kernel(banded: bool = False):
+    """Exact BF16 monotone radix Top-K.
+
+    `banded=True` (PR #22, opt-in `DEEPINFER_RADIX_BANDS=1`) uses 2-bank high-byte
+    histograms, 4 contiguous per-SIMD-group bands, and 128-key tile max skipping
+    (up to 512 full tiles/group) while preserving exact `(bf16_score, -pos)` order.
+    """
     src = """
         uint r = threadgroup_position_in_grid.x;
         uint tid = thread_position_in_threadgroup.x; // 0..127
@@ -113,7 +119,10 @@ def _radix_topk_kernel():
         int vis = min(T, max(0, (int)visible[r]));
         int K = K_param[0];
 
-        threadgroup uint whist[4][256];
+        // Two counters per high byte reduce contention on concentrated
+        // scores. The low pass needs just one and reuses the spare storage.
+        constexpr uint banks = banded ? 2 : 1;
+        threadgroup uint whist[4][256 * banks];
         threadgroup uint sc[3];
         threadgroup uint sg_counts[4];
 
@@ -135,7 +144,7 @@ def _radix_topk_kernel():
         }
 
         int invis = T - vis;
-        for (uint i = tid; i < 256; i += 128) {
+        for (uint i = tid; i < 256 * banks; i += 128) {
             whist[0][i] = (i == 0) ? (uint)invis : 0u;
             whist[1][i] = 0u;
             whist[2][i] = 0u;
@@ -143,29 +152,45 @@ def _radix_topk_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        int vis4 = vis & ~3;
-        for (int j = (int)tid * 4; j < vis4; j += 128 * 4) {
+        // With bands each SIMD group owns consecutive positions, so the four
+        // private histograms suffice to compute exact exclusive band prefixes.
+        uint lane = tid & 31u;
+        int span = banded ? ((vis + 511) / 512) * 128 : vis;
+        int lo = banded ? min(vis, (int)sg * span) : 0;
+        int end = min(vis, lo + span);
+        int end4 = end & ~3;
+        int offset = (int)(banded ? lane : tid);
+        int stride = banded ? 32 : 128;
+        auto counts = (threadgroup atomic_uint*)&whist[sg][lane & (banks - 1)];
+        for (int j = lo + offset * 4; j < end4; j += stride * 4) {
             ushort k0 = bf16_to_monotone_key(as_type<ushort>(row[j]));
             ushort k1 = bf16_to_monotone_key(as_type<ushort>(row[j + 1]));
             ushort k2 = bf16_to_monotone_key(as_type<ushort>(row[j + 2]));
             ushort k3 = bf16_to_monotone_key(as_type<ushort>(row[j + 3]));
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k0 >> 8], 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k1 >> 8], 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k2 >> 8], 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][k3 >> 8], 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k0 >> 8) * banks, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k1 >> 8) * banks, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k2 >> 8) * banks, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (k3 >> 8) * banks, 1u, memory_order_relaxed);
         }
-        for (int j = vis4 + (int)tid; j < vis; j += 128) {
+        for (int j = max(lo, end4) + offset; j < end; j += stride) {
             ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
-            atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key >> 8], 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(counts + (key >> 8) * banks, 1u, memory_order_relaxed);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (banded) {
+            for (uint i = lane; i < 256; i += 32)
+                whist[sg][2 * i] += whist[sg][2 * i + 1];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
 
         // One SIMD group scans descending bins in 32-bin stripes.
         if (sg == 0) {
             uint skipped = 0;
             for (uint stripe = 0; stripe < 8; ++stripe) {
                 uint bin = 255 - stripe * 32 - tid;
-                uint n = whist[0][bin] + whist[1][bin] + whist[2][bin] + whist[3][bin];
+                uint digit = bin * banks;
+                uint n = whist[0][digit] + whist[1][digit] + whist[2][digit] + whist[3][digit];
                 uint before = skipped + simd_prefix_exclusive_sum(n);
                 if (before < (uint)K && before + n >= (uint)K) {
                     sc[0] = bin; sc[1] = before;
@@ -177,6 +202,12 @@ def _radix_topk_kernel():
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         uint hi_star = sc[0], gt_hi = sc[1];
+        uint above_hi = 0;
+        if (banded) {
+            for (uint b = hi_star + 1 + lane; b < 256; b += 32) above_hi += whist[sg][b * banks];
+            above_hi = simd_sum(above_hi);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
         for (uint i = tid; i < 256; i += 128) {
             whist[0][i] = (hi_star == 0u && i == 0x7Fu) ? (uint)invis : 0u;
             whist[1][i] = 0u;
@@ -185,7 +216,23 @@ def _radix_topk_kernel():
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        for (int j = (int)tid * 4; j < vis4; j += 128 * 4) {
+        // Reuse the upper 256 uints of each expanded histogram for maxima of up
+        // to 512 whole 128-key tiles per group. Partial/excess tiles scan normally.
+        auto peaks = (threadgroup ushort*)(whist[sg] + 256);
+        int full = banded ? lo + min(512 * 128, (end - lo) & ~127) : 0;
+        for (int base = lo; base < full; base += 128) {
+            int j = base + (int)lane * 4;
+            ushort peak = 0;
+            for (int u = 0; u < 4; ++u) {
+                ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
+                peak = max(peak, key);
+                if ((uint)(key >> 8) == hi_star)
+                    atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
+            }
+            peak = simd_max(peak);
+            if (lane == 0) peaks[(base - lo) >> 7] = peak;
+        }
+        for (int j = full + offset * 4; j < end4; j += stride * 4) {
             for (int u = 0; u < 4; u++) {
                 ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
                 if ((uint)(key >> 8) == hi_star) {
@@ -193,7 +240,7 @@ def _radix_topk_kernel():
                 }
             }
         }
-        for (int j = vis4 + (int)tid; j < vis; j += 128) {
+        for (int j = max(lo, end4) + offset; j < end; j += stride) {
             ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
             if ((uint)(key >> 8) == hi_star) {
                 atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
@@ -221,6 +268,45 @@ def _radix_topk_kernel():
         ushort neg_inf_key = 0x007F;
         int scan_limit = (key_star > neg_inf_key) ? vis : max(vis, K);
 
+        // A negative-infinity cutoff includes padding; preserve its original scan.
+        if (banded && key_star > neg_inf_key) {
+            uint low_star = (uint)key_star & 255u;
+            uint count_lo = 0;
+            for (uint b = low_star + 1 + lane; b < 256; b += 32) count_lo += whist[sg][b];
+            uint above = above_hi + simd_sum(count_lo);
+            uint equal = whist[sg][low_star];
+            threadgroup uint2 ranges[4];
+            if (lane == 0) ranges[sg] = uint2(above, equal);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            uint2 prefix = 0;
+            for (uint g = 0; g < sg; ++g) prefix += ranges[g];
+            uint used = min(sc[1], prefix.y);
+            uint written = prefix.x + used, ties = sc[1] - used;
+            uint goal = written + above + min(ties, equal);
+            for (int tile = lo; tile < end && written < goal; tile += 128) {
+                // Equality still matters because the earliest ties win.
+                if (tile < full && peaks[(tile - lo) >> 7] < key_star) continue;
+                for (int base = tile; base < min(end, tile + 128); base += 32) {
+                    int j = base + (int)lane;
+                    ushort key = j < end ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+                    uint flag = key > key_star ? 1u : key == key_star ? 65536u : 0u;
+                    if (!simd_any(flag != 0u)) continue;
+                    uint prior = simd_prefix_exclusive_sum(flag);
+                    uint total = simd_sum(flag);
+                    uint rank = prior >> 16;
+                    if (flag == 1u || (flag && rank < ties)) {
+                        uint dest = written + (prior & 65535u) + min(ties, rank);
+                        out[(size_t)r * K + dest] = j;
+                    }
+                    uint take = min(ties, total >> 16);
+                    written += (total & 65535u) + take;
+                    ties -= take;
+                }
+            }
+            return;
+        }
+
         // Pack strict winners and ties into separate 16-bit counters.
         // Each tile has at most 128 entries, so neither field can carry.
         uint written = 0, ties = sc[1];
@@ -238,11 +324,11 @@ def _radix_topk_kernel():
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_radix_topk_bf16",
+        name="flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16",
         input_names=["scores", "visible", "K_param"],
         output_names=["out"],
         header=_METAL_HEADER,
-        source=src,
+        source="constexpr bool banded = " + ("true" if banded else "false") + ";\n" + src,
     )
 
 
@@ -458,7 +544,13 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
         winners = mx.where(ids < 0, mx.array(-mx.inf, mx.bfloat16), winners)
         selected = radix_topk_sorted(winners, mx.full((R,), parts * k_eff, mx.int32), k_eff, target_w)
         return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
-    kern = _radix_topk_scan4_kernel() if os.environ.get("DEEPINFER_RADIX_SCAN4", "0") == "1" else _radix_topk_kernel()
+    # Explicit scan4 request takes precedence even if DEEPINFER_RADIX_BANDS=1 is also set.
+    if os.environ.get("DEEPINFER_RADIX_SCAN4") == "1":
+        kern = _radix_topk_scan4_kernel()
+    else:
+        banded = (R >= 16 and 16384 <= T <= 524288 and k_eff <= 512
+                  and os.environ.get("DEEPINFER_RADIX_BANDS") == "1")
+        kern = _radix_topk_kernel(banded)
     idx = kern(
         inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
         grid=(R * 128, 1, 1),
@@ -2950,8 +3042,23 @@ def flash_indexer_enabled() -> bool:
     return os.environ.get("DEEPINFER_FLASH_INDEXER", "1") != "0"
 
 
+def _mpp_dense_scores(q: mx.array, w: mx.array, k_slab: mx.array) -> mx.array:
+    """Shared MPP scorer from PR #16. Callers gate the GPU and input shape."""
+    T_s = k_slab.shape[0]
+    return _m5_dense_kernel()(
+        inputs=[q, w, k_slab],
+        grid=(((T_s + 31) // 32) * 32, q.shape[0], 1), threadgroup=(32, 1, 1),
+        output_shapes=[(q.shape[0], T_s)], output_dtypes=[mx.bfloat16],
+    )[0]
+
+
+def _m6_use_tiles(rows: int, keys: int) -> bool:
+    """PR #25: measured base M6 crossover between dense MPP and exact 32-key tiles."""
+    return (rows >= 128 and keys >= 131072) or (rows >= 64 and keys >= 196608)
+
+
 def _dense_slc_scores(
-    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None,
+    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None, eval_pairs: bool = False,
 ) -> mx.array:
     """Exact BF16 scores `[R, T_slab]` computed in SLC-sized key slabs without `[R, 32, T]` DRAM spill."""
     T_s = k_slab.shape[0]
@@ -2960,11 +3067,7 @@ def _dense_slc_scores(
             and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
             and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
             and _on_m5_gpu()):
-        scores = _m5_dense_kernel()(
-            inputs=[q, w, k_slab],
-            grid=(((T_s + 31) // 32) * 32, q.shape[0], 1), threadgroup=(32, 1, 1),
-            output_shapes=[(q.shape[0], T_s)], output_dtypes=[mx.bfloat16],
-        )[0]
+        scores = _mpp_dense_scores(q, w, k_slab)
         if profile is not None:
             profile["m5_dense_rows"] = profile.get("m5_dense_rows", 0) + q.shape[0]
         return scores
@@ -2984,6 +3087,11 @@ def _dense_slc_scores(
     for t0 in range(0, T_s, kt):
         t1 = min(T_s, t0 + kt)
         parts.append(index_head_sum(mx.einsum("lhd,td->lht", q, k_slab[t0:t1]), w))
+        # PR #24: retire pairs before queuing more BF16 products; leave final 1-2 tiles lazy.
+        if eval_pairs and len(parts) % 2 == 0 and t1 < T_s:
+            mx.eval(parts[-2], parts[-1])
+            if profile is not None:
+                profile["host_syncs"] = profile.get("host_syncs", 0) + 1
     return mx.concatenate(parts, axis=-1)
 
 
@@ -3874,6 +3982,25 @@ def _incremental_key_rho(index_k: mx.array, max_vis_call: int, comp_state=None, 
     return full_rho
 
 
+def _queued_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    """PR #15: queue at most two 32-row groups in flight and retain reduced `[R, T]` BF16 scores."""
+    reduced = []
+    # Fold a singleton tail (e.g. row 33) into its neighbor to avoid switching to
+    # the single-query Metal kernel on the last row of a multi-query slab.
+    start = 0
+    while start < len(q):
+        end = min(start + 32, len(q))
+        if len(q) - end == 1:
+            end += 1
+        if len(reduced) >= 2:
+            mx.eval(reduced[-2])
+        score = _dense_slc_scores(q[start:end], w[start:end], keys, kt=8 * SLC_KEY_TILE)
+        mx.async_eval(score)
+        reduced.append(score)
+        start = end
+    return mx.concatenate(reduced, axis=0)
+
+
 def _dense_slab(
     q: mx.array,
     w: mx.array,
@@ -3980,15 +4107,64 @@ def _dense_slab(
             profile.setdefault("dense_mode", []).append("block_prescreen_recompute")
         return block_prescreen_recompute_topk(q, w, vis, k_slab, topk), None
 
+    # PR #25: opt-in base Apple M6 MPP dispatch (reuses PR #16 scorer & PR #20 exact tiles).
+    if (
+        os.environ.get("DEEPINFER_M6_MPP") == "1"
+        and dense_mode in ("auto", "tiled") and prescreen_mode == "0"
+        and not (is_candidate_source or uses_candidates or high_pressure)
+        and topk == 512 and 16 <= R <= SLAB_QUERIES
+        and SLC_KEY_TILE <= T_s <= 262272
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M6"
+    ):
+        tiled = _m6_use_tiles(R, T_s)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m6_mpp_tiles" if tiled else "m6_mpp_dense")
+        if tiled:
+            from ._m5_exact_tiles import run as exact_tiles
+            return exact_tiles(q, w, vis.astype(mx.int32), k_slab, radix_topk_sorted, _METAL_HEADER), None
+        scores = _mpp_dense_scores(q, w, k_slab)
+        return radix_topk_sorted(scores, vis, topk, pad_to=topk), None
+
     # Legacy/L20/small-slab exact dense paths (kept intact as reference & fallback).
     if dense_mode == "block" or (dense_mode == "auto" and high_pressure):
         scores = _dense_block_scores(q, w, k_slab, vis)
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block")
-    else:
-        scores = _dense_slc_scores(q, w, k_slab, profile=profile)
+    elif (
+        dense_mode == "auto"
+        and score_bytes >= 1 << 30
+        and R > 33
+        and not (is_candidate_source or uses_candidates)
+        and q.shape[1:] == (32, 128)
+        and w.shape == q.shape[:2]
+        and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and prescreen_mode == "0"
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") == "1"
+        and os.environ.get("DEEPINFER_M5_DENSE") != "1"
+        and os.environ.get("DEEPINFER_M5_EXACT_TILES") != "1"
+    ):
+        # PR #15: opt-in bounded-queue scorer; explicit modes and high_pressure keep priority.
+        scores = _queued_dense_scores(q, w, k_slab)
         if profile is not None:
-            profile.setdefault("dense_mode", []).append("tiled")
+            profile.setdefault("dense_mode", []).append("queued")
+    else:
+        # PR #24: opt-in pair-wise tile evaluation for Apple M1 Pro long dense slabs.
+        eval_pairs = (
+            dense_mode == "auto" and os.environ.get("DEEPINFER_M1_PRO_PAIRS") == "1"
+            and not is_candidate_source and not uses_candidates and topk == 512
+            and T_s >= 8 * SLC_KEY_TILE and q.shape == (256, 32, 128)
+            and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+            and mx.metal.is_available() and mx.default_device() == mx.gpu
+            and mx.device_info().get("device_name") == "Apple M1 Pro"
+        )
+        scores = _dense_slc_scores(q, w, k_slab, profile=profile, eval_pairs=eval_pairs)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m1_pro_pairs" if eval_pairs else "tiled")
     cand_blocks = None
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
