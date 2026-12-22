@@ -1,0 +1,83 @@
+# Heterogeneous multi-Mac example using the PR #17 per-node cache budget schema.
+# Copy to four_mac_hetero.local.toml and edit SSH, mesh IPs, and model paths.
+[defaults]
+python = "~/DeepInfer-Mac/.venv/bin/python"
+run_root = "~/runs/deepinfer-fourmac-round2"
+pythonpath = []
+
+[defaults.models]
+qwen = "~/models/qwen3-30b-a3b-slab"
+draft = "~/models/qwen_raw/Qwen3-0.6B-4bit"
+qwen_raw = "~/models/qwen_raw/Qwen3-30B-A3B-4bit"
+qwen14 = "~/models/qwen3-14b-slab"
+deepseek = "~/models/dsv41-mac"
+llama_server = ""
+llama_gguf = ""
+
+# Example 4-Mac mixed-memory lab: one 64 GiB node + three 24 GiB MacBook Airs.
+# Per-node `deepseek_cache_gib` and `qwen_cache_gib` override `[workload]` defaults per rank.
+[[nodes]]
+name = "studio"
+ssh = "LOCAL"
+mesh = "192.168.2.1"
+deepseek_cache_gib = 18.0
+qwen_cache_gib = 4.0
+
+[[nodes]]
+name = "m3"
+ssh = "deepinfer@192.168.2.2"
+mesh = "192.168.2.2"
+deepseek_cache_gib = 3.9
+qwen_cache_gib = 0.6
+
+[[nodes]]
+name = "m4a"
+ssh = "test-ds-2@192.168.2.3"
+mesh = "192.168.2.3"
+deepseek_cache_gib = 4.5
+qwen_cache_gib = 0.6
+
+[[nodes]]
+name = "m4b"
+ssh = "deepinfer@192.168.2.4"
+mesh = "192.168.2.4"
+deepseek_cache_gib = 4.5
+qwen_cache_gib = 0.6
+
+[cluster]
+reference = "studio"
+paged_short = "m4a"
+paged_long = "studio"
+two_nodes = ["studio", "m4b"]
+qwen_two = "0-23,24-47"
+qwen_equal = "0-11,12-23,24-35,36-47"
+# Give the larger-memory/faster rank more layers while keeping m3 <= 10 wide-batch layers.
+qwen_balanced = "0-16,17-25,26-36,37-47"
+deepseek_stages = "0-13,14-21,22-30,31-39"
+marathon_stages = "0-13,14-21,22-30,31-39"
+qwen14_stages = "0-13,14-21,22-30,31-39"
+port_base = 5900
+
+[workload]
+ssd_tokens = 64
+draft_tokens = 80
+ssd_cache_gib = 0.5
+larger_cache_gib = 1.0
+strong_rows = 256
+strong_prompts = 64
+strong_total_cache_gib = 1.2
+weak_rows_per_wave = 256
+weak_prompts_per_wave = 16
+weak_cache_gib = 0.6
+qwen_steps = 14
+deepseek_cache_gib = 3.9
+paged_cache_gib = 16.0
+paged_short_rows = 480
+paged_long_rows = 2000
+paged_tokens = 128
+marathon_rows = 2560
+marathon_waves = 4
+marathon_prompts_per_wave = 16
+marathon_steps = 100
+peer_widths = [1, 4, 8, 16, 32]
+timeout_scale = 1.0
