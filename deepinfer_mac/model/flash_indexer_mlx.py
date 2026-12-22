@@ -801,6 +801,87 @@ def _candidate_positions():
         """)
 
 
+@lru_cache(maxsize=1)
+def _gather_four_blocks_kernel():
+    """Score four independent 8-key blocks with one SIMD group and 4 KiB of scratch."""
+    return mx.fast.metal_kernel(
+        name="flash_gather_four_blocks",
+        input_names=["q", "w", "k", "blocks", "visible"],
+        output_names=["out"],
+        header=_METAL_HEADER,
+        source="""
+            uint r = threadgroup_position_in_grid.y;
+            uint lane = thread_position_in_threadgroup.x;
+            uint base = r * blocks_shape[1] + threadgroup_position_in_grid.x * 4;
+            uint nblocks = k_shape[0] / 8;
+            uint ids[4];
+            for (int j = 0; j < 4; j++) ids[j] = uint(blocks[base + j]);
+
+            // Reuse each 8-head panel across four gathers. A padded block
+            // reads a valid tile and is masked out before writing the result.
+            const device bfloat* query = q + r * 32 * 128;
+            simdgroup_float8x8 dots[4][4];
+            for (int h = 0; h < 4; h++)
+                for (int j = 0; j < 4; j++) dots[h][j] = simdgroup_float8x8(0.0f);
+            for (int d = 0; d < 128; d += 8) {
+                simdgroup_bfloat8x8 heads[4], keys;
+                for (int h = 0; h < 4; h++)
+                    simdgroup_load(heads[h], query + h * 8 * 128 + d, 128);
+                for (int j = 0; j < 4; j++) {
+                    uint block = ids[j] < nblocks ? ids[j] : 0;
+                    simdgroup_load(keys, k + block * 8 * 128 + d, 128, ulong2(0, 0), true);
+                    for (int h = 0; h < 4; h++)
+                        simdgroup_multiply_accumulate(dots[h][j], heads[h], keys, dots[h][j]);
+                }
+            }
+
+            // One lane per key. Keep both BF16 roundings and the original head order.
+            threadgroup float tile[32 * 32];
+            for (int h = 0; h < 4; h++)
+                for (int j = 0; j < 4; j++)
+                    simdgroup_store(dots[h][j], tile + h * 8 * 32 + j * 8, 32);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            uint block = ids[lane / 8];
+            float sum = 0.0f;
+            for (int h = 0; h < 32; h++) {
+                float dot = float(bfloat(tile[h * 32 + lane]));
+                sum += float(bfloat(max(dot, 0.0f) * float(w[r * 32 + h])));
+            }
+            bool valid = block < nblocks && int(block * 8 + lane % 8) < visible[r];
+            out[base * 8 + lane] = valid ? bfloat(sum) : as_type<bfloat>((ushort)0xFF80);
+        """,
+    )
+
+
+def _gathered_scores(q, w, k, blocks, visible):
+    R, NB = blocks.shape
+    # Opt in only for the measured M4 Pro prefill shape. The general
+    # scorer also handles short lists and partial final key blocks.
+    four_blocks = (
+        os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1"
+        and 16 <= R <= 256 and NB == 2048
+        and 16384 <= len(k) <= 262272 and len(k) % 8 == 0
+        and q.shape == (R, 32, 128) and w.shape == (R, 32) and k.shape[1:] == (128,)
+        and q.dtype == w.dtype == k.dtype == mx.bfloat16
+        and blocks.dtype == mx.int32 and visible.shape == (R,)
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M4 Pro"
+    )
+    if four_blocks:
+        kernel = _gather_four_blocks_kernel()
+        width, threads = NB * 8, 32
+    else:
+        kernel = _score_blocks_kernel(aligned=len(k) % 8 == 0)
+        width, threads = ((NB + 31) // 32) * 128, 128
+    return kernel(
+        inputs=[q, w, k, blocks, visible.astype(mx.int32)],
+        grid=(width, R, 1),
+        threadgroup=(threads, 1, 1),
+        output_shapes=[(R, NB * 8)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+
+
 def score_candidate_blocks_topk(
     q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array, topk: int
 ) -> mx.array:
@@ -808,14 +889,7 @@ def score_candidate_blocks_topk(
     R, NB = blocks.shape
     if NB == 0:
         return mx.full((R, topk), -1, dtype=mx.int32)
-    groups = max(1, (NB + 31) // 32)
-    sc_local = _score_blocks_kernel(aligned=len(k) % 8 == 0)(
-        inputs=[q, w, k, blocks, visible.astype(mx.int32)],
-        grid=(groups * 128, R, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(R, NB * 8)],
-        output_dtypes=[mx.bfloat16],
-    )[0]
+    sc_local = _gathered_scores(q, w, k, blocks, visible)
     vis_local = mx.full((R,), NB * 8, dtype=mx.int32)
     local_idx = radix_topk_sorted(sc_local, vis_local, topk, pad_to=topk)
     return _candidate_positions()(
@@ -3792,8 +3866,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
