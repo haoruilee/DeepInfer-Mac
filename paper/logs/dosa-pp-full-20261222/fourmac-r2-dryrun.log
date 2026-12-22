@@ -1,0 +1,2166 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-22T11:20:13.051454+00:00",
+  "suite": "all",
+  "config_path": "/Users/harvey/DeepInfer-Mac/experiments/four_mac.example.toml",
+  "hetero_config_path": "/Users/harvey/DeepInfer-Mac/experiments/four_mac_hetero.example.toml",
+  "out_dir": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun",
+  "baseline_ref": "paper/logs/fourmac-20261219-ce9396d/",
+  "note": "Exact baseline (DEEPINFER_DOSA_PP=0) and approximate DoSA++ arms (DEEPINFER_DOSA_PP=1) are explicitly labeled; physical 4-Mac Thunderbolt links must be attached for four_mac cases.",
+  "case_count": 31,
+  "four_mac_case_count": 9,
+  "opt_in_case_count": 1,
+  "hetero_summary": {
+    "config_path": "/Users/harvey/DeepInfer-Mac/experiments/four_mac_hetero.example.toml",
+    "nodes": [
+      {
+        "name": "studio",
+        "deepseek_cache_gib": 18.0,
+        "qwen_cache_gib": 4.0
+      },
+      {
+        "name": "m3",
+        "deepseek_cache_gib": 3.9,
+        "qwen_cache_gib": 0.6
+      },
+      {
+        "name": "m4a",
+        "deepseek_cache_gib": 4.5,
+        "qwen_cache_gib": 0.6
+      },
+      {
+        "name": "m4b",
+        "deepseek_cache_gib": 4.5,
+        "qwen_cache_gib": 0.6
+      }
+    ],
+    "deepseek_stages": "0-13,14-21,22-30,31-39",
+    "qwen_balanced": "0-16,17-25,26-36,37-47",
+    "core_case_count": 73,
+    "sample_cases": [
+      {
+        "id": "qwen-strong-2",
+        "ranks": 2,
+        "total_cache_gib": 4.6,
+        "per_node_cache_gib": {
+          "studio": "4.0",
+          "m4b": "0.6"
+        }
+      },
+      {
+        "id": "qwen-strong-4",
+        "ranks": 4,
+        "total_cache_gib": 5.8,
+        "per_node_cache_gib": {
+          "studio": "4.0",
+          "m3": "0.6",
+          "m4a": "0.6",
+          "m4b": "0.6"
+        }
+      },
+      {
+        "id": "qwen-weak-4",
+        "ranks": 4,
+        "total_cache_gib": 5.8,
+        "per_node_cache_gib": {
+          "studio": "4.0",
+          "m3": "0.6",
+          "m4a": "0.6",
+          "m4b": "0.6"
+        }
+      },
+      {
+        "id": "deepseek-fixed-wave",
+        "ranks": 4,
+        "total_cache_gib": 30.9,
+        "per_node_cache_gib": {
+          "studio": "18.0",
+          "m3": "3.9",
+          "m4a": "4.5",
+          "m4b": "4.5"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "r2-reg-wire-session",
+      "suite": "regression",
+      "scope": "local",
+      "description": "Exact #29 WireSession/BF16 bit-pattern gate and #26 Stage.wire_session/__new__ regression",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_activation_wire.py",
+            "tests/test_activation_wire_metal.py",
+            "tests/test_shadow_cohort.py"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python -m pytest -q tests/test_activation_wire.py tests/test_activation_wire_metal.py tests/test_shadow_cohort.py"
+        }
+      ],
+      "meta": {}
+    },
+    {
+      "id": "r2-reg-scaling-hetero",
+      "suite": "regression",
+      "scope": "local",
+      "description": "Exact #28 scaling.py second-half planner, #05 report diff, and PR #17 heterogeneous suite tests",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_four_mac_suite.py"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python -m pytest -q tests/test_four_mac_suite.py"
+        }
+      ],
+      "meta": {}
+    },
+    {
+      "id": "r2-reg-subexpert-gap-256k",
+      "suite": "regression",
+      "scope": "local",
+      "description": "Exact #30 subexpert max_gap_bytes=256 KiB default and lossless group permutation checks",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_subexpert.py"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python -m pytest -q tests/test_subexpert.py"
+        }
+      ],
+      "meta": {
+        "default_max_gap_bytes": 262144
+      }
+    },
+    {
+      "id": "r2-reg-victim-cache",
+      "suite": "regression",
+      "scope": "local",
+      "description": "Exact Issue #12 #14 victim-cache replay across 202/1618/3236 slots",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/qwen_victim_sort_replay.py",
+            "--slots",
+            "202",
+            "1618",
+            "3236"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/qwen_victim_sort_replay.py --slots 202 1618 3236"
+        }
+      ],
+      "meta": {}
+    },
+    {
+      "id": "r2-reg-batch-invariance",
+      "suite": "regression",
+      "scope": "local",
+      "description": "Exact #05 slot/row/group-width/hit-first MoE permutation invariance check",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/four_mac/routing_replay.py",
+            "verify-invariance",
+            "--n-rows",
+            "16",
+            "--n-experts",
+            "16",
+            "--topk",
+            "6",
+            "--dim",
+            "512",
+            "--inter",
+            "256",
+            "--bits",
+            "3,3,3"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/four_mac/routing_replay.py verify-invariance --n-rows 16 --n-experts 16 --topk 6 --dim 512 --inter 256 --bits 3,3,3"
+        }
+      ],
+      "meta": {}
+    },
+    {
+      "id": "r2-reg-deepseek-exact-4mac",
+      "suite": "regression",
+      "scope": "four_mac",
+      "description": "Exact 4-Mac DeepSeek baseline (0-10,11-21,22-31,32-39, DEEPINFER_DOSA_PP=0, PIPE_INVARIANT_MOE=0)",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0",
+            "DEEPINFER_HF_MODEL_DIR": "~/models/dsv41-mac",
+            "CACHE_GB": "3.9",
+            "PIPE_PORT": "5840",
+            "PROMPTS": "4",
+            "PIPE_SEED": "7",
+            "PIPE_TEMP": "0",
+            "PIPE_DISTINCT_WAVES": "1",
+            "PIPE_SCHEDULE": "wave",
+            "PIPE_TOKEN_DUMP": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/batch_pipe.py",
+            "0",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "0-10,11-21,22-31,32-39",
+            "16",
+            "8",
+            "16"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 DEEPINFER_HF_MODEL_DIR='~/models/dsv41-mac' CACHE_GB=3.9 PIPE_PORT=5840 PROMPTS=4 PIPE_SEED=7 PIPE_TEMP=0 PIPE_DISTINCT_WAVES=1 PIPE_SCHEDULE=wave PIPE_TOKEN_DUMP=/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r0 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/batch_pipe.py 0 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 0-10,11-21,22-31,32-39 16 8 16"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0",
+            "DEEPINFER_HF_MODEL_DIR": "~/models/dsv41-mac",
+            "CACHE_GB": "3.9",
+            "PIPE_PORT": "5840",
+            "PROMPTS": "4",
+            "PIPE_SEED": "7",
+            "PIPE_TEMP": "0",
+            "PIPE_DISTINCT_WAVES": "1",
+            "PIPE_SCHEDULE": "wave",
+            "PIPE_TOKEN_DUMP": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r1"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/batch_pipe.py",
+            "1",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "0-10,11-21,22-31,32-39",
+            "16",
+            "8",
+            "16"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 DEEPINFER_HF_MODEL_DIR='~/models/dsv41-mac' CACHE_GB=3.9 PIPE_PORT=5840 PROMPTS=4 PIPE_SEED=7 PIPE_TEMP=0 PIPE_DISTINCT_WAVES=1 PIPE_SCHEDULE=wave PIPE_TOKEN_DUMP=/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r1 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/batch_pipe.py 1 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 0-10,11-21,22-31,32-39 16 8 16"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0",
+            "DEEPINFER_HF_MODEL_DIR": "~/models/dsv41-mac",
+            "CACHE_GB": "3.9",
+            "PIPE_PORT": "5840",
+            "PROMPTS": "4",
+            "PIPE_SEED": "7",
+            "PIPE_TEMP": "0",
+            "PIPE_DISTINCT_WAVES": "1",
+            "PIPE_SCHEDULE": "wave",
+            "PIPE_TOKEN_DUMP": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r2"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/batch_pipe.py",
+            "2",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "0-10,11-21,22-31,32-39",
+            "16",
+            "8",
+            "16"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 DEEPINFER_HF_MODEL_DIR='~/models/dsv41-mac' CACHE_GB=3.9 PIPE_PORT=5840 PROMPTS=4 PIPE_SEED=7 PIPE_TEMP=0 PIPE_DISTINCT_WAVES=1 PIPE_SCHEDULE=wave PIPE_TOKEN_DUMP=/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r2 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/batch_pipe.py 2 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 0-10,11-21,22-31,32-39 16 8 16"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0",
+            "DEEPINFER_HF_MODEL_DIR": "~/models/dsv41-mac",
+            "CACHE_GB": "3.9",
+            "PIPE_PORT": "5840",
+            "PROMPTS": "4",
+            "PIPE_SEED": "7",
+            "PIPE_TEMP": "0",
+            "PIPE_DISTINCT_WAVES": "1",
+            "PIPE_SCHEDULE": "wave",
+            "PIPE_TOKEN_DUMP": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r3"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/batch_pipe.py",
+            "3",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "0-10,11-21,22-31,32-39",
+            "16",
+            "8",
+            "16"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 DEEPINFER_HF_MODEL_DIR='~/models/dsv41-mac' CACHE_GB=3.9 PIPE_PORT=5840 PROMPTS=4 PIPE_SEED=7 PIPE_TEMP=0 PIPE_DISTINCT_WAVES=1 PIPE_SCHEDULE=wave PIPE_TOKEN_DUMP=/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/r2-reg-deepseek-exact-4mac/tokens_r3 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/batch_pipe.py 3 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 0-10,11-21,22-31,32-39 16 8 16"
+        }
+      ],
+      "meta": {
+        "stages": "0-10,11-21,22-31,32-39",
+        "baseline_ref": "paper/logs/fourmac-20261219-ce9396d/round3-ce9396d-cliff-free-summary.md"
+      }
+    },
+    {
+      "id": "r2-capture-l20-opt-in",
+      "suite": "regression",
+      "scope": "single_node_opt_in",
+      "description": "Optional opt-in real L20 indexer input capture via scripts/capture_indexer.py (if missing)",
+      "opt_in": true,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/capture_indexer.py",
+            "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/captures/l20-real-8192.npz",
+            "8192"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/capture_indexer.py /Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/captures/l20-real-8192.npz 8192"
+        }
+      ],
+      "meta": {
+        "note": "Read-only capture via existing scripts/capture_indexer.py; saves q/w/visible/k/ratio/src/cand without editing flash_indexer_mlx.py or dosa_plus_plus.py. Increase trailing token count for longer L20."
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-128k-exact",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-262144.npz) under exact: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-262144.npz",
+            "--mode",
+            "tiled",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-262144.npz --mode tiled --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": false,
+        "capture": "m4-layer2-262144.npz",
+        "arm": "exact"
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-128k-dosa_pp_4k",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-262144.npz) under dosa_pp_4k: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-262144.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-262144.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "capture": "m4-layer2-262144.npz",
+        "arm": "dosa_pp_4k"
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-128k-dosa_pp_8k",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-262144.npz) under dosa_pp_8k: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-262144.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-262144.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "capture": "m4-layer2-262144.npz",
+        "arm": "dosa_pp_8k"
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-128k-dosa_pp_12k",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-262144.npz) under dosa_pp_12k: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-262144.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-262144.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "capture": "m4-layer2-262144.npz",
+        "arm": "dosa_pp_12k"
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-262k-exact",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-524288.npz) under exact: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "tiled",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode tiled --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": false,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "exact"
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-262k-dosa_pp_4k",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-524288.npz) under dosa_pp_4k: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "dosa_pp_4k"
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-262k-dosa_pp_8k",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-524288.npz) under dosa_pp_8k: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "dosa_pp_8k"
+      }
+    },
+    {
+      "id": "r2-dosapp-replay-262k-dosa_pp_12k",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "Layer-2 captured replay (m4-layer2-524288.npz) under dosa_pp_12k: latency, peak MLX bytes, recall vs dense",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "dosa_pp_12k"
+      }
+    },
+    {
+      "id": "r2-dosapp-ablation-262k-static_seed",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "DoSA++ Appendix A / Sec 7 ablation (static_seed) on 262K capture: recall, seed overlap, mix & FP8 scan diagnostics",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096",
+            "DEEPINFER_DOSA_PP_DYN_SEED": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 DEEPINFER_DOSA_PP_DYN_SEED=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "ablation": true,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "static_seed"
+      }
+    },
+    {
+      "id": "r2-dosapp-ablation-262k-dyn_seed",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "DoSA++ Appendix A / Sec 7 ablation (dyn_seed) on 262K capture: recall, seed overlap, mix & FP8 scan diagnostics",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096",
+            "DEEPINFER_DOSA_PP_DYN_SEED": "1"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 DEEPINFER_DOSA_PP_DYN_SEED=1 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "ablation": true,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "dyn_seed"
+      }
+    },
+    {
+      "id": "r2-dosapp-ablation-262k-adapt_mix",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "DoSA++ Appendix A / Sec 7 ablation (adapt_mix) on 262K capture: recall, seed overlap, mix & FP8 scan diagnostics",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096",
+            "DEEPINFER_DOSA_PP_DYN_SEED": "1",
+            "DEEPINFER_DOSA_PP_ADAPT_MIX": "1"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 DEEPINFER_DOSA_PP_DYN_SEED=1 DEEPINFER_DOSA_PP_ADAPT_MIX=1 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "ablation": true,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "adapt_mix"
+      }
+    },
+    {
+      "id": "r2-dosapp-ablation-262k-fp8_scan",
+      "suite": "dosa_pp",
+      "scope": "local",
+      "description": "DoSA++ Appendix A / Sec 7 ablation (fp8_scan) on 262K capture: recall, seed overlap, mix & FP8 scan diagnostics",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096",
+            "DEEPINFER_DOSA_PP_DYN_SEED": "1",
+            "DEEPINFER_DOSA_PP_FP8_SCAN": "1"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/dosa_captured_ab.py",
+            "--capture",
+            "m4-layer2-524288.npz",
+            "--mode",
+            "dosa_pp",
+            "--reps",
+            "6"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 DEEPINFER_DOSA_PP_DYN_SEED=1 DEEPINFER_DOSA_PP_FP8_SCAN=1 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/dosa_captured_ab.py --capture m4-layer2-524288.npz --mode dosa_pp --reps 6"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "ablation": true,
+        "capture": "m4-layer2-524288.npz",
+        "arm": "fp8_scan"
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-128k-exact",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 128k (131072 tokens) under exact",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": false,
+        "context_tokens": 131072,
+        "arm": "exact",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-128k-dosa_pp_4k",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 128k (131072 tokens) under dosa_pp_4k",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "context_tokens": 131072,
+        "arm": "dosa_pp_4k",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-128k-dosa_pp_8k",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 128k (131072 tokens) under dosa_pp_8k",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "context_tokens": 131072,
+        "arm": "dosa_pp_8k",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-128k-dosa_pp_12k",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 128k (131072 tokens) under dosa_pp_12k",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5920",
+            "--context",
+            "131072",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5920 --context 131072 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "context_tokens": 131072,
+        "arm": "dosa_pp_12k",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-262k-exact",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 262k (262144 tokens) under exact",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": false,
+        "context_tokens": 262144,
+        "arm": "exact",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-262k-dosa_pp_4k",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 262k (262144 tokens) under dosa_pp_4k",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "context_tokens": 262144,
+        "arm": "dosa_pp_4k",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-262k-dosa_pp_8k",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 262k (262144 tokens) under dosa_pp_8k",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "context_tokens": 262144,
+        "arm": "dosa_pp_8k",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-dosapp-e2e-262k-dosa_pp_12k",
+      "suite": "dosa_pp",
+      "scope": "four_mac",
+      "description": "End-to-end DeepSeek TTFT & peak-memory mesh replay at 262k (262144 tokens) under dosa_pp_12k",
+      "opt_in": false,
+      "requires_four_mac": true,
+      "commands": [
+        {
+          "name": "rank-0-m4a",
+          "host": "m4a",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "0",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 0 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-1-m3",
+          "host": "m3",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "1",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 1 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-2-m4-local",
+          "host": "m4-local",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "2",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 2 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        },
+        {
+          "name": "rank-3-m4b",
+          "host": "m4b",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "12288",
+            "DEEPINFER_DOSA_PP_SEED_S": "12288"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "experiments/deepseek_mesh_replay.py",
+            "--model",
+            "~/models/dsv41-mac",
+            "--rank",
+            "3",
+            "--hosts",
+            "192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4",
+            "--port",
+            "5936",
+            "--context",
+            "262144",
+            "--tokens",
+            "12",
+            "--cache-gb",
+            "3.9",
+            "--shard-kv",
+            "--packed-kv"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=12288 DEEPINFER_DOSA_PP_SEED_S=12288 /Users/harvey/DeepInfer-Mac/.venv/bin/python experiments/deepseek_mesh_replay.py --model '~/models/dsv41-mac' --rank 3 --hosts 192.168.2.1,192.168.2.2,192.168.2.3,192.168.2.4 --port 5936 --context 262144 --tokens 12 --cache-gb 3.9 --shard-kv --packed-kv"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "context_tokens": 262144,
+        "arm": "dosa_pp_12k",
+        "metrics": [
+          "ttft_s",
+          "peak_mlx_bytes",
+          "ids",
+          "swap"
+        ]
+      }
+    },
+    {
+      "id": "r2-niah-exact",
+      "suite": "niah",
+      "scope": "single_node_model",
+      "description": "Long-context NIAH exact passkey retrieval (16K/32K/64K/128K) under exact",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "0"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/bench_quality_and_niah.py",
+            "--only-niah",
+            "--niah-contexts",
+            "16384,32768,65536,131072",
+            "--chunk",
+            "8192",
+            "--cache-gb",
+            "3.9",
+            "--out",
+            "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/exact.json"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=0 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/bench_quality_and_niah.py --only-niah --niah-contexts 16384,32768,65536,131072 --chunk 8192 --cache-gb 3.9 --out /Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/exact.json"
+        }
+      ],
+      "meta": {
+        "approximate": false,
+        "arm": "exact",
+        "output_json": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/exact.json"
+      }
+    },
+    {
+      "id": "r2-niah-dosa_pp_4k",
+      "suite": "niah",
+      "scope": "single_node_model",
+      "description": "Long-context NIAH exact passkey retrieval (16K/32K/64K/128K) under dosa_pp_4k",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "4096",
+            "DEEPINFER_DOSA_PP_SEED_S": "4096"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/bench_quality_and_niah.py",
+            "--only-niah",
+            "--niah-contexts",
+            "16384,32768,65536,131072",
+            "--chunk",
+            "8192",
+            "--cache-gb",
+            "3.9",
+            "--out",
+            "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/dosa_pp_4k.json"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=4096 DEEPINFER_DOSA_PP_SEED_S=4096 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/bench_quality_and_niah.py --only-niah --niah-contexts 16384,32768,65536,131072 --chunk 8192 --cache-gb 3.9 --out /Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/dosa_pp_4k.json"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "arm": "dosa_pp_4k",
+        "output_json": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/dosa_pp_4k.json"
+      }
+    },
+    {
+      "id": "r2-niah-dosa_pp_8k",
+      "suite": "niah",
+      "scope": "single_node_model",
+      "description": "Long-context NIAH exact passkey retrieval (16K/32K/64K/128K) under dosa_pp_8k",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": ".",
+            "DEEPINFER_DOSA_PP": "1",
+            "DEEPINFER_DOSA_PP_B": "8192",
+            "DEEPINFER_DOSA_PP_SEED_S": "8192"
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "scripts/bench_quality_and_niah.py",
+            "--only-niah",
+            "--niah-contexts",
+            "16384,32768,65536,131072",
+            "--chunk",
+            "8192",
+            "--cache-gb",
+            "3.9",
+            "--out",
+            "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/dosa_pp_8k.json"
+          ],
+          "shell": "PYTHONPATH=. DEEPINFER_DOSA_PP=1 DEEPINFER_DOSA_PP_B=8192 DEEPINFER_DOSA_PP_SEED_S=8192 /Users/harvey/DeepInfer-Mac/.venv/bin/python scripts/bench_quality_and_niah.py --only-niah --niah-contexts 16384,32768,65536,131072 --chunk 8192 --cache-gb 3.9 --out /Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/dosa_pp_8k.json"
+        }
+      ],
+      "meta": {
+        "approximate": true,
+        "arm": "dosa_pp_8k",
+        "output_json": "/Users/harvey/DeepInfer-Mac/experiments/results/fourmac-round2-dryrun/niah/dosa_pp_8k.json"
+      }
+    },
+    {
+      "id": "r2-hetero-plan-export",
+      "suite": "hetero",
+      "scope": "local",
+      "description": "Export PR #17 heterogeneous multi-Mac campaign matrix via experiments.four_mac",
+      "opt_in": false,
+      "requires_four_mac": false,
+      "commands": [
+        {
+          "name": "run",
+          "env": {
+            "PYTHONPATH": "."
+          },
+          "argv": [
+            "/Users/harvey/DeepInfer-Mac/.venv/bin/python",
+            "-m",
+            "experiments.four_mac",
+            "--config",
+            "/Users/harvey/DeepInfer-Mac/experiments/four_mac_hetero.example.toml",
+            "--profile",
+            "core",
+            "--plan"
+          ],
+          "shell": "PYTHONPATH=. /Users/harvey/DeepInfer-Mac/.venv/bin/python -m experiments.four_mac --config /Users/harvey/DeepInfer-Mac/experiments/four_mac_hetero.example.toml --profile core --plan"
+        }
+      ],
+      "meta": {
+        "config_path": "/Users/harvey/DeepInfer-Mac/experiments/four_mac_hetero.example.toml",
+        "nodes": [
+          {
+            "name": "studio",
+            "deepseek_cache_gib": 18.0,
+            "qwen_cache_gib": 4.0
+          },
+          {
+            "name": "m3",
+            "deepseek_cache_gib": 3.9,
+            "qwen_cache_gib": 0.6
+          },
+          {
+            "name": "m4a",
+            "deepseek_cache_gib": 4.5,
+            "qwen_cache_gib": 0.6
+          },
+          {
+            "name": "m4b",
+            "deepseek_cache_gib": 4.5,
+            "qwen_cache_gib": 0.6
+          }
+        ],
+        "deepseek_stages": "0-13,14-21,22-30,31-39",
+        "qwen_balanced": "0-16,17-25,26-36,37-47",
+        "core_case_count": 73,
+        "sample_cases": [
+          {
+            "id": "qwen-strong-2",
+            "ranks": 2,
+            "total_cache_gib": 4.6,
+            "per_node_cache_gib": {
+              "studio": "4.0",
+              "m4b": "0.6"
+            }
+          },
+          {
+            "id": "qwen-strong-4",
+            "ranks": 4,
+            "total_cache_gib": 5.8,
+            "per_node_cache_gib": {
+              "studio": "4.0",
+              "m3": "0.6",
+              "m4a": "0.6",
+              "m4b": "0.6"
+            }
+          },
+          {
+            "id": "qwen-weak-4",
+            "ranks": 4,
+            "total_cache_gib": 5.8,
+            "per_node_cache_gib": {
+              "studio": "4.0",
+              "m3": "0.6",
+              "m4a": "0.6",
+              "m4b": "0.6"
+            }
+          },
+          {
+            "id": "deepseek-fixed-wave",
+            "ranks": 4,
+            "total_cache_gib": 30.9,
+            "per_node_cache_gib": {
+              "studio": "18.0",
+              "m3": "3.9",
+              "m4a": "4.5",
+              "m4b": "4.5"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
