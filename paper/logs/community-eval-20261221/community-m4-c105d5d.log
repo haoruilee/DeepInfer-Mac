@@ -1,0 +1,73 @@
+SAVED 72 records to /Users/harvey/DeepInfer-Mac/paper/logs/community-eval-20261221/community-m4-c105d5d.jsonl
+issue12_19_q8_keep_holes   len=255                          compact_0            med=  1.728ms [ 1.245.. 2.948]         - exact=True copy=1762560/3525120
+issue12_19_q8_keep_holes   len=255                          keep_holes_1         med=  0.450ms [ 0.406.. 0.834]         - exact=False copy=0/0
+issue12_19_q8_keep_holes   len=251..255                     compact_0            med=  1.423ms [ 1.310.. 2.365]         - exact=True copy=1748736/3497472
+issue12_19_q8_keep_holes   len=251..255                     keep_holes_1         med=  0.467ms [ 0.459.. 0.494]         - exact=False copy=0/0
+pr19_direct_gqa            4x4096                           reggroup_default     med=  1.064ms [ 1.026.. 1.134]   65.8MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x4096                           direct_cursor        med=  1.136ms [ 1.078.. 1.145]   65.8MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x4096                           staged_8to1          med=  1.694ms [ 1.656.. 2.095]   65.8MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x4096                           direct_8to1          med=  1.039ms [ 1.010.. 1.183]   65.8MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x8192                           reggroup_default     med=  1.250ms [ 1.205.. 1.404]  130.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x8192                           direct_cursor        med=  1.302ms [ 1.269.. 1.512]  130.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x8192                           staged_8to1          med=  2.151ms [ 2.140.. 2.314]  130.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x8192                           direct_8to1          med=  1.301ms [ 1.242.. 1.387]  130.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            8x8192                           reggroup_default     med=  2.133ms [ 2.033.. 2.361]  261.4MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            8x8192                           direct_cursor        med=  2.307ms [ 2.060.. 2.561]  261.4MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            8x8192                           staged_8to1          med=  4.250ms [ 3.996.. 5.473]  261.4MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            8x8192                           direct_8to1          med=  2.287ms [ 2.050.. 2.506]  261.4MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x16384                          reggroup_default     med=  2.383ms [ 2.343.. 2.513]  258.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x16384                          direct_cursor        med=  2.449ms [ 2.311.. 2.800]  258.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x16384                          staged_8to1          med=  3.984ms [ 3.888.. 4.056]  258.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x16384                          direct_8to1          med=  2.384ms [ 2.297.. 2.987]  258.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x32768                          reggroup_default     med=  5.409ms [ 5.301.. 5.644]  514.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x32768                          direct_cursor        med=  5.503ms [ 5.187.. 5.669]  514.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x32768                          staged_8to1          med=  7.552ms [ 7.526.. 7.658]  514.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4x32768                          direct_8to1          med=  5.408ms [ 5.245.. 5.592]  514.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xmixed                          reggroup_default     med=  2.322ms [ 2.294.. 2.416]  242.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xmixed                          direct_cursor        med=  2.353ms [ 2.243.. 2.569]  242.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xmixed                          staged_8to1          med=  3.827ms [ 3.738.. 3.884]  242.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xmixed                          direct_8to1          med=  2.428ms [ 2.294.. 2.482]  242.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xshared128                      reggroup_default     med=  1.130ms [ 1.065.. 1.197]   20.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xshared128                      direct_cursor        med=  1.182ms [ 1.143.. 1.249]   20.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xshared128                      staged_8to1          med=  1.836ms [ 1.831.. 1.844]   20.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            4xshared128                      direct_8to1          med=  1.149ms [ 1.110.. 1.179]   20.7MiB gate=True d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_1x8192                      reggroup_default     med=  0.480ms [ 0.469.. 0.548]   48.7MiB gate=False d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_1x8192                      direct_cursor        med=  0.549ms [ 0.493.. 0.558]   48.7MiB gate=False d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_1x8192                      staged_8to1          med=  0.823ms [ 0.786.. 0.864]   49.2MiB gate=False d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_1x8192                      direct_8to1          med=  0.591ms [ 0.548.. 0.645]   48.7MiB gate=False d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_mixed127                    reggroup_default     med=  1.031ms [ 1.008.. 1.063]  131.1MiB gate=False d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_mixed127                    direct_cursor        med=  1.083ms [ 1.030.. 1.146]  131.1MiB gate=False d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_mixed127                    staged_8to1          med=  2.018ms [ 1.938.. 2.086]  131.1MiB gate=False d_vs_s=0.0e+00
+pr19_direct_gqa            ctrl_mixed127                    direct_8to1          med=  1.198ms [ 1.145.. 1.300]  131.1MiB gate=False d_vs_s=0.0e+00
+issue12_7_scan4_full       m3-layer2-32768.npz              scan4_0              med= 14.522ms [14.456..14.814]  282.2MiB exact=True/True
+issue12_7_scan4_full       m3-layer2-32768.npz              scan4_1              med= 14.435ms [14.380..14.727]  282.2MiB exact=True/True
+issue12_7_scan4_radix      m3-layer2-32768.npz              scan4_0              med=  0.668ms [ 0.571.. 0.693]   16.2MiB exact=True/None
+issue12_7_scan4_radix      m3-layer2-32768.npz              scan4_1              med=  0.535ms [ 0.528.. 0.722]   16.2MiB exact=True/None
+issue12_7_scan4_full       m4-layer2-262144.npz             scan4_0              med=114.448ms [113.340..130.232] 2215.2MiB exact=True/True
+issue12_7_scan4_full       m4-layer2-262144.npz             scan4_1              med=113.437ms [112.766..114.835] 2215.2MiB exact=True/True
+issue12_7_scan4_radix      m4-layer2-262144.npz             scan4_0              med=  3.277ms [ 3.248.. 3.301]   99.7MiB exact=True/None
+issue12_7_scan4_radix      m4-layer2-262144.npz             scan4_1              med=  2.657ms [ 2.615.. 2.860]   99.6MiB exact=True/None
+issue12_7_scan4_full       m4-layer2-524288.npz             scan4_0              med=231.240ms [229.959..238.712] 4254.6MiB exact=True/True
+issue12_7_scan4_full       m4-layer2-524288.npz             scan4_1              med=229.414ms [227.834..230.089] 4254.6MiB exact=True/True
+issue12_7_scan4_radix      m4-layer2-524288.npz             scan4_0              med=  6.254ms [ 6.206.. 6.717]  195.7MiB exact=True/None
+issue12_7_scan4_radix      m4-layer2-524288.npz             scan4_1              med=  5.089ms [ 5.026.. 5.333]  195.6MiB exact=True/None
+pr20_prescreen_vs_dosa     m3-layer2-32768.npz              tiled                med= 14.587ms [14.543..14.638]  283.2MiB exact=True/True
+pr20_prescreen_vs_dosa     m3-layer2-32768.npz              prescreen_gather     med= 14.538ms [14.471..14.785]  283.2MiB exact=True/True
+pr20_prescreen_vs_dosa     m3-layer2-32768.npz              prescreen_recompute  med= 14.579ms [14.513..14.683]  283.2MiB exact=True/True
+pr20_prescreen_vs_dosa     m3-layer2-32768.npz              dosa_p22             med= 14.579ms [14.493..15.407]  283.2MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-262144.npz             tiled                med=114.773ms [114.432..116.415] 2215.2MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-262144.npz             prescreen_gather     med=113.249ms [112.679..114.639] 2226.4MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-262144.npz             prescreen_recompute  med=120.074ms [119.829..122.806]   48.3MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-262144.npz             dosa_p22             med=104.229ms [100.058..108.739] 1550.7MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216.npz             tiled                med=174.124ms [172.532..175.980] 3214.6MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216.npz             prescreen_gather     med=171.262ms [170.433..173.756] 3214.6MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216.npz             prescreen_recompute  med=172.481ms [172.296..173.640]   65.3MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216.npz             dosa_p22             med=149.521ms [147.476..156.275] 2261.4MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216-coherent16.npz  tiled                med= 11.767ms [11.743..11.868]  253.4MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216-coherent16.npz  prescreen_gather     med= 11.098ms [11.022..11.247]  254.2MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216-coherent16.npz  prescreen_recompute  med= 12.747ms [12.689..13.407]   50.1MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-393216-coherent16.npz  dosa_p22             med= 15.749ms [15.566..16.337]  184.3MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-524288.npz             tiled                med=234.655ms [231.317..258.993] 4254.6MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-524288.npz             prescreen_gather     med=234.184ms [227.768..240.211] 4254.6MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-524288.npz             prescreen_recompute  med=225.005ms [224.720..231.466]   82.3MiB exact=True/True
+pr20_prescreen_vs_dosa     m4-layer2-524288.npz             dosa_p22             med=192.043ms [190.959..199.702] 2998.0MiB exact=True/True

@@ -1,0 +1,3 @@
+{"slots": 202, "timed_calls": 13625, "exact_match": true, "round1_ms": {"naive": 670.8, "cached": 280.1, "delta_pct": -58.2, "speedup": 2.39}, "round2_ms": {"naive": 676.8, "cached": 272.3, "delta_pct": -59.8, "speedup": 2.49}}
+{"slots": 1618, "timed_calls": 8139, "exact_match": true, "round1_ms": {"naive": 3322.7, "cached": 992.3, "delta_pct": -70.1, "speedup": 3.35}, "round2_ms": {"naive": 3334.9, "cached": 996.3, "delta_pct": -70.1, "speedup": 3.35}}
+{"slots": 3236, "timed_calls": 168, "exact_match": true, "round1_ms": {"naive": 137.1, "cached": 43.9, "delta_pct": -67.9, "speedup": 3.12}, "round2_ms": {"naive": 135.4, "cached": 43.7, "delta_pct": -67.7, "speedup": 3.09}}
