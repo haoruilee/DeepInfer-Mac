@@ -380,9 +380,11 @@ class CompressorState:
     history_version: int = 0
     seq_id: int = field(default_factory=lambda: next(_COMP_SEQ_IDS))
     hot_votes_by_layer: dict[tuple[int, bool], tuple[int, int, int, mx.array]] = field(default_factory=dict)
+    # DoSA++ causal decode history: layer_id -> up to 3 recent (q [1,H,D], w [1,H], vis_end).
+    dosa_pp_hist: dict[int, list[tuple[int, int, mx.array, mx.array, int]]] = field(default_factory=dict)
 
     def truncate_indexer_cache(self, new_len: int):
-        """Truncate cached key norms and drop any votes invalidated by rollback."""
+        """Truncate cached key norms and drop any votes / DoSA++ history invalidated by rollback."""
         new_len = max(0, int(new_len))
         if new_len < self.index_k_rho_len:
             self.index_k_rho_len = new_len
@@ -394,12 +396,22 @@ class CompressorState:
         ]
         for key in stale:
             del self.hot_votes_by_layer[key]
+        for lid in list(self.dosa_pp_hist):
+            kept = [
+                e for e in self.dosa_pp_hist[lid]
+                if e[0] == self.seq_id and e[1] == self.history_version and e[4] <= new_len
+            ]
+            if kept:
+                self.dosa_pp_hist[lid] = kept
+            else:
+                del self.dosa_pp_hist[lid]
 
     def clear_indexer_cache(self):
-        """Drop all cached key norms and HOT votes (e.g. prefix replacement or reset)."""
+        """Drop all cached key norms, HOT votes, and DoSA++ decode history."""
         self.index_k_rho = None
         self.index_k_rho_len = 0
         self.hot_votes_by_layer.clear()
+        self.dosa_pp_hist.clear()
         self.history_version += 1
 
     def fork_indexer_cache(self) -> dict:
@@ -418,7 +430,19 @@ class CompressorState:
         self.index_k_rho = buf
         self.index_k_rho_len = rlen if buf is not None else 0
         self.hot_votes_by_layer.clear()
+        self.dosa_pp_hist.clear()
         self.history_version += 1
+
+    def get_dosa_pp_history(self, layer_id: int, max_len: int = 3) -> list[tuple[mx.array, mx.array, int]]:
+        entries = self.dosa_pp_hist.get(int(layer_id), [])
+        valid = [(q, w, v) for sid, ver, q, w, v in entries if sid == self.seq_id and ver == self.history_version]
+        return valid[-max_len:] if max_len > 0 else []
+
+    def append_dosa_pp_history(self, layer_id: int, q: mx.array, w: mx.array, vis_end: int, max_len: int = 3):
+        lid = int(layer_id)
+        entries = [e for e in self.dosa_pp_hist.get(lid, []) if e[0] == self.seq_id and e[1] == self.history_version]
+        entries.append((self.seq_id, self.history_version, q, w, int(vis_end)))
+        self.dosa_pp_hist[lid] = entries[-max_len:]
 
     def get_hot_votes(self, layer_id: int, common_vis: int, is_candidate_source: bool = False) -> mx.array | None:
         entry = self.hot_votes_by_layer.get((int(layer_id), bool(is_candidate_source)))

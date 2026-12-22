@@ -24,6 +24,9 @@ MODES = {
     "legacy": {"DEEPINFER_DENSE_MODE": "tiled", "DEEPINFER_DOSA_POLICY": "legacy"},
     "early": {"DEEPINFER_DOSA_MIN_KEYS": "65536", "DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto"},
     "force": {"DEEPINFER_DOSA_MIN_KEYS": "1", "DEEPINFER_DOSA_POLICY": "force"},
+    "dosa_pp": {"DEEPINFER_DOSA_PP": "1"},
+    "dosa_pp_hybrid": {"DEEPINFER_DOSA_PP": "hybrid"},
+    "block_recompute": {"DEEPINFER_DOSA_MIN_KEYS": str(1 << 30), "DEEPINFER_DENSE_MODE": "tiled", "DEEPINFER_BLOCK_PRESCREEN": "recompute"},
 }
 _MANAGED_ENV = (
     "DEEPINFER_DOSA_MIN_KEYS",
@@ -36,6 +39,8 @@ _MANAGED_ENV = (
     "DEEPINFER_DOSA_L20_P",
     "DEEPINFER_DOSA_CAP_FRAC",
     "DEEPINFER_DOSA_RECOVERY",
+    "DEEPINFER_BLOCK_PRESCREEN",
+    "DEEPINFER_DOSA_PP",
 )
 CAPTURES = (
     "m3-layer2-32768.npz", "m4-layer2-262144.npz", "m4-layer2-393216.npz",
@@ -81,15 +86,24 @@ def measure(path, reps, mode_specs, chunk_keys=None):
             if reference is None:
                 reference = selected
             if repeat >= 0:
+                sel_np = np.asarray(selected)
+                tru_np = np.asarray(truth)
+                rec_vals = [
+                    len(set(int(x) for x in sel_np[i] if x >= 0) & set(int(x) for x in tru_np[i] if x >= 0))
+                    / max(1, int((tru_np[i] >= 0).sum()))
+                    for i in range(sel_np.shape[0])
+                ]
                 rows[mode].append(dict(ms=elapsed * 1000, profile=profile, peak_mlx_bytes=mx.get_peak_memory(),
                     truth_mismatches=int(mx.sum(selected != truth).item()),
-                    dense_mismatches=int(mx.sum(selected != reference).item())))
+                    dense_mismatches=int(mx.sum(selected != reference).item()),
+                    set_recall=float(np.mean(rec_vals))))
     for mode, trials in rows.items():
         print(json.dumps(dict(capture=path.name, mode=mode, queries=len(q), keys=len(keys), topk=truth.shape[1],
                               median_ms=median(r["ms"] for r in trials),
                               min_ms=min(r["ms"] for r in trials),
                               max_ms=max(r["ms"] for r in trials),
                               peak_mlx_bytes=max(r["peak_mlx_bytes"] for r in trials),
+                              set_recall=float(np.mean([r["set_recall"] for r in trials])),
                               exact_dense=all(r["dense_mismatches"] == 0 for r in trials),
                               exact_capture=all(r["truth_mismatches"] == 0 for r in trials),
                               trials=trials)), flush=True)

@@ -1,0 +1,1241 @@
+"""DoSA++ (One Query, One Scan for Sparse Attention, Fang/Pan/Meng Dec 2026)
+adapted creatively for Apple Silicon / MLX.
+
+Implements:
+  1. Query Folding (Eq. 4, Prop. 1): estimates empirical head activation rates
+     `p_hat_h` on the top-`rho` upper tail of probe keys and folds all H heads
+     into a single direction `q_tilde = sum_h w_h * p_hat_h * q_h`, cutting the
+     full-context scan from H dot products per key down to 1.
+  2. Global + Local 4-Query Sharing (Eq. 6, Eq. 9-10): groups four adjacent
+     queries (2 global, 2 local across L=4 contiguous segments with stratified
+     deterministic probes, seed=2027), estimates cutoffs via a 512-bin histogram
+     over `mr=4096` positions, applies regular-interval thinning at `C_max`, and
+     shares proposals inside the common visible domain `V = min_r vis_r` via
+     bitwise OR.
+  3. Fused Metal 4-Query Shared-Gather Rerank: loads each unique candidate key
+     in the group union ONCE into threadgroup memory and evaluates all 4 x H
+     exact BF16-rounded heads before merging with the seed set `S` (Eq. 7).
+  4. Apple-Silicon extensions:
+     - `mode="hybrid"`: escalates any 4-query group whose calibration-tail
+       folded recall drops below `min_probe_recall` to exact scoring.
+     - Causal 3-step decode history sharing via `CompressorState.dosa_pp_hist`.
+     - L20 dual-output folded 8-key block proposals preserving forced `last_blk`.
+
+Strictly isolated & opt-in (`DEEPINFER_DOSA_PP=0|1|hybrid`, default `"0"`).
+Approximate outputs are always tagged `profile["approximate"] = True` and
+`profile["exact_guarantee"] = False` so they never mix with exact paths.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+import math
+import os
+from typing import Callable
+
+import mlx.core as mx
+import numpy as np
+
+from .ops import index_head_sum
+
+# Paper defaults (Appendix A): adapted via env vars for K=512 (DeepSeek-V4.1) vs K=2048.
+DEFAULT_GROUP_SIZE = 4
+DEFAULT_GLOBAL_ROWS = 2
+DEFAULT_LOCAL_SEGMENTS = 4
+DEFAULT_MA = 512
+DEFAULT_MR = 4096
+DEFAULT_TAIL_RHO = 0.02
+DEFAULT_HIST_BINS = 512
+DEFAULT_SEED_KEY = 2027
+
+
+@dataclass(frozen=True)
+class DoSAPPConfig:
+    enabled: bool = False
+    hybrid: bool = False
+    target_b: int = 4096
+    c_max: int = 8192
+    seed_s: int = 4096
+    n_global: int = DEFAULT_GLOBAL_ROWS
+    n_segments: int = DEFAULT_LOCAL_SEGMENTS
+    ma: int = DEFAULT_MA
+    mr: int = DEFAULT_MR
+    tail_rho: float = DEFAULT_TAIL_RHO
+    min_probe_recall: float = 0.80
+    scan_chunk_keys: int = 65536
+    probe_seed: int = DEFAULT_SEED_KEY
+    l20_block_target: int = 2048
+
+    @classmethod
+    def from_env(cls, mode_override: str | None = None, topk: int = 512) -> "DoSAPPConfig":
+        raw = (mode_override if mode_override is not None else os.environ.get("DEEPINFER_DOSA_PP", "0")).strip().lower()
+        enabled = raw in ("1", "true", "on", "dosa_pp", "hybrid", "l20")
+        hybrid = raw == "hybrid"
+        # Scale sensible defaults to K (K=512 -> B=4096, C_max=8192, S=4096; K=2048 -> B=12288, C_max=16384, S=12288).
+        def_b = 12288 if topk >= 2048 else 4096
+        def_cmax = 16384 if topk >= 2048 else 8192
+        def_s = 12288 if topk >= 2048 else 4096
+        return cls(
+            enabled=enabled,
+            hybrid=hybrid,
+            target_b=max(topk, int(os.environ.get("DEEPINFER_DOSA_PP_B", str(def_b)))),
+            c_max=max(topk, int(os.environ.get("DEEPINFER_DOSA_PP_CMAX", str(def_cmax)))),
+            seed_s=max(topk, int(os.environ.get("DEEPINFER_DOSA_PP_SEED_S", str(def_s)))),
+            n_global=max(0, min(DEFAULT_GROUP_SIZE, int(os.environ.get("DEEPINFER_DOSA_PP_N_GLOBAL", str(DEFAULT_GLOBAL_ROWS))))),
+            n_segments=max(1, int(os.environ.get("DEEPINFER_DOSA_PP_SEGMENTS", str(DEFAULT_LOCAL_SEGMENTS)))),
+            ma=max(16, int(os.environ.get("DEEPINFER_DOSA_PP_MA", str(DEFAULT_MA)))),
+            mr=max(64, int(os.environ.get("DEEPINFER_DOSA_PP_MR", str(DEFAULT_MR)))),
+            tail_rho=float(os.environ.get("DEEPINFER_DOSA_PP_RHO", str(DEFAULT_TAIL_RHO))),
+            min_probe_recall=float(os.environ.get("DEEPINFER_DOSA_PP_MIN_RECALL", "0.80")),
+            scan_chunk_keys=max(1024, int(os.environ.get("DEEPINFER_DOSA_PP_SCAN_CHUNK", "65536"))),
+            probe_seed=int(os.environ.get("DEEPINFER_DOSA_PP_SEED", str(DEFAULT_SEED_KEY))),
+            l20_block_target=max(256, int(os.environ.get("DEEPINFER_DOSA_PP_L20_BLOCKS", "2048"))),
+        )
+
+
+def _uint32_uniforms(n: int, seed: int = DEFAULT_SEED_KEY) -> np.ndarray:
+    """Deterministic uint32 stream for Eq. 9 stratified local probes."""
+    rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
+    return rng.integers(0, 1 << 32, size=n, dtype=np.uint32)
+
+
+def global_probe_indices(n_keys: int, vis_len: int, ma: int = DEFAULT_MA) -> np.ndarray:
+    """Evenly spaced global probe indices `floor(j*(N-1)/(ma-1))`, clipped to visible."""
+    if n_keys <= 0 or vis_len <= 0:
+        return np.empty(0, dtype=np.int32)
+    eff = min(n_keys, vis_len)
+    if eff <= ma:
+        return np.arange(eff, dtype=np.int32)
+    j = np.arange(ma, dtype=np.int64)
+    idx = (j * (eff - 1)) // max(1, ma - 1)
+    return np.unique(idx).astype(np.int32)
+
+
+def local_stratified_probes(
+    vis_len: int,
+    n_segments: int = DEFAULT_LOCAL_SEGMENTS,
+    probes_per_seg: int = DEFAULT_MA,
+    seed: int = DEFAULT_SEED_KEY,
+) -> tuple[list[tuple[int, int]], list[np.ndarray]]:
+    """Eq. 9 stratified local probes across `L` contiguous segments."""
+    if vis_len <= 0:
+        return [(0, 0)] * n_segments, [np.empty(0, dtype=np.int32)] * n_segments
+    bounds = [int((b * vis_len) // n_segments) for b in range(n_segments + 1)]
+    segs: list[tuple[int, int]] = [(bounds[b], bounds[b + 1]) for b in range(n_segments)]
+    total_strata = n_segments * probes_per_seg
+    u = _uint32_uniforms(total_strata, seed=seed).astype(np.uint64)
+    seg_probes: list[np.ndarray] = []
+    for b, (lo, hi) in enumerate(segs):
+        span = hi - lo
+        if span <= 0:
+            seg_probes.append(np.empty(0, dtype=np.int32))
+            continue
+        if span <= probes_per_seg:
+            seg_probes.append(np.arange(lo, hi, dtype=np.int32))
+            continue
+        j = np.arange(probes_per_seg, dtype=np.uint64)
+        l0 = lo + (j * np.uint64(span)) // np.uint64(probes_per_seg)
+        l1 = lo + ((j + 1) * np.uint64(span)) // np.uint64(probes_per_seg)
+        width = np.maximum(np.uint64(1), l1 - l0)
+        ub = u[b * probes_per_seg : (b + 1) * probes_per_seg]
+        ij = l0 + (ub * width >> np.uint64(32))
+        seg_probes.append(np.minimum(ij, hi - 1).astype(np.int32))
+    return segs, seg_probes
+
+
+def regular_interval_thin(ids: np.ndarray, c_max: int) -> np.ndarray:
+    """Eq. 10 deterministic thinning: keep `j` iff `floor((j+1)*C_max/P) > floor(j*C_max/P)`."""
+    P = int(ids.shape[0])
+    if P <= c_max or c_max <= 0:
+        return ids if c_max > 0 else np.empty(0, dtype=ids.dtype)
+    j = np.arange(P, dtype=np.int64)
+    keep = ((j + 1) * int(c_max)) // P > (j * int(c_max)) // P
+    return ids[keep]
+
+
+def estimate_histogram_cutoff(scores: np.ndarray, target_b: int, n_total: int, n_bins: int = DEFAULT_HIST_BINS) -> float:
+    """Appendix A 512-bin descending histogram cutoff targeting `target_b` proposals out of `n_total`."""
+    m = int(scores.shape[0])
+    if m == 0 or n_total <= 0:
+        return float("inf")
+    if target_b >= n_total:
+        return -float("inf")
+    s = scores[np.isfinite(scores)].astype(np.float32, copy=False)
+    if s.size == 0:
+        return float("inf")
+    s_min = float(s.min())
+    s_max = float(s.max())
+    if s_max <= s_min:
+        return s_min
+    rank = max(1.0, min(float(s.size), float(target_b) * float(s.size) / float(n_total)))
+    hist, edges = np.histogram(s, bins=n_bins, range=(s_min, s_max))
+    cum = 0.0
+    for b in range(n_bins - 1, -1, -1):
+        cnt = float(hist[b])
+        if cum + cnt >= rank:
+            frac = (rank - cum) / max(1.0, cnt)
+            return float(edges[b + 1] - frac * (edges[b + 1] - edges[b]))
+        cum += cnt
+    return s_min
+
+
+def fold_direction_numpy(
+    q_row: np.ndarray,
+    w_row: np.ndarray,
+    k_probes: np.ndarray,
+    *,
+    rho: float = DEFAULT_TAIL_RHO,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Compute DoSA++ folded query direction (Eq. 4, Prop. 1) in FP32.
+
+    Returns `(q_tilde [D] fp32, act_probs [H] fp32, probe_tail_recall float)`.
+    """
+    m = k_probes.shape[0]
+    if m == 0:
+        return np.zeros((q_row.shape[1],), dtype=np.float32), np.zeros((q_row.shape[0],), dtype=np.float32), 0.0
+    q_f = q_row.astype(np.float32)
+    w_f = w_row.astype(np.float32)
+    k_f = k_probes.astype(np.float32)
+    # x_hj = q_h^T k_j  [H, m]
+    x = q_f @ k_f.T
+    active = (x > 0.0).astype(np.float32)
+    scores = (w_f[:, None] * np.maximum(x, 0.0)).sum(axis=0)
+    k_tail = max(1, int(math.ceil(rho * m)))
+    if k_tail >= m:
+        tail_mask = np.ones((m,), dtype=bool)
+    else:
+        thr = float(np.partition(scores, m - k_tail)[m - k_tail])
+        tail_mask = scores >= thr  # include ties (Appendix A)
+    p_hat = active[:, tail_mask].mean(axis=1)
+    q_tilde = (w_f * p_hat) @ q_f
+    # Proxy self-recall on the calibration tail (guides hybrid exact rescue!).
+    proxy = q_tilde @ k_f.T
+    if k_tail >= m:
+        recall = 1.0
+    else:
+        p_thr = float(np.partition(proxy, m - k_tail)[m - k_tail])
+        recall = float((proxy[tail_mask] >= p_thr).mean())
+    return q_tilde, p_hat, recall
+
+
+@lru_cache(maxsize=None)
+def _dosa_pp_shared_rerank_kernel():
+    """Fused Metal 4-query shared-gather exact scorer (#DoSA++ Fig. 3b).
+
+    Each thread handles one candidate key `u` in the shared union `U`, loads
+    `k_u` (128 BF16 = 256 B) ONCE from unified memory into private registers /
+    L1 cache, and scores up to `G <= 4` sibling queries across all 32 heads with
+    exact repo rounding: `bf16(sum_h bf16(relu(bf16(q_h . k_u)) * w_h))`.
+    """
+    src = r"""
+        uint u = thread_position_in_grid.x;
+        uint n_u = (uint)meta[0];
+        uint n_q = (uint)meta[1];
+        if (u >= n_u) return;
+
+        int key_id = cand_ids[u];
+        if (key_id < 0) {
+            for (uint r = 0; r < n_q; ++r) {
+                out_scores[r * n_u + u] = (bfloat)(-INFINITY);
+            }
+            return;
+        }
+        const device bfloat* kp = keys + (ulong)key_id * 128ul;
+
+        // Cache key vector once across all G sibling queries (no duplicate DRAM loads!).
+        float4 k4[32];
+        for (int c = 0; c < 32; ++c) {
+            const device bfloat* p = kp + c * 4;
+            k4[c] = float4((float)p[0], (float)p[1], (float)p[2], (float)p[3]);
+        }
+
+        for (uint r = 0; r < n_q; ++r) {
+            int vis_r = vis[r];
+            if (key_id < 0 || key_id >= vis_r) {
+                out_scores[r * n_u + u] = (bfloat)(-INFINITY);
+                continue;
+            }
+            const device bfloat* qr = q + (ulong)r * 4096ul;
+            const device bfloat* wr = w + (ulong)r * 32ul;
+            float acc = 0.0f;
+            for (int h = 0; h < 32; ++h) {
+                const device bfloat* qh = qr + h * 128;
+                float dot = 0.0f;
+                for (int c = 0; c < 32; ++c) {
+                    const device bfloat* p = qh + c * 4;
+                    float4 q4 = float4((float)p[0], (float)p[1], (float)p[2], (float)p[3]);
+                    dot += metal::dot(q4, k4[c]);
+                }
+                bfloat s_h = (bfloat)dot;
+                float rel = (float)s_h > 0.0f ? (float)s_h : 0.0f;
+                bfloat term = (bfloat)(rel * (float)wr[h]);
+                acc += (float)term;
+            }
+            out_scores[r * n_u + u] = (bfloat)acc;
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="dosa_pp_shared_rerank",
+        input_names=["q", "w", "keys", "cand_ids", "vis", "meta"],
+        output_names=["out_scores"],
+        source=src,
+    )
+
+
+def shared_gather_rerank_bf16(
+    q_group: mx.array,
+    w_group: mx.array,
+    keys: mx.array,
+    cand_ids: mx.array,
+    vis_group: mx.array,
+) -> mx.array:
+    """Exact BF16 scores `[G, |U|]` loading each key in `cand_ids` once across `G` sibling queries."""
+    G = int(q_group.shape[0])
+    n_u = int(cand_ids.shape[0])
+    if G == 0 or n_u == 0:
+        return mx.zeros((G, n_u), dtype=mx.bfloat16)
+    if (
+        G <= 4
+        and q_group.shape[1:] == (32, 128)
+        and keys.shape[1:] == (128,)
+        and q_group.dtype == w_group.dtype == keys.dtype == mx.bfloat16
+    ):
+        meta = mx.array([n_u, G], dtype=mx.int32)
+        tg = min(128, max(32, ((n_u + 31) // 32) * 32))
+        grid = ((n_u + tg - 1) // tg) * tg
+        return _dosa_pp_shared_rerank_kernel()(
+            inputs=[q_group, w_group, keys, cand_ids.astype(mx.int32), vis_group.astype(mx.int32), meta],
+            grid=(grid, 1, 1),
+            threadgroup=(tg, 1, 1),
+            output_shapes=[(G, n_u)],
+            output_dtypes=[mx.bfloat16],
+        )[0]
+    # Generic fallback for non-(32, 128) test shapes.
+    k_u = keys[cand_ids]
+    sc = index_head_sum(mx.einsum("lhd,td->lht", q_group.astype(mx.bfloat16), k_u.astype(mx.bfloat16)), w_group.astype(mx.bfloat16))
+    mask = (cand_ids[None, :] >= 0) & (cand_ids[None, :] < vis_group[:, None])
+    return mx.where(mask, sc, mx.array(-float("inf"), dtype=mx.bfloat16))
+
+
+@lru_cache(maxsize=None)
+def _dosa_pp_bitpack_kernel():
+    """Pack `(scores[r, j] >= theta[r])` directly from BF16 into a uint32 bitmap using SIMD ballot.
+
+    Avoids materializing an FP32 score matrix or full bool tensor on Apple Silicon.
+    One SIMD group (32 threads) processes 32 contiguous keys and emits one `uint32` word.
+    """
+    src = r"""
+        uint t = thread_position_in_grid.x;
+        uint r = thread_position_in_grid.y;
+        uint cw = (uint)meta[0];
+        uint n_words = (uint)meta[1];
+        uint lane = t & 31u;
+        uint word = t >> 5;
+        if (word >= n_words) return;
+
+        bool keep = false;
+        if (t < cw) {
+            float sc = (float)scores[(ulong)r * (ulong)cw + (ulong)t];
+            keep = (sc >= thetas[r]);
+        }
+        uint mask = (uint)simd_vote::vote_t(simd_ballot(keep));
+        if (lane == 0u) {
+            out_bits[(ulong)r * (ulong)n_words + (ulong)word] = mask;
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="dosa_pp_bitpack",
+        input_names=["scores", "thetas", "meta"],
+        output_names=["out_bits"],
+        source=src,
+    )
+
+
+def _bitpack_chunk_bf16(scores_bf: mx.array, thetas_f32: mx.array) -> mx.array:
+    """Pack `[M, cw]` BF16 proxy scores against `[M]` FP32 thresholds into `[M, ceil(cw/32)]` uint32."""
+    M, cw = int(scores_bf.shape[0]), int(scores_bf.shape[1])
+    n_words = (cw + 31) // 32
+    if M == 0 or cw == 0:
+        return mx.zeros((M, n_words), dtype=mx.uint32)
+    meta = mx.array([cw, n_words], dtype=mx.int32)
+    tg = min(256, max(32, n_words * 32))
+    grid_x = ((n_words * 32 + tg - 1) // tg) * tg
+    return _dosa_pp_bitpack_kernel()(
+        inputs=[scores_bf, thetas_f32.astype(mx.float32), meta],
+        grid=(grid_x, M, 1),
+        threadgroup=(tg, 1, 1),
+        output_shapes=[(M, n_words)],
+        output_dtypes=[mx.uint32],
+    )[0]
+
+
+def _unpack_bits_u32(words_u32: np.ndarray, length: int) -> np.ndarray:
+    """Unpack little-endian uint32 bitset (LSB = lane 0) into flat indices."""
+    if length <= 0 or words_u32.size == 0:
+        return np.empty(0, dtype=np.int32)
+    byte_view = words_u32.view(np.uint8)
+    bits = np.unpackbits(byte_view, bitorder="little")[:length]
+    return np.flatnonzero(bits).astype(np.int32)
+
+
+def _fold_queries_mlx(
+    q_bf: mx.array,
+    w_bf: mx.array,
+    k_probes_bf: mx.array,
+    *,
+    rho: float = DEFAULT_TAIL_RHO,
+) -> tuple[mx.array, mx.array]:
+    """Vectorized GPU query folding (Eq. 4, Prop. 1) across `N` queries in one shot.
+
+    Returns `(q_tilde_bf [N, D] bfloat16, probe_tail_recall [N] float32)`.
+    """
+    N = int(q_bf.shape[0])
+    m = int(k_probes_bf.shape[0])
+    D = int(q_bf.shape[2])
+    if N == 0 or m == 0:
+        return mx.zeros((N, D), dtype=mx.bfloat16), mx.zeros((N,), dtype=mx.float32)
+    x = mx.einsum("nhd,md->nhm", q_bf, k_probes_bf)  # [N, H, m] bf16 hardware MMA
+    scores = index_head_sum(x, w_bf).astype(mx.float32)  # [N, m]
+    k_tail = max(1, min(m, int(math.ceil(rho * m))))
+    if k_tail >= m:
+        tail_mask = mx.ones((N, m), dtype=mx.float32)
+        recall = mx.ones((N,), dtype=mx.float32)
+    else:
+        # Exact top-k_tail threshold including ties (Appendix A).
+        top_vals = mx.topk(scores, k_tail, axis=1)
+        thr = mx.min(top_vals, axis=1, keepdims=True)
+        tail_mask = (scores >= thr).astype(mx.float32)
+        recall = None
+    active = (x > 0).astype(mx.float32)
+    denom = mx.maximum(1.0, mx.sum(tail_mask, axis=1, keepdims=True))
+    p_hat = mx.sum(active * tail_mask[:, None, :], axis=2) / denom  # [N, H]
+    eff_w = w_bf.astype(mx.float32) * p_hat  # [N, H]
+    q_tilde = mx.sum(eff_w[:, :, None] * q_bf.astype(mx.float32), axis=1).astype(mx.bfloat16)  # [N, D]
+    if recall is None:
+        proxy = (q_tilde @ k_probes_bf.T).astype(mx.float32)
+        p_thr = mx.min(mx.topk(proxy, k_tail, axis=1), axis=1, keepdims=True)
+        p_hit = (proxy >= p_thr).astype(mx.float32)
+        recall = mx.sum(p_hit * tail_mask, axis=1) / denom[:, 0]
+    return q_tilde, recall
+
+
+def _order_stat_cutoffs_mlx(scores_f32: mx.array, target_b: int, n_total: int) -> mx.array:
+    """Exact order-statistic cutoff per row on GPU from `mr` sampled positions.
+
+    Matches the histogram target rank `target_b * mr / n_total` without 512-bin
+    quantization error and runs in a single MLX kernel launch.
+    """
+    M, m = int(scores_f32.shape[0]), int(scores_f32.shape[1])
+    if M == 0 or m == 0 or n_total <= 0:
+        return mx.full((M,), float("inf"), dtype=mx.float32)
+    if target_b >= n_total:
+        return mx.full((M,), -float("inf"), dtype=mx.float32)
+    rank = max(1, min(m, int(round(float(target_b) * float(m) / float(n_total)))))
+    if rank >= m:
+        return mx.min(scores_f32, axis=1)
+    top_v = mx.topk(scores_f32, rank, axis=1)
+    return mx.min(top_v, axis=1)
+
+
+def _popcount_u32_rows(mat: np.ndarray) -> np.ndarray:
+    """Exact SWAR popcount per row of a 2D uint32 array (in-register, zero LUT traffic)."""
+    x = mat.copy()
+    x = x - ((x >> np.uint32(1)) & np.uint32(0x55555555))
+    x = (x & np.uint32(0x33333333)) + ((x >> np.uint32(2)) & np.uint32(0x33333333))
+    x = ((x + (x >> np.uint32(4))) & np.uint32(0x0F0F0F0F)) * np.uint32(0x01010101)
+    return (x >> np.uint32(24)).sum(axis=1, dtype=np.int32)
+
+
+def _pack_ids_u32(ids: np.ndarray, n_words: int) -> np.ndarray:
+    """Pack relative indices back into a little-endian uint32 bitset."""
+    out = np.zeros((n_words,), dtype=np.uint32)
+    if ids.size == 0:
+        return out
+    w = ids >> 5
+    b = (np.uint32(1) << (ids & 31).astype(np.uint32))
+    np.bitwise_or.at(out, w, b)
+    return out
+
+
+def _exact_rerank_group_bf16(
+    q_group: mx.array,
+    w_group: mx.array,
+    keys: mx.array,
+    cand_ids: mx.array,
+    vis_group: mx.array,
+) -> mx.array:
+    """Fast exact BF16 rerank for a 4-query group's shared union `U`.
+
+    On Apple Silicon, BF16 MMA (`mx.einsum`) runs ~4x faster than scalar Metal
+    dot products once `|U| >= 256`, while small candidate sets reuse the fused
+    single-load Metal kernel (`shared_gather_rerank_bf16`).
+    """
+    n_u = int(cand_ids.shape[0])
+    if n_u == 0:
+        return mx.zeros((int(q_group.shape[0]), 0), dtype=mx.bfloat16)
+    if n_u < 256:
+        return shared_gather_rerank_bf16(q_group, w_group, keys, cand_ids, vis_group)
+    k_u = keys[cand_ids]
+    sc = index_head_sum(mx.einsum("lhd,td->lht", q_group, k_u), w_group)
+    return sc
+
+
+def _dosa_pp_topk_batched(
+    q_bf: mx.array,
+    w_bf: mx.array,
+    k_bf: mx.array,
+    vis32: mx.array,
+    host_vis: np.ndarray,
+    topk: int,
+    cfg: DoSAPPConfig,
+    exact_fallback: Callable[[mx.array, mx.array, mx.array, mx.array, int], mx.array] | None,
+    select: Callable[[mx.array, mx.array, int], mx.array],
+    profile: dict | None,
+) -> mx.array:
+    """Single-pass GPU-native batched DoSA++ for Apple Silicon unified memory.
+
+    Performs probe folding, quantile cutoff estimation, 1-dot BF16 MMA scan,
+    and SIMD-ballot uint32 bitpacking entirely on GPU in one pass over `index_k`,
+    then executes exact Eq. 10 thinning (only on overflowing rows) + bitwise-OR
+    sharing, one batched seed `S` matmul, micro-batched BF16 MMA rerank of `U`,
+    and one batched `radix_topk_sorted`.
+    """
+    R, _, D = q_bf.shape
+    T = int(k_bf.shape[0])
+    seed_n = min(cfg.seed_s, T)
+    common_all = min(T, int(host_vis.min()))
+    scan_n = common_all - seed_n
+    n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
+
+    # Partition rows into global (first n_global of each 4-query group) and local (rest).
+    pos_in_g = np.arange(R, dtype=np.int32) % DEFAULT_GROUP_SIZE
+    global_idx_arr = np.flatnonzero(pos_in_g < cfg.n_global).astype(np.int32)
+    local_idx_arr = np.flatnonzero(pos_in_g >= cfg.n_global).astype(np.int32)
+
+    # 1. Gather calibration probes and fold ALL R queries on GPU in one shot!
+    g_probes = global_probe_indices(T, common_all, ma=cfg.ma)
+    segs, seg_probes = local_stratified_probes(
+        common_all, n_segments=cfg.n_segments, probes_per_seg=cfg.ma, seed=cfg.probe_seed
+    )
+    row_recalls_np = np.ones((R,), dtype=np.float32)
+    qg_all_bf = None
+    ql_all_segs_bf: list[mx.array] = []
+    fold_eval = []
+
+    if global_idx_arr.size > 0:
+        g_rows_mx = mx.array(global_idx_arr, dtype=mx.int32)
+        kg_bf = k_bf[mx.array(g_probes, dtype=mx.int32)]
+        qg_all_bf, rec_g = _fold_queries_mlx(q_bf[g_rows_mx], w_bf[g_rows_mx], kg_bf, rho=cfg.tail_rho)
+        fold_eval.extend([qg_all_bf, rec_g])
+    else:
+        rec_g = None
+
+    rec_l_parts = []
+    if local_idx_arr.size > 0:
+        l_rows_mx = mx.array(local_idx_arr, dtype=mx.int32)
+        ql_src = q_bf[l_rows_mx]
+        wl_src = w_bf[l_rows_mx]
+        for b in range(cfg.n_segments):
+            pb = seg_probes[b]
+            if pb.size == 0:
+                ql_all_segs_bf.append(mx.zeros((int(local_idx_arr.size), D), dtype=mx.bfloat16))
+                continue
+            kb_bf = k_bf[mx.array(pb, dtype=mx.int32)]
+            qb_fold, rb = _fold_queries_mlx(ql_src, wl_src, kb_bf, rho=cfg.tail_rho)
+            ql_all_segs_bf.append(qb_fold)
+            rec_l_parts.append(rb)
+            fold_eval.extend([qb_fold, rb])
+
+    # Hybrid check needs row recalls on host; non-hybrid can skip host sync entirely until bitmaps finish!
+    if cfg.hybrid and fold_eval:
+        mx.eval(*fold_eval)
+        if rec_g is not None:
+            row_recalls_np[global_idx_arr] = np.asarray(rec_g)
+        if rec_l_parts:
+            rec_l_mean = np.mean([np.asarray(x) for x in rec_l_parts], axis=0)
+            row_recalls_np[local_idx_arr] = rec_l_mean
+    elif rec_g is not None or rec_l_parts:
+        rec_l_mean_mx = mx.mean(mx.stack(rec_l_parts, axis=0), axis=0) if rec_l_parts else None
+    else:
+        rec_l_mean_mx = None
+
+    group_escalate = np.zeros((n_groups,), dtype=bool)
+    probe_recalls = []
+    if cfg.hybrid:
+        for g in range(n_groups):
+            g0 = g * DEFAULT_GROUP_SIZE
+            g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+            min_rec = float(row_recalls_np[g0:g1].min())
+            probe_recalls.append(min_rec)
+            if min_rec < cfg.min_probe_recall:
+                group_escalate[g] = True
+        act_g_mask = np.array([not group_escalate[r // DEFAULT_GROUP_SIZE] for r in global_idx_arr], dtype=bool)
+        act_l_mask = np.array([not group_escalate[r // DEFAULT_GROUP_SIZE] for r in local_idx_arr], dtype=bool)
+        act_global_rows = global_idx_arr[act_g_mask]
+        act_local_rows = local_idx_arr[act_l_mask]
+        qg_act_bf = qg_all_bf[mx.array(np.flatnonzero(act_g_mask), dtype=mx.int32)] if act_global_rows.size > 0 else None
+        ql_act_segs_bf = (
+            [qs[mx.array(np.flatnonzero(act_l_mask), dtype=mx.int32)] for qs in ql_all_segs_bf]
+            if act_local_rows.size > 0
+            else []
+        )
+    else:
+        act_global_rows = global_idx_arr
+        act_local_rows = local_idx_arr
+        qg_act_bf = qg_all_bf
+        ql_act_segs_bf = ql_all_segs_bf
+
+    # 2. Estimate exact order-statistic cutoffs on GPU over `mr` evenly spaced non-seed positions.
+    mr_idx = seed_n + global_probe_indices(scan_n, scan_n, ma=cfg.mr)
+    k_mr_bf = k_bf[mx.array(mr_idx, dtype=mx.int32)]
+    th_g_mx = None
+    if act_global_rows.size > 0:
+        mr_sg = (qg_act_bf @ k_mr_bf.T).astype(mx.float32)
+        th_g_mx = _order_stat_cutoffs_mlx(mr_sg, cfg.target_b, scan_n)
+    th_l_mx = None
+    if act_local_rows.size > 0:
+        mr_sl_parts = []
+        for b, (lo, hi) in enumerate(segs):
+            m_seg = (mr_idx >= lo) & (mr_idx < hi)
+            if m_seg.any():
+                kb_bf = k_mr_bf[mx.array(np.flatnonzero(m_seg), dtype=mx.int32)]
+                mr_sl_parts.append((ql_act_segs_bf[b] @ kb_bf.T).astype(mx.float32))
+        mr_sl = mr_sl_parts[0] if len(mr_sl_parts) == 1 else mx.concatenate(mr_sl_parts, axis=1)
+        th_l_mx = _order_stat_cutoffs_mlx(mr_sl, cfg.target_b, scan_n)
+
+    # 3. SINGLE-PASS chunked 1-dot MMA scan + SIMD-ballot bitpacking (keep all chunks on GPU, ONE eval!).
+    total_words = (scan_n + 31) // 32
+    chunk_sz = max(1024, (cfg.scan_chunk_keys // 32) * 32)
+    g_bits_chunks = []
+    l_bits_chunks = []
+    # Also compute exact seed set S scores in the same GPU batch when non-hybrid!
+    all_seed_sc = index_head_sum(mx.einsum("lhd,td->lht", q_bf, k_bf[:seed_n]), w_bf)
+
+    for c0 in range(seed_n, common_all, chunk_sz):
+        c1 = min(common_all, c0 + chunk_sz)
+        kc = k_bf[c0:c1]
+        if act_global_rows.size > 0:
+            g_bits_chunks.append(_bitpack_chunk_bf16(qg_act_bf @ kc.T, th_g_mx))
+        if act_local_rows.size > 0:
+            sl_parts = []
+            for b, (lo, hi) in enumerate(segs):
+                s0 = max(c0, lo)
+                s1 = min(c1, hi)
+                if s1 <= s0:
+                    continue
+                sl_parts.append(ql_act_segs_bf[b] @ kc[s0 - c0 : s1 - c0].T)
+            sl_bf = sl_parts[0] if len(sl_parts) == 1 else mx.concatenate(sl_parts, axis=1)
+            l_bits_chunks.append(_bitpack_chunk_bf16(sl_bf, th_l_mx))
+
+    g_bits_all = (g_bits_chunks[0] if len(g_bits_chunks) == 1 else mx.concatenate(g_bits_chunks, axis=1)) if g_bits_chunks else None
+    l_bits_all = (l_bits_chunks[0] if len(l_bits_chunks) == 1 else mx.concatenate(l_bits_chunks, axis=1)) if l_bits_chunks else None
+
+    to_eval_scan = [all_seed_sc]
+    if g_bits_all is not None:
+        to_eval_scan.append(g_bits_all)
+    if l_bits_all is not None:
+        to_eval_scan.append(l_bits_all)
+    if not cfg.hybrid:
+        if rec_g is not None:
+            to_eval_scan.append(rec_g)
+        if rec_l_mean_mx is not None:
+            to_eval_scan.append(rec_l_mean_mx)
+    mx.eval(*to_eval_scan)
+
+    if not cfg.hybrid:
+        if rec_g is not None:
+            row_recalls_np[global_idx_arr] = np.asarray(rec_g)
+        if rec_l_mean_mx is not None:
+            row_recalls_np[local_idx_arr] = np.asarray(rec_l_mean_mx)
+        for g in range(n_groups):
+            g0 = g * DEFAULT_GROUP_SIZE
+            g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+            probe_recalls.append(float(row_recalls_np[g0:g1].min()))
+
+    row_words = np.zeros((R, total_words), dtype=np.uint32)
+    if g_bits_all is not None:
+        row_words[act_global_rows] = np.asarray(g_bits_all)[:, :total_words]
+    if l_bits_all is not None:
+        row_words[act_local_rows] = np.asarray(l_bits_all)[:, :total_words]
+
+    # 4. Exact Eq. 10 thinning (only when popcount > c_max) + bitwise-OR sharing inside each group.
+    per_row_props: dict[int, np.ndarray | None] = {}
+    group_unions: list[np.ndarray] = []
+    group_cands: list[np.ndarray] = []
+    for g in range(n_groups):
+        if group_escalate[g]:
+            group_unions.append(np.empty(0, dtype=np.int32))
+            group_cands.append(np.empty(0, dtype=np.int32))
+            continue
+        g0 = g * DEFAULT_GROUP_SIZE
+        g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+        rows_g = row_words[g0:g1]
+        counts = _popcount_u32_rows(rows_g)
+        if np.any(counts > cfg.c_max):
+            or_words = np.zeros((total_words,), dtype=np.uint32)
+            for off in range(g1 - g0):
+                r = g0 + off
+                if counts[off] > cfg.c_max:
+                    rel = _unpack_bits_u32(rows_g[off], scan_n)
+                    rel = regular_interval_thin(rel, cfg.c_max)
+                    or_words |= _pack_ids_u32(rel, total_words)
+                    per_row_props[r] = rel + seed_n
+                else:
+                    or_words |= rows_g[off]
+                    per_row_props[r] = None
+        else:
+            or_words = np.bitwise_or.reduce(rows_g, axis=0)
+            for off in range(g1 - g0):
+                per_row_props[g0 + off] = None
+        union_ids = _unpack_bits_u32(or_words, scan_n) + seed_n
+        group_unions.append(union_ids)
+        max_vis_g = min(T, int(host_vis[g0:g1].max()))
+        if max_vis_g > common_all:
+            tail_ids = np.arange(common_all, max_vis_g, dtype=np.int32)
+            cand_ids = np.concatenate([union_ids, tail_ids]) if union_ids.size > 0 else tail_ids
+        else:
+            cand_ids = union_ids
+        group_cands.append(cand_ids)
+
+    # 5. Exact rerank of each group's shared union U in micro-batches (low peak memory + fast BF16 MMA!),
+    #    then run ONE batched `radix_topk_sorted` across all non-escalated rows!
+    non_esc_groups = [g for g in range(n_groups) if not group_escalate[g]]
+    outs_by_group: dict[int, mx.array] = {}
+    escalated = int(group_escalate.sum())
+    rescue_sum = 0.0
+    rescue_cnt = 0
+    union_sizes = [int(group_unions[g].shape[0]) for g in non_esc_groups]
+
+    if non_esc_groups:
+        max_cand = max((int(group_cands[g].shape[0]) for g in non_esc_groups), default=0)
+        cand_sc_map: dict[int, mx.array] = {}
+        micro_b = 8
+        for i0 in range(0, len(non_esc_groups), micro_b):
+            chunk_g = non_esc_groups[i0 : i0 + micro_b]
+            to_eval = []
+            for g in chunk_g:
+                c_np = group_cands[g]
+                if c_np.size == 0:
+                    continue
+                g0 = g * DEFAULT_GROUP_SIZE
+                g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+                sc_g = _exact_rerank_group_bf16(
+                    q_bf[g0:g1], w_bf[g0:g1], k_bf, mx.array(c_np, dtype=mx.int32), vis32[g0:g1]
+                )
+                cand_sc_map[g] = sc_g
+                to_eval.append(sc_g)
+            if to_eval:
+                mx.eval(*to_eval)
+
+        active_vis_list = []
+        active_all_ids = []
+        sc_rows_list = []
+        neg_inf = mx.array(-float("inf"), dtype=mx.bfloat16)
+        seed_arange = np.arange(seed_n, dtype=np.int32)
+        for g in non_esc_groups:
+            g0 = g * DEFAULT_GROUP_SIZE
+            g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+            G = g1 - g0
+            c_np = group_cands[g]
+            s_g = all_seed_sc[g0:g1]
+            if c_np.size > 0:
+                u_g = cand_sc_map[g]
+                pad_n = max_cand - int(c_np.shape[0])
+                if pad_n > 0:
+                    u_g = mx.concatenate([u_g, mx.broadcast_to(neg_inf, (G, pad_n))], axis=1)
+                row_sc = mx.concatenate([s_g, u_g], axis=1)
+                full_ids = np.concatenate([seed_arange, c_np])
+            else:
+                row_sc = mx.concatenate([s_g, mx.broadcast_to(neg_inf, (G, max_cand))], axis=1) if max_cand > 0 else s_g
+                full_ids = seed_arange
+            sc_rows_list.append(row_sc)
+            active_all_ids.append(full_ids)
+            vis_np = host_vis[g0:g1]
+            active_vis_list.append(np.searchsorted(full_ids, np.minimum(vis_np, T), side="left").astype(np.int32))
+
+        all_sc_batch = sc_rows_list[0] if len(sc_rows_list) == 1 else mx.concatenate(sc_rows_list, axis=0)
+        all_lvis_batch = mx.array(np.concatenate(active_vis_list), dtype=mx.int32)
+        pos_batch_np = np.asarray(select(all_sc_batch, all_lvis_batch, topk))
+
+        cursor = 0
+        for gi, g in enumerate(non_esc_groups):
+            g0 = g * DEFAULT_GROUP_SIZE
+            g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+            G = g1 - g0
+            full_ids = active_all_ids[gi]
+            pos_g = pos_batch_np[cursor : cursor + G]
+            cursor += G
+            valid = pos_g >= 0
+            global_ids = np.full(pos_g.shape, -1, dtype=np.int32)
+            global_ids[valid] = full_ids[pos_g[valid]]
+            outs_by_group[g] = mx.array(global_ids, dtype=mx.int32)
+
+            for off in range(G):
+                r = g0 + off
+                winners = global_ids[off]
+                denom = max(1, int((winners >= 0).sum()))
+                cand_w = winners[(winners >= seed_n) & (winners < common_all)]
+                if cand_w.size > 0:
+                    prop_r = per_row_props[r]
+                    if prop_r is not None:
+                        own_set = set(int(x) for x in prop_r)
+                        rescued = sum(1 for x in cand_w if int(x) not in own_set)
+                    else:
+                        rel_w = cand_w - seed_n
+                        rw = row_words[r]
+                        rescued = int(np.sum(((rw[rel_w >> 5] >> (rel_w & 31).astype(np.uint32)) & np.uint32(1)) == 0))
+                else:
+                    rescued = 0
+                rescue_sum += rescued / denom
+                rescue_cnt += 1
+
+    # 6. Run exact fallback only for escalated hybrid groups.
+    for g in range(n_groups):
+        if group_escalate[g]:
+            g0 = g * DEFAULT_GROUP_SIZE
+            g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+            qg, wg, vg = q_bf[g0:g1], w_bf[g0:g1], vis32[g0:g1]
+            if exact_fallback is not None:
+                outs_by_group[g] = exact_fallback(qg, wg, vg, k_bf, topk)
+            else:
+                sc = index_head_sum(mx.einsum("lhd,td->lht", qg, k_bf), wg)
+                outs_by_group[g] = select(sc, vg, topk)
+
+    outs = [outs_by_group[g] for g in range(n_groups)]
+    res = outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
+    if profile is not None:
+        profile.update({
+            "path": "dosa_pp_hybrid" if cfg.hybrid else "dosa_pp",
+            "engine": "gpu_batched_bitpack_mma",
+            "approximate": True,
+            "exact_guarantee": False,
+            "groups": n_groups,
+            "escalated_groups": escalated,
+            "mean_union": float(np.mean(union_sizes)) if union_sizes else 0.0,
+            "mean_probe_tail_recall": float(np.mean(probe_recalls)) if probe_recalls else 0.0,
+            "neighbor_rescue_rate": float(rescue_sum / max(1, rescue_cnt)),
+            "target_b": cfg.target_b,
+            "c_max": cfg.c_max,
+            "seed_s": cfg.seed_s,
+        })
+    return res
+
+
+def _fold_and_scan_group(
+    q_np: np.ndarray,
+    w_np: np.ndarray,
+    k_mx: mx.array,
+    vis_np: np.ndarray,
+    cfg: DoSAPPConfig,
+    n_keys: int,
+) -> tuple[np.ndarray, list[np.ndarray], float, dict]:
+    """Fold queries (`n_global` global + rest local across `L` segments), run 1-dot scan
+    in chunks, estimate 512-bin cutoffs, thin to `c_max`, and bitwise-OR share on `V`.
+
+    Returns `(union_ids_int32, per_row_proposals, min_probe_recall, stats)`.
+    """
+    G = int(q_np.shape[0])
+    seed_n = min(cfg.seed_s, n_keys)
+    common_vis = int(vis_np.min()) if G > 0 else 0
+    if common_vis <= seed_n:
+        return np.empty(0, dtype=np.int32), [np.empty(0, dtype=np.int32) for _ in range(G)], 1.0, {
+            "fold_ms": 0.0, "scan_ms": 0.0, "n_union": 0, "private_extra": 0,
+        }
+
+    # Global probe indices (shared across global rows in the group).
+    g_probes = global_probe_indices(n_keys, common_vis, ma=cfg.ma)
+    # Local stratified probes on each local row's segment boundaries (use common_vis for aligned chunk scan,
+    # then cover any private tail [common_vis, vis_r) explicitly!).
+    segs, seg_probes = local_stratified_probes(
+        common_vis, n_segments=cfg.n_segments, probes_per_seg=cfg.ma, seed=cfg.probe_seed
+    )
+
+    # Batch-gather unique calibration probe keys once.
+    all_p_list = [g_probes] + [p for p in seg_probes if p.size > 0]
+    uniq_p = np.unique(np.concatenate(all_p_list))
+    k_probes_np = np.asarray(k_mx[mx.array(uniq_p, dtype=mx.int32)].astype(mx.float32))
+    pos_to_row = {int(pid): i for i, pid in enumerate(uniq_p)}
+
+    g_rows_idx = np.array([pos_to_row[int(pid)] for pid in g_probes], dtype=np.int32)
+    kg_np = k_probes_np[g_rows_idx]
+    seg_k_np = [
+        k_probes_np[np.array([pos_to_row[int(pid)] for pid in p], dtype=np.int32)] if p.size > 0 else np.empty((0, q_np.shape[2]), dtype=np.float32)
+        for p in seg_probes
+    ]
+
+    # Fold each query: first `n_global` global, remainder local across `L` segments.
+    D = q_np.shape[2]
+    q_global = np.zeros((G, D), dtype=np.float32)
+    q_local = np.zeros((G, cfg.n_segments, D), dtype=np.float32)
+    is_local = np.zeros((G,), dtype=bool)
+    min_recall = 1.0
+
+    for r in range(G):
+        if r < min(cfg.n_global, G):
+            qf, _, rec = fold_direction_numpy(q_np[r], w_np[r], kg_np, rho=cfg.tail_rho)
+            q_global[r] = qf
+            min_recall = min(min_recall, rec)
+        else:
+            is_local[r] = True
+            recs = []
+            for b in range(cfg.n_segments):
+                qf, _, rec = fold_direction_numpy(q_np[r], w_np[r], seg_k_np[b], rho=cfg.tail_rho)
+                q_local[r, b] = qf
+                if seg_k_np[b].shape[0] > 0:
+                    recs.append(rec)
+            if recs:
+                min_recall = min(min_recall, float(np.mean(recs)))
+
+    # Hybrid early-out before full scan if calibration tail recall is low.
+    if cfg.hybrid and min_recall < cfg.min_probe_recall:
+        return np.empty(0, dtype=np.int32), [np.empty(0, dtype=np.int32) for _ in range(G)], min_recall, {
+            "escalate": True, "n_union": 0, "private_extra": 0,
+        }
+
+    # Estimate cutoffs via 512-bin histogram over `mr` evenly spaced non-seed positions in [seed_n, common_vis).
+    scan_n = common_vis - seed_n
+    mr_idx = seed_n + global_probe_indices(scan_n, scan_n, ma=cfg.mr)
+    k_mr_mx = k_mx[mx.array(mr_idx, dtype=mx.int32)]  # [mr, D]
+    k_mr_f = k_mr_mx.astype(mx.float32)
+
+    # Global proxy scores on mr samples.
+    qg_mx = mx.array(q_global, dtype=mx.float32)  # [G, D]
+    mr_scores_g = np.asarray(qg_mx @ k_mr_f.T)  # [G, mr]
+    thetas = np.empty((G,), dtype=np.float32)
+    for r in range(G):
+        if not is_local[r]:
+            thetas[r] = estimate_histogram_cutoff(mr_scores_g[r], cfg.target_b, scan_n)
+        else:
+            sc_l = np.empty((mr_idx.shape[0],), dtype=np.float32)
+            for b, (lo, hi) in enumerate(segs):
+                m_seg = (mr_idx >= lo) & (mr_idx < hi)
+                if m_seg.any():
+                    kb = np.asarray(k_mr_f[mx.array(np.flatnonzero(m_seg), dtype=mx.int32)])
+                    sc_l[m_seg] = kb @ q_local[r, b]
+            thetas[r] = estimate_histogram_cutoff(sc_l, cfg.target_b, scan_n)
+
+    # 1-dot-per-key chunked scan over [seed_n, common_vis): hardware MMA on M4, tiny memory!
+    # Keep a compact bool mask `[G, scan_n]` -> OR across G yields the shared union U!
+    local_rows = np.flatnonzero(is_local)
+    global_rows = np.flatnonzero(~is_local)
+    keep_chunks = []
+    if global_rows.size > 0:
+        qg_sub = mx.array(q_global[global_rows], dtype=mx.bfloat16)
+        th_g = mx.array(thetas[global_rows], dtype=mx.float32)[:, None]
+    for c0 in range(seed_n, common_vis, cfg.scan_chunk_keys):
+        c1 = min(common_vis, c0 + cfg.scan_chunk_keys)
+        kc = k_mx[c0:c1]  # [cw, D] bf16
+        cw = c1 - c0
+        chunk_keep = np.zeros((G, cw), dtype=bool)
+        if global_rows.size > 0:
+            sg = (qg_sub @ kc.T).astype(mx.float32)
+            chunk_keep[global_rows] = np.asarray(sg >= th_g)
+        if local_rows.size > 0:
+            for b, (lo, hi) in enumerate(segs):
+                s0 = max(c0, lo)
+                s1 = min(c1, hi)
+                if s1 <= s0:
+                    continue
+                ql_b = mx.array(q_local[local_rows, b], dtype=mx.bfloat16)
+                th_l = mx.array(thetas[local_rows], dtype=mx.float32)[:, None]
+                sl = (ql_b @ k_mx[s0:s1].T).astype(mx.float32)
+                chunk_keep[local_rows, s0 - c0 : s1 - c0] = np.asarray(sl >= th_l)
+        keep_chunks.append(chunk_keep)
+
+    keep_all = np.concatenate(keep_chunks, axis=1) if len(keep_chunks) > 1 else keep_chunks[0]
+    # Per-row regular-interval thinning cap (Eq. 10) BEFORE bitwise-OR sharing (Eq. 6)!
+    per_row_props: list[np.ndarray] = []
+    shared_bits = np.zeros((scan_n,), dtype=bool)
+    for r in range(G):
+        rel = np.flatnonzero(keep_all[r])
+        if rel.shape[0] > cfg.c_max:
+            rel = regular_interval_thin(rel, cfg.c_max)
+        shared_bits[rel] = True
+        per_row_props.append((rel + seed_n).astype(np.int32))
+    union_ids = (np.flatnonzero(shared_bits) + seed_n).astype(np.int32)
+    return union_ids, per_row_props, min_recall, {
+        "escalate": False,
+        "n_union": int(union_ids.shape[0]),
+        "mean_proposed": float(np.mean([p.shape[0] for p in per_row_props])),
+        "union_frac": float(union_ids.shape[0]) / float(max(1, scan_n)),
+        "private_extra": int(max(0, int(vis_np.max()) - common_vis)),
+    }
+
+
+def dosa_pp_topk(
+    q: mx.array,
+    w: mx.array,
+    visible: mx.array,
+    index_k: mx.array,
+    topk: int,
+    *,
+    cfg: DoSAPPConfig | None = None,
+    exact_fallback: Callable[[mx.array, mx.array, mx.array, mx.array, int], mx.array] | None = None,
+    radix_fn: Callable[[mx.array, mx.array, int], mx.array] | None = None,
+    profile: dict | None = None,
+) -> mx.array:
+    """Run DoSA++ (Algorithm 1) in groups of 4 adjacent queries.
+
+    Returns int32 Top-K indices `[R, topk]` with exact repo tie-breaking inside
+    `S U C_r`. Always records `approximate=True` and `exact_guarantee=False`.
+    """
+    from .flash_indexer_mlx import radix_topk_sorted as _radix
+
+    cfg = cfg or DoSAPPConfig.from_env(topk=topk)
+    select = radix_fn or _radix
+    R = int(q.shape[0])
+    T = int(index_k.shape[0])
+    if R == 0:
+        return mx.zeros((0, topk), dtype=mx.int32)
+
+    q_bf = q.astype(mx.bfloat16)
+    w_bf = w.astype(mx.bfloat16)
+    k_bf = index_k.astype(mx.bfloat16)
+    vis32 = visible.astype(mx.int32)
+    host_vis = np.asarray(vis32)
+    # Small prefixes fit completely inside the seed set S (exact zero-miss fallback!).
+    if T <= cfg.seed_s:
+        if exact_fallback is not None:
+            return exact_fallback(q_bf, w_bf, vis32, k_bf, topk)
+        sc = index_head_sum(mx.einsum("lhd,td->lht", q_bf, k_bf), w_bf)
+        return select(sc, vis32, topk)
+
+    # Fast single-pass batched GPU scan for contiguous prefill / decode visibility spreads
+    # (skips host q/w float32 conversion completely!).
+    min_all_vis = min(T, int(host_vis.min()))
+    max_all_vis = min(T, int(host_vis.max()))
+    if min_all_vis > cfg.seed_s and (max_all_vis - min_all_vis) <= max(2048, cfg.seed_s // 2) and R >= DEFAULT_GROUP_SIZE:
+        return _dosa_pp_topk_batched(
+            q_bf, w_bf, k_bf, vis32, host_vis, topk, cfg, exact_fallback, select, profile
+        )
+
+    q_np = np.asarray(q_bf.astype(mx.float32))
+    w_np = np.asarray(w_bf.astype(mx.float32))
+
+    # Pre-score the shared seed set S once across all rows (exact BF16).
+    seed_n = min(cfg.seed_s, T)
+    k_seed = k_bf[:seed_n]
+    outs = []
+    n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
+    escalated = 0
+    rescue_sum = 0.0
+    rescue_cnt = 0
+    union_sizes = []
+    probe_recalls = []
+
+    for g0 in range(0, R, DEFAULT_GROUP_SIZE):
+        g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+        G = g1 - g0
+        qg = q_bf[g0:g1]
+        wg = w_bf[g0:g1]
+        vg = vis32[g0:g1]
+        vis_np = host_vis[g0:g1]
+        common_vis = int(vis_np.min())
+
+        # If group is too small for sharing or hybrid escalates, run exact fallback for this group.
+        union_ids_np, per_row_props, min_rec, gstats = _fold_and_scan_group(
+            q_np[g0:g1], w_np[g0:g1], k_bf, vis_np, cfg, T
+        )
+        probe_recalls.append(min_rec)
+        if gstats.get("escalate", False):
+            escalated += 1
+            if exact_fallback is not None:
+                outs.append(exact_fallback(qg, wg, vg, k_bf, topk))
+            else:
+                sc = index_head_sum(mx.einsum("lhd,td->lht", qg, k_bf), wg)
+                outs.append(select(sc, vg, topk))
+            continue
+
+        # Any private tail keys in [common_vis, vis_r) are always evaluated verbatim (causal safety!).
+        max_vis_g = min(T, int(vis_np.max()))
+        if max_vis_g > common_vis:
+            tail_ids = np.arange(common_vis, max_vis_g, dtype=np.int32)
+            cand_np = np.concatenate([union_ids_np, tail_ids]) if union_ids_np.size > 0 else tail_ids
+        else:
+            cand_np = union_ids_np
+
+        # Exact multi-head score on seed S (always exact on [0, seed_n)) and shared union U (1 gather per key!).
+        seed_sc = index_head_sum(mx.einsum("lhd,td->lht", qg, k_seed), wg)
+        if cand_np.size > 0:
+            cand_mx = mx.array(cand_np, dtype=mx.int32)
+            cand_sc = shared_gather_rerank_bf16(qg, wg, k_bf, cand_mx, vg)
+            all_ids_np = np.concatenate([np.arange(seed_n, dtype=np.int32), cand_np])
+            all_sc = mx.concatenate([seed_sc, cand_sc], axis=1)
+        else:
+            all_ids_np = np.arange(seed_n, dtype=np.int32)
+            all_sc = seed_sc
+
+        # Final Top-K over S U U using exact repo tie-breaking (smaller global ID wins!).
+        # Since all_ids_np is strictly increasing, relative rank order == global ID order!
+        M_tot = all_ids_np.shape[0]
+        local_vis = mx.array(
+            np.searchsorted(all_ids_np, np.minimum(vis_np, T), side="left").astype(np.int32)
+        )
+        local_pos = select(all_sc, local_vis, topk)
+        pos_np = np.asarray(local_pos)
+        valid_pos = pos_np >= 0
+        global_ids = np.full(pos_np.shape, -1, dtype=np.int32)
+        global_ids[valid_pos] = all_ids_np[pos_np[valid_pos]]
+        outs.append(mx.array(global_ids, dtype=mx.int32))
+
+        # Section 7 diagnostic: neighbor-rescue rate (keys in final Top-K proposed ONLY by siblings!).
+        for r in range(G):
+            own_set = set(int(x) for x in per_row_props[r])
+            winners = global_ids[r]
+            rescued = sum(1 for x in winners if x >= seed_n and x < common_vis and int(x) not in own_set)
+            denom = max(1, int((winners >= 0).sum()))
+            rescue_sum += rescued / denom
+            rescue_cnt += 1
+        union_sizes.append(int(union_ids_np.shape[0]))
+
+    res = outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
+    if profile is not None:
+        profile.update({
+            "path": "dosa_pp_hybrid" if cfg.hybrid else "dosa_pp",
+            "approximate": True,
+            "exact_guarantee": False,
+            "groups": n_groups,
+            "escalated_groups": escalated,
+            "mean_union": float(np.mean(union_sizes)) if union_sizes else 0.0,
+            "mean_probe_tail_recall": float(np.mean(probe_recalls)) if probe_recalls else 0.0,
+            "neighbor_rescue_rate": float(rescue_sum / max(1, rescue_cnt)),
+            "target_b": cfg.target_b,
+            "c_max": cfg.c_max,
+            "seed_s": cfg.seed_s,
+        })
+    return res
+
+
+def dosa_pp_decode_step(
+    q_cur: mx.array,
+    w_cur: mx.array,
+    vis_cur: int,
+    index_k: mx.array,
+    topk: int,
+    *,
+    comp_state=None,
+    layer_id: int = -1,
+    cfg: DoSAPPConfig | None = None,
+    radix_fn: Callable[[mx.array, mx.array, int], mx.array] | None = None,
+    profile: dict | None = None,
+) -> mx.array:
+    """Causal decode DoSA++ (Appendix A): shares proposals across the current query
+    and up to 3 previous decode tokens cached inside `comp_state.dosa_pp_hist`."""
+    hist = []
+    if comp_state is not None and hasattr(comp_state, "get_dosa_pp_history"):
+        hist = comp_state.get_dosa_pp_history(layer_id, max_len=3)
+    if hist:
+        qs = [hq for hq, _, _ in hist] + [q_cur]
+        ws = [hw for _, hw, _ in hist] + [w_cur]
+        vs = [int(hv) for _, _, hv in hist] + [int(vis_cur)]
+        q_grp = mx.concatenate(qs, axis=0)
+        w_grp = mx.concatenate(ws, axis=0)
+        v_grp = mx.array(vs, dtype=mx.int32)
+        out_grp = dosa_pp_topk(q_grp, w_grp, v_grp, index_k, topk, cfg=cfg, radix_fn=radix_fn, profile=profile)
+        out = out_grp[-1:]
+    else:
+        out = dosa_pp_topk(
+            q_cur, w_cur, mx.array([int(vis_cur)], dtype=mx.int32), index_k, topk,
+            cfg=cfg, radix_fn=radix_fn, profile=profile,
+        )
+    if comp_state is not None and hasattr(comp_state, "append_dosa_pp_history"):
+        comp_state.append_dosa_pp_history(layer_id, q_cur, w_cur, int(vis_cur), max_len=3)
+    return out
+
+
+def dosa_pp_l20_dual_topk(
+    q: mx.array,
+    w: mx.array,
+    visible: mx.array,
+    index_k: mx.array,
+    topk: int = 512,
+    cand_topk_blocks: int = 2048,
+    block_size: int = 8,
+    *,
+    cfg: DoSAPPConfig | None = None,
+    radix_fn: Callable[[mx.array, mx.array, int], mx.array] | None = None,
+    profile: dict | None = None,
+) -> tuple[mx.array, mx.array]:
+    """Creative L20 adaptation: 1-scan folded 8-key block-max proposal pooling.
+
+    Returns `(token_topk [R, topk], cand_blocks [R, cand_topk_blocks])`, computing
+    token winners and block-max winners independently while preserving the global
+    `last_blk` force-active invariant for DeepSeek-V4.1 Layers 24/28/32/36.
+    """
+    from .flash_indexer_mlx import radix_topk_sorted as _radix
+
+    cfg = cfg or DoSAPPConfig.from_env(topk=topk)
+    select = radix_fn or _radix
+    R = int(q.shape[0])
+    T = int(index_k.shape[0])
+    nb_total = (T + block_size - 1) // block_size
+    k_bf = index_k.astype(mx.bfloat16)
+    q_bf = q.astype(mx.bfloat16)
+    w_bf = w.astype(mx.bfloat16)
+    vis32 = visible.astype(mx.int32)
+    host_vis = np.asarray(vis32)
+    q_np = np.asarray(q_bf.astype(mx.float32))
+    w_np = np.asarray(w_bf.astype(mx.float32))
+
+    # Build a compact shared block candidate set per 4-query group using folded 1-dot block maxima.
+    tok_outs = []
+    blk_outs = []
+    max_blk_k = min(cand_topk_blocks, nb_total)
+    for g0 in range(0, R, DEFAULT_GROUP_SIZE):
+        g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+        G = g1 - g0
+        vis_np = host_vis[g0:g1]
+        union_ids_np, _, _, _ = _fold_and_scan_group(q_np[g0:g1], w_np[g0:g1], k_bf, vis_np, cfg, T)
+        # Convert proposed tokens + seed keys into unique aligned 8-key blocks; always include global last_blk!
+        seed_n = min(cfg.seed_s, T)
+        seed_blks = np.arange((seed_n + block_size - 1) // block_size, dtype=np.int32)
+        prop_blks = (union_ids_np // block_size).astype(np.int32) if union_ids_np.size > 0 else np.empty(0, dtype=np.int32)
+        last_blks = np.array([(max(1, int(v)) - 1) // block_size for v in vis_np], dtype=np.int32)
+        cand_blks = np.unique(np.concatenate([seed_blks, prop_blks, last_blks]))
+        # Expand unique blocks to aligned token positions for exact multi-head reranking.
+        tok_ids = (cand_blks[:, None] * block_size + np.arange(block_size, dtype=np.int32)[None, :]).reshape(-1)
+        tok_ids = tok_ids[tok_ids < T]
+        tok_sc = shared_gather_rerank_bf16(q_bf[g0:g1], w_bf[g0:g1], k_bf, mx.array(tok_ids, dtype=mx.int32), vis32[g0:g1])
+
+        # Independent token Top-K.
+        local_vis = mx.array(np.searchsorted(tok_ids, np.minimum(vis_np, T), side="left").astype(np.int32))
+        lpos = select(tok_sc, local_vis, topk)
+        lpos_np = np.asarray(lpos)
+        g_tok = np.full(lpos_np.shape, -1, dtype=np.int32)
+        ok = lpos_np >= 0
+        g_tok[ok] = tok_ids[lpos_np[ok]]
+        tok_outs.append(mx.array(g_tok, dtype=mx.int32))
+
+        # Independent 8-key block-max Top-K (force each row's last visible block active!).
+        n_cb = int(cand_blks.shape[0])
+        pad_len = n_cb * block_size
+        tok_sc_np = np.asarray(tok_sc.astype(mx.float32))
+        if tok_sc_np.shape[1] < pad_len:
+            pad = np.full((G, pad_len - tok_sc_np.shape[1]), -np.inf, dtype=np.float32)
+            tok_sc_np = np.concatenate([tok_sc_np, pad], axis=1)
+        blk_max = tok_sc_np.reshape(G, n_cb, block_size).max(axis=2)
+        for r in range(G):
+            lb = (max(1, int(vis_np[r])) - 1) // block_size
+            pos = int(np.searchsorted(cand_blks, lb))
+            if pos < n_cb and cand_blks[pos] == lb:
+                blk_max[r, pos] = np.inf
+        blk_vis = mx.array(
+            np.searchsorted(cand_blks, (np.maximum(1, vis_np) - 1) // block_size + 1, side="left").astype(np.int32)
+        )
+        bpos = select(mx.array(blk_max, dtype=mx.bfloat16), blk_vis, max_blk_k)
+        bpos_np = np.asarray(bpos)
+        g_blk = np.full((G, cand_topk_blocks), -1, dtype=np.int32)
+        bok = bpos_np >= 0
+        g_blk[:, :max_blk_k][bok] = cand_blks[bpos_np[bok]]
+        blk_outs.append(mx.array(g_blk, dtype=mx.int32))
+
+    tok_res = tok_outs[0] if len(tok_outs) == 1 else mx.concatenate(tok_outs, axis=0)
+    blk_res = blk_outs[0] if len(blk_outs) == 1 else mx.concatenate(blk_outs, axis=0)
+    if profile is not None:
+        profile.update({
+            "path": "dosa_pp_l20_dual",
+            "approximate": True,
+            "exact_guarantee": False,
+        })
+    return tok_res, blk_res

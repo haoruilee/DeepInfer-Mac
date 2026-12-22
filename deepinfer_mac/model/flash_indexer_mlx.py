@@ -4779,6 +4779,44 @@ def run_flash_indexer(
         a.index_n_heads == 32 and a.index_head_dim == 128 and a.candidate_block_size == 8 and a.index_topk <= 512
     )
 
+    # Opt-in DoSA++ (One Query, One Scan; strictly isolated approximate mode, default OFF).
+    dosa_pp_raw = os.environ.get("DEEPINFER_DOSA_PP", "0").strip().lower()
+    if is_full_shape and (not attn.uses_candidates) and dosa_pp_raw in ("1", "true", "on", "dosa_pp", "hybrid", "l20"):
+        from .dosa_plus_plus import DoSAPPConfig, dosa_pp_decode_step, dosa_pp_l20_dual_topk, dosa_pp_topk
+
+        pp_cfg = DoSAPPConfig.from_env(dosa_pp_raw, topk=topk)
+        c_state_pp = comp_state if comp_state is not None else getattr(sh, "comp", None)
+        lid_pp = int(getattr(attn, "layer_id", -1))
+        if attn.is_candidate_source:
+            tok_out, blk_out = dosa_pp_l20_dual_topk(
+                q_bf, w_bf, vis32, index_k[:T], topk, a.candidate_topk_blocks, a.candidate_block_size,
+                cfg=pp_cfg, radix_fn=radix_topk_sorted, profile=profile,
+            )
+            if sh is not None:
+                sh.candidate_blocks = blk_out
+            return tok_out
+        if L == 1 and c_state_pp is not None and os.environ.get("DEEPINFER_DOSA_PP_DECODE_HIST", "1") != "0":
+            return dosa_pp_decode_step(
+                q_bf, w_bf, int(vis32[0].item()), index_k[:T], topk,
+                comp_state=c_state_pp, layer_id=lid_pp, cfg=pp_cfg, radix_fn=radix_topk_sorted, profile=profile,
+            )
+        if T > pp_cfg.seed_s:
+            def _exact_grp(qg, wg, vg, k_all, k_req):
+                idx_fb, _ = _dense_slab(
+                    qg, wg, vg, k_all, k_req,
+                    is_candidate_source=False,
+                    cand_topk_blocks=a.candidate_topk_blocks,
+                    cand_block_size=a.candidate_block_size,
+                    uses_candidates=False,
+                    cand_mask_slice=None,
+                    profile=None,
+                )
+                return idx_fb
+            return dosa_pp_topk(
+                q_bf, w_bf, vis32, index_k[:T], topk,
+                cfg=pp_cfg, exact_fallback=_exact_grp, radix_fn=radix_topk_sorted, profile=profile,
+            )
+
     # Fast path 0 (#24): short decode batches (1..8 rows) trim strictly to effective visible length.
     if (
         is_full_shape
