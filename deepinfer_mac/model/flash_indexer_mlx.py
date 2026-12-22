@@ -3860,7 +3860,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
