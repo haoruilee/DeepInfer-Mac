@@ -1167,3 +1167,262 @@ def test_m5_paths_are_opt_in_and_strictly_gated(monkeypatch):
                             keys, flash.SLC_KEY_TILE, None, profile=profile)
     mx.eval(out)
     assert not profile.get("m5_partition_rows")
+
+
+def test_radix_bands_exact_parity_ties_padding_and_overflow(monkeypatch):
+    """PR #22: banded radix matches default exactly across ties, signed zeros, NaN, -inf, and >512 tiles/band."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(2201)
+    # 16 rows x 16512 covers partial tails, visibility edges, ties, signed zero, NaN, and -inf cutoff.
+    R, T, K = 16, 16512, 512
+    data = rng.standard_normal((R, T), dtype=np.float32) * 0.25
+    data[0, :] = 0.0                                     # all-tie row
+    data[1, :1000] = np.where(np.arange(1000) % 2 == 0, 0.0, -0.0)
+    data[2, 100:200] = np.nan
+    data[3, 500:700] = -np.inf                           # sparse valid keys -> -inf cutoff padding
+    data[4, :] = -np.inf
+    data[5, 300:1200] = 3.5                              # tie across band boundaries
+    data[6, 0::128] = 4.0                                # single winner per 128-key tile
+    data[7, 128 * 30:128 * 31] = 2.0
+    scores = mx.array(data).astype(mx.bfloat16)
+    vis = mx.array([T, T, T, 550, T, T, T, 0, 1, 511, 512, 513, 4096, 12345, T - 3, T], dtype=mx.int32)
+    mx.eval(scores, vis)
+
+    monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "0")
+    monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "0")
+    ref = flash.radix_topk_sorted(scores, vis, K)
+    monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "1")
+    got = flash.radix_topk_sorted(scores, vis, K)
+    mx.eval(ref, got)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
+    # Exercise >512 full 128-key tiles per SIMD band (4 * 512 * 128 = 262144 < 262272).
+    T_big = 262272
+    big = mx.zeros((16, T_big), dtype=mx.bfloat16)
+    # Place distinct winners strictly past tile 512 in every band and at the very end.
+    pos = np.array([65600, 131200, 196800, T_big - 1, T_big - 130, 10, 50000], dtype=np.int32)
+    big_np = np.full((16, T_big), -1.0, dtype=np.float32)
+    big_np[:, pos] = 5.0
+    big_np[:, pos[::2]] = 6.0
+    big_np[1, T_big - 200:] = 7.0
+    big = mx.array(big_np).astype(mx.bfloat16)
+    vis_big = mx.full((16,), T_big, dtype=mx.int32)
+    vis_big[2] = 511
+    vis_big[3] = 262145
+    mx.eval(big, vis_big)
+    monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "0")
+    ref_big = flash.radix_topk_sorted(big, vis_big, K)
+    monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "1")
+    got_big = flash.radix_topk_sorted(big, vis_big, K)
+    mx.eval(ref_big, got_big)
+    np.testing.assert_array_equal(np.asarray(got_big), np.asarray(ref_big))
+
+
+def test_radix_bands_gating_and_scan4_precedence(monkeypatch):
+    """PR #22: explicit SCAN4 wins over BANDS, and ineligible shapes stay unbanded."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    calls = []
+    orig_k = flash._radix_topk_kernel
+    orig_s4 = flash._radix_topk_scan4_kernel
+
+    def wrap_k(banded=False):
+        calls.append(("banded" if banded else "default"))
+        return orig_k(banded)
+
+    def wrap_s4():
+        calls.append("scan4")
+        return orig_s4()
+
+    monkeypatch.setattr(flash, "_radix_topk_kernel", wrap_k)
+    monkeypatch.setattr(flash, "_radix_topk_scan4_kernel", wrap_s4)
+
+    monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "1")
+    monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "1")
+    flash.radix_topk_sorted(mx.zeros((16, 16384), mx.bfloat16), mx.full((16,), 16384, mx.int32), 64)
+    assert calls[-1] == "scan4"
+
+    monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "0")
+    flash.radix_topk_sorted(mx.zeros((15, 16384), mx.bfloat16), mx.full((15,), 16384, mx.int32), 64)
+    assert calls[-1] == "default"
+    flash.radix_topk_sorted(mx.zeros((16, 16383), mx.bfloat16), mx.full((16,), 16383, mx.int32), 64)
+    assert calls[-1] == "default"
+    flash.radix_topk_sorted(mx.zeros((16, 16384), mx.bfloat16), mx.full((16,), 16384, mx.int32), 513)
+    assert calls[-1] == "default"
+    flash.radix_topk_sorted(mx.zeros((16, 16384), mx.bfloat16), mx.full((16,), 16384, mx.int32), 512)
+    assert calls[-1] == "banded"
+
+
+def test_m6_mpp_crossover_and_dispatch_gates(monkeypatch):
+    """PR #25: M6 MPP path is opt-in, strictly Apple M6, and respects crossover & fallback gates."""
+    from deepinfer_mac.model import _m5_exact_tiles
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    assert not flash._m6_use_tiles(16, 262272)
+    assert not flash._m6_use_tiles(32, 262272)
+    assert not flash._m6_use_tiles(64, 131200)
+    assert flash._m6_use_tiles(64, 196608)
+    assert not flash._m6_use_tiles(128, 131071)
+    assert flash._m6_use_tiles(128, 131072)
+    assert flash._m6_use_tiles(256, 262272)
+
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", "0")
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
+    device = {"device_name": "Apple M6", "max_recommended_working_set_size": 1 << 36}
+    monkeypatch.setattr(mx, "device_info", lambda: device)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+    monkeypatch.setattr(flash, "_mpp_dense_scores", lambda q, w, k: mx.zeros((q.shape[0], k.shape[0]), mx.bfloat16))
+    monkeypatch.setattr(flash, "_dense_slc_scores", lambda q, w, k, **kw: mx.zeros((q.shape[0], k.shape[0]), mx.bfloat16))
+    monkeypatch.setattr(flash, "radix_topk_sorted", lambda scores, *a, **kw: mx.zeros((scores.shape[0], 512), mx.int32))
+    monkeypatch.setattr(_m5_exact_tiles, "run", lambda q, w, v, k, r, h: mx.zeros((q.shape[0], 512), mx.int32))
+
+    def mode_for(rows, keys, *, env="1", dense_mode="auto", cand=False, pressure=False, topk=512, prescreen="0"):
+        monkeypatch.setenv("DEEPINFER_M6_MPP", env)
+        monkeypatch.setenv("DEEPINFER_DENSE_MODE", dense_mode)
+        monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", prescreen)
+        device["max_recommended_working_set_size"] = 0 if pressure else (1 << 36)
+        q = mx.zeros((rows, 32, 128), mx.bfloat16)
+        w = mx.zeros((rows, 32), mx.bfloat16)
+        k = mx.zeros((keys, 128), mx.bfloat16)
+        vis = mx.full((rows,), keys, mx.int32)
+        prof = {}
+        flash._dense_slab(q, w, vis, k, topk, cand, 0, 8, False, None, profile=prof)
+        return prof.get("dense_mode", [])
+
+    assert mode_for(256, 131072, env="0") == ["tiled"]
+    assert mode_for(256, 131072) == ["m6_mpp_tiles"]
+    assert mode_for(16, 196608) == ["m6_mpp_dense"]
+    assert mode_for(256, 16384) == ["m6_mpp_dense"]
+    assert mode_for(256, 16383) == ["tiled"]
+    assert mode_for(256, 262273) == ["tiled"]
+    assert mode_for(15, 131072) == ["tiled"]
+    assert mode_for(256, 131072, cand=True) == ["tiled"]
+    assert mode_for(256, 131072, topk=256) == ["tiled"]
+    assert mode_for(256, 131072, dense_mode="block") == ["block"]
+    assert mode_for(256, 131072, pressure=True) == ["block"]
+    device["device_name"] = "Apple M4"
+    assert mode_for(256, 131072) == ["tiled"]
+
+
+def test_queued_dense_scores_parity_and_singleton_tail(monkeypatch):
+    """PR #15: queued scorer folds singleton tails, bounds in-flight groups, and matches dense BF16 bits."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setattr(flash, "SLC_KEY_TILE", 64)
+    rng = np.random.default_rng(1501)
+    q = mx.array(rng.standard_normal((65, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((65, 32), dtype=np.float32)).astype(mx.bfloat16)
+    k = mx.array(rng.standard_normal((600, 128), dtype=np.float32)).astype(mx.bfloat16)
+    mx.eval(q, w, k)
+
+    ref = flash._dense_slc_scores(q, w, k, kt=8 * 64)
+    groups = []
+    orig_slc = flash._dense_slc_scores
+
+    def rec(qg, wg, kg, kt=flash.SLC_KEY_TILE, **kw):
+        groups.append(qg.shape[0])
+        return orig_slc(qg, wg, kg, kt=kt, **kw)
+
+    monkeypatch.setattr(flash, "_dense_slc_scores", rec)
+    got = flash._queued_dense_scores(q, w, k)
+    mx.eval(ref, got)
+    assert groups == [32, 33]
+    np.testing.assert_array_equal(np.asarray(got.view(mx.uint16)), np.asarray(ref.view(mx.uint16)))
+
+    groups.clear()
+    got33 = flash._queued_dense_scores(q[:33], w[:33], k)
+    mx.eval(got33)
+    assert groups == [33]
+
+
+def test_queued_dense_dispatch_precedence(monkeypatch):
+    """PR #15: DEEPINFER_INDEXER_QUEUE=1 is opt-in and yields to pressure, M5, prescreen, and candidates."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+    device = {"device_name": "Apple M4", "max_recommended_working_set_size": 1 << 36}
+    monkeypatch.setattr(mx, "device_info", lambda: device)
+    monkeypatch.setattr(flash, "_queued_dense_scores", lambda q, w, k: mx.zeros((q.shape[0], k.shape[0]), mx.bfloat16))
+    monkeypatch.setattr(flash, "_dense_slc_scores", lambda q, w, k, **kw: mx.zeros((q.shape[0], k.shape[0]), mx.bfloat16))
+    monkeypatch.setattr(flash, "_dense_block_scores", lambda q, w, k, v: mx.zeros((q.shape[0], k.shape[0]), mx.bfloat16))
+    monkeypatch.setattr(flash, "radix_topk_sorted", lambda scores, *a, **kw: mx.zeros((scores.shape[0], 512), mx.int32))
+
+    def run(rows=64, keys=262144, *, qflag="1", dense_mode="auto", pressure=False,
+            m5d="0", m5t="0", prescreen="0", cand=False, uses_cand=False):
+        monkeypatch.setenv("DEEPINFER_INDEXER_QUEUE", qflag)
+        monkeypatch.setenv("DEEPINFER_DENSE_MODE", dense_mode)
+        monkeypatch.setenv("DEEPINFER_M5_DENSE", m5d)
+        monkeypatch.setenv("DEEPINFER_M5_EXACT_TILES", m5t)
+        monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", prescreen)
+        device["max_recommended_working_set_size"] = 0 if pressure else (1 << 36)
+        q = mx.zeros((rows, 32, 128), mx.bfloat16)
+        w = mx.zeros((rows, 32), mx.bfloat16)
+        k = mx.zeros((keys, 128), mx.bfloat16)
+        vis = mx.full((rows,), keys, mx.int32)
+        prof = {}
+        flash._dense_slab(q, w, vis, k, 512, cand, 0, 8, uses_cand, None, profile=prof)
+        return prof.get("dense_mode", [])
+
+    assert run(qflag="0") == ["tiled"]
+    assert run() == ["queued"]
+    assert run(rows=33) == ["tiled"]
+    assert run(rows=34, keys=131072) == ["tiled"]  # score_bytes < 1 GiB
+    assert run(pressure=True) == ["block"]
+    assert run(dense_mode="tiled") == ["tiled"]
+    assert run(m5d="1") == ["tiled"]
+    assert run(m5t="1") == ["tiled"]
+    assert run(prescreen="1") == ["tiled", "block_prescreen_gather"]
+    assert run(cand=True) == ["tiled"]
+    assert run(uses_cand=True) == ["tiled"]
+
+
+@pytest.mark.parametrize("keys, syncs", [(256, 0), (257, 1), (512, 1), (513, 2)])
+def test_dense_tile_pairs_preserve_scores_and_leave_last_group_lazy(keys, syncs):
+    """PR #24: eval_pairs retires even pairs before last tile with identical BF16 output."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(242)
+    q = mx.array(rng.standard_normal((8, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((8, 32), dtype=np.float32)).astype(mx.bfloat16)
+    k = mx.array(rng.standard_normal((keys, 128), dtype=np.float32)).astype(mx.bfloat16)
+    profile = {"host_syncs": 3}
+    expected = flash._dense_slc_scores(q, w, k, kt=128, profile=profile)
+    assert profile["host_syncs"] == 3
+    paired = flash._dense_slc_scores(q, w, k, kt=128, profile=profile, eval_pairs=True)
+    assert profile["host_syncs"] == 3 + syncs
+    assert mx.array_equal(paired, expected).item()
+
+
+def test_m1_pro_pair_dispatch(monkeypatch):
+    """PR #24: DEEPINFER_M1_PRO_PAIRS=1 is opt-in and strictly gated to Apple M1 Pro."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", "0")
+    monkeypatch.delenv("DEEPINFER_M1_PRO_PAIRS", raising=False)
+    monkeypatch.delenv("DEEPINFER_INDEXER_QUEUE", raising=False)
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
+    device = {"device_name": "Apple M1 Pro", "max_recommended_working_set_size": 1 << 36}
+    monkeypatch.setattr(mx, "device_info", lambda: device)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+    monkeypatch.setattr(flash, "_dense_slc_scores", lambda q, w, keys, *, profile, eval_pairs=False: eval_pairs)
+    monkeypatch.setattr(flash, "radix_topk_sorted", lambda scores, *args, **kwargs: scores)
+    q = mx.zeros((256, 32, 128), mx.bfloat16)
+    w = mx.zeros((256, 32), mx.bfloat16)
+
+    def paired(count=131072, candidates=False):
+        keys = mx.zeros((count, 128), mx.bfloat16)
+        result, _ = flash._dense_slab(q, w, None, keys, 512, False, 0, 8, candidates, None)
+        return result
+
+    assert not paired()
+    monkeypatch.setenv("DEEPINFER_M1_PRO_PAIRS", "1")
+    assert paired()
+    assert not paired(131071)
+    assert not paired(candidates=True)
+    device["device_name"] = "Apple M1 Max"
+    assert not paired()
