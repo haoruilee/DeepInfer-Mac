@@ -2950,6 +2950,22 @@ def flash_indexer_enabled() -> bool:
     return os.environ.get("DEEPINFER_FLASH_INDEXER", "1") != "0"
 
 
+def _mpp_dense_scores(q: mx.array, w: mx.array, k_slab: mx.array) -> mx.array:
+    """Shared MPP scorer from #16. Callers gate the GPU and the input shape."""
+    T_s = k_slab.shape[0]
+    return _m5_dense_kernel()(
+        inputs=[q, w, k_slab],
+        grid=(((T_s + 31) // 32) * 32, q.shape[0], 1), threadgroup=(32, 1, 1),
+        output_shapes=[(q.shape[0], T_s)], output_dtypes=[mx.bfloat16],
+    )[0]
+
+
+def _m6_use_tiles(rows: int, keys: int) -> bool:
+    # On base M6 the extra encoding and gather launches outweigh the savings
+    # near 64 x 128K. See paper/logs/m6-mpp-20261221 for the measured crossover.
+    return (rows >= 128 and keys >= 131072) or (rows >= 64 and keys >= 196608)
+
+
 def _dense_slc_scores(
     q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None,
 ) -> mx.array:
@@ -2960,11 +2976,7 @@ def _dense_slc_scores(
             and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
             and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
             and _on_m5_gpu()):
-        scores = _m5_dense_kernel()(
-            inputs=[q, w, k_slab],
-            grid=(((T_s + 31) // 32) * 32, q.shape[0], 1), threadgroup=(32, 1, 1),
-            output_shapes=[(q.shape[0], T_s)], output_dtypes=[mx.bfloat16],
-        )[0]
+        scores = _mpp_dense_scores(q, w, k_slab)
         if profile is not None:
             profile["m5_dense_rows"] = profile.get("m5_dense_rows", 0) + q.shape[0]
         return scores
@@ -3684,8 +3696,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
@@ -3979,6 +3989,28 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block_prescreen_recompute")
         return block_prescreen_recompute_topk(q, w, vis, k_slab, topk), None
+
+    # Separate opt-in for the measured base M6. Keep the M5 switches,
+    # candidate passes, memory-pressure fallback and explicit modes intact.
+    if (
+        os.environ.get("DEEPINFER_M6_MPP") == "1"
+        and dense_mode in ("auto", "tiled") and prescreen_mode == "0"
+        and not (is_candidate_source or uses_candidates or high_pressure)
+        and topk == 512 and 16 <= R <= SLAB_QUERIES
+        and SLC_KEY_TILE <= T_s <= 262272
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M6"
+    ):
+        tiled = _m6_use_tiles(R, T_s)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m6_mpp_tiles" if tiled else "m6_mpp_dense")
+        if tiled:
+            from ._m5_exact_tiles import run as exact_tiles
+            return exact_tiles(q, w, vis.astype(mx.int32), k_slab, radix_topk_sorted, _METAL_HEADER), None
+        scores = _mpp_dense_scores(q, w, k_slab)
+        return radix_topk_sorted(scores, vis, topk, pad_to=topk), None
 
     # Legacy/L20/small-slab exact dense paths (kept intact as reference & fallback).
     if dense_mode == "block" or (dense_mode == "auto" and high_pressure):
