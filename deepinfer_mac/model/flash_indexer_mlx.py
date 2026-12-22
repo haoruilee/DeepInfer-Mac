@@ -104,20 +104,55 @@ inline int ordered_slot(uint flag, uint tid, threadgroup uint* counts,
 
 
 @lru_cache(maxsize=None)
-def _radix_topk_kernel(banded: bool = False):
+def _radix_topk_kernel(banded: bool = False, *, stage: str = ""):
     """Exact BF16 monotone radix Top-K.
 
     `banded=True` (PR #22, opt-in `DEEPINFER_RADIX_BANDS=1`) uses 2-bank high-byte
     histograms, 4 contiguous per-SIMD-group bands, and 128-key tile max skipping
     (up to 512 full tiles/group) while preserving exact `(bf16_score, -pos)` order.
+
+    The optional short-query stages share the histogram and tie handling.
+    Each partition emits (global position, score) in source order. A second
+    pass selects from those pairs and writes global positions directly.
     """
+    name = "flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16"
+    prefix = f"constexpr bool banded = {str(banded).lower()};\n"
+    if stage:
+        if stage not in ("split", "merge") or not banded:
+            raise ValueError("short radix stages require banded split or merge")
+        name += "_" + stage
+        prefix += f"#define SHORT_{stage.upper()} 1\n"
     src = """
         uint r = threadgroup_position_in_grid.x;
         uint tid = thread_position_in_threadgroup.x; // 0..127
         uint sg = tid >> 5;                          // 0..3
+        int K = K_param[0];
+        #if defined(SHORT_SPLIT)
+        // Keep the physical stride. Invisible lanes in the last slice
+        // count as padding but must never read beyond the source row.
+        int stride_t = scores_shape[1];
+        int parts = K_param[1];
+        int T = (stride_t + parts - 1) / parts;
+        int start = (r % parts) * T;
+        int vis = clamp(clamp((int)visible[r / parts], 0, stride_t) - start, 0, T);
+        auto row = scores + size_t(r / parts) * stride_t + start;
+        auto emit = [&](size_t slot, int j) {
+            out[slot] = j >= 0 ? start + j : -1;
+            values[slot] = j >= 0 ? row[j] : as_type<bfloat>((ushort)0xFF80);
+        };
+        #elif defined(SHORT_MERGE)
+        int T = scores_shape[1];
+        int vis = T;
+        auto row = scores + size_t(r) * T;
+        auto emit = [&](size_t slot, int j) {
+            out[slot] = j >= 0 ? ids[size_t(r) * T + j] : -1;
+        };
+        #else
         int T = scores_shape[1];
         int vis = min(T, max(0, (int)visible[r]));
-        int K = K_param[0];
+        auto row = scores + size_t(r) * T;
+        auto emit = [&](size_t slot, int j) { out[slot] = j; };
+        #endif
 
         // Two counters per high byte reduce contention on concentrated
         // scores. The low pass needs just one and reuses the spare storage.
@@ -127,10 +162,9 @@ def _radix_topk_kernel(banded: bool = False):
         threadgroup uint sg_counts[4];
 
         if (T <= 0) {
-            for (int i = (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
+            for (int i = (int)tid; i < K; i += 128) emit((size_t)r * K + i, -1);
             return;
         }
-        auto row = scores + (size_t)r * T;
         if (T <= K) {
             for (int i = (int)tid; i < K; i += 128) {
                 int val = -1;
@@ -138,7 +172,7 @@ def _radix_topk_kernel(banded: bool = False):
                     ushort b = as_type<ushort>(row[i]);
                     if ((b & 0x7FFF) <= 0x7F80 && b != 0xFF80) val = i;
                 }
-                out[(size_t)r * K + i] = val;
+                emit((size_t)r * K + i, val);
             }
             return;
         }
@@ -297,7 +331,7 @@ def _radix_topk_kernel(banded: bool = False):
                     uint rank = prior >> 16;
                     if (flag == 1u || (flag && rank < ties)) {
                         uint dest = written + (prior & 65535u) + min(ties, rank);
-                        out[(size_t)r * K + dest] = j;
+                        emit((size_t)r * K + dest, j);
                     }
                     uint take = min(ties, total >> 16);
                     written += (total & 65535u) + take;
@@ -316,19 +350,19 @@ def _radix_topk_kernel(banded: bool = False):
             uint flag = j >= scan_limit ? 0u : key > key_star ? 1u : key == key_star ? 65536u : 0u;
             int dest = ordered_slot(flag, tid, sg_counts, written, ties);
             if (dest >= 0 && dest < K)
-                out[(size_t)r * K + dest] = key > neg_inf_key ? j : -1;
+                emit((size_t)r * K + dest, key > neg_inf_key ? j : -1);
             if (written >= (uint)K) break;
         }
         if (written < (uint)K) {
-            for (int i = written + (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
+            for (int i = written + (int)tid; i < K; i += 128) emit((size_t)r * K + i, -1);
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16",
-        input_names=["scores", "visible", "K_param"],
-        output_names=["out"],
+        name=name,
+        input_names=["scores", "ids" if stage == "merge" else "visible", "K_param"],
+        output_names=["out", "values"] if stage == "split" else ["out"],
         header=_METAL_HEADER,
-        source="constexpr bool banded = " + ("true" if banded else "false") + ";\n" + src,
+        source=prefix + src,
     )
 
 
@@ -521,6 +555,31 @@ def _radix_topk_scan4_kernel():
     )
 
 
+def _on_m4_pro_gpu() -> bool:
+    return (mx.metal.is_available() and mx.default_device() == mx.gpu
+            and mx.device_info().get("device_name") == "Apple M4 Pro")
+
+
+def _short_radix_topk(scores: mx.array, visible: mx.array, k: int) -> mx.array:
+    """Two dispatches for 1-8 rows, without padding or gathering the full score matrix."""
+    rows, width = scores.shape
+    # A global winner has fewer than k better items in its own slice.
+    # Cap the merge at 8192 entries per row while keeping enough work
+    # in flight on the longest inputs, even for a single query.
+    parts = min(16, (width + 8191) // 8192)
+    params = mx.array([k, parts], mx.int32)
+    ids, values = _radix_topk_kernel(True, stage="split")(
+        inputs=[scores, visible, params],
+        grid=(rows * parts * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, parts * k)] * 2, output_dtypes=[mx.int32, mx.bfloat16],
+    )
+    return _radix_topk_kernel(True, stage="merge")(
+        inputs=[values, ids, params],
+        grid=(rows * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, k)], output_dtypes=[mx.int32],
+    )[0]
+
+
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
     """Exact sorted ascending Top-K indices matching `topk_positions` + `sort` + `-1` invalid padding."""
     R, T = scores_bf16.shape
@@ -529,6 +588,15 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     if k_eff <= 0:
         return mx.full((R, target_w), -1, dtype=mx.int32)
     if R <= 8 and T >= 32768 and k_eff <= 512:
+        if (os.environ.get("DEEPINFER_M4_PRO_SHORT_RADIX") == "1"
+                and os.environ.get("DEEPINFER_RADIX_SCAN4") != "1"
+                and R > 0 and T <= 262272 and k_eff == 512
+                and scores_bf16.dtype == mx.bfloat16 and visible.dtype == mx.int32
+                and visible.shape == (R,) and _on_m4_pro_gpu()):
+            idx = _short_radix_topk(scores_bf16, visible, k_eff)
+            if k_eff < target_w:
+                idx = mx.concatenate([idx, mx.full((R, target_w - k_eff), -1, mx.int32)], axis=1)
+            return idx
         # Small decode batches (R <= 8) otherwise serialize histogram passes
         # on only 1..8 threadgroups. Partition along the key axis so every
         # global winner survives its contiguous slice in global ID order.
@@ -3792,8 +3860,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
