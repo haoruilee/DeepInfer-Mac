@@ -272,3 +272,89 @@ def test_l20_dual_topk_shapes_and_forced_last_blk():
         valid_blks = blk_np[r][blk_np[r] >= 0]
         assert np.all(valid_blks <= last_blk)
         assert last_blk in set(valid_blks.tolist())
+
+
+def test_l20_dual_topk_gpu_batched_invariants_and_recall():
+    """Verify the single-pass GPU-batched L20 dual-output path matches visibility,
+    independence, partial-last-block, forced `last_blk`, and recall vs exact BF16."""
+    rng = np.random.default_rng(2026)
+    R, H, D, T = 8, 32, 128, 2048
+    topk, cand_blocks, blk_sz = 32, 64, 8
+    q = mx.array(rng.standard_normal((R, H, D)).astype(np.float32) * 0.25).astype(mx.bfloat16)
+    w = mx.array(rng.uniform(0.1, 1.0, size=(R, H)).astype(np.float32)).astype(mx.bfloat16)
+    k_np = rng.standard_normal((T, D)).astype(np.float32) * 0.25
+    # Inject strong winners past the seed set for row 0 and partial last block for row 7.
+    q0_dir = (np.asarray(w[0].astype(mx.float32))[:, None] * np.asarray(q[0].astype(mx.float32))).sum(axis=0)
+    k_np[1500:1512] = q0_dir * 4.0
+    keys = mx.array(k_np).astype(mx.bfloat16)
+    # Non-multiple-of-8 visibility boundaries within a tight spread -> triggers GPU-batched path!
+    vis = mx.array([1901, 1923, 1957, 1980, 2001, 2019, 2033, 2045], dtype=mx.int32)
+
+    cfg = DoSAPPConfig(enabled=True, target_b=256, c_max=512, seed_s=256, ma=64, mr=256, scan_chunk_keys=512)
+    prof: dict = {}
+    tok_out, blk_out = dosa_pp_l20_dual_topk(
+        q, w, vis, keys, topk=topk, cand_topk_blocks=cand_blocks, block_size=blk_sz,
+        cfg=cfg, radix_fn=radix_topk_sorted, profile=prof,
+    )
+    mx.eval(tok_out, blk_out)
+    assert tok_out.shape == (R, topk)
+    assert blk_out.shape == (R, cand_blocks)
+    assert prof["path"] == "dosa_pp_l20_dual"
+    assert prof["engine"] == "gpu_batched_bitpack_mma"
+    assert prof["approximate"] is True
+    assert prof["exact_guarantee"] is False
+
+    tok_np, blk_np, vis_np = np.asarray(tok_out), np.asarray(blk_out), np.asarray(vis)
+    exact_sc = _exact_bf16_scores(q, w, keys, vis)
+    exact_tok = np.asarray(radix_topk_sorted(exact_sc, vis, topk))
+    # Compute exact independent 8-key block-max winners per row.
+    exact_sc_np = np.asarray(exact_sc.astype(mx.float32))
+    nb = (T + blk_sz - 1) // blk_sz
+    blk_max_ref = exact_sc_np.reshape(R, nb, blk_sz).max(axis=2)
+    for r in range(R):
+        vr = int(vis_np[r])
+        last_blk = (vr - 1) // blk_sz
+        assert np.all((tok_np[r] >= 0) & (tok_np[r] < vr))
+        assert len(set(tok_np[r].tolist())) == topk
+        valid_blks = blk_np[r][blk_np[r] >= 0]
+        assert len(set(valid_blks.tolist())) == len(valid_blks)
+        assert np.all(valid_blks <= last_blk)
+        assert last_blk in set(valid_blks.tolist())
+        # Force last_blk active in ref too for clean block recall comparison.
+        blk_max_ref[r, last_blk] = np.inf
+        blk_vis_r = mx.array([last_blk + 1], dtype=mx.int32)
+        ref_blk_r = np.asarray(radix_topk_sorted(mx.array(blk_max_ref[r : r + 1], dtype=mx.bfloat16), blk_vis_r, cand_blocks))[0]
+        tok_rec = len(set(tok_np[r].tolist()) & set(exact_tok[r].tolist())) / topk
+        blk_rec = len(set(valid_blks.tolist()) & set(ref_blk_r.tolist())) / cand_blocks
+        assert tok_rec >= 0.70, f"row={r} tok_rec={tok_rec}"
+        assert blk_rec >= 0.60, f"row={r} blk_rec={blk_rec}"
+    # Row 0's planted non-seed winners must all be found.
+    assert set(range(1500, 1512)).issubset(set(tok_np[0].tolist()))
+
+
+def test_l20_dual_topk_fallback_on_small_batch_and_wide_vis_spread():
+    rng = np.random.default_rng(77)
+    H, D, T, topk, cand_blocks, blk_sz = 32, 128, 1024, 16, 32, 8
+    keys = mx.array(rng.standard_normal((T, D)).astype(np.float32) * 0.2).astype(mx.bfloat16)
+    cfg = DoSAPPConfig(enabled=True, target_b=128, c_max=256, seed_s=128, ma=64, mr=256)
+
+    # Case 1: R < 4 triggers group_loop_fallback cleanly.
+    q2 = mx.array(rng.standard_normal((2, H, D)).astype(np.float32) * 0.2).astype(mx.bfloat16)
+    w2 = mx.array(rng.uniform(0.1, 1.0, size=(2, H)).astype(np.float32)).astype(mx.bfloat16)
+    p2: dict = {}
+    t2, b2 = dosa_pp_l20_dual_topk(q2, w2, mx.array([500, 600], mx.int32), keys, topk, cand_blocks, blk_sz, cfg=cfg, radix_fn=radix_topk_sorted, profile=p2)
+    mx.eval(t2, b2)
+    assert p2["engine"] == "group_loop_fallback"
+    assert t2.shape == (2, topk) and b2.shape == (2, cand_blocks)
+
+    # Case 2: R=4 with min_vis <= seed_end (120 <= 128) triggers group_loop_fallback cleanly.
+    q4 = mx.array(rng.standard_normal((4, H, D)).astype(np.float32) * 0.2).astype(mx.bfloat16)
+    w4 = mx.array(rng.uniform(0.1, 1.0, size=(4, H)).astype(np.float32)).astype(mx.bfloat16)
+    p4: dict = {}
+    t4, b4 = dosa_pp_l20_dual_topk(q4, w4, mx.array([120, 400, 700, 1024], mx.int32), keys, topk, cand_blocks, blk_sz, cfg=cfg, radix_fn=radix_topk_sorted, profile=p4)
+    mx.eval(t4, b4)
+    assert p4["engine"] == "group_loop_fallback"
+    assert p4["approximate"] is True and p4["exact_guarantee"] is False
+    for r, vr in enumerate((120, 400, 700, 1024)):
+        lb = (vr - 1) // blk_sz
+        assert lb in set(np.asarray(b4[r])[np.asarray(b4[r]) >= 0].tolist())
