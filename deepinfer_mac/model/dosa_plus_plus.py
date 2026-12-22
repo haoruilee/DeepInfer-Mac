@@ -481,39 +481,32 @@ def _exact_rerank_group_bf16(
     return sc
 
 
-def _dosa_pp_topk_batched(
+def _batched_fold_and_bitpack(
     q_bf: mx.array,
     w_bf: mx.array,
     k_bf: mx.array,
-    vis32: mx.array,
     host_vis: np.ndarray,
-    topk: int,
     cfg: DoSAPPConfig,
-    exact_fallback: Callable[[mx.array, mx.array, mx.array, mx.array, int], mx.array] | None,
-    select: Callable[[mx.array, mx.array, int], mx.array],
-    profile: dict | None,
-) -> mx.array:
-    """Single-pass GPU-native batched DoSA++ for Apple Silicon unified memory.
+    *,
+    seed_n: int,
+    seed_score_len: int | None = None,
+):
+    """Shared single-pass GPU query folding, quantile cutoffs, 1-dot BF16 MMA scan,
+    and SIMD-ballot bitpacking used by both `dosa_pp_topk` and `dosa_pp_l20_dual_topk`.
 
-    Performs probe folding, quantile cutoff estimation, 1-dot BF16 MMA scan,
-    and SIMD-ballot uint32 bitpacking entirely on GPU in one pass over `index_k`,
-    then executes exact Eq. 10 thinning (only on overflowing rows) + bitwise-OR
-    sharing, one batched seed `S` matmul, micro-batched BF16 MMA rerank of `U`,
-    and one batched `radix_topk_sorted`.
+    Also computes exact BF16 seed scores `k_bf[:seed_score_len]` in the same GPU eval.
     """
     R, _, D = q_bf.shape
     T = int(k_bf.shape[0])
-    seed_n = min(cfg.seed_s, T)
+    s_len = seed_n if seed_score_len is None else min(T, max(seed_n, int(seed_score_len)))
     common_all = min(T, int(host_vis.min()))
     scan_n = common_all - seed_n
     n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
 
-    # Partition rows into global (first n_global of each 4-query group) and local (rest).
     pos_in_g = np.arange(R, dtype=np.int32) % DEFAULT_GROUP_SIZE
     global_idx_arr = np.flatnonzero(pos_in_g < cfg.n_global).astype(np.int32)
     local_idx_arr = np.flatnonzero(pos_in_g >= cfg.n_global).astype(np.int32)
 
-    # 1. Gather calibration probes and fold ALL R queries on GPU in one shot!
     g_probes = global_probe_indices(T, common_all, ma=cfg.ma)
     segs, seg_probes = local_stratified_probes(
         common_all, n_segments=cfg.n_segments, probes_per_seg=cfg.ma, seed=cfg.probe_seed
@@ -547,16 +540,15 @@ def _dosa_pp_topk_batched(
             rec_l_parts.append(rb)
             fold_eval.extend([qb_fold, rb])
 
-    # Hybrid check needs row recalls on host; non-hybrid can skip host sync entirely until bitmaps finish!
     if cfg.hybrid and fold_eval:
         mx.eval(*fold_eval)
         if rec_g is not None:
             row_recalls_np[global_idx_arr] = np.asarray(rec_g)
         if rec_l_parts:
-            rec_l_mean = np.mean([np.asarray(x) for x in rec_l_parts], axis=0)
-            row_recalls_np[local_idx_arr] = rec_l_mean
-    elif rec_g is not None or rec_l_parts:
-        rec_l_mean_mx = mx.mean(mx.stack(rec_l_parts, axis=0), axis=0) if rec_l_parts else None
+            row_recalls_np[local_idx_arr] = np.mean([np.asarray(x) for x in rec_l_parts], axis=0)
+        rec_l_mean_mx = None
+    elif rec_l_parts:
+        rec_l_mean_mx = mx.mean(mx.stack(rec_l_parts, axis=0), axis=0)
     else:
         rec_l_mean_mx = None
 
@@ -586,7 +578,6 @@ def _dosa_pp_topk_batched(
         qg_act_bf = qg_all_bf
         ql_act_segs_bf = ql_all_segs_bf
 
-    # 2. Estimate exact order-statistic cutoffs on GPU over `mr` evenly spaced non-seed positions.
     mr_idx = seed_n + global_probe_indices(scan_n, scan_n, ma=cfg.mr)
     k_mr_bf = k_bf[mx.array(mr_idx, dtype=mx.int32)]
     th_g_mx = None
@@ -604,13 +595,11 @@ def _dosa_pp_topk_batched(
         mr_sl = mr_sl_parts[0] if len(mr_sl_parts) == 1 else mx.concatenate(mr_sl_parts, axis=1)
         th_l_mx = _order_stat_cutoffs_mlx(mr_sl, cfg.target_b, scan_n)
 
-    # 3. SINGLE-PASS chunked 1-dot MMA scan + SIMD-ballot bitpacking (keep all chunks on GPU, ONE eval!).
     total_words = (scan_n + 31) // 32
     chunk_sz = max(1024, (cfg.scan_chunk_keys // 32) * 32)
     g_bits_chunks = []
     l_bits_chunks = []
-    # Also compute exact seed set S scores in the same GPU batch when non-hybrid!
-    all_seed_sc = index_head_sum(mx.einsum("lhd,td->lht", q_bf, k_bf[:seed_n]), w_bf)
+    all_seed_sc = index_head_sum(mx.einsum("lhd,td->lht", q_bf, k_bf[:s_len]), w_bf)
 
     for c0 in range(seed_n, common_all, chunk_sz):
         c1 = min(common_all, c0 + chunk_sz)
@@ -659,7 +648,6 @@ def _dosa_pp_topk_batched(
     if l_bits_all is not None:
         row_words[act_local_rows] = np.asarray(l_bits_all)[:, :total_words]
 
-    # 4. Exact Eq. 10 thinning (only when popcount > c_max) + bitwise-OR sharing inside each group.
     per_row_props: dict[int, np.ndarray | None] = {}
     group_unions: list[np.ndarray] = []
     group_cands: list[np.ndarray] = []
@@ -697,6 +685,54 @@ def _dosa_pp_topk_batched(
         else:
             cand_ids = union_ids
         group_cands.append(cand_ids)
+
+    return (
+        all_seed_sc,
+        row_words,
+        group_unions,
+        group_cands,
+        per_row_props,
+        probe_recalls,
+        group_escalate,
+        common_all,
+    )
+
+
+def _dosa_pp_topk_batched(
+    q_bf: mx.array,
+    w_bf: mx.array,
+    k_bf: mx.array,
+    vis32: mx.array,
+    host_vis: np.ndarray,
+    topk: int,
+    cfg: DoSAPPConfig,
+    exact_fallback: Callable[[mx.array, mx.array, mx.array, mx.array, int], mx.array] | None,
+    select: Callable[[mx.array, mx.array, int], mx.array],
+    profile: dict | None,
+) -> mx.array:
+    """Single-pass GPU-native batched DoSA++ for Apple Silicon unified memory.
+
+    Performs probe folding, quantile cutoff estimation, 1-dot BF16 MMA scan,
+    and SIMD-ballot uint32 bitpacking entirely on GPU in one pass over `index_k`,
+    then executes exact Eq. 10 thinning (only on overflowing rows) + bitwise-OR
+    sharing, one batched seed `S` matmul, micro-batched BF16 MMA rerank of `U`,
+    and one batched `radix_topk_sorted`.
+    """
+    R = int(q_bf.shape[0])
+    T = int(k_bf.shape[0])
+    seed_n = min(cfg.seed_s, T)
+    n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
+
+    (
+        all_seed_sc,
+        row_words,
+        group_unions,
+        group_cands,
+        per_row_props,
+        probe_recalls,
+        group_escalate,
+        common_all,
+    ) = _batched_fold_and_bitpack(q_bf, w_bf, k_bf, host_vis, cfg, seed_n=seed_n)
 
     # 5. Exact rerank of each group's shared union U in micro-batches (low peak memory + fast BF16 MMA!),
     #    then run ONE batched `radix_topk_sorted` across all non-escalated rows!
@@ -1144,6 +1180,237 @@ def dosa_pp_decode_step(
     return out
 
 
+def _dosa_pp_l20_dual_topk_batched(
+    q_bf: mx.array,
+    w_bf: mx.array,
+    k_bf: mx.array,
+    vis32: mx.array,
+    host_vis: np.ndarray,
+    topk: int,
+    cand_topk_blocks: int,
+    block_size: int,
+    cfg: DoSAPPConfig,
+    select: Callable[[mx.array, mx.array, int], mx.array],
+    profile: dict | None,
+) -> tuple[mx.array, mx.array]:
+    """Single-pass GPU-batched L20 dual-output DoSA++ (token Top-K + independent 8-key block-max Top-K).
+
+    Reuses `_batched_fold_and_bitpack`, micro-batched BF16 MMA rerank, GPU block-max pooling,
+    and one batched `radix_topk_sorted` per output while forcing each row's global `last_blk`
+    active via `+inf` on GPU.
+    """
+    R = int(q_bf.shape[0])
+    T = int(k_bf.shape[0])
+    nb_total = (T + block_size - 1) // block_size
+    max_blk_k = min(cand_topk_blocks, nb_total)
+    seed_n = min(cfg.seed_s, T)
+    seed_nb = (seed_n + block_size - 1) // block_size
+    seed_end = min(T, seed_nb * block_size)
+    n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
+    neg_inf = mx.array(-float("inf"), dtype=mx.bfloat16)
+    pos_inf = mx.array(float("inf"), dtype=mx.bfloat16)
+
+    # Always run non-hybrid inside L20 dual-output batched scan (caller can gate externally).
+    scan_cfg = DoSAPPConfig(
+        enabled=cfg.enabled,
+        hybrid=False,
+        target_b=cfg.target_b,
+        c_max=cfg.c_max,
+        seed_s=cfg.seed_s,
+        n_global=cfg.n_global,
+        n_segments=cfg.n_segments,
+        ma=cfg.ma,
+        mr=cfg.mr,
+        tail_rho=cfg.tail_rho,
+        min_probe_recall=cfg.min_probe_recall,
+        scan_chunk_keys=cfg.scan_chunk_keys,
+        probe_seed=cfg.probe_seed,
+        l20_block_target=cfg.l20_block_target,
+    )
+    (
+        all_seed_sc,
+        _row_words,
+        _group_unions,
+        group_cands,
+        _per_row_props,
+        probe_recalls,
+        _group_escalate,
+        _common_all,
+    ) = _batched_fold_and_bitpack(
+        q_bf, w_bf, k_bf, host_vis, scan_cfg, seed_n=seed_n, seed_score_len=seed_end
+    )
+
+    # GPU block-max pool over the aligned seed blocks [0, seed_nb).
+    seed_pad_len = seed_nb * block_size
+    if seed_end < seed_pad_len:
+        seed_padded = mx.concatenate(
+            [all_seed_sc, mx.broadcast_to(neg_inf, (R, seed_pad_len - seed_end))], axis=1
+        )
+    else:
+        seed_padded = all_seed_sc
+    all_seed_blk_sc = mx.max(seed_padded.reshape(R, seed_nb, block_size), axis=2)
+
+    # Build unique aligned non-seed blocks per 4-query group (forcing every row's last_blk active!).
+    group_prop_blks: list[np.ndarray] = []
+    group_tok_ids: list[np.ndarray] = []
+    offsets_blk = np.arange(block_size, dtype=np.int32)[None, :]
+    for g in range(n_groups):
+        g0 = g * DEFAULT_GROUP_SIZE
+        g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+        vis_np = host_vis[g0:g1]
+        cand_np = group_cands[g]
+        parts = []
+        if cand_np.size > 0:
+            pblks = (cand_np // block_size).astype(np.int32)
+            pblks = pblks[pblks >= seed_nb]
+            if pblks.size > 0:
+                parts.append(pblks)
+        last_blks_g = np.array([(max(1, int(v)) - 1) // block_size for v in vis_np], dtype=np.int32)
+        last_non_seed = last_blks_g[last_blks_g >= seed_nb]
+        if last_non_seed.size > 0:
+            parts.append(last_non_seed)
+        if parts:
+            u_blks = np.unique(np.concatenate(parts))
+            u_blks = u_blks[u_blks < nb_total]
+            toks = (u_blks[:, None] * block_size + offsets_blk).reshape(-1)
+            toks = toks[toks < T].astype(np.int32)
+        else:
+            u_blks = np.empty(0, dtype=np.int32)
+            toks = np.empty(0, dtype=np.int32)
+        group_prop_blks.append(u_blks)
+        group_tok_ids.append(toks)
+
+    # Micro-batched BF16 MMA reranking of non-seed aligned token blocks.
+    cand_sc_map: dict[int, mx.array] = {}
+    cand_blk_sc_map: dict[int, mx.array] = {}
+    micro_b = 8
+    for i0 in range(0, n_groups, micro_b):
+        to_eval = []
+        for g in range(i0, min(n_groups, i0 + micro_b)):
+            toks = group_tok_ids[g]
+            if toks.size == 0:
+                continue
+            g0 = g * DEFAULT_GROUP_SIZE
+            g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+            G = g1 - g0
+            sc_g = _exact_rerank_group_bf16(
+                q_bf[g0:g1], w_bf[g0:g1], k_bf, mx.array(toks, dtype=mx.int32), vis32[g0:g1]
+            )
+            n_cb = int(group_prop_blks[g].shape[0])
+            pad_len = n_cb * block_size
+            if toks.size < pad_len:
+                sc_pad = mx.concatenate([sc_g, mx.broadcast_to(neg_inf, (G, pad_len - int(toks.size)))], axis=1)
+            else:
+                sc_pad = sc_g
+            blk_sc_g = mx.max(sc_pad.reshape(G, n_cb, block_size), axis=2)
+            cand_sc_map[g] = sc_g
+            cand_blk_sc_map[g] = blk_sc_g
+            to_eval.extend([sc_g, blk_sc_g])
+        if to_eval:
+            mx.eval(*to_eval)
+
+    # Assemble padded token & block score matrices for ONE batched radix_topk_sorted each.
+    max_tok_cand = max((int(t.shape[0]) for t in group_tok_ids), default=0)
+    max_blk_cand = max((int(b.shape[0]) for b in group_prop_blks), default=0)
+    seed_tok_arange = np.arange(seed_end, dtype=np.int32)
+    seed_blk_arange = np.arange(seed_nb, dtype=np.int32)
+
+    tok_rows_list = []
+    blk_rows_list = []
+    tok_vis_list = []
+    blk_vis_list = []
+    full_tok_ids_by_g: list[np.ndarray] = []
+    full_blk_ids_by_g: list[np.ndarray] = []
+
+    for g in range(n_groups):
+        g0 = g * DEFAULT_GROUP_SIZE
+        g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+        G = g1 - g0
+        vis_np = host_vis[g0:g1]
+        last_blks_g = (np.maximum(1, vis_np) - 1) // block_size
+        toks = group_tok_ids[g]
+        blks = group_prop_blks[g]
+
+        s_tok = all_seed_sc[g0:g1]
+        s_blk = all_seed_blk_sc[g0:g1]
+
+        if toks.size > 0:
+            u_tok = cand_sc_map[g]
+            pad_t = max_tok_cand - int(toks.size)
+            if pad_t > 0:
+                u_tok = mx.concatenate([u_tok, mx.broadcast_to(neg_inf, (G, pad_t))], axis=1)
+            tok_row = mx.concatenate([s_tok, u_tok], axis=1)
+            full_toks = np.concatenate([seed_tok_arange, toks])
+        else:
+            tok_row = mx.concatenate([s_tok, mx.broadcast_to(neg_inf, (G, max_tok_cand))], axis=1) if max_tok_cand > 0 else s_tok
+            full_toks = seed_tok_arange
+
+        if blks.size > 0:
+            u_blk = cand_blk_sc_map[g]
+            pad_b = max_blk_cand - int(blks.size)
+            if pad_b > 0:
+                u_blk = mx.concatenate([u_blk, mx.broadcast_to(neg_inf, (G, pad_b))], axis=1)
+            blk_row = mx.concatenate([s_blk, u_blk], axis=1)
+            full_blks = np.concatenate([seed_blk_arange, blks])
+        else:
+            blk_row = mx.concatenate([s_blk, mx.broadcast_to(neg_inf, (G, max_blk_cand))], axis=1) if max_blk_cand > 0 else s_blk
+            full_blks = seed_blk_arange
+
+        # Force each row's global last visible block to +inf on GPU (before batched radix).
+        full_blks_pad_len = seed_nb + max_blk_cand
+        if full_blks.size < full_blks_pad_len:
+            b_idx_pad = np.concatenate([full_blks, np.full((full_blks_pad_len - full_blks.size,), -1, dtype=np.int32)])
+        else:
+            b_idx_pad = full_blks
+        b_idx_mx = mx.array(b_idx_pad, dtype=mx.int32)[None, :]
+        lb_mx = mx.array(last_blks_g, dtype=mx.int32)[:, None]
+        blk_row = mx.where(b_idx_mx == lb_mx, pos_inf, blk_row)
+
+        tok_rows_list.append(tok_row)
+        blk_rows_list.append(blk_row)
+        full_tok_ids_by_g.append(full_toks)
+        full_blk_ids_by_g.append(full_blks)
+        tok_vis_list.append(np.searchsorted(full_toks, np.minimum(vis_np, T), side="left").astype(np.int32))
+        blk_vis_list.append(np.searchsorted(full_blks, last_blks_g + 1, side="left").astype(np.int32))
+
+    all_tok_sc = tok_rows_list[0] if len(tok_rows_list) == 1 else mx.concatenate(tok_rows_list, axis=0)
+    all_blk_sc = blk_rows_list[0] if len(blk_rows_list) == 1 else mx.concatenate(blk_rows_list, axis=0)
+    all_tok_vis = mx.array(np.concatenate(tok_vis_list), dtype=mx.int32)
+    all_blk_vis = mx.array(np.concatenate(blk_vis_list), dtype=mx.int32)
+
+    tok_pos_np = np.asarray(select(all_tok_sc, all_tok_vis, topk))
+    blk_pos_np = np.asarray(select(all_blk_sc, all_blk_vis, max_blk_k))
+
+    tok_global = np.full((R, topk), -1, dtype=np.int32)
+    blk_global = np.full((R, cand_topk_blocks), -1, dtype=np.int32)
+    for g in range(n_groups):
+        g0 = g * DEFAULT_GROUP_SIZE
+        g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
+        ft = full_tok_ids_by_g[g]
+        fb = full_blk_ids_by_g[g]
+        tp = tok_pos_np[g0:g1]
+        ok_t = tp >= 0
+        tok_global[g0:g1][ok_t] = ft[tp[ok_t]]
+        bp = blk_pos_np[g0:g1]
+        ok_b = bp >= 0
+        blk_global[g0:g1, :max_blk_k][ok_b] = fb[bp[ok_b]]
+
+    if profile is not None:
+        profile.update({
+            "path": "dosa_pp_l20_dual",
+            "engine": "gpu_batched_bitpack_mma",
+            "approximate": True,
+            "exact_guarantee": False,
+            "groups": n_groups,
+            "mean_union_blocks": float(np.mean([int(b.shape[0]) for b in group_prop_blks])) if group_prop_blks else 0.0,
+            "mean_probe_tail_recall": float(np.mean(probe_recalls)) if probe_recalls else 0.0,
+            "target_b": cfg.target_b,
+            "c_max": cfg.c_max,
+            "seed_s": cfg.seed_s,
+        })
+    return mx.array(tok_global, dtype=mx.int32), mx.array(blk_global, dtype=mx.int32)
+
+
 def dosa_pp_l20_dual_topk(
     q: mx.array,
     w: mx.array,
@@ -1169,16 +1436,34 @@ def dosa_pp_l20_dual_topk(
     select = radix_fn or _radix
     R = int(q.shape[0])
     T = int(index_k.shape[0])
+    if R == 0:
+        return mx.zeros((0, topk), dtype=mx.int32), mx.zeros((0, cand_topk_blocks), dtype=mx.int32)
     nb_total = (T + block_size - 1) // block_size
     k_bf = index_k.astype(mx.bfloat16)
     q_bf = q.astype(mx.bfloat16)
     w_bf = w.astype(mx.bfloat16)
     vis32 = visible.astype(mx.int32)
     host_vis = np.asarray(vis32)
+    seed_n = min(cfg.seed_s, T)
+    seed_end = min(T, ((seed_n + block_size - 1) // block_size) * block_size)
+    min_all_vis = min(T, int(host_vis.min()))
+    max_all_vis = min(T, int(host_vis.max()))
+
+    # Fast single-pass GPU-batched path (same visibility/batch guards as dosa_pp_topk).
+    if (
+        T > seed_end
+        and min_all_vis > seed_end
+        and (max_all_vis - min_all_vis) <= max(2048, cfg.seed_s // 2)
+        and R >= DEFAULT_GROUP_SIZE
+    ):
+        return _dosa_pp_l20_dual_topk_batched(
+            q_bf, w_bf, k_bf, vis32, host_vis, topk, cand_topk_blocks, block_size, cfg, select, profile
+        )
+
     q_np = np.asarray(q_bf.astype(mx.float32))
     w_np = np.asarray(w_bf.astype(mx.float32))
 
-    # Build a compact shared block candidate set per 4-query group using folded 1-dot block maxima.
+    # Fallback per-group loop for R < 4, T <= seed_end, or wildly heterogeneous visibility.
     tok_outs = []
     blk_outs = []
     max_blk_k = min(cand_topk_blocks, nb_total)
@@ -1187,18 +1472,14 @@ def dosa_pp_l20_dual_topk(
         G = g1 - g0
         vis_np = host_vis[g0:g1]
         union_ids_np, _, _, _ = _fold_and_scan_group(q_np[g0:g1], w_np[g0:g1], k_bf, vis_np, cfg, T)
-        # Convert proposed tokens + seed keys into unique aligned 8-key blocks; always include global last_blk!
-        seed_n = min(cfg.seed_s, T)
         seed_blks = np.arange((seed_n + block_size - 1) // block_size, dtype=np.int32)
         prop_blks = (union_ids_np // block_size).astype(np.int32) if union_ids_np.size > 0 else np.empty(0, dtype=np.int32)
         last_blks = np.array([(max(1, int(v)) - 1) // block_size for v in vis_np], dtype=np.int32)
         cand_blks = np.unique(np.concatenate([seed_blks, prop_blks, last_blks]))
-        # Expand unique blocks to aligned token positions for exact multi-head reranking.
         tok_ids = (cand_blks[:, None] * block_size + np.arange(block_size, dtype=np.int32)[None, :]).reshape(-1)
         tok_ids = tok_ids[tok_ids < T]
         tok_sc = shared_gather_rerank_bf16(q_bf[g0:g1], w_bf[g0:g1], k_bf, mx.array(tok_ids, dtype=mx.int32), vis32[g0:g1])
 
-        # Independent token Top-K.
         local_vis = mx.array(np.searchsorted(tok_ids, np.minimum(vis_np, T), side="left").astype(np.int32))
         lpos = select(tok_sc, local_vis, topk)
         lpos_np = np.asarray(lpos)
@@ -1207,7 +1488,6 @@ def dosa_pp_l20_dual_topk(
         g_tok[ok] = tok_ids[lpos_np[ok]]
         tok_outs.append(mx.array(g_tok, dtype=mx.int32))
 
-        # Independent 8-key block-max Top-K (force each row's last visible block active!).
         n_cb = int(cand_blks.shape[0])
         pad_len = n_cb * block_size
         tok_sc_np = np.asarray(tok_sc.astype(mx.float32))
@@ -1235,6 +1515,7 @@ def dosa_pp_l20_dual_topk(
     if profile is not None:
         profile.update({
             "path": "dosa_pp_l20_dual",
+            "engine": "group_loop_fallback",
             "approximate": True,
             "exact_guarantee": False,
         })
