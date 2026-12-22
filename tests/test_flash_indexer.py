@@ -628,8 +628,6 @@ def test_dosa_policy_table_and_pilot_cost_estimator(tmp_path, monkeypatch):
 @pytest.mark.parametrize("is_l20", [False, True])
 def test_tiered_overflow_recovery_preserves_valid_rows_and_exact_l20(monkeypatch, is_l20):
     """#07: mixed numerical + cap-overflow failures preserve valid rows with zero ID truncation."""
-    from deepinfer_mac.model import flash_indexer_mlx as flash
-
     monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "16384")
     monkeypatch.setenv("DEEPINFER_DOSA_POLICY", "force")
     monkeypatch.setenv("DEEPINFER_DOSA_RECOVERY", "tiered")
@@ -1140,6 +1138,58 @@ def test_block_prescreen_32_exact_ties_and_boundaries(monkeypatch, mode):
     mx.eval(ref, got)
     np.testing.assert_array_equal(np.array(got), np.array(ref))
     assert any("block_prescreen" in m for m in profile.get("dense_mode", []))
+
+
+@pytest.mark.parametrize("keys, syncs", [(256, 0), (257, 1), (512, 1), (513, 2)])
+def test_dense_tile_pairs_preserve_scores_and_leave_last_group_lazy(keys, syncs):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(242)
+
+    def bf16(shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w, k = bf16((8, 32, 128)), bf16((8, 32)), bf16((keys, 128))
+    profile = {"host_syncs": 3}
+    expected = flash._dense_slc_scores(q, w, k, kt=128, profile=profile)
+    assert profile["host_syncs"] == 3
+    paired = flash._dense_slc_scores(q, w, k, kt=128, profile=profile, eval_pairs=True)
+    assert profile["host_syncs"] == 3 + syncs
+    assert mx.array_equal(paired, expected).item()
+
+
+def test_m1_pro_pair_dispatch(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", "0")
+    monkeypatch.delenv("DEEPINFER_M1_PRO_PAIRS", raising=False)
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    device = {"device_name": "Apple M1 Pro", "max_recommended_working_set_size": 1 << 36}
+    monkeypatch.setattr(mx, "device_info", lambda: device)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+
+    # Check dispatch at full sequence length without allocating the score matrix.
+    def record(q, w, keys, *, profile, eval_pairs=False):
+        return eval_pairs
+
+    monkeypatch.setattr(flash, "_dense_slc_scores", record)
+    monkeypatch.setattr(flash, "radix_topk_sorted", lambda scores, *args, **kwargs: scores)
+    q = mx.zeros((256, 32, 128), mx.bfloat16)
+    w = mx.zeros((256, 32), mx.bfloat16)
+
+    def paired(count=131072, candidates=False):
+        keys = mx.zeros((count, 128), mx.bfloat16)
+        result, _ = flash._dense_slab(q, w, None, keys, 512, False, 0, 8, candidates, None)
+        return result
+
+    assert not paired()
+    monkeypatch.setenv("DEEPINFER_M1_PRO_PAIRS", "1")
+    assert paired()
+    assert not paired(131071)
+    assert not paired(candidates=True)
+    device["device_name"] = "Apple M1 Max"
+    assert not paired()
 
 
 def test_m5_paths_are_opt_in_and_strictly_gated(monkeypatch):

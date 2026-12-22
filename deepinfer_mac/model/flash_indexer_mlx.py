@@ -2951,7 +2951,7 @@ def flash_indexer_enabled() -> bool:
 
 
 def _dense_slc_scores(
-    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None,
+    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None, eval_pairs: bool = False,
 ) -> mx.array:
     """Exact BF16 scores `[R, T_slab]` computed in SLC-sized key slabs without `[R, 32, T]` DRAM spill."""
     T_s = k_slab.shape[0]
@@ -2984,6 +2984,12 @@ def _dense_slc_scores(
     for t0 in range(0, T_s, kt):
         t1 = min(T_s, t0 + kt)
         parts.append(index_head_sum(mx.einsum("lhd,td->lht", q, k_slab[t0:t1]), w))
+        # Each full BF16 product is 256 MiB. Retire pairs before queuing more
+        # products, leaving the final one or two tiles for the concatenation.
+        if eval_pairs and len(parts) % 2 == 0 and t1 < T_s:
+            mx.eval(parts[-2], parts[-1])
+            if profile is not None:
+                profile["host_syncs"] = profile.get("host_syncs", 0) + 1
     return mx.concatenate(parts, axis=-1)
 
 
@@ -3684,8 +3690,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
@@ -3986,9 +3990,17 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block")
     else:
-        scores = _dense_slc_scores(q, w, k_slab, profile=profile)
+        eval_pairs = (
+            dense_mode == "auto" and os.environ.get("DEEPINFER_M1_PRO_PAIRS") == "1"
+            and not is_candidate_source and not uses_candidates and topk == 512
+            and T_s >= 8 * SLC_KEY_TILE and q.shape == (256, 32, 128)
+            and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+            and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+            and mx.default_device() == mx.gpu and mx.device_info().get("device_name") == "Apple M1 Pro"
+        )
+        scores = _dense_slc_scores(q, w, k_slab, profile=profile, eval_pairs=eval_pairs)
         if profile is not None:
-            profile.setdefault("dense_mode", []).append("tiled")
+            profile.setdefault("dense_mode", []).append("m1_pro_pairs" if eval_pairs else "tiled")
     cand_blocks = None
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
