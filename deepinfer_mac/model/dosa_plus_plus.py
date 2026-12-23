@@ -123,20 +123,29 @@ def pool_seed_votes(
     eff_s = max(0, min(int(seed_s), int(valid_len)))
     if eff_s == 0 or valid_len <= 0:
         return np.empty(0, dtype=np.int32)
-    counts = np.zeros((int(valid_len),), dtype=np.int64)
+    vlen = int(valid_len)
+    counts: np.ndarray | None = None
     for item in votes_list or ():
         if isinstance(item, dict):
+            if counts is None:
+                counts = np.zeros((vlen,), dtype=np.int64)
             for k, c in item.items():
                 ki = int(k)
-                if 0 <= ki < valid_len and c > 0:
+                if 0 <= ki < vlen and c > 0:
                     counts[ki] += int(c)
         else:
-            arr = np.asarray(item, dtype=np.int64).ravel()
+            arr = np.asarray(item).ravel()
             if arr.size == 0:
                 continue
-            valid = arr[(arr >= 0) & (arr < valid_len)]
+            valid = arr[(arr >= 0) & (arr < vlen)]
             if valid.size > 0:
-                np.add.at(counts, valid, 1)
+                bc = np.bincount(valid, minlength=vlen)
+                if counts is None:
+                    counts = bc
+                else:
+                    counts += bc
+    if counts is None:
+        return np.arange(eff_s, dtype=np.int32)
     voted = np.flatnonzero(counts > 0).astype(np.int32)
     if voted.size > 0:
         order = np.lexsort((voted, -counts[voted]))
@@ -145,7 +154,7 @@ def pool_seed_votes(
         ranked = np.empty(0, dtype=np.int32)
     if ranked.size < eff_s:
         need = eff_s - int(ranked.size)
-        chosen = np.zeros((int(valid_len),), dtype=bool)
+        chosen = np.zeros((vlen,), dtype=bool)
         if ranked.size > 0:
             chosen[ranked] = True
         fill = np.flatnonzero(~chosen)[:need].astype(np.int32)
@@ -571,6 +580,219 @@ def _pack_ids_u32(ids: np.ndarray, n_words: int) -> np.ndarray:
     return out
 
 
+def _clear_ids_from_u32_bitset(row_words: np.ndarray, ids_np: np.ndarray, scan_n: int) -> None:
+    """Clear `ids_np` (in `[0, scan_n)`) from little-endian uint32 `row_words` in place."""
+    total_words = int(row_words.shape[1])
+    if total_words <= 0 or ids_np.size == 0:
+        return
+    valid_c = ids_np[(ids_np >= 0) & (ids_np < scan_n)]
+    if valid_c.size == 0:
+        return
+    clear_mask = np.full((total_words,), np.uint32(0xFFFFFFFF), dtype=np.uint32)
+    np.bitwise_and.at(
+        clear_mask,
+        valid_c >> 5,
+        ~(np.uint32(1) << (valid_c & 31).astype(np.uint32)),
+    )
+    row_words &= clear_mask[None, :]
+
+
+def _dedup_sorted_i32(arr: np.ndarray) -> np.ndarray:
+    """Linear-time deduplication for an already non-decreasing `int32` array."""
+    n = arr.size
+    if n <= 1:
+        return arr
+    keep = np.empty((n,), dtype=bool)
+    keep[0] = True
+    keep[1:] = arr[1:] != arr[:-1]
+    return arr[keep]
+
+
+_DOSA_PP_TIE_MAX_EQ = 256
+
+
+@lru_cache(maxsize=1)
+def _dosa_pp_tie_collect_kernel():
+    """Single-pass Metal kernel that records winner scores and boundary-tie positions.
+
+    For each row `r`, computes:
+      - `out_win_sc[r, i]`: score at `pos[r, i]` (or `-inf` when invalid)
+      - `out_gt_cnt[r]`: exact count of visible columns strictly `> min_win`
+      - `out_eq_cnt[r]`: exact count of visible columns `== min_win`
+      - `out_eq_pos[r, :]`: up to `max_eq` column indices where `score == min_win`
+    """
+    src = """
+        uint r = thread_position_in_grid.y;
+        uint lid = thread_position_in_threadgroup.x;
+        uint tg = threads_per_threadgroup.x;
+        int W = meta[0];
+        int K = meta[1];
+        int max_eq = meta[2];
+        int vis = row_vis[r];
+        int eff = vis < W ? vis : W;
+        ulong row_off = (ulong)r * (ulong)W;
+        ulong pos_off = (ulong)r * (ulong)K;
+
+        threadgroup float sm[256];
+        threadgroup uint sc[256];
+        threadgroup atomic_uint eq_slot;
+        float local_min = INFINITY;
+        for (int i = (int)lid; i < K; i += (int)tg) {
+            int p = pos[pos_off + (ulong)i];
+            if (p >= 0 && p < eff) {
+                float v = (float)scores[row_off + (ulong)p];
+                out_win_sc[pos_off + (ulong)i] = (bfloat)v;
+                if (v < local_min) local_min = v;
+            } else {
+                out_win_sc[pos_off + (ulong)i] = (bfloat)(-INFINITY);
+            }
+        }
+        sm[lid] = local_min;
+        if (lid == 0u) {
+            atomic_store_explicit(&eq_slot, 0u, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint s = tg >> 1; s > 0u; s >>= 1) {
+            if (lid < s) sm[lid] = min(sm[lid], sm[lid + s]);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        float mv = sm[0];
+        uint gt_local = 0u;
+        ulong eq_off = (ulong)r * (ulong)max_eq;
+        if (isfinite(mv) || mv == -INFINITY) {
+            for (int j = (int)lid; j < eff; j += (int)tg) {
+                float v = (float)scores[row_off + (ulong)j];
+                if (v > mv) {
+                    gt_local++;
+                } else if (v == mv) {
+                    uint slot = atomic_fetch_add_explicit(&eq_slot, 1u, memory_order_relaxed);
+                    if ((int)slot < max_eq) {
+                        out_eq_pos[eq_off + (ulong)slot] = j;
+                    }
+                }
+            }
+        }
+        sc[lid] = gt_local;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint s = tg >> 1; s > 0u; s >>= 1) {
+            if (lid < s) sc[lid] += sc[lid + s];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (lid == 0u) {
+            out_gt_cnt[r] = (int)sc[0];
+            out_eq_cnt[r] = (int)atomic_load_explicit(&eq_slot, memory_order_relaxed);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="dosa_pp_tie_collect",
+        input_names=["scores", "pos", "row_vis", "meta"],
+        output_names=["out_win_sc", "out_gt_cnt", "out_eq_cnt", "out_eq_pos"],
+        source=src,
+    )
+
+
+def _bf16_desc_sort_key_u64(bf16_u16: np.ndarray) -> np.ndarray:
+    """Exact order-preserving descending sort key for BF16 `uint16` bit patterns."""
+    # Canonicalize -0.0 (0x8000) -> +0.0 (0x0000) so IEEE equality breaks ties by global_id.
+    sc = np.where(bf16_u16 == np.uint16(0x8000), np.uint16(0), bf16_u16)
+    return np.where((sc & np.uint16(0x8000)) != 0, sc, (~sc) & np.uint16(0x7FFF)).astype(np.uint64)
+
+
+def _exact_topk_unsorted_global_ids(
+    all_sc: mx.array,
+    all_lvis: mx.array,
+    col_ids_by_row_group: list[np.ndarray],
+    group_row_slices: list[tuple[int, int]],
+    topk: int,
+    select: Callable[[mx.array, mx.array, int], mx.array],
+) -> np.ndarray:
+    """Select exact `(score desc, global_id asc)` Top-K over unsorted `[seed, cand]` scores.
+
+    Avoids sorting `[seed, cand]` on every group by running `radix_topk_sorted`
+    directly on the unsorted concatenation, ordering winners with a single
+    vectorized `uint64` `(bf16_desc_key << 32) | global_id` sort in C, and
+    resolving boundary ties via one Metal `dosa_pp_tie_collect` pass (with an
+    exact single-row fallback when ties exceed `_DOSA_PP_TIE_MAX_EQ`).
+    """
+    M = int(all_sc.shape[0])
+    W = int(all_sc.shape[1])
+    K = int(topk)
+    out_global = np.full((M, K), -1, dtype=np.int32)
+    if M == 0 or K == 0 or W == 0:
+        return out_global
+
+    pos_mx = select(all_sc, all_lvis, K)
+    meta = mx.array([W, K, _DOSA_PP_TIE_MAX_EQ], dtype=mx.int32)
+    win_sc_mx, gt_cnt_mx, eq_cnt_mx, eq_pos_mx = _dosa_pp_tie_collect_kernel()(
+        inputs=[all_sc, pos_mx.astype(mx.int32), all_lvis.astype(mx.int32), meta],
+        grid=(256, M, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(M, K), (M,), (M,), (M, _DOSA_PP_TIE_MAX_EQ)],
+        output_dtypes=[mx.bfloat16, mx.int32, mx.int32, mx.int32],
+    )
+    win_u16_mx = win_sc_mx.view(mx.uint16)
+    mx.eval(pos_mx, win_u16_mx, gt_cnt_mx, eq_cnt_mx, eq_pos_mx)
+
+    pos_np = np.asarray(pos_mx)
+    win_u16_np = np.asarray(win_u16_mx)
+    gt_cnt_np = np.asarray(gt_cnt_mx)
+    eq_cnt_np = np.asarray(eq_cnt_mx)
+    eq_pos_np = np.asarray(eq_pos_mx)
+    lvis_np = np.asarray(all_lvis)
+
+    # Map positions -> global IDs and sort ALL rows at once by (score desc, global_id asc) in C.
+    gid_mat = np.full((M, K), -1, dtype=np.int32)
+    valid_mat = np.zeros((M, K), dtype=bool)
+    for gi, (r0, r1) in enumerate(group_row_slices):
+        col_ids = col_ids_by_row_group[gi]
+        eff_g = np.minimum(np.minimum(lvis_np[r0:r1], W), int(col_ids.shape[0]))[:, None]
+        pg = pos_np[r0:r1]
+        vm = (pg >= 0) & (pg < eff_g)
+        valid_mat[r0:r1] = vm
+        gid_mat[r0:r1][vm] = col_ids[pg[vm]]
+
+    key_mat = _bf16_desc_sort_key_u64(win_u16_np)
+    key_mat = np.where(valid_mat, key_mat, np.uint64(0xFFFF))
+    gid_u64 = np.where(valid_mat, gid_mat.astype(np.uint64), np.uint64(0xFFFFFFFF))
+    packed = (key_mat << np.uint64(32)) | gid_u64
+    packed.sort(axis=1)
+    sorted_gids = (packed & np.uint64(0xFFFFFFFF)).astype(np.int32)
+    sorted_gids = np.where(sorted_gids == -1, -1, sorted_gids)
+    out_global[:] = sorted_gids
+
+    # Patch only rows that actually have a boundary tie (gt_c + eq_c > K and eff > K).
+    for gi, (r0, r1) in enumerate(group_row_slices):
+        col_ids = col_ids_by_row_group[gi]
+        n_cols = int(col_ids.shape[0])
+        for r in range(r0, r1):
+            eff = min(int(lvis_np[r]), W, n_cols)
+            if eff <= K:
+                continue
+            gt_c = int(gt_cnt_np[r])
+            eq_c = int(eq_cnt_np[r])
+            if gt_c + eq_c <= K:
+                continue
+            if eq_c <= _DOSA_PP_TIE_MAX_EQ:
+                # Because out_global[r] is already sorted (score desc, global_id asc),
+                # the first gt_c entries are provably the exact strictly-greater winners!
+                need_eq = K - gt_c
+                if need_eq > 0:
+                    ep = eq_pos_np[r, :eq_c]
+                    eq_g = col_ids[ep].copy()
+                    eq_g.sort()
+                    out_global[r, gt_c:K] = eq_g[:need_eq]
+            else:
+                # Exact fallback for rare rows with > _DOSA_PP_TIE_MAX_EQ equal boundary scores.
+                row_sc = np.asarray(all_sc[r, :eff].astype(mx.float32))
+                g_all = col_ids[:eff]
+                ord_all = np.lexsort((g_all, -row_sc))
+                take = min(K, eff)
+                out_global[r, :take] = g_all[ord_all[:take]]
+                if take < K:
+                    out_global[r, take:] = -1
+    return out_global
+
+
 def _exact_rerank_group_bf16(
     q_group: mx.array,
     w_group: mx.array,
@@ -665,6 +887,7 @@ def _batched_fold_and_bitpack(
     seed_score_len: int | None = None,
     seed_ids_np: np.ndarray | None = None,
     seed_score_ids_np: np.ndarray | None = None,
+    clear_ids_np: np.ndarray | None = None,
     n_global_used: int | None = None,
 ):
     """Shared single-pass GPU query folding, quantile cutoffs, 1-dot BF16 MMA scan,
@@ -855,17 +1078,11 @@ def _batched_fold_and_bitpack(
     if l_bits_all is not None:
         row_words[act_local_rows] = np.asarray(l_bits_all)[:, :total_words]
 
-    # Dynamic seed: clear seed IDs from scanned bitsets with bitwise_and.at (handles shared uint32 words).
-    if is_dynamic and seed_ids_np is not None and total_words > 0:
-        valid_s = seed_ids_np[(seed_ids_np >= 0) & (seed_ids_np < common_all)]
-        if valid_s.size > 0:
-            seed_clear = np.full((total_words,), np.uint32(0xFFFFFFFF), dtype=np.uint32)
-            np.bitwise_and.at(
-                seed_clear,
-                valid_s >> 5,
-                ~(np.uint32(1) << (valid_s & 31).astype(np.uint32)),
-            )
-            row_words &= seed_clear[None, :]
+    # Dynamic seed: clear seed IDs (or aligned seed_tok_ids for L20) from scanned bitsets
+    # via bitwise_and.at (handles shared uint32 words cleanly).
+    clr_ids = clear_ids_np if clear_ids_np is not None else seed_ids_np
+    if is_dynamic and clr_ids is not None and total_words > 0:
+        _clear_ids_from_u32_bitset(row_words, clr_ids, common_all)
 
     per_row_props: dict[int, np.ndarray | None] = {}
     group_unions: list[np.ndarray] = []
@@ -969,7 +1186,9 @@ def _dosa_pp_topk_batched(
         cfg, T, common_all_pre, comp_state, layer_id
     )
     active_seed_ids = seed_ids_np if is_dynamic and seed_ids_np is not None else np.arange(seed_n, dtype=np.int32)
-    seed_id_set = set(int(x) for x in active_seed_ids.tolist())
+    seed_mask = np.zeros((T,), dtype=bool)
+    if active_seed_ids.size > 0:
+        seed_mask[active_seed_ids] = True
     n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
 
     (
@@ -1006,6 +1225,7 @@ def _dosa_pp_topk_batched(
     overlap_sum = 0.0
     rescue_cnt = 0
     union_sizes = [int(group_unions[g].shape[0]) for g in non_esc_groups]
+    need_rescue_stats = (profile is not None) or cfg.adapt_mix
 
     if non_esc_groups:
         max_cand = max((int(group_cands[g].shape[0]) for g in non_esc_groups), default=0)
@@ -1028,96 +1248,104 @@ def _dosa_pp_topk_batched(
             if to_eval:
                 mx.eval(*to_eval)
 
+        n_seed_cols = int(active_seed_ids.shape[0])
         active_vis_list = []
         active_all_ids = []
         sc_rows_list = []
+        group_row_slices: list[tuple[int, int]] = []
         neg_inf = mx.array(-float("inf"), dtype=mx.bfloat16)
+        cursor = 0
         for g in non_esc_groups:
             g0 = g * DEFAULT_GROUP_SIZE
             g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
             G = g1 - g0
             c_np = group_cands[g]
             s_g = all_seed_sc[g0:g1]
+            vis_np = host_vis[g0:g1]
             if c_np.size > 0:
                 u_g = cand_sc_map[g]
                 pad_n = max_cand - int(c_np.shape[0])
-                if is_dynamic:
-                    # Reorder merged (seed_ids, c_np) strictly ascending so radix tie-break matches exact global IDs.
-                    full_ids = np.concatenate([active_seed_ids, c_np])
-                    order_ids = np.argsort(full_ids, kind="stable")
-                    full_ids = full_ids[order_ids]
-                    row_sc = mx.take(mx.concatenate([s_g, u_g], axis=1), mx.array(order_ids, dtype=mx.int32), axis=1)
-                    if pad_n > 0:
-                        row_sc = mx.concatenate([row_sc, mx.broadcast_to(neg_inf, (G, pad_n))], axis=1)
-                else:
-                    if pad_n > 0:
-                        u_g = mx.concatenate([u_g, mx.broadcast_to(neg_inf, (G, pad_n))], axis=1)
-                    row_sc = mx.concatenate([s_g, u_g], axis=1)
-                    full_ids = np.concatenate([active_seed_ids, c_np])
+                if pad_n > 0:
+                    u_g = mx.concatenate([u_g, mx.broadcast_to(neg_inf, (G, pad_n))], axis=1)
+                row_sc = mx.concatenate([s_g, u_g], axis=1)
+                full_ids = np.concatenate([active_seed_ids, c_np])
+                # Both static and dynamic keep all seed IDs < common_all <= vis_np and c_np sorted ascending.
+                lv = n_seed_cols + np.searchsorted(c_np, np.minimum(vis_np, T), side="left").astype(np.int32)
             else:
                 row_sc = mx.concatenate([s_g, mx.broadcast_to(neg_inf, (G, max_cand))], axis=1) if max_cand > 0 else s_g
                 full_ids = active_seed_ids
+                lv = np.searchsorted(active_seed_ids, np.minimum(vis_np, T), side="left").astype(np.int32)
             sc_rows_list.append(row_sc)
             active_all_ids.append(full_ids)
-            vis_np = host_vis[g0:g1]
-            active_vis_list.append(np.searchsorted(full_ids, np.minimum(vis_np, T), side="left").astype(np.int32))
+            active_vis_list.append(lv)
+            group_row_slices.append((cursor, cursor + G))
+            cursor += G
 
         all_sc_batch = sc_rows_list[0] if len(sc_rows_list) == 1 else mx.concatenate(sc_rows_list, axis=0)
         all_lvis_batch = mx.array(np.concatenate(active_vis_list), dtype=mx.int32)
-        pos_batch_np = np.asarray(select(all_sc_batch, all_lvis_batch, topk))
+        if is_dynamic:
+            # Skip per-group argsort+take; exact Metal tie-collect guarantees bit-exact (score desc, global_id asc).
+            global_batch_np = _exact_topk_unsorted_global_ids(
+                all_sc_batch, all_lvis_batch, active_all_ids, group_row_slices, topk, select
+            )
+        else:
+            pos_batch_np = np.asarray(select(all_sc_batch, all_lvis_batch, topk))
+            global_batch_np = np.full(pos_batch_np.shape, -1, dtype=np.int32)
+            for gi, (r0, r1) in enumerate(group_row_slices):
+                full_ids = active_all_ids[gi]
+                pos_g = pos_batch_np[r0:r1]
+                valid = pos_g >= 0
+                global_batch_np[r0:r1][valid] = full_ids[pos_g[valid]]
 
-        cursor = 0
         for gi, g in enumerate(non_esc_groups):
             g0 = g * DEFAULT_GROUP_SIZE
             g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
             G = g1 - g0
-            full_ids = active_all_ids[gi]
-            pos_g = pos_batch_np[cursor : cursor + G]
-            cursor += G
-            valid = pos_g >= 0
-            global_ids = np.full(pos_g.shape, -1, dtype=np.int32)
-            global_ids[valid] = full_ids[pos_g[valid]]
+            r0, r1 = group_row_slices[gi]
+            global_ids = global_batch_np[r0:r1]
             outs_by_group[g] = mx.array(global_ids, dtype=mx.int32)
 
-            g_or_w = g_or_by_group[g]
-            l_or_w = l_or_by_group[g]
-            for off in range(G):
-                r = g0 + off
-                winners = global_ids[off]
-                denom = max(1, int((winners >= 0).sum()))
-                ov = sum(1 for x in winners if x >= 0 and int(x) in seed_id_set)
-                overlap_sum += ov / denom
-                if is_dynamic:
-                    cand_w = np.array(
-                        [x for x in winners if x >= 0 and x < common_all and int(x) not in seed_id_set],
-                        dtype=np.int32,
-                    )
-                else:
-                    cand_w = winners[(winners >= seed_n) & (winners < common_all)]
-                rescued = 0
-                rescued_g = 0
-                rescued_l = 0
-                if cand_w.size > 0:
-                    prop_r = per_row_props[r]
-                    if prop_r is not None:
-                        own_set = set(int(x) for x in prop_r)
-                        resc_ids = np.array([x for x in cand_w if int(x) not in own_set], dtype=np.int32)
+            if need_rescue_stats:
+                valid_m = global_ids >= 0
+                denom_arr = np.maximum(1, valid_m.sum(axis=1))
+                safe_g = np.where(valid_m, global_ids, 0)
+                is_seed_m = valid_m & seed_mask[safe_g]
+                overlap_sum += float((is_seed_m.sum(axis=1) / denom_arr).sum())
+                cand_m = valid_m & (safe_g < common_all) & (~is_seed_m)
+                g_or_w = g_or_by_group[g]
+                l_or_w = l_or_by_group[g]
+                for off in range(G):
+                    r = g0 + off
+                    denom = float(denom_arr[off])
+                    cm = cand_m[off]
+                    if np.any(cm):
+                        cand_w = safe_g[off, cm]
+                        prop_r = per_row_props[r]
+                        if prop_r is not None:
+                            resc_ids = cand_w[~np.isin(cand_w, prop_r, assume_unique=True)]
+                        else:
+                            rel_w = cand_w - scan_base
+                            rw = row_words[r]
+                            miss = ((rw[rel_w >> 5] >> (rel_w & 31).astype(np.uint32)) & np.uint32(1)) == 0
+                            resc_ids = cand_w[miss]
+                        rescued = int(resc_ids.size)
+                        if rescued > 0:
+                            rel_r = resc_ids - scan_base
+                            in_g = ((g_or_w[rel_r >> 5] >> (rel_r & 31).astype(np.uint32)) & np.uint32(1)) != 0
+                            in_l = ((l_or_w[rel_r >> 5] >> (rel_r & 31).astype(np.uint32)) & np.uint32(1)) != 0
+                            rescued_g = int(np.sum(in_g & ~in_l))
+                            rescued_l = int(np.sum(in_l & ~in_g))
+                        else:
+                            rescued_g = 0
+                            rescued_l = 0
                     else:
-                        rel_w = cand_w - scan_base
-                        rw = row_words[r]
-                        miss = ((rw[rel_w >> 5] >> (rel_w & 31).astype(np.uint32)) & np.uint32(1)) == 0
-                        resc_ids = cand_w[miss]
-                    rescued = int(resc_ids.size)
-                    if rescued > 0:
-                        rel_r = resc_ids - scan_base
-                        in_g = ((g_or_w[rel_r >> 5] >> (rel_r & 31).astype(np.uint32)) & np.uint32(1)) != 0
-                        in_l = ((l_or_w[rel_r >> 5] >> (rel_r & 31).astype(np.uint32)) & np.uint32(1)) != 0
-                        rescued_g = int(np.sum(in_g & ~in_l))
-                        rescued_l = int(np.sum(in_l & ~in_g))
-                rescue_sum += rescued / denom
-                rescue_g_sum += rescued_g / denom
-                rescue_l_sum += rescued_l / denom
-                rescue_cnt += 1
+                        rescued = 0
+                        rescued_g = 0
+                        rescued_l = 0
+                    rescue_sum += rescued / denom
+                    rescue_g_sum += rescued_g / denom
+                    rescue_l_sum += rescued_l / denom
+                    rescue_cnt += 1
 
     # 6. Run exact fallback only for escalated hybrid groups.
     for g in range(n_groups):
@@ -1663,7 +1891,7 @@ def _dosa_pp_l20_dual_topk_batched(
     )
     offsets_blk = np.arange(block_size, dtype=np.int32)[None, :]
     if is_dynamic and seed_ids_np is not None:
-        seed_blks = np.unique((seed_ids_np // block_size).astype(np.int32))
+        seed_blks = _dedup_sorted_i32((seed_ids_np // block_size).astype(np.int32))
         seed_blks = seed_blks[(seed_blks >= 0) & (seed_blks < nb_total)]
         seed_tok_ids = (seed_blks[:, None] * block_size + offsets_blk).reshape(-1)
         seed_tok_ids = seed_tok_ids[seed_tok_ids < T].astype(np.int32)
@@ -1672,14 +1900,20 @@ def _dosa_pp_l20_dual_topk_batched(
         seed_blk_mask = np.zeros((nb_total,), dtype=bool)
         if seed_blks.size > 0:
             seed_blk_mask[seed_blks] = True
-        seed_id_set = set(int(x) for x in seed_tok_ids.tolist())
+        true_seed_ids = seed_ids_np
     else:
         seed_nb = (seed_n + block_size - 1) // block_size
         seed_end = min(T, seed_nb * block_size)
         seed_blks = np.arange(seed_nb, dtype=np.int32)
         seed_tok_ids = np.arange(seed_end, dtype=np.int32)
         seed_blk_mask = None
-        seed_id_set = set(int(x) for x in seed_tok_ids.tolist())
+        true_seed_ids = np.arange(seed_n, dtype=np.int32)
+    true_seed_mask = np.zeros((T,), dtype=bool)
+    if true_seed_ids.size > 0:
+        true_seed_mask[true_seed_ids] = True
+    seed_blk_tok_mask = np.zeros((T,), dtype=bool)
+    if seed_tok_ids.size > 0:
+        seed_blk_tok_mask[seed_tok_ids] = True
     n_groups = (R + DEFAULT_GROUP_SIZE - 1) // DEFAULT_GROUP_SIZE
     neg_inf = mx.array(-float("inf"), dtype=mx.bfloat16)
     pos_inf = mx.array(float("inf"), dtype=mx.bfloat16)
@@ -1728,6 +1962,7 @@ def _dosa_pp_l20_dual_topk_batched(
         seed_score_len=seed_end if not is_dynamic else None,
         seed_ids_np=seed_ids_np if is_dynamic else None,
         seed_score_ids_np=seed_tok_ids if is_dynamic else None,
+        clear_ids_np=seed_tok_ids if is_dynamic else None,
         n_global_used=n_global_used,
     )
 
@@ -1754,31 +1989,36 @@ def _dosa_pp_l20_dual_topk_batched(
         g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
         vis_np = host_vis[g0:g1]
         cand_np = group_cands[g]
-        parts = []
+        u_blks = np.empty(0, dtype=np.int32)
         if cand_np.size > 0:
-            pblks = (cand_np // block_size).astype(np.int32)
+            # group_cands[g] is already sorted ascending, so linear adjacent dedup replaces np.unique!
+            pblks = _dedup_sorted_i32((cand_np // block_size).astype(np.int32))
             pblks = pblks[(pblks >= 0) & (pblks < nb_total)]
             if seed_blk_mask is not None:
                 pblks = pblks[~seed_blk_mask[pblks]]
             else:
                 pblks = pblks[pblks >= seed_nb]
-            if pblks.size > 0:
-                parts.append(pblks)
-        last_blks_g = np.array([(max(1, int(v)) - 1) // block_size for v in vis_np], dtype=np.int32)
+            u_blks = pblks
+        last_blks_g = (np.maximum(1, vis_np) - 1) // block_size
         last_blks_g = last_blks_g[(last_blks_g >= 0) & (last_blks_g < nb_total)]
         if seed_blk_mask is not None:
             last_non_seed = last_blks_g[~seed_blk_mask[last_blks_g]]
         else:
             last_non_seed = last_blks_g[last_blks_g >= seed_nb]
         if last_non_seed.size > 0:
-            parts.append(last_non_seed)
-        if parts:
-            u_blks = np.unique(np.concatenate(parts))
-            u_blks = u_blks[u_blks < nb_total]
+            extra = [int(b) for b in last_non_seed if int(b) not in set(u_blks.tolist())] if u_blks.size <= 16 else (
+                last_non_seed[
+                    (np.searchsorted(u_blks, last_non_seed) >= u_blks.size)
+                    | (u_blks[np.minimum(np.searchsorted(u_blks, last_non_seed), max(0, u_blks.size - 1))] != last_non_seed)
+                ]
+            )
+            if len(extra) > 0:
+                extra_arr = np.unique(np.asarray(extra, dtype=np.int32))
+                u_blks = np.sort(np.concatenate([u_blks, extra_arr])) if u_blks.size > 0 else extra_arr
+        if u_blks.size > 0:
             toks = (u_blks[:, None] * block_size + offsets_blk).reshape(-1)
             toks = toks[toks < T].astype(np.int32)
         else:
-            u_blks = np.empty(0, dtype=np.int32)
             toks = np.empty(0, dtype=np.int32)
         group_prop_blks.append(u_blks)
         group_tok_ids.append(toks)
@@ -1822,6 +2062,7 @@ def _dosa_pp_l20_dual_topk_batched(
     blk_vis_list = []
     full_tok_ids_by_g: list[np.ndarray] = []
     full_blk_ids_by_g: list[np.ndarray] = []
+    group_row_slices: list[tuple[int, int]] = []
 
     for g in range(n_groups):
         g0 = g * DEFAULT_GROUP_SIZE
@@ -1838,40 +2079,28 @@ def _dosa_pp_l20_dual_topk_batched(
         if toks.size > 0:
             u_tok = cand_sc_map[g]
             pad_t = max_tok_cand - int(toks.size)
-            if is_dynamic:
-                full_toks = np.concatenate([seed_tok_ids, toks])
-                ord_t = np.argsort(full_toks, kind="stable")
-                full_toks = full_toks[ord_t]
-                tok_row = mx.take(mx.concatenate([s_tok, u_tok], axis=1), mx.array(ord_t, dtype=mx.int32), axis=1)
-                if pad_t > 0:
-                    tok_row = mx.concatenate([tok_row, mx.broadcast_to(neg_inf, (G, pad_t))], axis=1)
-            else:
-                if pad_t > 0:
-                    u_tok = mx.concatenate([u_tok, mx.broadcast_to(neg_inf, (G, pad_t))], axis=1)
-                tok_row = mx.concatenate([s_tok, u_tok], axis=1)
-                full_toks = np.concatenate([seed_tok_ids, toks])
+            if pad_t > 0:
+                u_tok = mx.concatenate([u_tok, mx.broadcast_to(neg_inf, (G, pad_t))], axis=1)
+            tok_row = mx.concatenate([s_tok, u_tok], axis=1)
+            full_toks = np.concatenate([seed_tok_ids, toks])
+            tv = seed_end + np.searchsorted(toks, np.minimum(vis_np, T), side="left").astype(np.int32)
         else:
             tok_row = mx.concatenate([s_tok, mx.broadcast_to(neg_inf, (G, max_tok_cand))], axis=1) if max_tok_cand > 0 else s_tok
             full_toks = seed_tok_ids
+            tv = np.searchsorted(seed_tok_ids, np.minimum(vis_np, T), side="left").astype(np.int32)
 
         if blks.size > 0:
             u_blk = cand_blk_sc_map[g]
             pad_b = max_blk_cand - int(blks.size)
-            if is_dynamic:
-                full_blks = np.concatenate([seed_blks, blks])
-                ord_b = np.argsort(full_blks, kind="stable")
-                full_blks = full_blks[ord_b]
-                blk_row = mx.take(mx.concatenate([s_blk, u_blk], axis=1), mx.array(ord_b, dtype=mx.int32), axis=1)
-                if pad_b > 0:
-                    blk_row = mx.concatenate([blk_row, mx.broadcast_to(neg_inf, (G, pad_b))], axis=1)
-            else:
-                if pad_b > 0:
-                    u_blk = mx.concatenate([u_blk, mx.broadcast_to(neg_inf, (G, pad_b))], axis=1)
-                blk_row = mx.concatenate([s_blk, u_blk], axis=1)
-                full_blks = np.concatenate([seed_blks, blks])
+            if pad_b > 0:
+                u_blk = mx.concatenate([u_blk, mx.broadcast_to(neg_inf, (G, pad_b))], axis=1)
+            blk_row = mx.concatenate([s_blk, u_blk], axis=1)
+            full_blks = np.concatenate([seed_blks, blks])
+            bv = seed_nb + np.searchsorted(blks, last_blks_g + 1, side="left").astype(np.int32)
         else:
             blk_row = mx.concatenate([s_blk, mx.broadcast_to(neg_inf, (G, max_blk_cand))], axis=1) if max_blk_cand > 0 else s_blk
             full_blks = seed_blks
+            bv = np.searchsorted(seed_blks, last_blks_g + 1, side="left").astype(np.int32)
 
         # Force each row's global last visible block to +inf on GPU (before batched radix).
         full_blks_pad_len = seed_nb + max_blk_cand
@@ -1887,37 +2116,45 @@ def _dosa_pp_l20_dual_topk_batched(
         blk_rows_list.append(blk_row)
         full_tok_ids_by_g.append(full_toks)
         full_blk_ids_by_g.append(full_blks)
-        tok_vis_list.append(np.searchsorted(full_toks, np.minimum(vis_np, T), side="left").astype(np.int32))
-        blk_vis_list.append(np.searchsorted(full_blks, last_blks_g + 1, side="left").astype(np.int32))
+        tok_vis_list.append(tv)
+        blk_vis_list.append(bv)
+        group_row_slices.append((g0, g1))
 
     all_tok_sc = tok_rows_list[0] if len(tok_rows_list) == 1 else mx.concatenate(tok_rows_list, axis=0)
     all_blk_sc = blk_rows_list[0] if len(blk_rows_list) == 1 else mx.concatenate(blk_rows_list, axis=0)
     all_tok_vis = mx.array(np.concatenate(tok_vis_list), dtype=mx.int32)
     all_blk_vis = mx.array(np.concatenate(blk_vis_list), dtype=mx.int32)
 
-    tok_pos_np = np.asarray(select(all_tok_sc, all_tok_vis, topk))
-    blk_pos_np = np.asarray(select(all_blk_sc, all_blk_vis, max_blk_k))
+    if is_dynamic:
+        tok_global = _exact_topk_unsorted_global_ids(
+            all_tok_sc, all_tok_vis, full_tok_ids_by_g, group_row_slices, topk, select
+        )
+        blk_sel = _exact_topk_unsorted_global_ids(
+            all_blk_sc, all_blk_vis, full_blk_ids_by_g, group_row_slices, max_blk_k, select
+        )
+        blk_global = np.full((R, cand_topk_blocks), -1, dtype=np.int32)
+        blk_global[:, :max_blk_k] = blk_sel
+    else:
+        tok_pos_np = np.asarray(select(all_tok_sc, all_tok_vis, topk))
+        blk_pos_np = np.asarray(select(all_blk_sc, all_blk_vis, max_blk_k))
+        tok_global = np.full((R, topk), -1, dtype=np.int32)
+        blk_global = np.full((R, cand_topk_blocks), -1, dtype=np.int32)
+        for g in range(n_groups):
+            g0, g1 = group_row_slices[g]
+            ft = full_tok_ids_by_g[g]
+            fb = full_blk_ids_by_g[g]
+            tp = tok_pos_np[g0:g1]
+            ok_t = tp >= 0
+            tok_global[g0:g1][ok_t] = ft[tp[ok_t]]
+            bp = blk_pos_np[g0:g1]
+            ok_b = bp >= 0
+            blk_global[g0:g1, :max_blk_k][ok_b] = fb[bp[ok_b]]
 
-    tok_global = np.full((R, topk), -1, dtype=np.int32)
-    blk_global = np.full((R, cand_topk_blocks), -1, dtype=np.int32)
-    for g in range(n_groups):
-        g0 = g * DEFAULT_GROUP_SIZE
-        g1 = min(R, g0 + DEFAULT_GROUP_SIZE)
-        ft = full_tok_ids_by_g[g]
-        fb = full_blk_ids_by_g[g]
-        tp = tok_pos_np[g0:g1]
-        ok_t = tp >= 0
-        tok_global[g0:g1][ok_t] = ft[tp[ok_t]]
-        bp = blk_pos_np[g0:g1]
-        ok_b = bp >= 0
-        blk_global[g0:g1, :max_blk_k][ok_b] = fb[bp[ok_b]]
-
-    overlap_sum = 0.0
-    for r in range(R):
-        w_r = tok_global[r]
-        denom = max(1, int((w_r >= 0).sum()))
-        overlap_sum += sum(1 for x in w_r if x >= 0 and int(x) in seed_id_set) / denom
-    seed_overlap = float(overlap_sum / max(1, R))
+    valid_tok_m = tok_global >= 0
+    denom_tok = np.maximum(1, valid_tok_m.sum(axis=1))
+    safe_tok = np.where(valid_tok_m, tok_global, 0)
+    seed_overlap = float(((valid_tok_m & true_seed_mask[safe_tok]).sum(axis=1) / denom_tok).mean())
+    seed_blk_overlap = float(((valid_tok_m & seed_blk_tok_mask[safe_tok]).sum(axis=1) / denom_tok).mean())
 
     if comp_state is not None and layer_id >= 0 and cfg.dynamic_seed and hasattr(comp_state, "append_dosa_pp_seed_votes"):
         comp_state.append_dosa_pp_seed_votes(
@@ -1936,6 +2173,7 @@ def _dosa_pp_l20_dual_topk_batched(
             "seed_mode": "dynamic" if is_dynamic else "static",
             "seed_vote_queries": seed_vote_queries,
             "seed_overlap_frac": seed_overlap,
+            "seed_block_overlap_frac": seed_blk_overlap,
             "n_global_used": n_global_used,
             "fp8_scan_emul": bool(cfg.fp8_scan),
             "target_b": cfg.target_b,
@@ -2014,13 +2252,20 @@ def dosa_pp_l20_dual_topk(
         cfg, T, min_all_vis, comp_state, layer_id
     )
     if is_dynamic and seed_ids_np is not None:
-        seed_blks = np.unique((seed_ids_np // block_size).astype(np.int32))
+        seed_blks = _dedup_sorted_i32((seed_ids_np // block_size).astype(np.int32))
         seed_blks = seed_blks[(seed_blks >= 0) & (seed_blks < nb_total)]
+        true_seed_ids = seed_ids_np
     else:
         seed_blks = np.arange((seed_n + block_size - 1) // block_size, dtype=np.int32)
+        true_seed_ids = np.arange(seed_n, dtype=np.int32)
     seed_tok_ids = (seed_blks[:, None] * block_size + np.arange(block_size, dtype=np.int32)[None, :]).reshape(-1)
     seed_tok_ids = seed_tok_ids[seed_tok_ids < T].astype(np.int32)
-    seed_id_set = set(int(x) for x in seed_tok_ids.tolist())
+    true_seed_mask = np.zeros((T,), dtype=bool)
+    if true_seed_ids.size > 0:
+        true_seed_mask[true_seed_ids] = True
+    seed_blk_tok_mask = np.zeros((T,), dtype=bool)
+    if seed_tok_ids.size > 0:
+        seed_blk_tok_mask[seed_tok_ids] = True
 
     # Fallback per-group loop for R < 4, T <= seed_end, or wildly heterogeneous visibility.
     tok_outs = []
@@ -2080,12 +2325,11 @@ def dosa_pp_l20_dual_topk(
     tok_res = tok_outs[0] if len(tok_outs) == 1 else mx.concatenate(tok_outs, axis=0)
     blk_res = blk_outs[0] if len(blk_outs) == 1 else mx.concatenate(blk_outs, axis=0)
     tok_res_np = np.asarray(tok_res)
-    overlap_sum = 0.0
-    for r in range(R):
-        w_r = tok_res_np[r]
-        denom = max(1, int((w_r >= 0).sum()))
-        overlap_sum += sum(1 for x in w_r if x >= 0 and int(x) in seed_id_set) / denom
-    seed_overlap = float(overlap_sum / max(1, R))
+    valid_tok_m = tok_res_np >= 0
+    denom_tok = np.maximum(1, valid_tok_m.sum(axis=1))
+    safe_tok = np.where(valid_tok_m, tok_res_np, 0)
+    seed_overlap = float(((valid_tok_m & true_seed_mask[safe_tok]).sum(axis=1) / denom_tok).mean())
+    seed_blk_overlap = float(((valid_tok_m & seed_blk_tok_mask[safe_tok]).sum(axis=1) / denom_tok).mean())
     if comp_state is not None and layer_id >= 0 and cfg.dynamic_seed and hasattr(comp_state, "append_dosa_pp_seed_votes"):
         comp_state.append_dosa_pp_seed_votes(
             layer_id, tok_res_np, max_all_vis, max_queries=cfg.seed_vote_window
@@ -2099,6 +2343,7 @@ def dosa_pp_l20_dual_topk(
             "seed_mode": "dynamic" if is_dynamic else "static",
             "seed_vote_queries": seed_vote_queries,
             "seed_overlap_frac": seed_overlap,
+            "seed_block_overlap_frac": seed_blk_overlap,
             "n_global_used": n_global_used,
             "fp8_scan_emul": bool(cfg.fp8_scan),
         })
