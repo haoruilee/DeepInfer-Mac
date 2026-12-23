@@ -1426,3 +1426,95 @@ def test_m1_pro_pair_dispatch(monkeypatch):
     assert not paired(candidates=True)
     device["device_name"] = "Apple M1 Max"
     assert not paired()
+
+
+@pytest.mark.parametrize("ties", [False, True])
+def test_l20_block_first_exact_parity_and_forced_tail(monkeypatch, ties):
+    """xieshubin2020 (Issue #12): exact dual output for ties, empty rows, partial & forced last_blk."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(1204)
+    n = 32768
+    vis = mx.array([0, 1, 7, 8, 9, 511, 512, 513, 16383, 16384, 16385, n - 9, n - 8, n - 7, n - 1, n], dtype=mx.int32)
+    rows = len(vis)
+
+    def bf(*shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w = bf(rows, 32, 128), bf(rows, 32)
+    k = mx.ones((n, 128), mx.bfloat16) if ties else bf(n, 128)
+    # Plant row 10 so its global last_blk (vis=16385 -> blk 2048) is strictly worse than blocks 0..2047.
+    if not ties:
+        q_np = np.array(q.astype(mx.float32))
+        w_np = np.array(w.astype(mx.float32))
+        k_np = np.array(k.astype(mx.float32))
+        q_np[10] = 1.0
+        w_np[10] = 1.0
+        k_np[:2047 * 8] = 2.0
+        k_np[2047 * 8:2048 * 8] = 1.0
+        k_np[2048 * 8:16385] = -5.0  # negative dot -> ReLU=0, worst possible score
+        q, w, k = [mx.array(x).astype(mx.bfloat16) for x in (q_np, w_np, k_np)]
+
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "block")
+    monkeypatch.setenv("DEEPINFER_L20_BLOCK_FIRST", "0")
+    exp_tok, exp_blk = flash._dense_slab(q, w, vis, k, 512, True, 2048, 8, False, None)
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    monkeypatch.setenv("DEEPINFER_L20_BLOCK_FIRST", "1")
+    prof = {}
+    got_tok, got_blk = flash._dense_slab(q, w, vis, k, 512, True, 2048, 8, False, None, profile=prof)
+    assert prof.get("dense_mode") == ["l20_block_first"]
+    np.testing.assert_array_equal(np.asarray(got_tok), np.asarray(exp_tok))
+    np.testing.assert_array_equal(np.asarray(got_blk), np.asarray(exp_blk))
+    if ties:
+        np.testing.assert_array_equal(np.asarray(got_tok[-1]), np.arange(512))
+        np.testing.assert_array_equal(np.asarray(got_blk[-1]), np.r_[0:2047, n // 8 - 1])
+    else:
+        assert 2048 in set(np.asarray(got_blk[10]).tolist())
+
+    # Generalized config: cand_topk_blocks == topk + 1 and non-multiple-of-4 rows (13 rows).
+    got_t2, got_b2 = flash._l20_block_first(q[:13], w[:13], vis[:13], k, topk=64, cand_topk_blocks=65)
+    scores13 = flash._dense_block_scores(q[:13], w[:13], k, vis[:13])
+    np.testing.assert_array_equal(np.asarray(got_t2), np.asarray(flash.radix_topk_sorted(scores13, vis[:13], 64)))
+    np.testing.assert_array_equal(np.asarray(got_b2), np.asarray(flash.select_candidate_block_ids(scores13, vis[:13], 65)))
+
+
+def test_l20_block_first_dispatch_gates(monkeypatch):
+    """xieshubin2020: chip-agnostic opt-in, requires cand_topk_blocks >= topk + 1 and block_size == 8."""
+    from types import SimpleNamespace
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    device = {"device_name": "Apple M4", "max_recommended_working_set_size": 1 << 36}
+    monkeypatch.setattr(mx, "device_info", lambda: device)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    monkeypatch.setenv("DEEPINFER_L20_DUAL_CHUNKED", "0")
+    monkeypatch.delenv("DEEPINFER_L20_BLOCK_FIRST", raising=False)
+    monkeypatch.setattr(flash, "_dense_slc_scores", lambda *a, **kw: None)
+    monkeypatch.setattr(flash, "_dense_block_scores", lambda *a: None)
+    monkeypatch.setattr(flash, "select_candidate_block_ids", lambda *a: None)
+    monkeypatch.setattr(flash, "radix_topk_sorted", lambda *a, **kw: None)
+    monkeypatch.setattr(flash, "_l20_block_first", lambda *a, **kw: (True, True))
+
+    q = SimpleNamespace(shape=(256, 32, 128), dtype=mx.bfloat16)
+    w = SimpleNamespace(shape=(256, 32), dtype=mx.bfloat16)
+
+    def enabled(n=131072, topk=512, blocks=2048, bsz=8, source=True, uses=False):
+        keys = SimpleNamespace(shape=(n, 128), dtype=mx.bfloat16)
+        return flash._dense_slab(q, w, None, keys, topk, source, blocks, bsz, uses, None)[0]
+
+    assert not enabled()
+    monkeypatch.setenv("DEEPINFER_L20_BLOCK_FIRST", "1")
+    assert enabled()
+    assert enabled(topk=512, blocks=513)
+    assert not enabled(topk=512, blocks=512)  # violates cand_topk_blocks >= topk + 1
+    assert not enabled(bsz=16)
+    assert not enabled(n=131071)
+    assert not enabled(source=False)
+    assert not enabled(uses=True)
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "block")
+    assert not enabled()
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    device["max_recommended_working_set_size"] = 1
+    assert not enabled()
