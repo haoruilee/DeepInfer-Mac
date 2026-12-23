@@ -166,28 +166,121 @@ def build_round2_plan(
             argv=[py, "experiments/dosa_captured_ab.py", "--capture", "m4-layer2-524288.npz", "--mode", "tiled", "--reps", "6"],
             meta={"approximate": False, "pr": "PR #22", "capture": "m4-layer2-524288.npz"},
         ))
+        queue_code = (
+            "import json, os, tempfile, time; "
+            "from pathlib import Path; "
+            "from types import SimpleNamespace; "
+            "import mlx.core as mx, numpy as np; "
+            "from deepinfer_mac.model import flash_indexer_mlx as ix; "
+            "from experiments.unpack_frontier_captures import DEFAULT, unpack; "
+            "os.environ.update(DEEPINFER_DENSE_MODE='auto', DEEPINFER_DOSA_MIN_KEYS=str(1<<30), "
+            "DEEPINFER_INDEXER_QUEUE='1', DEEPINFER_DOSA_PP='0'); "
+            "td = tempfile.TemporaryDirectory(); "
+            "unpack(DEFAULT, Path(td.name)); "
+            "raw = np.load(Path(td.name)/'m4-layer2-524288.npz', allow_pickle=False); "
+            "q, w, k = [mx.array(raw[x]).view(mx.bfloat16) for x in ('q','w','keys')]; "
+            "vis = mx.array(raw['visible'], mx.int32); truth = mx.array(raw['topk'], mx.int32); "
+            "attn = SimpleNamespace(a=SimpleNamespace(index_topk=truth.shape[1], index_n_heads=32, "
+            "index_head_dim=128, candidate_block_size=8, candidate_topk_blocks=2048), "
+            "uses_candidates=False, is_candidate_source=False); "
+            "mx.eval(q, w, k, vis, truth); "
+            "prof = {}; mx.reset_peak_memory(); t0 = time.perf_counter(); "
+            "out = ix.run_flash_indexer(attn, q, w, vis, k, len(k), None, profile=prof); "
+            "mx.eval(out); dt = (time.perf_counter()-t0)*1e3; "
+            "dm = prof.get('dense_mode'); ex = int(mx.sum(out != truth).item()) == 0; "
+            "print(json.dumps({'case':'r2-reg-indexer-queue','dense_mode':dm,'ms':round(dt,2),"
+            "'peak_mlx_bytes':int(mx.get_peak_memory()),'exact_truth':ex})); "
+            "assert dm == ['queued'], f'expected queued, got {dm}'; "
+            "assert ex, 'output diverged from exact truth'"
+        )
         cases.append(_case(
             "r2-reg-indexer-queue",
             "regression",
             "local",
-            "Exact PR #15 DEEPINFER_INDEXER_QUEUE=1 replay under auto at 262K (-68% peak MLX mem on M4)",
-            env={"DEEPINFER_DOSA_PP": "0", "DEEPINFER_INDEXER_QUEUE": "1"},
-            argv=[py, "experiments/dosa_captured_ab.py", "--capture", "m4-layer2-524288.npz", "--mode", "default", "--reps", "6"],
+            "Exact PR #15 DEEPINFER_INDEXER_QUEUE=1 replay under auto with DOSA_MIN_KEYS disabled at 262K (-68% peak MLX mem on M4)",
+            env={
+                "DEEPINFER_DOSA_PP": "0",
+                "DEEPINFER_DENSE_MODE": "auto",
+                "DEEPINFER_DOSA_MIN_KEYS": str(1 << 30),
+                "DEEPINFER_INDEXER_QUEUE": "1",
+            },
+            argv=[py, "-c", queue_code],
             meta={"approximate": False, "pr": "PR #15", "dense_mode": "auto", "capture": "m4-layer2-524288.npz"},
         ))
+        l20_cap_path = out_root / "captures/l20-real-8192.npz"
+        l20_code = (
+            "import json, os, tempfile, time\n"
+            "from pathlib import Path\n"
+            "from types import SimpleNamespace\n"
+            "import mlx.core as mx, numpy as np\n"
+            "from deepinfer_mac.model import flash_indexer_mlx as ix\n"
+            "from experiments.unpack_frontier_captures import DEFAULT, unpack\n"
+            f"cap = Path({str(l20_cap_path)!r})\n"
+            "td = None\n"
+            "src_kind = 'real_l20' if cap.is_file() else 'layer2_proxy'\n"
+            "if cap.is_file():\n"
+            "    raw = np.load(cap, allow_pickle=False)\n"
+            "    pfx = 'L1020_' if 'L1020_q' in raw.files else 'L20_'\n"
+            "    q = mx.array(raw[pfx + 'q']).astype(mx.bfloat16)\n"
+            "    w = mx.array(raw[pfx + 'w']).astype(mx.bfloat16)\n"
+            "    k = mx.array(raw[pfx + 'k']).astype(mx.bfloat16)\n"
+            "    vis = mx.array(raw[pfx + 'visible'], mx.int32)\n"
+            "else:\n"
+            "    td = tempfile.TemporaryDirectory()\n"
+            "    unpack(DEFAULT, Path(td.name))\n"
+            "    raw = np.load(Path(td.name) / 'm4-layer2-524288.npz', allow_pickle=False)\n"
+            "    q, w, k = [mx.array(raw[x]).view(mx.bfloat16) for x in ('q', 'w', 'keys')]\n"
+            "    vis = mx.array(raw['visible'], mx.int32)\n"
+            "attn = SimpleNamespace(\n"
+            "    a=SimpleNamespace(index_topk=512, index_n_heads=32, index_head_dim=128,\n"
+            "                      candidate_block_size=8, candidate_topk_blocks=2048),\n"
+            "    uses_candidates=False, is_candidate_source=True,\n"
+            ")\n"
+            "mx.eval(q, w, k, vis)\n"
+            "def run_arm(flag):\n"
+            "    os.environ.update(DEEPINFER_DOSA_PP='0', DEEPINFER_DOSA_MIN_KEYS=str(1 << 30),\n"
+            "                      DEEPINFER_DENSE_MODE='tiled', DEEPINFER_L20_BLOCK_FIRST=flag)\n"
+            "    sh = SimpleNamespace()\n"
+            "    prof = {}\n"
+            "    mx.reset_peak_memory()\n"
+            "    t0 = time.perf_counter()\n"
+            "    idx = ix.run_flash_indexer(attn, q, w, vis, k, len(k), sh, profile=prof)\n"
+            "    mx.eval(idx, sh.candidate_blocks)\n"
+            "    return idx, sh.candidate_blocks, (time.perf_counter() - t0) * 1e3, int(mx.get_peak_memory()), prof\n"
+            "try:\n"
+            "    t0_id, b0_id, ms0, pk0, p0 = run_arm('0')\n"
+            "    t1_id, b1_id, ms1, pk1, p1 = run_arm('1')\n"
+            "    tok_ex = int(mx.sum(t0_id != t1_id).item()) == 0\n"
+            "    blk_ex = int(mx.sum(b0_id != b1_id).item()) == 0\n"
+            "    print(json.dumps({\n"
+            "        'case': 'r2-reg-l20-block-first', 'source': src_kind,\n"
+            "        'ms_base': round(ms0, 2), 'ms_bf': round(ms1, 2),\n"
+            "        'peak_base_bytes': pk0, 'peak_bf_bytes': pk1,\n"
+            "        'token_exact': tok_ex, 'block_exact': blk_ex, 'profile_bf': p1,\n"
+            "    }))\n"
+            "    assert tok_ex and blk_ex, f'mismatch tok_exact={tok_ex} blk_exact={blk_ex}'\n"
+            "finally:\n"
+            "    if td is not None:\n"
+            "        td.cleanup()\n"
+        )
         cases.append(_case(
             "r2-reg-l20-block-first",
             "regression",
             "single_node_opt_in",
-            "Exact xieshubin2020 L20 block-first dual output (DEEPINFER_L20_BLOCK_FIRST=1; run on real L20 capture or L2 proxy)",
+            "Exact xieshubin2020 L20 block-first dual output (is_candidate_source=True; real L20 capture if present, else L2 proxy)",
             opt_in=True,
-            env={"DEEPINFER_DOSA_PP": "0", "DEEPINFER_L20_BLOCK_FIRST": "1"},
-            argv=[py, "experiments/dosa_captured_ab.py", "--capture", "m4-layer2-524288.npz", "--mode", "tiled", "--reps", "6"],
+            env={
+                "DEEPINFER_DOSA_PP": "0",
+                "DEEPINFER_DOSA_MIN_KEYS": str(1 << 30),
+                "DEEPINFER_DENSE_MODE": "tiled",
+                "DEEPINFER_L20_BLOCK_FIRST": "1",
+            },
+            argv=[py, "-c", l20_code],
             meta={
                 "approximate": False,
                 "source": "xieshubin2020 (Issue #12)",
-                "real_l20_capture": str(out_root / "captures/l20-real-8192.npz"),
-                "note": "Exact when cand_topk_blocks >= topk + 1 (2048 >= 513). Re-run against real L20 capture once dumped by r2-capture-l20-opt-in; Layer-2 capture is proxy only.",
+                "real_l20_capture": str(l20_cap_path),
+                "note": "Exact when cand_topk_blocks >= topk + 1 (2048 >= 513). Uses is_candidate_source=True directly and compares token_topk + candidate_blocks parity vs DEEPINFER_L20_BLOCK_FIRST=0.",
             },
         ))
         cases.append(_case(
