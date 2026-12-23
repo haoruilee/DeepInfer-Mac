@@ -328,6 +328,14 @@ measures 1.12× faster four-row decode through four layers. BF16 remains
 the default for precision-sensitive decoding; Q8 trades precision for capacity,
 while prompt construction and stored prompt pages retain BF16.
 
+For experiments using `_extend_resident(..., q8_mode="direct_read")`,
+`DEEPINFER_Q8_JOIN=1` writes packed history and the current BF16 chunk
+directly into the two SDPA inputs. This opt-in path handles up to 16
+nonempty Q8 slabs and leaves decode unchanged. To compare it with the
+default on synthetic paged history, run
+`PYTHONPATH=. python experiments/qwen_q8_join_ab.py`. The timing covers
+one warm attention layer, excluding cache construction.
+
 For queued compact requests with all experts resident, use
 `--resident-compact-rows 8`, `16`, or `32`. With Qwen3-30B-A3B, `--cache-gb 16`
 fits the expert slab. The scheduler combines short fresh prompts when
