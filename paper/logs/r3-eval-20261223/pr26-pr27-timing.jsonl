@@ -1,0 +1,3 @@
+{"item": "pr26_m4_max_on_base_m4", "shape": [256, 65536], "bit_mm": 0, "ref_ms": 54.63, "m4_max_kern_ms": 43.48}
+SIG: (q: 'mx.array', w: 'mx.array', k: 'mx.array', blocks: 'mx.array', visible: 'mx.array', topk: 'int') -> 'mx.array'
+{"item": "pr27_m4_pro_on_base_m4", "shape": [256, 16384], "score_bit_mm": 0, "ref_score_plus_topk_ms": 15.12, "gathered_scores_only_ms": 14.37}
