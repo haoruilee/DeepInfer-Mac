@@ -26,9 +26,11 @@ MODES = {
     "force": {"DEEPINFER_DOSA_MIN_KEYS": "1", "DEEPINFER_DOSA_POLICY": "force"},
     "dosa_pp": {"DEEPINFER_DOSA_PP": "1"},
     "dosa_pp_hybrid": {"DEEPINFER_DOSA_PP": "hybrid"},
+    "m4_pro_max8": {"DEEPINFER_M4_PRO_MAX8": "1"},
     "block_recompute": {"DEEPINFER_DOSA_MIN_KEYS": str(1 << 30), "DEEPINFER_DENSE_MODE": "tiled", "DEEPINFER_BLOCK_PRESCREEN": "recompute"},
 }
 _MANAGED_ENV = (
+    "DEEPINFER_M4_PRO_MAX8",
     "DEEPINFER_DOSA_MIN_KEYS",
     "DEEPINFER_DENSE_MODE",
     "DEEPINFER_DENSE_CHUNK_KEYS",
