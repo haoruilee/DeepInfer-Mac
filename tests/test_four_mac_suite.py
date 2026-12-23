@@ -311,6 +311,9 @@ def test_round2_suite_dry_run_and_hetero_example(tmp_path):
         "r2-reg-subexpert-gap-256k",
         "r2-reg-victim-cache",
         "r2-reg-batch-invariance",
+        "r2-reg-radix-bands",
+        "r2-reg-indexer-queue",
+        "r2-reg-l20-block-first",
         "r2-reg-deepseek-exact-4mac",
         "r2-capture-l20-opt-in",
         "r2-dosapp-replay-128k-exact",
@@ -328,6 +331,14 @@ def test_round2_suite_dry_run_and_hetero_example(tmp_path):
     } <= ids
     by_id = {c["id"]: c for c in plan["cases"]}
     assert by_id["r2-capture-l20-opt-in"]["opt_in"] is True
+    assert by_id["r2-reg-l20-block-first"]["opt_in"] is True
+    assert by_id["r2-reg-radix-bands"]["commands"][0]["env"]["DEEPINFER_RADIX_BANDS"] == "1"
+    assert by_id["r2-reg-indexer-queue"]["commands"][0]["env"]["DEEPINFER_INDEXER_QUEUE"] == "1"
+    assert by_id["r2-reg-indexer-queue"]["meta"]["dense_mode"] == "auto"
+    assert by_id["r2-reg-l20-block-first"]["commands"][0]["env"]["DEEPINFER_L20_BLOCK_FIRST"] == "1"
+    assert by_id["r2-reg-radix-bands"]["meta"]["approximate"] is False
+    assert by_id["r2-reg-indexer-queue"]["meta"]["approximate"] is False
+    assert by_id["r2-reg-l20-block-first"]["meta"]["approximate"] is False
     assert by_id["r2-reg-subexpert-gap-256k"]["meta"]["default_max_gap_bytes"] == 256 * 1024
     # Verify exact B/S env vars for DoSA++ arms and exact=0 labeling.
     assert by_id["r2-dosapp-e2e-262k-dosa_pp_12k"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_B"] == "12288"

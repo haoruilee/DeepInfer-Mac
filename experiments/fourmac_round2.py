@@ -158,6 +158,39 @@ def build_round2_plan(
                   "--dim", "512", "--inter", "256", "--bits", "3,3,3"],
         ))
         cases.append(_case(
+            "r2-reg-radix-bands",
+            "regression",
+            "local",
+            "Exact PR #22 DEEPINFER_RADIX_BANDS=1 replay at 262K (-29%..-41.5% radix selection on M4)",
+            env={"DEEPINFER_DOSA_PP": "0", "DEEPINFER_RADIX_BANDS": "1"},
+            argv=[py, "experiments/dosa_captured_ab.py", "--capture", "m4-layer2-524288.npz", "--mode", "tiled", "--reps", "6"],
+            meta={"approximate": False, "pr": "PR #22", "capture": "m4-layer2-524288.npz"},
+        ))
+        cases.append(_case(
+            "r2-reg-indexer-queue",
+            "regression",
+            "local",
+            "Exact PR #15 DEEPINFER_INDEXER_QUEUE=1 replay under auto at 262K (-68% peak MLX mem on M4)",
+            env={"DEEPINFER_DOSA_PP": "0", "DEEPINFER_INDEXER_QUEUE": "1"},
+            argv=[py, "experiments/dosa_captured_ab.py", "--capture", "m4-layer2-524288.npz", "--mode", "default", "--reps", "6"],
+            meta={"approximate": False, "pr": "PR #15", "dense_mode": "auto", "capture": "m4-layer2-524288.npz"},
+        ))
+        cases.append(_case(
+            "r2-reg-l20-block-first",
+            "regression",
+            "single_node_opt_in",
+            "Exact xieshubin2020 L20 block-first dual output (DEEPINFER_L20_BLOCK_FIRST=1; run on real L20 capture or L2 proxy)",
+            opt_in=True,
+            env={"DEEPINFER_DOSA_PP": "0", "DEEPINFER_L20_BLOCK_FIRST": "1"},
+            argv=[py, "experiments/dosa_captured_ab.py", "--capture", "m4-layer2-524288.npz", "--mode", "tiled", "--reps", "6"],
+            meta={
+                "approximate": False,
+                "source": "xieshubin2020 (Issue #12)",
+                "real_l20_capture": str(out_root / "captures/l20-real-8192.npz"),
+                "note": "Exact when cand_topk_blocks >= topk + 1 (2048 >= 513). Re-run against real L20 capture once dumped by r2-capture-l20-opt-in; Layer-2 capture is proxy only.",
+            },
+        ))
+        cases.append(_case(
             "r2-reg-deepseek-exact-4mac",
             "regression",
             "four_mac",
