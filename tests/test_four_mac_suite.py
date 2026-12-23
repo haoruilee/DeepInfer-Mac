@@ -341,6 +341,8 @@ def test_round2_suite_dry_run_and_hetero_example(tmp_path):
     ast.parse(by_id["r2-reg-indexer-queue"]["commands"][0]["argv"][2])
     assert by_id["r2-reg-indexer-queue"]["meta"]["dense_mode"] == "auto"
     assert by_id["r2-reg-l20-block-first"]["commands"][0]["env"]["DEEPINFER_L20_BLOCK_FIRST"] == "1"
+    assert by_id["r2-reg-l20-block-first"]["commands"][0]["env"]["DEEPINFER_DENSE_MODE"] == "auto"
+    assert "DEEPINFER_DENSE_MODE='auto'" in by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2]
     assert "is_candidate_source=True" in by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2]
     assert "candidate_blocks" in by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2]
     ast.parse(by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2])

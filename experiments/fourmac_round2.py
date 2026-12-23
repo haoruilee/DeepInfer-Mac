@@ -239,7 +239,7 @@ def build_round2_plan(
             "mx.eval(q, w, k, vis)\n"
             "def run_arm(flag):\n"
             "    os.environ.update(DEEPINFER_DOSA_PP='0', DEEPINFER_DOSA_MIN_KEYS=str(1 << 30),\n"
-            "                      DEEPINFER_DENSE_MODE='tiled', DEEPINFER_L20_BLOCK_FIRST=flag)\n"
+            "                      DEEPINFER_DENSE_MODE='auto', DEEPINFER_L20_BLOCK_FIRST=flag)\n"
             "    sh = SimpleNamespace()\n"
             "    prof = {}\n"
             "    mx.reset_peak_memory()\n"
@@ -272,7 +272,7 @@ def build_round2_plan(
             env={
                 "DEEPINFER_DOSA_PP": "0",
                 "DEEPINFER_DOSA_MIN_KEYS": str(1 << 30),
-                "DEEPINFER_DENSE_MODE": "tiled",
+                "DEEPINFER_DENSE_MODE": "auto",
                 "DEEPINFER_L20_BLOCK_FIRST": "1",
             },
             argv=[py, "-c", l20_code],
