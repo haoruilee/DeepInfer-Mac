@@ -783,6 +783,93 @@ def _dense_block_scores(q, w, keys, visible):
 
 
 @lru_cache(maxsize=1)
+def _m4_pro_max8_kernel():
+    """Reduce 32 keys to four BF16 maxima, without the L20 forced last block."""
+    return mx.fast.metal_kernel(
+        name="flash_m4_pro_max8", input_names=["qt", "w", "k", "visible"], output_names=["out"],
+        header=_METAL_HEADER,
+        source="""
+            uint r = threadgroup_position_in_grid.x, start = threadgroup_position_in_grid.y * 32;
+            uint lane = thread_index_in_simdgroup;
+            device bfloat* dst = out + (size_t)r * ((k_shape[0] / 32) * 4) + start / 8;
+            if (start < 512 || int(start) >= visible[r]) {
+                if (lane < 4) dst[lane] = as_type<bfloat>(ushort(0xff80));
+                return;
+            }
+
+            // K @ Q^T. Only Q is transposed, once per slab, so both operands have unit inner stride.
+            simdgroup_float8x8 acc[4][4];
+            #pragma clang loop unroll(full)
+            for (int h = 0; h < 4; ++h) {
+                #pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j) acc[h][j] = simdgroup_float8x8(0.0f);
+            }
+            #pragma clang loop unroll_count(4)
+            for (int d = 0; d < 128; d += 8) {
+                simdgroup_bfloat8x8 keys[4];
+                #pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j)
+                    simdgroup_load(keys[j], k + (size_t)(start + j * 8) * 128 + d, 128);
+                simdgroup_bfloat8x8 heads[4];
+                #pragma clang loop unroll(full)
+                for (int h = 0; h < 4; ++h)
+                    simdgroup_load(heads[h], qt + (size_t)(r * 128 + d) * 32 + h * 8, 32);
+                #pragma clang loop unroll(full)
+                for (int h = 0; h < 4; ++h) {
+                    #pragma clang loop unroll(full)
+                    for (int j = 0; j < 4; ++j)
+                        simdgroup_multiply_accumulate(acc[h][j], keys[j], heads[h], acc[h][j]);
+                }
+            }
+            threadgroup float tile[32 * 32];
+            #pragma clang loop unroll(full)
+            for (int h = 0; h < 4; ++h) {
+                #pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j)
+                    simdgroup_store(acc[h][j], tile + h * 256 + j * 8, 32, ulong2(0), true);
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            float sum = 0.0f;
+            for (int h = 0; h < 32; ++h) {
+                float dot = float(bfloat(tile[h * 32 + lane]));
+                sum += float(bfloat(max(dot, 0.0f) * float(w[r * 32 + h])));
+            }
+            ushort code = int(start + lane) < visible[r]
+                ? bf16_to_monotone_key(as_type<ushort>(bfloat(sum))) : ushort(0x007f);
+            #pragma clang loop unroll(full)
+            for (ushort step = 1; step < 8; step *= 2)
+                code = max(code, simd_shuffle_xor(code, step));
+            if ((lane & 7u) == 0) {
+                ushort bits = (code & 0x8000) ? (code ^ 0x8000) : ushort(~code);
+                dst[lane >> 3] = as_type<bfloat>(bits);
+            }
+        """,
+    )
+
+
+def _m4_pro_max8_topk(q: mx.array, w: mx.array, vis: mx.array, keys: mx.array) -> mx.array:
+    """Keep the prefix, 512 winning 8-key blocks and any partial tail tile, in key order."""
+    rows, nb = len(q), len(keys) // 32 * 4
+    vis = vis.astype(mx.int32)
+    maxima = _m4_pro_max8_kernel()(
+        inputs=[mx.contiguous(q.transpose(0, 2, 1)), w, keys, vis],
+        grid=(rows * 32, nb // 4, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(rows, nb)], output_dtypes=[mx.bfloat16],
+    )[0]
+    # A discarded block has 512 distinct winners ahead of it, including ties by lower ID.
+    # Keep the prefix as in #20 so -inf padding also stays in its original position.
+    winners = radix_topk_sorted(maxima, mx.full((rows,), nb, mx.int32), 512)
+    prefix = mx.broadcast_to(mx.arange(64, dtype=mx.int32)[None, :], (rows, 64))
+    parts = [prefix, winners]
+    if len(keys) % 32:
+        # Never read a partial tile in Metal. The regular gather handles its last 1 to 31 keys.
+        tail = mx.arange(nb, (len(keys) + 7) // 8, dtype=mx.int32)
+        parts.append(mx.broadcast_to(tail[None, :], (rows, len(tail))))
+    blocks = mx.concatenate(parts, axis=1)
+    return score_candidate_blocks_topk(q, w, keys, blocks, vis, 512)
+
+
+@lru_cache(maxsize=1)
 def _m4_max_dense_kernel():
     """PR #26 (wangruiping): 4 queries share a 32-key tile on Apple M4 Max; BF16 head order preserved."""
     return mx.fast.metal_kernel(
@@ -4009,8 +4096,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
@@ -4339,6 +4424,22 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block_prescreen_recompute")
         return block_prescreen_recompute_topk(q, w, vis, k_slab, topk), None
+
+    # Ordinary dense slabs only. Preserve the memory fallback, queue and explicit scoring modes.
+    if (
+        os.environ.get("DEEPINFER_M4_PRO_MAX8") == "1"
+        and dense_mode == "auto" and prescreen_mode == "0" and not high_pressure
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
+        and not (is_candidate_source or uses_candidates) and topk == 512
+        and R in (16, 256) and 131072 <= T_s <= 262272
+        and q.shape == (R, 32, 128) and w.shape == (R, 32) and k_slab.shape == (T_s, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M4 Pro"
+    ):
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m4_pro_max8")
+        return _m4_pro_max8_topk(q, w, vis, k_slab), None
 
     # PR #25: opt-in base Apple M6 MPP dispatch (reuses PR #16 scorer & PR #20 exact tiles).
     if (
