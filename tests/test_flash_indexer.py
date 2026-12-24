@@ -1076,6 +1076,64 @@ def test_short_query_exact_decode_batch_invariance():
     assert got_s[0, :12].tolist() == list(range(12)) and got_s[0, 12:].tolist() == [-1] * 500
 
 
+@pytest.mark.parametrize("rows,tail", [(2, 128), (3, 0), (5, 1), (8, 16383)])
+def test_m4_short_dense_matches_slab_rounding_and_topk(monkeypatch, rows, tail):
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    if not mx.metal.is_available() or mx.device_info().get("device_name") != "Apple M4":
+        pytest.skip("base M4 only")
+    n = 4 * ix.SLC_KEY_TILE + tail
+    rng = np.random.default_rng(1234 + rows)
+    q = rng.standard_normal((rows, 32, 128), dtype=np.float32)
+    w = rng.standard_normal((rows, 32), dtype=np.float32)
+    keys = rng.standard_normal((n + 32, 128), dtype=np.float32)
+    if rows == 2:
+        # For a 128-key remainder, fusing the last tile as well can move the
+        # last key across the 512th-place boundary (different FP32 grouping).
+        q.fill(0)
+        q[:, 0] = 1
+        w.fill(0)
+        w[:, 0] = 1
+        keys.fill(0)
+        keys[:511, 0] = 1
+        keys[511, 0] = 2**-27
+        keys[n - 1, [0, 64, 65]] = [1, -1, 2**-26]
+    q, w, keys = (mx.array(x, dtype=mx.bfloat16) for x in (q, w, keys))
+    vis = mx.array([n, n - 1, 0, 1, 511, 512, 513, 16384][:rows], mx.int32)
+    expected = ix._dense_slc_scores(q, w, keys[:n])
+    actual = ix._m4_short_dense_scores(q, w, keys[:n])
+    assert mx.array_equal(actual.view(mx.uint16), expected.view(mx.uint16)).item()
+
+    def check(value, visible, mode):
+        monkeypatch.setenv("DEEPINFER_M4_SHORT_DENSE", value)
+        profile = {}
+        result = ix._short_query_exact_topk(q, w, visible, keys, 512, profile=profile)
+        assert profile["dense_mode"] == [mode]
+        return result
+
+    ref = check("0", vis, "short_query_fast")
+    got = check("1", vis, "short_m4_dense32")
+    assert mx.array_equal(got, ref).item()
+    check("1", mx.minimum(vis, 4 * ix.SLC_KEY_TILE - 1), "short_query_fast")
+
+
+def test_m4_short_dense_gates(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    n = 4 * ix.SLC_KEY_TILE
+    q = mx.zeros((2, 32, 128), mx.bfloat16)
+    w = mx.zeros((2, 32), mx.bfloat16)
+    keys = mx.zeros((n, 128), mx.bfloat16)
+    vis = mx.full((2,), n, mx.int32)
+    monkeypatch.setenv("DEEPINFER_M4_SHORT_DENSE", "1")
+    monkeypatch.setattr(ix, "_m4_short_dense_scores", lambda *args: pytest.fail("unexpected M4 dispatch"))
+    ix._short_query_exact_topk(q[:1], w[:1], vis[:1], keys, 512)
+    ix._short_query_exact_topk(q, w, vis, keys, 64)
+    ix._short_query_exact_topk(q, w, vis, keys, 512, mx.ones((2, n), mx.bool_))
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Max"})
+    ix._short_query_exact_topk(q, w, vis, keys, 512)
+
+
 def test_radix_scan4_matches_baseline(monkeypatch):
     """Issue #12 comment #7 (holyeng): 4-pos/thread scan matches baseline across ties/NaN/tails."""
     rng = np.random.default_rng(1207)

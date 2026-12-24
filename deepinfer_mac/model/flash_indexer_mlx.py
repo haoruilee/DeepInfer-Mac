@@ -782,13 +782,13 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=1)
-def _m4_max_dense_kernel():
-    """PR #26 (wangruiping): 4 queries share a 32-key tile on Apple M4 Max; BF16 head order preserved."""
+@lru_cache(maxsize=2)
+def _m4_max_dense_kernel(single: bool = False):
+    """PR #26 (wangruiping): 4 queries per 32-key tile on M4 Max, one on base M4 short batches."""
     return mx.fast.metal_kernel(
-        name="flash_m4_max_dense32",
+        name="flash_m4_short_dense32" if single else "flash_m4_max_dense32",
         input_names=["q", "w", "k", "visible"], output_names=["out"],
-        header=_METAL_HEADER,
+        header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n",
         source="""
             uint row = thread_position_in_grid.x / 32;
             uint sg = thread_position_in_threadgroup.x / 32;
@@ -796,7 +796,7 @@ def _m4_max_dense_kernel():
             uint col = threadgroup_position_in_grid.y * 32;
             const device bfloat* qr = q + (size_t)row * 32 * 128;
             const device bfloat* kt = k + (size_t)col * 128;
-            threadgroup float dots[4][32 * 32];
+            threadgroup float dots[QUERY_GROUPS][32 * 32];
             simdgroup_float8x8 acc[4][4];
             #pragma clang loop unroll(full)
             for (int h = 0; h < 4; ++h) {
@@ -837,13 +837,16 @@ def _m4_max_dense_kernel():
     )
 
 
-def _m4_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array) -> mx.array:
-    """PR #26: full-tile dense scorer where four queries share each 32-key tile."""
+def _m4_max_dense_scores(
+    q: mx.array, w: mx.array, keys: mx.array, visible: mx.array, *, single: bool = False,
+) -> mx.array:
+    """Use one SIMD group (4 KiB scratch) for short batches, including odd row counts."""
     rows, n = len(q), len(keys)
-    assert rows % 4 == 0 and n % 32 == 0
-    return _m4_max_dense_kernel()(
+    groups = 1 if single else 4
+    assert rows % groups == 0 and n % 32 == 0
+    return _m4_max_dense_kernel(single)(
         inputs=[q, w, keys, visible.astype(mx.int32)],
-        grid=(rows * 32, n // 32, 1), threadgroup=(128, 1, 1),
+        grid=(rows * 32, n // 32, 1), threadgroup=(32 * groups, 1, 1),
         output_shapes=[(rows, n)], output_dtypes=[mx.bfloat16],
     )[0]
 
@@ -3637,6 +3640,16 @@ def _choose_physical_slab_rows(logical_rows: int) -> int:
     return min(logical_rows, 256)
 
 
+def _m4_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    """Fuse only full SLC slabs. Even a 32-aligned small tail can round differently in MLX."""
+    n = len(keys) // SLC_KEY_TILE * SLC_KEY_TILE
+    assert n > 0
+    scores = _m4_max_dense_scores(q, w, keys[:n], mx.full((len(q),), n, mx.int32), single=True)
+    if n == len(keys):
+        return scores
+    return mx.concatenate([scores, _dense_slc_scores(q, w, keys[n:])], axis=1)
+
+
 def _short_query_exact_topk(
     q: mx.array,
     w: mx.array,
@@ -3664,13 +3677,23 @@ def _short_query_exact_topk(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("short_direct")
         return idx
-    scores = _dense_slc_scores(q, w, index_k[:t_eff])
+    use_m4 = (
+        os.environ.get("DEEPINFER_M4_SHORT_DENSE") == "1"
+        and cand_mask_slice is None and topk == 512 and 2 <= R <= 8
+        and 4 * SLC_KEY_TILE <= t_eff <= 262272
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and index_k.shape[1:] == (128,)
+        and q.dtype == w.dtype == index_k.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M4"
+    )
+    scorer = _m4_short_dense_scores if use_m4 else _dense_slc_scores
+    scores = scorer(q, w, index_k[:t_eff])
     if cand_mask_slice is not None:
         neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
         scores = mx.where(cand_mask_slice[:, :t_eff], scores, neg_inf)
     idx = radix_topk_sorted(scores, mx.minimum(vis, t_eff), topk, pad_to=topk)
     if profile is not None:
-        profile.setdefault("dense_mode", []).append("short_query_fast")
+        profile.setdefault("dense_mode", []).append("short_m4_dense32" if use_m4 else "short_query_fast")
     return idx
 
 
