@@ -1,0 +1,13 @@
+{"header": true, "capture": "m4-layer2-393216.npz", "queries": 256, "keys": 196736, "candidate_blocks": 2048, "device": "Apple M1", "mlx": "0.33.0", "indexer_sha1": "6bededc822e3"}
+{"row": "block", "median_ms": 431.94, "trials_ms": [431.82, 432.4, 431.97, 431.91, 432.52, 431.64]}
+{"row": "block_wide", "median_ms": 356.94, "bits_equal": ["block", true], "trials_ms": [357.06, 356.41, 356.82, 357.18, 356.74, 357.35]}
+{"row": "tiles", "median_ms": 348.48, "bits_equal": ["block", true], "trials_ms": [348.17, 344.48, 357.21, 348.8, 342.67, 350.97]}
+{"row": "no_rounding", "median_ms": 333.22, "bits_equal": ["block", false], "trials_ms": [332.53, 333.26, 333.96, 333.17, 333.35, 332.65]}
+{"row": "no_reduction", "median_ms": 285.08, "bits_equal": ["block", false], "trials_ms": [285.18, 284.97, 285.05, 285.1, 284.98, 285.21]}
+{"row": "no_products", "median_ms": 129.42, "bits_equal": ["block", false], "trials_ms": [129.54, 129.43, 129.42, 129.39, 129.37, 129.48]}
+{"row": "half", "median_ms": 316.96, "bits_equal": ["block", false], "trials_ms": [314.45, 318.77, 314.55, 317.98, 315.95, 318.08]}
+{"row": "int_rounding", "median_ms": 402.46, "bits_equal": ["block", true], "trials_ms": [401.74, 402.32, 402.61, 402.75, 401.8, 402.66]}
+{"row": "one_query", "median_ms": 2.67, "trials_ms": [2.33, 2.96, 2.44, 2.78, 2.56, 2.97]}
+{"row": "one_query_wide", "median_ms": 2.21, "bits_equal": ["one_query", true], "trials_ms": [2.13, 2.03, 2.29, 2.01, 2.49, 2.3]}
+{"row": "candidates", "median_ms": 38.23, "trials_ms": [38.78, 38.37, 38.03, 38.1, 38.09, 38.7]}
+{"row": "candidates_wide", "median_ms": 32.09, "bits_equal": ["candidates", true], "trials_ms": [33.02, 32.01, 32.14, 31.99, 32.04, 32.32]}
