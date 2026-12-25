@@ -1518,3 +1518,76 @@ def test_l20_block_first_dispatch_gates(monkeypatch):
     monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
     device["max_recommended_working_set_size"] = 1
     assert not enabled()
+
+
+def test_block_wide_reduce_scores_are_bit_identical():
+    """DEEPINFER_BLOCK_WIDE_REDUCE=1: head terms rounded on all 32 lanes, and the block scorer returns the same bits."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(1226)
+    rows = 5
+    q = mx.array(rng.standard_normal((rows, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((rows, 32), dtype=np.float32)).astype(mx.bfloat16)   # negative weights too
+    for keys in (4096, 4096 + 3):   # a multiple of 8, and a tail block
+        k_np = rng.standard_normal((keys, 128), dtype=np.float32) * 4
+        k_np[100:140] = k_np[7]     # equal keys
+        k_np[200] = 0
+        k = mx.array(k_np).astype(mx.bfloat16)
+        visible = mx.array([keys, keys - 1, 9, 0, keys // 2 + 5], mx.int32)
+        blocks, groups, aligned = (keys + 7) // 8, ((keys + 7) // 8 + 31) // 32, keys % 8 == 0
+
+        def dense(wide):
+            return flash._score_blocks_kernel(dense=True, aligned=aligned, wide=wide)(
+                inputs=[q, w, k, visible], grid=(groups * rows * 128, 1, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :keys]
+
+        assert mx.array_equal(dense(True).view(mx.uint16), dense(False).view(mx.uint16)).item()
+
+        # Gathered candidate blocks, with missing (-1), repeated and out-of-range ids.
+        ids = rng.integers(-1, blocks + 2, (rows, 70)).astype(np.int32)
+        ids[:, 3] = ids[:, 4]
+        cand = mx.array(ids)
+
+        def gathered(wide):
+            width = ((cand.shape[1] + 31) // 32) * 128
+            return flash._score_blocks_kernel(aligned=aligned, wide=wide)(
+                inputs=[q, w, k, cand, visible], grid=(width, rows, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, cand.shape[1] * 8)], output_dtypes=[mx.bfloat16])[0]
+
+        assert mx.array_equal(gathered(True).view(mx.uint16), gathered(False).view(mx.uint16)).item()
+
+
+def test_block_wide_reduce_dispatch(monkeypatch):
+    """The opt-in reaches the three users of the block scorer, and nothing changes without it."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.delenv("DEEPINFER_M4_PRO_GATHER", raising=False)
+    monkeypatch.delenv("DEEPINFER_M5_DENSE", raising=False)
+    built = []
+    real = flash._score_blocks_kernel
+    monkeypatch.setattr(flash, "_score_blocks_kernel", lambda **kw: built.append(kw) or real(**kw))
+    rng = np.random.default_rng(7)
+    keys = 32768
+    q = mx.array(rng.standard_normal((2, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((2, 32), dtype=np.float32)).astype(mx.bfloat16)
+    k = mx.array(rng.standard_normal((keys, 128), dtype=np.float32)).astype(mx.bfloat16)
+    visible = mx.array([keys, keys - 5], mx.int32)
+    cand = mx.array(rng.integers(0, keys // 8, (2, 64)).astype(np.int32))
+
+    def run():
+        built.clear()
+        out = [flash._dense_block_scores(q, w, k, visible),          # pressure fallback, DEEPINFER_DENSE_MODE=block
+               flash._gathered_scores(q, w, k, cand, visible),       # candidate blocks
+               flash._dense_slc_scores(q[:1], w[:1], k)]             # one query over a long context
+        mx.eval(out)
+        return [kw.get("wide", False) for kw in built], [o.view(mx.uint16) for o in out]
+
+    monkeypatch.delenv("DEEPINFER_BLOCK_WIDE_REDUCE", raising=False)
+    wide_off, ref = run()
+    assert wide_off == [False, False, False]
+    monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", "0")
+    assert run()[0] == [False, False, False]
+    monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", "1")
+    wide_on, got = run()
+    assert wide_on == [True, True, True]
+    assert all(mx.array_equal(a, b).item() for a, b in zip(got, ref))

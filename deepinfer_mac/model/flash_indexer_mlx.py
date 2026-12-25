@@ -649,8 +649,16 @@ def blocks_to_bool_mask(block_ids: mx.array, T: int, block: int = 8) -> mx.array
 # ------------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=4)
-def _score_blocks_kernel(dense=False, aligned=False):
+def _wide_reduce() -> bool:
+    """Opt-in DEEPINFER_BLOCK_WIDE_REDUCE=1: `_score_blocks_kernel` computes the BF16-rounded head terms of a key block
+    on all 32 lanes of its SIMD group instead of 8, then adds them in the same order. Same operations, same bits.
+    On a base M1 that stage is a third of the kernel, and the scorer gets 17% faster (paper/logs/m1-16-index-pressure).
+    """
+    return os.environ.get("DEEPINFER_BLOCK_WIDE_REDUCE") == "1"
+
+
+@lru_cache(maxsize=8)
+def _score_blocks_kernel(dense=False, aligned=False, wide=False):
     src = """
         #if DENSE
         uint blk_group = threadgroup_position_in_grid.x / q_shape[0];
@@ -746,6 +754,20 @@ def _score_blocks_kernel(dense=False, aligned=False):
             simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
             simdgroup_barrier(mem_flags::mem_threadgroup);
 
+            #if WIDE
+            // Lane = key + 8 * head group: each lane rounds 8 of the block's 256 head terms, in place.
+            {
+                uint key8 = lane & 7u;
+                uint h0 = (lane >> 3) * 8u;
+                for (uint j = 0; j < 8; j++) {
+                    uint idx = (h0 + j) * 8u + key8;
+                    float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][idx]));
+                    dots_sh[sg][idx] = static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h0 + j]));
+                }
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            #endif
+
             if (lane < 8) {
                 int key_pos = k_base + (int)lane;
                 if (key_pos >= vis || key_pos >= T) {
@@ -753,8 +775,12 @@ def _score_blocks_kernel(dense=False, aligned=False):
                 } else {
                     float sum_acc = 0.0f;
                     for (int h = 0; h < 32; h++) {
+                        #if WIDE
+                        sum_acc += dots_sh[sg][h * 8 + lane];
+                        #else
                         float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
                         sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                        #endif
                     }
                     out_ptr[lane] = static_cast<bfloat>(sum_acc);
                 }
@@ -763,10 +789,11 @@ def _score_blocks_kernel(dense=False, aligned=False):
         }
     """
     return mx.fast.metal_kernel(
-        name=f"flash_score_{'dense' if dense else 'blocks'}_{int(aligned)}",
+        name=f"flash_score_{'dense' if dense else 'blocks'}_{int(aligned)}{'_wide' if wide else ''}",
         input_names=["q", "w", "k"] + ([] if dense else ["blocks"]) + ["visible"],
         output_names=["out"],
-        header=f"#define DENSE {int(dense)}\n#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        header=f"#define DENSE {int(dense)}\n#define ALIGNED {int(aligned)}\n#define WIDE {int(wide)}\n"
+               + _METAL_HEADER,
         source=src,
     )
 
@@ -776,7 +803,7 @@ def _dense_block_scores(q, w, keys, visible):
     n = len(keys)
     blocks = (n + 7) // 8
     groups = (blocks + 31) // 32
-    return _score_blocks_kernel(dense=True, aligned=n % 8 == 0)(
+    return _score_blocks_kernel(dense=True, aligned=n % 8 == 0, wide=_wide_reduce())(
         inputs=[q, w, keys, visible.astype(mx.int32)],
         grid=(groups * len(q) * 128, 1, 1), threadgroup=(128, 1, 1),
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
@@ -995,7 +1022,7 @@ def _gathered_scores(q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, vi
         kernel = _gather_four_blocks_kernel()
         width, threads = NB * 8, 32
     else:
-        kernel = _score_blocks_kernel(aligned=len(k) % 8 == 0)
+        kernel = _score_blocks_kernel(aligned=len(k) % 8 == 0, wide=_wide_reduce())
         width, threads = ((NB + 31) // 32) * 128, 128
     return kernel(
         inputs=[q, w, k, blocks, visible.astype(mx.int32)],
@@ -3294,7 +3321,7 @@ def _dense_slc_scores(
         # Accumulate the 32 heads in place instead of spilling a [32,T] tensor.
         nb = (T_s + 7) // 8
         blocks = mx.arange(nb, dtype=mx.int32)[None, :]
-        return _score_blocks_kernel(aligned=T_s % 8 == 0)(
+        return _score_blocks_kernel(aligned=T_s % 8 == 0, wide=_wide_reduce())(
             inputs=[q, w, k_slab, blocks, mx.array([T_s], mx.int32)],
             grid=(((nb + 31) // 32) * 128, 1, 1), threadgroup=(128, 1, 1),
             output_shapes=[(1, nb * 8)], output_dtypes=[mx.bfloat16])[0][:, :T_s]
