@@ -1,0 +1,7 @@
+[12-25 00:20:30] start rows=[640 1280 2560] --task copy --query 0 --tokens 64 --swap-limit-mb 1024 | swap: total = 2048.00M  used = 477.56M  free = 1570.44M  (encrypted) | load: { 2.31 2.34 2.23 }
+[context] n640-c4-b16-r0: exit 0
+[context] n1280-c4-b16-r0: exit 0
+[context] n2560-c4-b16-r0: exit 0
+[context] n640-c4-b8-p256-r0: exit 0
+[context] n640-c4-b8-p2048-r0: exit 0
+[stopped by hand to run another experiment; the remaining rows were re-run in main2]

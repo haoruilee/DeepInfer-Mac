@@ -1,0 +1,10 @@
+[12-25 15:28:45] start base=cfabcb3 diff:  1 file changed, 4 insertions(+) | engine: ~/deepinfer-m1/DeepInfer-Mac-prefill/deepinfer_mac/qwen_server.py | swap: total = 2048.00M  used = 545.69M  free = 1502.31M  (encrypted) | load: { 3.56 3.35 3.06 } | Now drawing from 'AC Power'
+[context] n640-c4-b8-r0: exit 0
+[12-25 15:31:02] done default | swap: total = 2048.00M  used = 545.69M  free = 1502.31M  (encrypted) | load: { 2.66 3.30 3.11 } | Now drawing from 'AC Power'
+[context] n640-c4-b8-p256-r0: exit 0
+[12-25 15:34:19] done 256 | swap: total = 2048.00M  used = 545.69M  free = 1502.31M  (encrypted) | load: { 2.42 2.81 2.93 } | Now drawing from 'AC Power'
+[context] n640-c4-b8-p256-r0: exit 0
+[12-25 15:37:37] done 256 | swap: total = 2048.00M  used = 537.69M  free = 1510.31M  (encrypted) | load: { 2.60 2.64 2.82 } | Now drawing from 'AC Power'
+[context] n640-c4-b8-r0: exit 0
+[12-25 15:40:13] done default | swap: total = 2048.00M  used = 537.69M  free = 1510.31M  (encrypted) | load: { 2.22 2.48 2.72 } | Now drawing from 'AC Power'
+[12-25 15:40:33] end | swap: total = 2048.00M  used = 537.69M  free = 1510.31M  (encrypted) | load: { 2.16 2.44 2.70 } | Now drawing from 'AC Power'
