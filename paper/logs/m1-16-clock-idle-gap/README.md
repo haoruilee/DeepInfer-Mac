@@ -1,0 +1,370 @@
+# M1 16 GiB: streamed decode loses the P-core clock once the P cluster idles for 0.2 ms
+
+MacBook Pro M1 (MacBookPro17,1), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3` plus the keep-warm
+patch, Qwen3-30B-A3B slab (48 layers × 128 experts), AC power and lid open in every run.
+December 25 and 26, 2026. One machine.
+
+## Finding
+
+[`m1-16-keep-warm`](../m1-16-keep-warm/) showed that decode on this Mac stops getting faster between 4 and
+9 GiB of expert cache because the compute thread's clock falls from 3.1 to 1.3 GHz, and that a helper
+thread reading the SSD brings the clock back. It could not say which rule ties the clock to reads. There
+is no such rule. The clock follows how long the performance (P) cores are left idle.
+
+1. **The rule, measured without a model.** A thread that works 0.3 ms at a time runs at 3.1 GHz while it
+   sleeps up to 0.15 ms between two stretches of work. With 0.24 ms of idle the same work runs at 1.2 GHz,
+   and from 0.3 ms on it runs on efficiency (E) cores and takes 3 to 7 times as long. Work in stretches of
+   10 ms keeps the full clock at any idle time.
+2. **Anything that wakes a P core often enough removes it.** A second thread that does nothing but sleep
+   50 µs at a time (a wake every 78 µs) holds 3.1 GHz at every idle time, from a child process as well.
+   A wake every 0.22 ms or slower does not, and neither does the same thread at utility or background QoS.
+3. **Streamed decode sits in that pattern.** In every layer the compute thread works about 0.5 ms and then
+   waits about 1 ms for Metal, 48 times per token. At 9 GiB the cache has removed most reads and the
+   clock is 1.2 GHz. At 4 GiB the waits are the same and the clock is 3.0 GHz with no helper, because the
+   engine's read-ahead threads wake a P core during the waits. With read-ahead off the 4 GiB clock is
+   1.46 GHz, although the compute thread then reads more experts on demand (82 per token against 53).
+   Decode stopped improving between 4 and 9 GiB because the larger cache took those wakes away.
+4. **The remedy needs no I/O.** `DEEPINFER_KEEP_WARM=tick` runs the sleeping helper for exactly as long as
+   the compute thread is blocked on Metal. With sleeps of 20 µs it is as fast as the
+   reader of `m1-16-keep-warm` and reads nothing: with the shipped driver decode goes from 7.59 to 12.12 tok/s
+   at 9 GiB (+60%, reader 12.13) and from 7.31 to 7.80 at 4 GiB (+7%, reader 7.68), with identical token IDs.
+5. **How the process was started matters for the same reason.** Started from Terminal.app with its window
+   frontmost, the same command runs at 2.2 GHz and 9.4 tok/s. With another app in front it runs at
+   1.3 GHz and 7.7 tok/s, the same as over ssh. With the helper all three agree.
+6. **It is a second mechanism beside the GPU ramp of `cor:dvfs-inversion`, not the same one.** In the
+   micro-burst bench the gain of keep-warm work is the GPU's: a Metal job with the CPU asleep recovers 93%
+   of it. In decode it is the other way round: keeping the GPU busy changes nothing, because the GPU never
+   idles for more than the 0.5 ms of CPU work between two waits, while those 1 ms waits are five times the
+   CPU cluster's 0.2 ms.
+
+## Check a Mac without a model
+
+    python scripts/bench_cpu_idle_gap.py                # about 45 s
+    python scripts/bench_cpu_idle_gap.py --tick 50      # the same with the sleeping helper
+    python scripts/bench_cpu_idle_gap.py --grid         # work per burst against sleep, about 2 minutes
+
+One thread runs a fixed amount of interpreter work, sleeps, and repeats. The clock is the thread's cycles
+divided by its CPU seconds on P cores, read with `thread_selfcounts` (no sudo). No model, no GPU, standard
+library only. Each row is measured for 2 s after 0.8 s of the same pattern.
+
+Each cell below gives the clock while working, the share of the thread's CPU time on P cores when that is
+neither all nor nothing, and how much longer one stretch of work took than with no sleep. Work per burst is
+0.3 ms at the full clock. `ssh-*` runs were started over ssh with `nohup`, so their parent is `launchd`.
+`term-*` runs were started from Terminal.app with its window frontmost (`front`) or with Finder frontmost
+(`back`).
+
+| run | launched from | helper | main thread QoS | runs |
+|---|---|---|---|---:|
+| ssh-none | launchd | none | 0x15 | 2 |
+| ssh-tick50 | launchd | sleeps of 50 us in a thread | 0x15 | 1 |
+| ssh-tick100 | launchd | sleeps of 100 us in a thread | 0x15 | 1 |
+| ssh-tick150 | launchd | sleeps of 150 us in a thread | 0x15 | 1 |
+| ssh-tick200 | launchd | sleeps of 200 us in a thread | 0x15 | 1 |
+| ssh-tick50-process | launchd | sleeps of 50 us in a child process | 0x15 | 1 |
+| ssh-tick50-utility | launchd | sleeps of 50 us in a thread at utility QoS | 0x15 | 1 |
+| ssh-tick50-background | launchd | sleeps of 50 us in a thread at background QoS | 0x15 | 1 |
+| term-front | Terminal | none | 0x21 | 2 |
+| term-back | Terminal | none | 0x21 | 2 |
+
+| sleep asked, µs | idle per cycle, µs | ssh-none | ssh-tick50 | ssh-tick100 | ssh-tick150 | ssh-tick200 | ssh-tick50-process | ssh-tick50-utility | ssh-tick50-background | term-front | term-back |
+|---:|---:|---|---|---|---|---|---|---|---|---|---|
+| 0 | 0 | 3.16 GHz, ×1.00 | 3.12 GHz, ×1.00 | 3.12 GHz, ×1.00 | 3.11 GHz, ×1.00 | 3.12 GHz, ×1.00 | 3.07 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.17 GHz, ×1.00 | 3.16 GHz, ×1.00 | 3.17 GHz, ×1.00 |
+| 20 | 32 | 3.16 GHz, ×1.00 | 3.09 GHz, ×1.02 | 3.09 GHz, ×1.02 | 3.07 GHz, ×1.02 | 3.11 GHz, ×1.01 | 3.07 GHz, ×1.00 | 3.14 GHz, ×0.99 | 3.19 GHz, ×0.99 | 3.18 GHz, ×1.00 | 3.17 GHz, ×1.00 |
+| 50 | 79 | 3.13 GHz, ×1.01 | 3.09 GHz, ×1.01 | 3.08 GHz, ×1.02 | 3.07 GHz, ×1.02 | 3.10 GHz, ×1.01 | 3.08 GHz, ×1.00 | 3.13 GHz, ×1.00 | 3.20 GHz, ×0.99 | 3.19 GHz, ×0.99 | 3.16 GHz, ×1.00 |
+| 100 | 154 | 3.15 GHz, ×1.01 | 3.12 GHz, ×1.01 | 3.10 GHz, ×1.01 | 3.10 GHz, ×1.01 | 3.09 GHz, ×1.02 | 3.07 GHz, ×1.00 | 3.11 GHz, ×1.01 | 3.19 GHz, ×0.99 | 3.16 GHz, ×1.00 | 3.17 GHz, ×1.00 |
+| 150 | 235 | 1.23 GHz, 54% on P, ×3.05 | 3.09 GHz, ×1.01 | 3.07 GHz, ×1.02 | 1.23 GHz, 59% on P, ×2.95 | 1.24 GHz, 57% on P, ×2.98 | 3.07 GHz, ×1.00 | 1.18 GHz, 74% on P, ×2.87 | 1.23 GHz, 56% on P, ×3.04 | 1.36 GHz, ×2.32 | 1.23 GHz, 56% on P, ×2.86 |
+| 200 | 319 | E cores, ×6.31 | 3.10 GHz, ×1.01 | 3.13 GHz, ×1.00 | E cores, ×4.40 | E cores, ×6.70 | 3.07 GHz, ×1.00 | E cores, ×6.30 | E cores, ×6.93 | 0.85 GHz, 29% on P, ×3.85 | E cores, ×3.29 |
+| 300 | 469 | E cores, ×6.32 | 3.09 GHz, ×1.01 | 3.07 GHz, ×1.02 | E cores, ×5.57 | E cores, ×6.82 | 3.08 GHz, ×1.00 | E cores, ×6.83 | E cores, ×6.99 | E cores, ×4.75 | E cores, ×3.29 |
+| 400 | 619 | E cores, ×6.36 | 3.08 GHz, ×1.02 | 3.11 GHz, ×1.01 | E cores, ×6.78 | E cores, ×6.83 | 3.08 GHz, ×1.00 | E cores, ×6.72 | E cores, ×6.39 | 1.03 GHz, 3% on P, ×4.76 | E cores, ×3.31 |
+| 500 | 769 | E cores, ×6.40 | 3.10 GHz, ×1.01 | 3.09 GHz, ×1.01 | E cores, ×6.80 | E cores, ×6.84 | 3.07 GHz, ×1.00 | E cores, ×6.82 | E cores, ×6.91 | E cores, ×5.01 | E cores, ×3.30 |
+| 750 | 1144 | E cores, ×6.53 | 3.11 GHz, ×1.01 | 3.11 GHz, ×1.01 | E cores, ×6.80 | E cores, ×6.82 | 3.08 GHz, ×1.00 | E cores, ×6.84 | E cores, ×6.93 | E cores, ×5.70 | E cores, ×4.83 |
+| 1000 | 1516 | E cores, ×6.05 | 3.08 GHz, ×1.02 | 3.11 GHz, ×1.01 | E cores, ×6.78 | E cores, ×6.76 | 3.08 GHz, ×1.00 | E cores, ×6.81 | E cores, ×6.92 | E cores, ×5.49 | E cores, ×4.85 |
+| 2000 | 2991 | E cores, ×5.15 | 3.07 GHz, ×1.02 | 3.10 GHz, ×1.01 | E cores, ×6.86 | E cores, ×6.83 | 3.08 GHz, ×1.00 | E cores, ×6.81 | E cores, ×6.95 | E cores, ×5.84 | E cores, ×4.67 |
+| 5000 | 7359 | E cores, ×5.14 | 3.08 GHz, ×1.02 | 3.11 GHz, ×1.01 | E cores, ×6.79 | E cores, ×6.84 | 3.07 GHz, ×1.00 | E cores, ×6.81 | E cores, ×6.94 | E cores, ×6.06 | E cores, ×4.91 |
+| 20000 | 27453 | E cores, ×5.18 | 3.06 GHz, ×1.02 | 3.09 GHz, ×1.01 | E cores, ×6.90 | E cores, ×6.88 | 3.06 GHz, ×1.00 | E cores, ×6.83 | E cores, ×6.95 | E cores, ×6.19 | E cores, ×4.98 |
+
+Grid `ssh-grid-tick50`: launched from launchd, helper: sleeps of 50 us in a thread.
+
+| work per burst | no sleep | sleep 50 µs | sleep 200 µs | sleep 500 µs | sleep 1000 µs | sleep 5000 µs |
+|---:|---|---|---|---|---|---|
+| 0.03 ms | 3.15 GHz, ×1.00 | 3.06 GHz, ×1.04 | 3.03 GHz, ×1.05 | 3.05 GHz, ×1.04 | 3.06 GHz, ×1.04 | 3.03 GHz, ×1.05 |
+| 0.1 ms | 3.15 GHz, ×1.00 | 3.12 GHz, ×1.01 | 3.11 GHz, ×1.02 | 3.10 GHz, ×1.02 | 3.10 GHz, ×1.02 | 3.05 GHz, ×1.04 |
+| 0.3 ms | 3.15 GHz, ×1.00 | 3.15 GHz, ×1.00 | 3.15 GHz, ×1.00 | 3.15 GHz, ×1.00 | 3.15 GHz, ×1.00 | 3.15 GHz, ×1.00 |
+| 1 ms | 3.15 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.18 GHz, ×0.99 | 3.18 GHz, ×0.98 | 3.18 GHz, ×0.99 | 3.18 GHz, ×0.99 |
+| 3 ms | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.18 GHz, ×0.99 |
+| 10 ms | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.14 GHz, ×1.00 | 3.18 GHz, ×0.99 |
+
+Grid `ssh-grid`: launched from launchd, helper: none.
+
+| work per burst | no sleep | sleep 50 µs | sleep 200 µs | sleep 500 µs | sleep 1000 µs | sleep 5000 µs |
+|---:|---|---|---|---|---|---|
+| 0.03 ms | 3.14 GHz, ×1.00 | 3.20 GHz, ×0.99 | E cores, ×6.68 | E cores, ×6.93 | E cores, ×6.93 | E cores, ×6.95 |
+| 0.1 ms | 3.20 GHz, ×1.00 | 3.18 GHz, ×1.01 | E cores, ×7.01 | E cores, ×7.02 | E cores, ×7.04 | E cores, ×7.05 |
+| 0.3 ms | 3.19 GHz, ×1.00 | 3.19 GHz, ×1.00 | 0.94 GHz, 8% on P, ×5.87 | E cores, ×7.01 | E cores, ×7.02 | E cores, ×7.05 |
+| 1 ms | 3.18 GHz, ×1.00 | 3.20 GHz, ×0.99 | 2.23 GHz, 82% on P, ×1.60 | E cores, ×4.26 | E cores, ×4.55 | E cores, ×6.66 |
+| 3 ms | 3.17 GHz, ×1.00 | 3.17 GHz, ×1.00 | 2.73 GHz, ×1.16 | 2.26 GHz, ×1.40 | 2.11 GHz, ×1.50 | 1.07 GHz, 89% on P, ×3.04 |
+| 10 ms | 3.20 GHz, ×1.00 | 3.15 GHz, ×1.02 | 3.15 GHz, ×1.02 | 3.16 GHz, ×1.01 | 3.18 GHz, ×1.00 | 3.13 GHz, ×1.02 |
+
+The slowdown on E cores ranges from 3.3 to 7.0 across runs because the E cores' own clock does: 0.97 GHz
+in the runs that show ×6.9 and 2.06 GHz in the runs that show ×3.3 (`e_ghz` in each JSON row).
+
+## With the model
+
+`tools/decode_sections_ctl.py` replays one prompt (63 decoded tokens) at 9 GiB with a helper thread of a
+chosen kind, and reads the compute thread's cycles and CPU time by core type. Unless a row says otherwise
+the helper runs only while the compute thread is blocked in `np.array(...)` on a lazy MLX array. Every arm
+ran in two blocks in mirrored order, two repeats per process, launched over ssh.
+
+### What the helper does
+
+| helper | runs | decode tok/s | compute thread on P cores, GHz | its CPU time on E cores | its CPU s | helper wakes per s | process system CPU s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| none | 20 | 7.59 (7.23–7.87) | 1.30 (1.23–1.37) | 7% | 3.87 | - | 0.83 |
+| SSD reads of an expert file, while waiting for Metal | 4 | 10.34 (10.24–10.40) | 3.00 (2.98–3.01) | 0% | 1.68 | 17,496 | 0.87 |
+| SSD reads of a file that is not part of the model, while waiting for Metal | 4 | 10.36 (10.29–10.42) | 2.99 (2.97–3.01) | 0% | 1.70 | 26,301 | 1.04 |
+| page-cache reads, each followed by a 50 µs sleep, while waiting for Metal | 4 | 10.30 (10.29–10.33) | 3.05 (3.05–3.05) | 0% | 1.69 | 12,137 | 0.69 |
+| sleeps of 50 µs, helper at background QoS, while waiting for Metal | 4 | 7.88 (7.69–7.99) | 1.38 (1.30–1.43) | 5% | 3.61 | 607 | 0.85 |
+| SSD reads of an expert file, helper at background QoS, while waiting for Metal | 4 | 7.61 (7.46–7.81) | 1.35 (1.30–1.41) | 4% | 3.83 | 5,937 | 1.93 |
+| reads from a RAM disk, while waiting for Metal | 4 | 10.09 (9.83–10.43) | 2.96 (2.93–2.99) | 0% | 1.76 | 78,545 | 1.67 |
+| SSD reads of an expert file, all the time | 4 | 10.45 (10.27–10.56) | 2.98 (2.97–2.98) | 0% | 1.70 | 12,785 | 0.99 |
+| SSD reads in a child process, all the time | 4 | 10.62 (10.59–10.65) | 2.97 (2.97–2.97) | 0% | 1.70 | - | 0.48 |
+| SSD reads in a process started from Terminal.app, all the time | 4 | 8.85 (8.68–9.04) | 2.96 (2.94–2.98) | 55% | 2.96 | - | 0.77 |
+| sleeps of 50 µs, all the time | 4 | 10.46 (10.20–10.71) | 3.06 (3.02–3.08) | 0% | 1.65 | 9,933 | 0.56 |
+
+Reads from the SSD, reads from a RAM disk, reads from the page cache and plain sleeps all hold the clock.
+The same helpers on the E cores do not. A reader in another process holds it too. When that process belongs
+to the frontmost app, the compute thread keeps the clock but spends half of its CPU time on E cores.
+
+### How often the helper wakes
+
+| helper sleeps, µs | its period, µs | runs | decode tok/s | compute thread on P cores, GHz | its CPU s |
+|---:|---:|---:|---:|---:|---:|
+| 50 | 79 | 4 | 10.56 (10.43–10.71) | 3.07 (3.05–3.08) | 1.65 |
+| 100 | 150 | 4 | 10.32 (10.25–10.35) | 3.06 (3.05–3.06) | 1.65 |
+| 150 | 219 | 4 | 9.80 (9.71–9.90) | 2.57 (2.53–2.63) | 1.95 |
+| 200 | 274 | 4 | 9.59 (9.37–9.71) | 2.36 (2.19–2.62) | 2.10 |
+| 300 | 375 | 4 | 8.49 (8.38–8.55) | 1.63 (1.58–1.65) | 3.02 |
+| 500 | 570 | 4 | 7.99 (7.69–8.23) | 1.43 (1.36–1.49) | 3.44 |
+| 1000 | 1094 | 4 | 7.75 (7.67–7.80) | 1.33 (1.28–1.36) | 3.75 |
+| no helper | - | 20 | 7.59 (7.23–7.87) | 1.30 (1.23–1.37) | 3.87 |
+
+The clock holds while the helper's period is 0.15 ms or shorter and falls between 0.15 and 0.22 ms, the
+same place as in the model-free table.
+
+### How the process was launched
+
+| launched from | runs | decode tok/s | compute thread on P cores, GHz | its CPU time on E cores | its CPU s |
+|---|---:|---:|---:|---:|---:|
+| Terminal.app, its window frontmost | 8 | 9.43 (9.33–9.46) | 2.21 (2.19–2.24) | 0% | 2.19 |
+| Terminal.app, Finder frontmost | 8 | 7.68 (7.41–7.89) | 1.31 (1.24–1.38) | 6% | 3.79 |
+| ssh | 20 | 7.59 (7.23–7.87) | 1.30 (1.23–1.37) | 7% | 3.87 |
+
+XNU sets `THREAD_GROUP_FLAGS_UI_APP` on the thread group of a coalition that holds a foreground application
+and clears it when it holds none (`osfmk/kern/coalition.c`, `task_coalition_thread_group_focal_update`,
+lines 1787–1798 in `xnu-11215.1.10`). A shell started from Terminal.app is in Terminal's coalition. A
+shell started by `sshd` is not in any app's coalition.
+
+Every run in these three tables produced the same token sequence (1 distinct).
+
+## Where decode sits
+
+`tools/decode_sections_op.py` is the same probe and also records the start and end of every wait for
+Metal. Half of the 95 waits per token return within a few microseconds because the array was already
+evaluated. The other half, one per layer, are the real ones.
+
+| cache GiB | helper | runs | decode tok/s | compute thread on P cores, GHz | waits for Metal over 0.2 ms, per token | their median, ms | compute-thread CPU per such wait, ms | experts read on demand, per token | read ahead in background threads, GiB |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 9 | none | 4 | 6.88 | 1.22 | 48 | 1.21 | 1.40 | 10.6 | 1.0 |
+| 9 | sleeps of 50 µs | 4 | 10.76 | 3.11 | 48 | 1.04 | 0.54 | 11.1 | 1.0 |
+| 6 | none | 4 | 7.18 | 2.26 | 48 | 1.13 | 1.02 | 27.8 | 3.3 |
+| 6 | sleeps of 50 µs | 4 | 8.18 | 3.12 | 48 | 1.05 | 0.74 | 29.0 | 3.3 |
+| 4 | none | 4 | 6.67 | 3.04 | 48 | 1.11 | 0.77 | 53.3 | 6.8 |
+| 4 | sleeps of 50 µs | 4 | 6.81 | 3.11 | 48 | 1.06 | 0.76 | 54.4 | 6.8 |
+
+The waits are the same at every cache size: 48 per token, 1.0 to 1.2 ms each. What changes is the compute
+thread's CPU time between two waits, 0.54 ms at the full clock and 1.40 ms once it has decayed. The wait
+itself is also 0.05 to 0.17 ms shorter with the helper.
+
+The process blocks 69, 189 and 358 times per token at 9, 6 and 4 GiB (`ru_nvcsw`), about 6.7 times per
+expert read on demand.
+
+### Read-ahead off
+
+| cache GiB | read-ahead | helper | runs | decode tok/s | compute thread on P cores, GHz | its CPU time on E cores | experts read on demand, per token | read ahead in background threads, GiB |
+|---:|---|---|---:|---:|---:|---:|---:|---:|
+| 4 | engine default | none | 4 | 6.35 (6.26–6.42) | 2.89 (2.84–2.95) | 0% | 52.7 | 6.8 |
+| 4 | off | none | 4 | 4.95 (4.91–4.99) | 1.46 (1.42–1.51) | 7% | 82.1 | 0.0 |
+| 4 | off | sleeps of 50 µs | 4 | 5.97 (5.77–6.10) | 3.08 (3.06–3.10) | 0% | 82.1 | 0.0 |
+| 9 | off | none | 4 | 7.12 (7.05–7.19) | 1.08 (1.06–1.11) | 21% | 16.1 | 0.0 |
+
+distinct output token sequences over ctlE–ctlH: 1
+
+`--readahead 0` sets `layer.readahead = 0` on every layer and `model.activation_readahead = 0`. Four runs
+per row in two mirrored blocks (`ctlG`, `ctlH`), one prompt, 63 decoded tokens.
+
+Reads on demand do not hold the clock: the compute thread and the reader threads are blocked while they
+run, and the P cores sit idle. Read-ahead does, because its completions wake threads while the compute
+thread waits for Metal. Of the 1.40 tok/s between read-ahead off and on at 4 GiB (4.95 and 6.35), the
+sleeping helper recovers 1.02 with read-ahead still off (5.97). On this Mac an A/B of an I/O policy for
+streamed decode therefore also measures how often that policy wakes a P core.
+
+## The option
+
+`DEEPINFER_KEEP_WARM=tick` is the sleeping helper. `DEEPINFER_KEEP_WARM=1` is the reader of
+`m1-16-keep-warm`. The shipped driver, four prompts × 64 tokens per command, each arm twice in mirrored
+order, launched over ssh (`engine/final`):
+
+    python experiments/qwen_ssd_decode_ab.py "$SLAB" --cache 9
+    DEEPINFER_KEEP_WARM=tick python experiments/qwen_ssd_decode_ab.py "$SLAB" --cache 9
+
+| cache GiB | decode tok/s: unset | `DEEPINFER_KEEP_WARM=tick` | `DEEPINFER_KEEP_WARM=1` | requests per arm |
+|---:|---:|---:|---:|---:|
+| 4 | 7.31 | 7.80 (+7%) | 7.68 (+5%) | 8 |
+| 9 | 7.59 | 12.12 (+60%) | 12.13 (+60%) | 8 |
+
+distinct output token sequences per prompt: {'code': 1, 'explain': 1, 'story': 1, 'zh': 1}
+
+All 48 requests gave one token sequence per prompt. `tick` is ahead of unset in 16 of 16 prompt-and-command
+pairs. Against the reader it is +0.1% at 9 GiB (ahead in 3 of 8 pairs) and +1.6% at 4 GiB (6 of 8). Swap in use
+was 733 MB at the start and 725 MB at the end. The load average was 6.9 at the end of the first 4 GiB unset
+command and between 2.3 and 4.8 otherwise.
+
+### How long the helper sleeps
+
+`tools/cpu_warm_tickexp.py` is the helper with its sleep length taken from an environment variable, used
+only for this table. Two commands per arm in mirrored order, 9 GiB. Python's `time.sleep` overshoots:
+sleeps of 50, 20 and 5 µs wake every 78, 32 and 10 µs.
+
+| helper | requests | decode tok/s | against unset |
+|---|---:|---:|---:|
+| unset | 8 | 7.80 (7.39–8.19) | 0% |
+| tick, sleeps of 50 µs (wakes every 78 µs) | 8 | 11.75 (10.30–13.07) | +51% |
+| tick, sleeps of 20 µs (every 32 µs) | 8 | 11.99 (10.47–13.20) | +54% |
+| tick, sleeps of 5 µs (every 10 µs) | 8 | 12.03 (10.38–13.21) | +54% |
+| `DEEPINFER_KEEP_WARM=1`, 16 KiB reads (every 57 µs) | 8 | 11.95 (10.43–13.24) | +53% |
+
+distinct output token sequences per prompt: {'code': 1, 'explain': 1, 'story': 1, 'zh': 1}
+
+Paired by prompt and command, sleeps of 20 µs beat 50 µs in 8 of 8 pairs (+2.0% on average) and equal the
+reader (−0.4%, ahead in 4 of 8). Sleeps of 5 µs add nothing (+0.4%, ahead in 3 of 8). The helper
+therefore sleeps 20 µs. A status query of mine ran a one-second Python process on this Mac during the
+first tick-5 command.
+
+The first session with the shipped driver, when the helper still slept 50 µs (`engine/repro`):
+
+| cache GiB | decode tok/s: unset | `DEEPINFER_KEEP_WARM=tick` | `DEEPINFER_KEEP_WARM=1` | requests per arm |
+|---:|---:|---:|---:|---:|
+| 4 | 7.17 | 7.97 (+11%) | 7.99 (+11%) | 8 |
+| 9 | 6.97 | 11.78 (+69%) | 12.60 (+81%) | 8 |
+
+distinct output token sequences per prompt: {'code': 1, 'explain': 1, 'story': 1, 'zh': 1}
+
+## The micro-burst of `bench_keepwarm_vs_slack.py`: CPU or GPU
+
+`cor:dvfs-inversion` (`paper/sections/scaling.tex`) attributes the gain of keep-warm work between
+micro-bursts to the GPU's frequency ramp after an idle gap. In `scripts/bench_keepwarm_vs_slack.py` the
+keep-warm arm is the main thread submitting Metal jobs through the whole gap, so the CPU is not left alone
+in that arm either. After the finding above I could not tell which of the two the gain belonged to.
+`tools/microburst_cpu_gpu.py` runs the same burst with three more arms: the sleeping helper with the GPU
+idle, a spinning main thread with the GPU idle, and one Metal job queued with `mx.async_eval` for 80% of
+the gap while the main thread sleeps. Process CPU time by core type is from `proc_pid_rusage`.
+
+Gap 20 ms. 3 processes × 3 rounds × 60 bursts per arm.
+
+| in the gap | CPU | GPU | burst ms (range of round means) | process CPU per burst, ms | of it on P cores | P clock, GHz | against the baseline |
+|---|---|---|---:|---:|---:|---:|---:|
+| main thread sleeps (upstream baseline) | idle | idle | 7.22 (7.19–7.27) | 1.03 | 0% | - | ×1.00 |
+| main thread submits Metal jobs back to back (upstream keep-warm) | waits on Metal | busy | 5.44 (5.32–5.53) | 0.84 | 0% | - | ×1.33 |
+| main thread sleeps, a helper sleeps 50 µs at a time | woken every 78 µs | idle | 6.90 (6.86–6.96) | 0.32 | 100% | 2.96 | ×1.05 |
+| main thread spins on the clock | spinning | idle | 6.89 (6.81–7.09) | 0.11 | 100% | 2.99 | ×1.05 |
+| one Metal job for 80% of the gap, main thread sleeps | idle | busy | 5.57 (5.45–5.63) | 0.95 | 0% | - | ×1.30 |
+
+Gap 2 ms. 3 processes × 3 rounds × 60 bursts per arm.
+
+| in the gap | CPU | GPU | burst ms (range of round means) | process CPU per burst, ms | of it on P cores | P clock, GHz | against the baseline |
+|---|---|---|---:|---:|---:|---:|---:|
+| main thread sleeps (upstream baseline) | idle | idle | 7.09 (7.02–7.17) | 0.88 | 0% | - | ×1.00 |
+| main thread submits Metal jobs back to back (upstream keep-warm) | waits on Metal | busy | 5.17 (4.84–5.33) | 0.82 | 0% | - | ×1.37 |
+| main thread sleeps, a helper sleeps 50 µs at a time | woken every 78 µs | idle | 6.73 (6.66–6.81) | 0.31 | 100% | 2.99 | ×1.05 |
+| main thread spins on the clock | spinning | idle | 7.00 (6.93–7.04) | 0.86 | 0% | - | ×1.01 |
+| one Metal job for 80% of the gap, main thread sleeps | idle | busy | 6.10 (5.75–6.32) | 0.79 | 0% | - | ×1.16 |
+
+The gain belongs to the GPU, as the paper says. With the CPU idle, the GPU-only arm recovers 1.65 of the
+1.78 ms that upstream keep-warm saves at a 20 ms gap (93%). Waking the P cores with the GPU idle saves
+0.32 ms (18%), which is the burst's own CPU work moving from E cores to P cores. In the upstream keep-warm
+arm the process never leaves the E cores, so that arm contains none of the CPU effect. I did not measure
+the two together.
+
+On this M1 the idle burst is as slow after a 2 ms gap as after 20 ms (7.09 and 7.22 ms), and a Metal job
+that covers 1.6 ms of a 2 ms gap recovers half of the gain (0.99 of 1.92 ms). The published log has
+10.77 ms idle and 3.51 ms warm on an M4 Air at 20 ms; this Mac has 7.22 and 5.44.
+
+### Does the GPU ramp matter in decode?
+
+`tools/gpuwarm.sh` runs the 9 GiB decode of the tables above while a second process (`tools/gpu_warm.py`)
+submits small Metal jobs back to back. Four runs per row in two mirrored blocks, one prompt, 63 decoded tokens.
+
+| helper in the engine | second process runs on the GPU | one job every, ms | runs | decode tok/s | compute thread on P cores, GHz | median wait for Metal, ms |
+|---|---|---:|---:|---:|---:|---:|
+| none | nothing | - | 4 | 7.72 (7.50–7.98) | 1.33 | 1.08 |
+| none | 256×256 matmuls back to back | 0.33 | 4 | 9.29 (9.09–9.57) | 2.34 | 1.10 |
+| sleeps of 50 µs | nothing | - | 4 | 10.47 (10.19–10.74) | 3.05 | 1.08 |
+| sleeps of 50 µs | 256×256 matmuls back to back | 0.33 | 4 | 10.35 (10.12–10.58) | 2.95 | 1.06 |
+| sleeps of 50 µs | 256×256 matmuls, 200 µs sleep after each | 0.65 | 4 | 10.16 (9.79–10.43) | 2.99 | 1.12 |
+| sleeps of 50 µs | 1024×1024 matmuls back to back | 1.68 | 4 | 7.23 (7.08–7.37) | 3.00 | 1.76 |
+
+distinct output token sequences: 1
+
+With the GPU kept busy by a 256×256 matmul every 0.33 ms, the wait for Metal stays at 1.06 ms against 1.08
+and decode at 10.35 tok/s against 10.47. In decode the GPU is never idle for longer than the CPU stretch
+between two waits, 0.5 ms with the helper and 1.4 ms without, and in this session the wait is 1.08 ms in
+both cases. The GPU
+ramp of the corollary does not come into play here. The CPU threshold of 0.2 ms does.
+
+The second row is the CPU rule once more, from another process: with no helper in the engine, the CPU thread
+of the second process wakes on a P core every 0.33 ms, and the compute thread runs at 2.34 GHz instead of
+1.33. In the table of helper periods a wake every 0.27 to 0.38 ms gives 2.36 to 1.63 GHz. Larger jobs
+compete for the GPU: 1024×1024 matmuls lengthen the wait to 1.76 ms.
+
+## What the open kernel source says
+
+Read in `xnu-11215.1.10` (macOS 15.0). The performance controller itself is closed.
+
+- The scheduler tells the controller when a thread goes on and off a core. `struct going_off_core`
+  (`osfmk/arm/machine_routines.h`, line 858) carries the thread, its thread group and a timestamp, and no
+  reason for the block. A thread blocked on a disk read, on a timer and on Metal look the same there, which
+  fits a timer wake doing as much as a read.
+- Frontmost state reaches the controller as a thread-group flag (see "How the process was launched").
+
+The 0.2 ms threshold, the move to E cores and the time a long burst needs to regain the clock are
+measurements on this Mac. The source does not give them.
+
+## Limits
+
+- One M1. The probe runs on any Apple-silicon Mac in under a minute, and I have run it only here.
+- One model, and only its streamed path. Resident layers do not wait for Metal per layer and never start
+  the helper. The DeepSeek path has the same wait once per layer (`deepinfer_mac/model/model.py`, "the one
+  host sync per layer"). At batch 1 its speculative reads (`--spec-k`, on by default) may supply the wakes
+  the way read-ahead does here at 4 GiB. Demand reads alone would not. I cannot run that model on this Mac.
+- The helper thresholds come from Python's `time.sleep`, which overshoots: a 50 µs sleep wakes every 78 µs.
+- Power with the sleeping helper is not measured. The reader costs 5.8 W of board power at 9 GiB for 69%
+  more decode speed and 7% more energy per token, and at 4 GiB 11% more energy per token for 6% more speed
+  (`m1-16gb-keep-warm-power-e7f636a` and `-4gib-`).
+- The tick-period, read-ahead and micro-burst runs followed two 34.8K-token prefill runs, with 520 to
+  600 MB of swap in use and falling. The GPU and final-driver runs followed index replays that held
+  9.6 GiB, with 829 MB falling to 725 MB. The earlier runs had 270 MB. Swap did not grow during any run.
+
+## Files
+
+    make_tables.py     prints every table above from the files below
+    tables.md          its output
+    probe/             bench_cpu_idle_gap.py --json, one file per run; probe.log
+    model/             ctlA–D, S: helper kinds and sleep lengths (ssh); ctlT–W: Terminal.app; ctlE–F: waits;
+                       ctlG–H: read-ahead off
+    model/gpuwarm/     decode with a second process keeping the GPU busy
+    engine/final/      the shipped driver with the helper as shipped (sleeps of 20 µs), unset / tick / read
+    engine/tickperiod/ the shipped driver, tick with 50, 20 and 5 µs sleeps
+    engine/repro/      the shipped driver in the first session (sleeps of 50 µs)
+    engine/smoke/      kw_power.py, 40 s per arm, unset / tick / read
+    microburst/        microburst_cpu_gpu.py, three processes
+    tools/             the probes, plans and runner scripts as they ran

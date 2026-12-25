@@ -1,0 +1,7 @@
+plain 9
+plain 9 --spin 1 --spin-kind sleep --spin-sleep-us 50
+plain 9 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 500
+plain 9 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 300
+plain 9 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 150
+plain 9 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 100
+plain 9

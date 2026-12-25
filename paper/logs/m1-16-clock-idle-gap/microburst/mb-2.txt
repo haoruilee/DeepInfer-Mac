@@ -1,0 +1,52 @@
+{"kind": "setup", "model": "MacBookPro17,1", "chip": "Apple M1", "macos": "15.6.1", "mlx": "0.33.0", "power": "AC Power", "trials": 60, "rounds": 3, "tick_us": 50.0}
+{"kind": "calibration", "gap_ms": 20.0, "matmul_ms": 1.2257, "async_chain": 13, "async_job_ms": 15.384}
+{"arm": "idle_sleep", "gap_ms": 20.0, "trials": 60, "mean_ms": 7.19, "p50_ms": 7.179, "p95_ms": 7.461, "cpu_ms_per_burst": 1.008, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 42, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "gpu_keep_warm", "gap_ms": 20.0, "trials": 60, "mean_ms": 5.435, "p50_ms": 5.431, "p95_ms": 6.245, "cpu_ms_per_burst": 0.852, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 1, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "cpu_tick", "gap_ms": 20.0, "trials": 60, "mean_ms": 6.896, "p50_ms": 6.849, "p95_ms": 7.307, "cpu_ms_per_burst": 0.326, "p_share": 1.0, "p_ghz": 2.94, "e_ghz": null, "wakeups_per_s": 15657, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "cpu_busy", "gap_ms": 20.0, "trials": 60, "mean_ms": 6.872, "p50_ms": 6.831, "p95_ms": 7.563, "cpu_ms_per_burst": 0.104, "p_share": 1.0, "p_ghz": 3.01, "e_ghz": null, "wakeups_per_s": 6, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "gpu_async", "gap_ms": 20.0, "trials": 60, "mean_ms": 5.551, "p50_ms": 5.549, "p95_ms": 5.964, "cpu_ms_per_burst": 0.927, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 46, "async_left_ms": 0.045, "kind": "arm", "round": 0}
+{"arm": "gpu_keep_warm", "gap_ms": 20.0, "trials": 60, "mean_ms": 5.433, "p50_ms": 5.4, "p95_ms": 6.352, "cpu_ms_per_burst": 0.864, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 1, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "cpu_tick", "gap_ms": 20.0, "trials": 60, "mean_ms": 6.878, "p50_ms": 6.84, "p95_ms": 7.403, "cpu_ms_per_burst": 0.319, "p_share": 0.999, "p_ghz": 2.95, "e_ghz": 2.06, "wakeups_per_s": 15408, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "cpu_busy", "gap_ms": 20.0, "trials": 60, "mean_ms": 7.086, "p50_ms": 6.906, "p95_ms": 7.754, "cpu_ms_per_burst": 0.102, "p_share": 1.0, "p_ghz": 2.96, "e_ghz": null, "wakeups_per_s": 4, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "gpu_async", "gap_ms": 20.0, "trials": 60, "mean_ms": 5.598, "p50_ms": 5.536, "p95_ms": 6.099, "cpu_ms_per_burst": 0.98, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 45, "async_left_ms": 0.05, "kind": "arm", "round": 1}
+{"arm": "idle_sleep", "gap_ms": 20.0, "trials": 60, "mean_ms": 7.216, "p50_ms": 7.228, "p95_ms": 7.571, "cpu_ms_per_burst": 1.035, "p_share": 0.0, "p_ghz": null, "e_ghz": 1.02, "wakeups_per_s": 45, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "cpu_tick", "gap_ms": 20.0, "trials": 60, "mean_ms": 6.959, "p50_ms": 6.866, "p95_ms": 7.729, "cpu_ms_per_burst": 0.326, "p_share": 1.0, "p_ghz": 2.99, "e_ghz": null, "wakeups_per_s": 15458, "async_left_ms": null, "kind": "arm", "round": 2}
+{"arm": "cpu_busy", "gap_ms": 20.0, "trials": 60, "mean_ms": 6.899, "p50_ms": 6.833, "p95_ms": 7.576, "cpu_ms_per_burst": 0.113, "p_share": 1.0, "p_ghz": 2.98, "e_ghz": null, "wakeups_per_s": 5, "async_left_ms": null, "kind": "arm", "round": 2}
+{"arm": "gpu_async", "gap_ms": 20.0, "trials": 60, "mean_ms": 5.631, "p50_ms": 5.674, "p95_ms": 6.175, "cpu_ms_per_burst": 0.964, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 47, "async_left_ms": 0.05, "kind": "arm", "round": 2}
+{"arm": "idle_sleep", "gap_ms": 20.0, "trials": 60, "mean_ms": 7.21, "p50_ms": 7.172, "p95_ms": 7.581, "cpu_ms_per_burst": 1.026, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 42, "async_left_ms": null, "kind": "arm", "round": 2}
+{"arm": "gpu_keep_warm", "gap_ms": 20.0, "trials": 60, "mean_ms": 5.387, "p50_ms": 5.346, "p95_ms": 5.977, "cpu_ms_per_burst": 0.812, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 1, "async_left_ms": null, "kind": "arm", "round": 2}
+{"kind": "calibration", "gap_ms": 2.0, "matmul_ms": 1.2257, "async_chain": 1, "async_job_ms": 1.609}
+{"arm": "idle_sleep", "gap_ms": 2.0, "trials": 60, "mean_ms": 7.105, "p50_ms": 7.098, "p95_ms": 7.458, "cpu_ms_per_burst": 0.957, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 126, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "gpu_keep_warm", "gap_ms": 2.0, "trials": 60, "mean_ms": 5.328, "p50_ms": 5.289, "p95_ms": 6.166, "cpu_ms_per_burst": 0.835, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 0, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "cpu_tick", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.75, "p50_ms": 6.692, "p95_ms": 7.262, "cpu_ms_per_burst": 0.314, "p_share": 1.0, "p_ghz": 2.96, "e_ghz": null, "wakeups_per_s": 14614, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "cpu_busy", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.998, "p50_ms": 6.987, "p95_ms": 7.357, "cpu_ms_per_burst": 0.842, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 0, "async_left_ms": null, "kind": "arm", "round": 0}
+{"arm": "gpu_async", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.255, "p50_ms": 6.188, "p95_ms": 6.807, "cpu_ms_per_burst": 0.866, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 135, "async_left_ms": 0.037, "kind": "arm", "round": 0}
+{"arm": "gpu_keep_warm", "gap_ms": 2.0, "trials": 60, "mean_ms": 5.246, "p50_ms": 5.209, "p95_ms": 5.734, "cpu_ms_per_burst": 0.77, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 0, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "cpu_tick", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.806, "p50_ms": 6.694, "p95_ms": 7.606, "cpu_ms_per_burst": 0.31, "p_share": 1.0, "p_ghz": 2.98, "e_ghz": null, "wakeups_per_s": 14293, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "cpu_busy", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.993, "p50_ms": 6.971, "p95_ms": 7.192, "cpu_ms_per_burst": 0.929, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 0, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "gpu_async", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.1, "p50_ms": 6.071, "p95_ms": 6.935, "cpu_ms_per_burst": 0.795, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 136, "async_left_ms": 0.032, "kind": "arm", "round": 1}
+{"arm": "idle_sleep", "gap_ms": 2.0, "trials": 60, "mean_ms": 7.093, "p50_ms": 7.103, "p95_ms": 7.26, "cpu_ms_per_burst": 0.966, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 123, "async_left_ms": null, "kind": "arm", "round": 1}
+{"arm": "cpu_tick", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.665, "p50_ms": 6.689, "p95_ms": 6.837, "cpu_ms_per_burst": 0.306, "p_share": 1.0, "p_ghz": 3.03, "e_ghz": null, "wakeups_per_s": 14623, "async_left_ms": null, "kind": "arm", "round": 2}
+{"arm": "cpu_busy", "gap_ms": 2.0, "trials": 60, "mean_ms": 7.019, "p50_ms": 7.004, "p95_ms": 7.341, "cpu_ms_per_burst": 0.78, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 0, "async_left_ms": null, "kind": "arm", "round": 2}
+{"arm": "gpu_async", "gap_ms": 2.0, "trials": 60, "mean_ms": 6.302, "p50_ms": 6.357, "p95_ms": 6.79, "cpu_ms_per_burst": 0.869, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 133, "async_left_ms": 0.036, "kind": "arm", "round": 2}
+{"arm": "idle_sleep", "gap_ms": 2.0, "trials": 60, "mean_ms": 7.109, "p50_ms": 7.111, "p95_ms": 7.489, "cpu_ms_per_burst": 0.906, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 128, "async_left_ms": null, "kind": "arm", "round": 2}
+{"arm": "gpu_keep_warm", "gap_ms": 2.0, "trials": 60, "mean_ms": 5.242, "p50_ms": 5.267, "p95_ms": 5.888, "cpu_ms_per_burst": 0.892, "p_share": 0.0, "p_ghz": null, "e_ghz": 0.97, "wakeups_per_s": 0, "async_left_ms": null, "kind": "arm", "round": 2}
+
+gap 20 ms, 60 bursts per arm per round, 3 rounds (mean of rounds; range of round means)
+| arm | burst ms | p50 ms | process CPU ms per burst | of it on P cores | P clock GHz | against idle_sleep |
+|---|---:|---:|---:|---:|---:|---:|
+| idle_sleep | 7.205 (7.190–7.216) | 7.193 | 1.023 | 0% | - | ×1.00 |
+| gpu_keep_warm | 5.418 (5.387–5.435) | 5.392 | 0.843 | 0% | - | ×1.33 |
+| cpu_tick | 6.911 (6.878–6.959) | 6.852 | 0.324 | 100% | 2.96 | ×1.04 |
+| cpu_busy | 6.952 (6.872–7.086) | 6.857 | 0.106 | 100% | 2.98 | ×1.04 |
+| gpu_async (job still running for 0.05 ms after the gap) | 5.593 (5.551–5.631) | 5.586 | 0.957 | 0% | - | ×1.29 |
+
+gap 2 ms, 60 bursts per arm per round, 3 rounds (mean of rounds; range of round means)
+| arm | burst ms | p50 ms | process CPU ms per burst | of it on P cores | P clock GHz | against idle_sleep |
+|---|---:|---:|---:|---:|---:|---:|
+| idle_sleep | 7.102 (7.093–7.109) | 7.104 | 0.943 | 0% | - | ×1.00 |
+| gpu_keep_warm | 5.272 (5.242–5.328) | 5.255 | 0.832 | 0% | - | ×1.35 |
+| cpu_tick | 6.740 (6.665–6.806) | 6.692 | 0.310 | 100% | 2.99 | ×1.05 |
+| cpu_busy | 7.003 (6.993–7.019) | 6.987 | 0.850 | 0% | - | ×1.01 |
+| gpu_async (job still running for 0.03 ms after the gap) | 6.219 (6.100–6.302) | 6.205 | 0.843 | 0% | - | ×1.14 |
+

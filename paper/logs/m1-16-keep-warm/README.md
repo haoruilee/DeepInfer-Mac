@@ -3,6 +3,10 @@
 MacBook Pro M1 (MacBookPro17,1), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3`, Qwen3-30B-A3B slab
 (48 layers × 128 experts), AC power in every run. December 25, 2026. One machine.
 
+> **Superseded on December 26 by [`m1-16-clock-idle-gap`](../m1-16-clock-idle-gap/).** The measurements below stand.
+> The explanation does not: the clock follows how often a performance core is woken, not SSD reads. Reads were
+> one way of waking it.
+
 ## Finding
 
 On this machine decode throughput stops rising between 4 and 9 GiB of expert cache, although misses and

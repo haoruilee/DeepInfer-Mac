@@ -1,0 +1,14 @@
+[12-25 23:30:42] start | cpu_warm.py a95c5281c14f | AC Power | swap used 269.56M | load { 3.36 2.91 2.81 }
+[12-25 23:31:32] cache 4 off r1 exit 0 | AC Power | swap used 269.56M | load { 3.34 2.96 2.84 }
+[12-25 23:32:18] cache 4 tick r1 exit 0 | AC Power | swap used 269.56M | load { 2.69 2.86 2.80 }
+[12-25 23:33:05] cache 4 read r1 exit 0 | AC Power | swap used 269.56M | load { 2.91 2.92 2.83 }
+[12-25 23:33:56] cache 9 off r1 exit 0 | AC Power | swap used 269.56M | load { 3.20 3.00 2.86 }
+[12-25 23:34:33] cache 9 tick r1 exit 0 | AC Power | swap used 269.56M | load { 3.06 2.97 2.86 }
+[12-25 23:35:09] cache 9 read r1 exit 0 | AC Power | swap used 269.56M | load { 3.37 3.07 2.89 }
+[12-25 23:35:57] cache 4 read r2 exit 0 | AC Power | swap used 269.56M | load { 2.70 2.93 2.85 }
+[12-25 23:36:44] cache 4 tick r2 exit 0 | AC Power | swap used 269.56M | load { 2.33 2.80 2.81 }
+[12-25 23:37:34] cache 4 off r2 exit 0 | AC Power | swap used 269.56M | load { 2.11 2.67 2.76 }
+[12-25 23:38:09] cache 9 read r2 exit 0 | AC Power | swap used 269.56M | load { 2.68 2.74 2.78 }
+[12-25 23:38:46] cache 9 tick r2 exit 0 | AC Power | swap used 269.56M | load { 3.01 2.80 2.79 }
+[12-25 23:39:38] cache 9 off r2 exit 0 | AC Power | swap used 269.56M | load { 3.24 2.87 2.82 }
+[12-25 23:39:38] end | AC Power | swap used 269.56M | load { 3.24 2.87 2.82 }

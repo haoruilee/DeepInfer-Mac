@@ -1,0 +1,14 @@
+[22:26:10] ssh plain 9  exit 0 | AC Power | load { 3.31 3.26 3.05 } | swap used 301.56M | front app: Terminal
+[22:26:44] ssh termreader 9  exit 0 | AC Power | load { 2.51 3.07 2.99 } | swap used 301.56M | front app: Terminal
+[22:27:15] ssh plain 9 --ext-reader sibling --spin-read-kib 16 exit 0 | AC Power | load { 2.19 2.93 2.94 } | swap used 301.56M | front app: Terminal
+[22:27:45] ssh plain 9 --spin 1 --spin-kind pread --spin-read-kib 16 exit 0 | AC Power | load { 2.12 2.84 2.90 } | swap used 301.56M | front app: Terminal
+[22:28:19] ssh plain 9 --spin 1 --spin-kind pread --spin-read-kib 16 --spin-gate gpu --spin-file /dev/rdisk4 --spin-window-mib 64 exit 0 | AC Power | load { 4.91 3.52 3.15 } | swap used 301.56M | front app: Terminal
+[22:28:57] ssh plain 9 --spin 1 --spin-kind pread --spin-read-kib 16 --spin-gate gpu --spin-qos background exit 0 | AC Power | load { 3.93 3.43 3.13 } | swap used 301.56M | front app: Terminal
+[22:29:33] ssh plain 9 --spin 1 --spin-kind sleep --spin-sleep-us 50 --spin-gate gpu --spin-qos background exit 0 | AC Power | load { 4.15 3.53 3.18 } | swap used 301.56M | front app: Terminal
+[22:30:10] ssh plain 9 --spin 1 --spin-kind sleep --spin-sleep-us 1000 --spin-gate gpu exit 0 | AC Power | load { 4.13 3.61 3.23 } | swap used 301.56M | front app: Terminal
+[22:30:44] ssh plain 9 --spin 1 --spin-kind sleep --spin-sleep-us 200 --spin-gate gpu exit 0 | AC Power | load { 3.94 3.62 3.24 } | swap used 301.56M | front app: Terminal
+[22:31:16] ssh plain 9 --spin 1 --spin-kind sleep --spin-sleep-us 50 --spin-gate gpu exit 0 | AC Power | load { 4.36 3.75 3.31 } | swap used 301.56M | front app: Terminal
+[22:31:48] ssh plain 9 --spin 1 --spin-kind pread --spin-read-kib 16 --spin-gate gpu --spin-file ~/deepinfer-m1/results/ctl/blob/blob.bin --spin-cached --spin-sleep-ms 0.05 exit 0 | AC Power | load { 4.17 3.78 3.33 } | swap used 301.56M | front app: Terminal
+[22:32:21] ssh plain 9 --spin 1 --spin-kind pread --spin-read-kib 16 --spin-gate gpu --spin-file ~/deepinfer-m1/results/ctl/blob/blob.bin exit 0 | AC Power | load { 4.79 3.97 3.42 } | swap used 301.56M | front app: Terminal
+[22:32:53] ssh plain 9 --spin 1 --spin-kind pread --spin-read-kib 16 --spin-gate gpu exit 0 | AC Power | load { 3.81 3.81 3.38 } | swap used 301.56M | front app: Terminal
+[22:33:30] ssh plain 9  exit 0 | AC Power | load { 3.26 3.67 3.35 } | swap used 301.56M | front app: Terminal

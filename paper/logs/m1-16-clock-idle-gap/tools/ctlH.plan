@@ -1,0 +1,4 @@
+plain 9 --readahead 0
+plain 4 --readahead 0 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 50
+plain 4 --readahead 0
+plain 4

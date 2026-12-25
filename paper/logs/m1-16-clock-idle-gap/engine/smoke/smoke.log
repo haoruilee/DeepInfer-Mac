@@ -1,0 +1,8 @@
+[12-25 22:59:37] start t0 cache 9 order [off tick read] tokens 64 timed 40 idle 10 | swap used 269.56M | load { 3.67 3.57 3.49 } | AC Power | lid closed No
+[12-25 22:59:47] arm off begin | swap used 269.56M | load { 3.42 3.52 3.47 } | AC Power | lid closed No
+[12-25 23:01:29] arm off exit 0 | swap used 269.56M | load { 3.23 3.42 3.43 } | AC Power | lid closed No
+[12-25 23:02:14] arm tick begin | swap used 269.56M | load { 2.76 3.25 3.37 } | AC Power | lid closed No
+[12-25 23:03:47] arm tick exit 0 | swap used 269.56M | load { 2.18 3.01 3.26 } | AC Power | lid closed No
+[12-25 23:04:32] arm read begin | swap used 269.56M | load { 2.12 2.87 3.20 } | AC Power | lid closed No
+[12-25 23:05:58] arm read exit 0 | swap used 269.56M | load { 3.18 2.98 3.20 } | AC Power | lid closed No
+[12-25 23:06:43] end | swap used 269.56M | load { 2.87 2.92 3.17 } | AC Power | lid closed No
