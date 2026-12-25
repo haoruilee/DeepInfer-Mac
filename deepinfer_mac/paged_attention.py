@@ -938,6 +938,127 @@ def _paged_q8_attention(borrowed=False):
         """)
 
 
+@lru_cache(maxsize=2)
+def _paired_q8_attention(borrowed=False):
+    """Load two strided Q8 tokens per SIMD group for 128-channel paged decode."""
+    return mx.fast.metal_kernel(
+        name=f"qwen_paged_q8_paired_{int(borrowed)}",
+        input_names=["query", "keys", "values", "pages", "positions"]
+                    + (["prefix_keys", "prefix_values"] if borrowed else []),
+        output_names=["result", "lse"],
+        header=f"#define BORROWED {int(borrowed)}\n" + _Q8_HELPERS + """
+// The 128-channel path keeps four channels per lane. Two independent sets
+// of packed reads feed the same ordered online softmax.
+inline uint4 pq8_words(const device uint* k, const device uint* v, size_t grp, uint sub) {
+    return uint4(k[grp + sub], k[grp + 8], v[grp + sub], v[grp + 8]);
+}
+
+template <uint G>
+inline void pq8_step(uint4 words, thread const float (*q)[4], thread float (*acc)[4],
+                     thread float* peak, thread float* mass) {
+    float4 k = fma(float4(as_type<uchar4>(words.x)), pq8_scale(words.y), pq8_bias(words.y));
+    float scores[G];
+    for (uint g = 0; g < G; ++g) {
+        float dotp = dot(float4(q[g][0], q[g][1], q[g][2], q[g][3]), k);
+        scores[g] = simd_sum(dotp) * rsqrt(128.0f);
+    }
+    float4 v = fma(float4(as_type<uchar4>(words.z)), pq8_scale(words.w), pq8_bias(words.w));
+    for (uint g = 0; g < G; ++g) {
+        float score = scores[g];
+        bool rises = score > peak[g];
+        // Only the smaller contribution is rescaled. Both cases use
+        // exp(min(score, peak) - max(score, peak)) and the same FMA order.
+        float factor = fast::exp(-abs(score - peak[g]));
+        peak[g] = max(peak[g], score);
+        for (uint j = 0; j < 4; ++j) {
+            float sum = acc[g][j];
+            acc[g][j] = rises ? fma(sum, factor, v[j]) : fma(v[j], factor, sum);
+        }
+        mass[g] = rises ? fma(mass[g], factor, 1.0f) : mass[g] + factor;
+    }
+}
+""",
+        source="""
+            static_assert(DIM == 128 && QGROUP <= SIMDS, "four channels per lane, one SIMD group per head");
+            uint row = threadgroup_position_in_grid.z;
+            uint base_h = threadgroup_position_in_grid.y * QGROUP;
+            uint part = threadgroup_position_in_grid.x;
+            uint tid = thread_position_in_threadgroup.x;
+            uint sg = tid >> 5, lane = tid & 31;
+            uint kv = base_h / (HEADS / KV_HEADS);
+            constexpr uint N = DIM / 32;
+            constexpr uint WORDS_PER_HEAD = (DIM / 32) * 9;
+            float qr[QGROUP][N], acc[QGROUP][N] = {};
+            float peak[QGROUP], mass[QGROUP] = {};
+            for (uint g = 0; g < QGROUP; ++g) {
+                peak[g] = -INFINITY;
+                uint q0 = (row * HEADS + base_h + g) * DIM + lane * N;
+                for (uint j = 0; j < N; ++j) qr[g][j] = float(query[q0 + j]);
+            }
+            uint row_base = row * pages_shape[1];
+            uint max_p = uint(positions[row]) / PAGE_SIZE;
+            uint total_tok = uint(positions[row]) + 1;
+            uint grp_off = (lane >> 3) * 9;
+            uint sub = lane & 7;
+            for (uint p = part; p <= max_p; p += PARTS) {
+                int page = pages[row_base + p];
+                uint count = min(uint(PAGE_SIZE), total_tok - p * PAGE_SIZE);
+                const device uint* rk = keys;
+                const device uint* rv = values;
+                size_t stride = KV_HEADS * WORDS_PER_HEAD;
+                size_t offset = size_t(page) * PAGE_SIZE * stride + kv * WORDS_PER_HEAD;
+                #if BORROWED
+                if (page < 0) {
+                    // Borrowed prefixes are head-major. The arena is token-major.
+                    offset = prefix_q8_offset(page, 0, kv, prefix_keys_shape[2], PAGE_SIZE, WORDS_PER_HEAD);
+                    rk = prefix_keys;
+                    rv = prefix_values;
+                    stride = WORDS_PER_HEAD;
+                }
+                #endif
+                // Keep this lane's token order. The two loads are independent.
+                size_t grp = offset + grp_off + sg * stride;
+                size_t jump = SIMDS * stride;
+                uint t = sg;
+                for (; t + SIMDS < count; t += 2 * SIMDS) {
+                    uint4 a = pq8_words(rk, rv, grp, sub);
+                    uint4 b = pq8_words(rk, rv, grp + jump, sub);
+                    grp += 2 * jump;
+                    pq8_step<QGROUP>(a, qr, acc, peak, mass);
+                    pq8_step<QGROUP>(b, qr, acc, peak, mass);
+                }
+                // A final short page may have an unpaired token for this SIMD group.
+                if (t < count) {
+                    pq8_step<QGROUP>(pq8_words(rk, rv, grp, sub), qr, acc, peak, mass);
+                }
+            }
+            threadgroup float4 sums[QGROUP][SIMDS][32];
+            threadgroup float peaks[QGROUP][SIMDS], masses[QGROUP][SIMDS];
+            for (uint g = 0; g < QGROUP; ++g) {
+                if (!lane) { peaks[g][sg] = peak[g]; masses[g][sg] = mass[g]; }
+                sums[g][sg][lane] = float4(acc[g][0], acc[g][1], acc[g][2], acc[g][3]);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            // Reduce one head per SIMD group, in the original partition order.
+            if (sg < QGROUP) {
+                uint g = sg;
+                float top = peaks[g][0];
+                for (uint i = 1; i < SIMDS; ++i) top = max(top, peaks[g][i]);
+                float4 total = 0.0f;
+                float denom = 0.0f;
+                for (uint i = 0; i < SIMDS; ++i) {
+                    float factor = masses[g][i] > 0 ? fast::exp(peaks[g][i] - top) : 0.0f;
+                    total += sums[g][i][lane] * factor;
+                    denom += masses[g][i] * factor;
+                }
+                size_t dst = (size_t(row) * HEADS + base_h + g) * PARTS + part;
+                for (uint j = 0; j < N; ++j)
+                    result[dst * DIM + lane * N + j] = OUT(denom > 0 ? total[j] / denom : 0.0f);
+                if (!lane) lse[dst] = denom > 0 ? top + log(denom) : -INFINITY;
+            }
+        """)
+
+
 @lru_cache(maxsize=1)
 def _merge_parts():
     """One SIMD group per 32 output channels; no expanded weighted tensor."""
@@ -2108,6 +2229,7 @@ class PageCursor:
             and os.environ.get("DEEPINFER_DIRECT_GQA") == "1"
             and self.min_pos >= 4096
         )
+        self.q8_pair_reads = os.environ.get("DEEPINFER_Q8_PAIR_READS") == "1"
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
         self.cascade_groups = cascade_groups or []
         self.adaptive_split = adaptive_split
@@ -2210,7 +2332,9 @@ class PageCursor:
             if prefix is not None:
                 inputs.extend(prefix)
             tg = 32 * simds
-            out, lse = _paged_q8_attention(prefix is not None)(
+            paired = self.q8_pair_reads and dim == 128 and qgroup <= simds
+            kernel = _paired_q8_attention if paired else _paged_q8_attention
+            out, lse = kernel(prefix is not None)(
                 inputs=inputs, template=template,
                 grid=(tg * parts, heads // qgroup, rows), threadgroup=(tg, 1, 1),
                 output_shapes=[(rows, heads, parts, dim), (rows, heads, parts)],
