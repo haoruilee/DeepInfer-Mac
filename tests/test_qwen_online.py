@@ -512,6 +512,29 @@ def test_streamed_qwen_lookup_serves_with_a_small_expert_cache(tokenized_slab):
     asyncio.run(run())
 
 
+def test_lone_streamed_q8_prompt_prefills_in_one_wide_chunk(tokenized_slab, monkeypatch):
+    backend = Backend(tokenized_slab, 262144 / 2**30, 0, None, kv_bits=8)
+    chat = Chat(messages=[dict(role="user", content="29 " * 300)], max_tokens=3)
+    prompt = len(backend.encode(chat)[1])
+    assert not backend.resident and 256 < prompt <= 2048
+    chunks, stage = [], qwen.prefill_stage_batch
+
+    def record(model, h, lengths, **kwargs):
+        chunks.append(list(lengths))
+        return stage(model, h, lengths, **kwargs)
+
+    monkeypatch.setattr(qwen, "prefill_stage_batch", record)
+    try:
+        wide = list(backend.batch([chat]))
+        assert chunks == [[prompt]]
+        chunks.clear()
+        backend.prefill_chunk = 256
+        assert list(backend.batch([chat])) == wide
+        assert chunks == [[256], [prompt - 256]]
+    finally:
+        backend.model.close()
+
+
 @pytest.mark.parametrize("width", [32, 64, 128, 512])
 def test_online_wider_streamed_wave_drains_for_long_prompt(tokenized_slab, width):
     app = create_qwen_app(tokenized_slab, 262144 / 2**30, compact_rows=width)
