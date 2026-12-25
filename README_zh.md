@@ -395,7 +395,7 @@ DeepSeek 实验记录每个 4,096-token 有界重放块的 Metal 峰值，最终
 | `--skip-miss 0.12` | 关闭 | decode 快 29%，一致率 88.8%，NLL +13%。 |
 | `--prefill-topk 4` | 关闭 | 最后 140 个 token 之外的 prompt token 只用 top-4 专家（有损；只对短到中等长度 prompt 有效）。 |
 | `DEEPINFER_CACHE_POLICY` | `cycle` | 专家替换策略。`cycle` 替换预计最晚被再次使用的专家（decode 按固定顺序循环经过各层）；`lru` 为旧策略。M3 Air 上的匹配 decode：4.5 GiB 时 +6%，3.0 GiB 时 +36%（此时 LRU 命中率跌到 6%）。 |
-| `DEEPINFER_KEEP_WARM` | 关闭 | Qwen 流式层。计算线程等待 Metal 期间，辅助线程以 `F_NOCACHE` 读取专家文件的 16 KiB 块（`1`）或空转（`spin`）。在 16 GiB 的 M1 上，专家缓存增大到几乎不再读 SSD 后，macOS 会降低该线程的时钟频率，辅助线程可将其保持住：decode 在 9.5 GiB 时 8.03 → 12.96 tok/s，4 GiB 时 7.38 → 7.81，输出 ID 相同。仅在一台机器上实测，见 [M1 16 GiB 日志](paper/logs/m1-16-keep-warm/)。 |
+| `DEEPINFER_KEEP_WARM` | 关闭 | Qwen 流式层。计算线程等待 Metal 期间，辅助线程每次休眠 20 µs（`tick`）、以 `F_NOCACHE` 读取专家文件的 16 KiB 块（`1`）或空转（`spin`）。在 16 GiB 的 M1 上，性能核全部空闲约 0.2 ms 后，macOS 会让两次 Metal 等待之间的短暂 CPU 计算以 1.2 GHz 运行；专家缓存增大后预读线程不再唤醒性能核，这一现象才显现。三种辅助方式都能保持 3.1 GHz：使用 `tick` 时 decode 在 9 GiB 下 7.59 → 12.12 tok/s，4 GiB 下 7.31 → 7.80，输出 ID 相同。仅在一台机器上实测；`scripts/bench_cpu_idle_gap.py` 可在 45 秒内、无需模型地检查其他 Mac。见 [M1 16 GiB 日志](paper/logs/m1-16-clock-idle-gap/)。 |
 | `--spec-k K` | 3 | DeepSeek：需求读完后预读下一层 K 个预测专家。Qwen 投机：最大候选宽度，SSD 复制可选 48，小神经草稿可试 8。`0` 关闭对应功能。 |
 | `--lookahead K` | 关闭 | 与需求读取同时预读预测专家，用于消融实验，不是对已有需求优先预取方法的复现。 |
 | `--moe-topk N` | 6 | 所有 token 使用的专家数（有损）。 |
