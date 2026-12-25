@@ -69,6 +69,22 @@ def test_spins_only_while_the_caller_waits():
     assert not warm.alive()
 
 
+def test_ticks_only_while_the_caller_waits():
+    warm = KeepWarm(tick=True)
+    try:
+        used, out = cpu_seconds(lambda: warm.array(Slow(0.3)))
+        assert out.tolist() == [0, 1, 2]
+        first = warm.ticks
+        assert first > 100  # woke again and again while the caller slept
+        assert used < 0.15  # and did no work in between
+        time.sleep(0.2)
+        assert warm.ticks <= first + 1  # parked between calls
+        assert warm.reads == 0
+    finally:
+        warm.close()
+    assert not warm.alive()
+
+
 def test_parks_when_the_conversion_raises(expert_file):
     class Broken:
         def __array__(self, dtype=None, copy=None):
@@ -108,4 +124,8 @@ def test_from_env_is_opt_in(monkeypatch, expert_file):
     monkeypatch.setenv("DEEPINFER_KEEP_WARM", "spin")
     warm = from_env(expert_file)
     assert isinstance(warm, KeepWarm) and warm.read_from is None
+    warm.close()
+    monkeypatch.setenv("DEEPINFER_KEEP_WARM", "tick")
+    warm = from_env(expert_file)
+    assert isinstance(warm, KeepWarm) and warm.tick and warm.read_from is None
     warm.close()

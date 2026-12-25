@@ -1,18 +1,24 @@
-"""Keep the performance cores clocked up while a streamed layer waits for Metal.
+"""Keep a performance core awake while a streamed layer waits for Metal.
 
 A streamed MoE layer has to bring its router's output back to the CPU before it can pick expert
-rows, so the compute thread waits for Metal in every layer and runs in bursts well under a
-millisecond. On a 16 GiB M1, macOS clocks that thread up while the SSD is being read and lets it
-fall once the expert cache is large enough that reads go away, so decode stops improving with
-cache size.
+rows, so the compute thread waits for Metal in every layer and works for well under a millisecond
+in between. On a 16 GiB M1, once the performance cores have all been idle for about 0.2 ms, macOS
+runs the next short stretch of work at a fraction of the clock or on an efficiency core. A small
+expert cache hides this, because the read-ahead threads keep waking a performance core. A cache
+large enough to remove most reads exposes it, and decode stops improving with cache size.
 
 `KeepWarm.array` is `np.array` with a helper thread active for exactly as long as the caller is
-blocked. Given a file, the helper reads it with `F_NOCACHE` and uses almost no CPU; without one
-it does throwaway arithmetic with the GIL released and costs up to one busy core. Raising the
-compute thread's QoS class does not hold the clock up, and neither does spinning on the
-efficiency cores.
+blocked. All the helper has to do is wake on a performance core more often than that:
 
-Opt-in: `DEEPINFER_KEEP_WARM=1` reads, `DEEPINFER_KEEP_WARM=spin` spins.
+- `tick` sleeps 20 us at a time and does nothing else;
+- `read` reads 16 KiB blocks of a file with `F_NOCACHE`;
+- `spin` does throwaway arithmetic with the GIL released and costs up to one busy core.
+
+A helper on the efficiency cores does not hold the clock up, and neither does raising the compute
+thread's QoS class. `scripts/bench_cpu_idle_gap.py` measures the idle time a Mac tolerates, without
+a model.
+
+Opt-in: `DEEPINFER_KEEP_WARM=tick`, `DEEPINFER_KEEP_WARM=1` (read) or `DEEPINFER_KEEP_WARM=spin`.
 """
 
 from __future__ import annotations
@@ -22,17 +28,21 @@ import hashlib
 import mmap
 import os
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
 
 READ_BYTES = 16 << 10
+TICK_SECONDS = 20e-6
 
 
 class KeepWarm:
-    def __init__(self, read_from: Path | None = None):
-        self.read_from = read_from  # None: spin instead of reading
+    def __init__(self, read_from: Path | None = None, tick: bool = False):
+        self.read_from = None if tick else read_from  # None: spin, or with `tick` only sleep and wake
+        self.tick = tick
         self.reads = 0
+        self.ticks = 0
         self._busy = threading.Event()
         self._thread: threading.Thread | None = None
         self._closed = False
@@ -71,6 +81,10 @@ class KeepWarm:
                 while self._busy.is_set():
                     if self._closed:
                         return
+                    if self.tick:
+                        time.sleep(TICK_SECONDS)  # a timer wake on a performance core; no I/O, no arithmetic
+                        self.ticks += 1
+                        continue
                     if fd is None:
                         hashlib.pbkdf2_hmac("sha256", b"k", b"s", 400)  # about 0.1 ms, releases the GIL
                         continue
@@ -86,4 +100,6 @@ def from_env(read_from: Path) -> KeepWarm | None:
     mode = os.environ.get("DEEPINFER_KEEP_WARM", "").strip().lower()
     if mode in ("1", "true", "yes", "on", "read"):
         return KeepWarm(read_from)
+    if mode == "tick":
+        return KeepWarm(tick=True)
     return KeepWarm() if mode == "spin" else None
