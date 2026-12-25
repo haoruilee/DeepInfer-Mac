@@ -1,0 +1,23 @@
+[12-25 03:34:13] start sizes=[2 4 6 8 9 9.5] | swap: total = 2048.00M  used = 629.06M  free = 1418.94M  (encrypted) | load: { 2.24 2.19 2.40 } | Now drawing from 'AC Power'
+[sweep] c2-r0: exit 0
+[sweep] c4-r0: exit 0
+[sweep] c6-r0: exit 0
+[sweep] c8-r0: exit 0
+[sweep] c9-r0: exit 0
+[sweep] c9.5-r0: exit 0
+[12-25 03:41:25] off done | Now drawing from 'AC Power'
+[sweep] c2-r0-read: exit 0
+[sweep] c4-r0-read: exit 0
+[sweep] c6-r0-read: exit 0
+[sweep] c8-r0-read: exit 0
+[sweep] c9-r0-read: exit 0
+[sweep] c9.5-r0-read: exit 0
+[12-25 03:47:41] read done | Now drawing from 'AC Power'
+[sweep] c2-r0-spin: exit 0
+[sweep] c4-r0-spin: exit 0
+[sweep] c6-r0-spin: exit 0
+[sweep] c8-r0-spin: exit 0
+[sweep] c9-r0-spin: exit 0
+[sweep] c9.5-r0-spin: exit 0
+[12-25 03:54:08] spin done | Now drawing from 'AC Power'
+[12-25 03:54:08] end | swap: total = 2048.00M  used = 605.06M  free = 1442.94M  (encrypted) | Now drawing from 'AC Power'

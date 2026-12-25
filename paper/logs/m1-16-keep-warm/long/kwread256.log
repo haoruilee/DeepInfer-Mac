@@ -1,0 +1,14 @@
+[12-25 04:13:31] start rows=[256] caches=[4 8] repeat=2 | swap: total = 2048.00M  used = 573.06M  free = 1474.94M  (encrypted) | Now drawing from 'AC Power'
+[context] n256-c4-b16-r0: exit 0
+[context] n256-c8-b16-r0: exit 0
+[12-25 04:15:35] kw0 r1 done | Now drawing from 'AC Power'
+[context] n256-c4-b16-r0: exit 0
+[context] n256-c8-b16-r0: exit 0
+[12-25 04:17:36] kw1 r1 done | Now drawing from 'AC Power'
+[context] n256-c4-b16-r0: exit 0
+[context] n256-c8-b16-r0: exit 0
+[12-25 04:19:42] kw0 r2 done | Now drawing from 'AC Power'
+[context] n256-c4-b16-r0: exit 0
+[context] n256-c8-b16-r0: exit 0
+[12-25 04:21:43] kw1 r2 done | Now drawing from 'AC Power'
+[12-25 04:21:43] end | swap: total = 2048.00M  used = 565.06M  free = 1482.94M  (encrypted) | Now drawing from 'AC Power'
