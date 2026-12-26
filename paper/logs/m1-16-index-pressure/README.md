@@ -10,7 +10,7 @@ allocated during the run (`--ballast-gib`). 8.7 GiB is the dense weights (7.6 Gi
 expert cache the planner accepts (1.07 GiB). MLX's recommended working set on this Mac is 10.67 GiB.
 
 Harness numbers are the median of 6 trials in ms, run 1 / run 2; run 2 has the arms in mirrored order.
-642 harness rows in all, every Top-512 equal to the capture. Items 7 and 8 add 304 rows with memory free
+642 harness rows in all, every Top-512 equal to the capture. Items 7 to 9 add 354 rows with memory free
 (`chip-matrix/`), every output equal to its baseline's, and 100 rows on a base M4 (MacBook Pro Mac16,1, 24 GB,
 macOS 15.7.9, MLX 0.33.0, December 27; `chip-matrix/m4/`). `tables.md`, the raw JSONL and the scripts cited
 below are on the fork branch
@@ -265,7 +265,7 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
    | `DEEPINFER_RADIX_BANDS=1` (PR #22) | | -1 to +1% (selection alone -36 to -44%) | unchanged |
    | `DEEPINFER_INDEXER_QUEUE=1` (PR #15) | base M4: 524K peak -52.5% | -2 to +2% | 2.04–4.15 → 0.56–1.35 |
    | `DEEPINFER_BLOCK_PRESCREEN=1` (PR #20) | | -4 to +2% | unchanged |
-   | `DEEPINFER_BLOCK_PRESCREEN=recompute` (PR #20) | M4, maintainer: +4.6 / -0.9 / -4.1%, peak -98% | **+29 to +39%** | 2.09–4.14 → 0.08 or less |
+   | `DEEPINFER_BLOCK_PRESCREEN=recompute` (PR #20) | M4, maintainer: +4.6 / -0.9 / -4.1%, peak -98% | **+29 to +40%** (item 9) | 2.09–4.14 → 0.08 or less |
    | 4-key head sum (PR #21, on by device name) | M1 Max: -4.3 to -9.5% | -2 to +1% | unchanged |
    | `DEEPINFER_M1_PRO_PAIRS=1` (PR #24) | M1 Pro: +3.3 / -0.9%, 524K peak 4.15 → 1.11–1.19 | -4 to +3% | 2.16–4.15 → 0.56–0.69 |
    | `DEEPINFER_M4_MAX_DENSE=1` (PR #26) | M4 Max: -17 to -18% against `block`. Base M4, maintainer: -20% | **-11 to -13%** | 2.16–4.15 → 0.10–0.19 |
@@ -276,8 +276,21 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
 
    The "written for" column is `docs/community_eval_zh.md`, the PR bodies and `paper/logs/r3-eval-20261223/`.
    PR #26's kernel is the fastest exact dense path measured here, at `block`'s peak. PR #21's sum does
-   nothing on the base M1. `recompute` is the other opt-in that departs from the M4 record; its cause is
-   not measured.
+   nothing on the base M1. `recompute` is the other opt-in that departs from the M4 record (item 9).
+
+   The exact rows of §4.1 of `docs/hotos2027_story_zh.md` (262,272 keys, 256 queries) on this chip. The peak
+   is the larger of the two runs; each row ran beside its own `tiled` baseline, 464–487 ms.
+
+   | path or switch | in §4.1 (M4 unless named): ms, peak MiB | base M1: ms, run 1 / run 2 | base M1: added peak, MiB | base M1 with the options of this change: ms |
+   |---|---|---:|---:|---:|
+   | `tiled` | 235–244, 4,254 | 464 / 468 | 4,246 | |
+   | `block` | 260, 196 | 599 / 598 | 196 | 499 / 498 |
+   | PR #22, `DEEPINFER_RADIX_BANDS=1` | 236, 4,254 | 478 / 466 | 4,118 | |
+   | PR #15, `DEEPINFER_INDEXER_QUEUE=1` | 287 (control 294), 1,381 | 482 / 476 | 1,380 | |
+   | PR #20, `DEEPINFER_BLOCK_PRESCREEN=recompute` | 225 (control 235), 82 | 607 / 608 | 81 | 505 / 506 |
+   | L20 block-first, the candidate-source call | M4 Pro: 185 (default 214), +27 | 9573 / 8581 (`tiled` 486 / 472) | 30 | 520 / 508 |
+   | PR #26, `DEEPINFER_M4_MAX_DENSE=1` | not in §4.1 | 428 / 415 | 197 | |
+   | PR #20 `DEEPINFER_M5_EXACT_TILES=1`, PR #16 `DEEPINFER_M5_DENSE=1` | base M5: 38–39. M5 Pro: 24 | do not build on macOS 15.6.1 | | |
 
 8. **The two reversals of 14 to 21 times are loops left rolled, and one pragma removes them with the same bits.**
    `_l20_block_scores_kernel` (L20 block-first) and `_gather_four_blocks_kernel` (PR #27) keep a 4×4 array of
@@ -349,6 +362,44 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
    PR #26 also marks its 16-step loop `unroll_count(2)`. The same on these two kernels is a further 2–4% on
    both chips with the same bits (`*_d2` in the probe) and is not in this change.
 
+9. **`recompute` is 29–40% slower than `tiled` here for the same reason as `block`, and the same option takes
+   17% off.** `block_prescreen_recompute_topk` is four steps (`tools/recompute_stages.py`, `chip-matrix/stages-*.jsonl`,
+   median of 12 trials, ms at 262K / 393K / 524K):
+
+   | step | ms | |
+   |---|---:|---|
+   | maxima of every 32-key block, over every key | 279 / 419 / 558 | |
+   | … without the two BF16 roundings per head | 216 / 324 / 432 | timing only |
+   | … without the head reduction | 184 / 275 / 367 | timing only |
+   | … with the option | 232 / 348 / 464 | same bits |
+   | Top-512 of the maxima | 0.8 / 1.0 / 1.5 | |
+   | exact recompute of the 16,896 keys kept per query | 42.4 / 42.6 / 42.8 | |
+   | … with the option | 34.7 / 34.8 / 35.1 | same bits |
+   | Top-512 of those | 1.6 / 1.8 / 2.1 | |
+   | the four steps added | 324 / 464 / 605 | |
+   | `recompute`, the whole call | 322 / 462 / 602 | |
+   | `block` scorer, for scale | 289 / 434 / 582 | |
+   | tile scorer, for scale | 221 / 334 / 453 | |
+
+   The first pass is a block scorer that keeps maxima instead of scores. It reduces the heads on lanes 0–7 with
+   the same two BF16 roundings, and that stage is again 34% of the pass and its roundings 23%, the shares of
+   item 3. So on this chip `recompute` costs what `block` costs plus 43 ms of recompute. On the M4 `block` is
+   within 5% of `tiled`, and so is `recompute`.
+
+   `DEEPINFER_BLOCK_WIDE_REDUCE=1` now covers these two kernels as well (`chip-matrix/recompute*.jsonl`,
+   the harness, run 1 / run 2, ms):
+
+   | capture | `tiled` | `block` | `block` + option | `recompute` | `recompute` + option | change | `recompute` against `tiled`: as is → option |
+   |---|---:|---:|---:|---:|---:|---:|---|
+   | 262K | 235 / 234 | 301 / 302 | 252 / 252 | 328 / 329 | 273 / 273 | -17% | +40% → +16% |
+   | 393K | 351 / 352 | 451 / 452 | 375 / 375 | 468 / 468 | 389 / 389 | -17% | +33% → +11% |
+   | 524K | 464 / 468 | 599 / 598 | 499 / 498 | 607 / 608 | 505 / 506 | -17% | +31% → +9% |
+   | 393K, 16 queries | 23.3 / 23.2 | 42.4 / 42.3 | 37.4 / 37.7 | 44.7 / 44.5 | 38.5 / 38.5 | -14% | +92% → +65% |
+
+   Every row returns the Top-512 of `tiled` and of the capture, and the peak does not change (0.05–0.08 GiB).
+   With the option `recompute` is level with `block` + option (505 against 499 ms at 524K) for less than half
+   its peak (81 against 196 MiB).
+
 ## Limits
 
 - The held memory is MLX ballast, not a loaded model. Nothing reads the SSD during these runs, and the
@@ -365,6 +416,7 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
 - Item 8 measures that the pragma alone removes the gap on a base M1 and changes nothing on a base M4. The
   code the Metal compiler emits for the unmarked loops was not read. M1 Pro, M1 Max, M2 and M3 are not
   measured. The M4 ran with 4.2 GB of swap in use and a load average of 2.5–3.0 from system indexing.
+- The option in `recompute` (item 9) is timed on the M1 only.
 - Item 7 is one layer's captures with memory free. The three kernels that need `MetalPerformancePrimitives.h`
   could not be built on this macOS, so their rows are empty.
 - In `stages/` the tile scorer's trials alternate between two levels with its place in the mix (`tables.md`
@@ -393,8 +445,10 @@ On the data branch, not in this PR:
   `fix1.jsonl` and `fix2.jsonl` the patched `flash_indexer_mlx.py` of this change (SHA-1 prefix `6611c8c6461e`),
   `probe-*.jsonl` the kernels alone, `victim.jsonl` the victim-cache replay, `tables.md` every table.
   `m4/` is the two `fix` runs and the probe on a base M4 (`tools/chip-matrix-m4.sh`).
+  `recompute*.jsonl` and `stages-*.jsonl` are item 9, with the patched file as it is now (SHA-1 prefix `c7b4d9a4289f`).
 - `tools/`: `block_stages.py` times the kernel's stages and its three callers, `index_modes.py` wraps the
   harness's `measure()` (held memory, extra modes, one JSON line per capture and mode), `index_parts.py`
   times scoring and selection apart, `chip_matrix.py` runs every opt-in against its baseline,
-  `unroll_probe.py` times the two kernels with and without the pragma, `chip_tables.py` prints
+  `unroll_probe.py` times the two kernels with and without the pragma, `recompute_stages.py` the steps of
+  `recompute`, `chip_tables.py` prints
   `chip-matrix/tables.md`, and the shell scripts are the arms as they ran.
