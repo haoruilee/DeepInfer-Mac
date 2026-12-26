@@ -1,7 +1,8 @@
 # A base M4 lowers its GPU clock under streamed decode; a 200 ms idle gap restores it
 
-December 26. One base M4 MacBook Pro (14-inch, fan, 24 GiB) and one base M1
-MacBook Pro (13-inch, fan, 16 GiB), Qwen3-30B-A3B slab, engine at `cfabcb3`,
+December 26 and 27. One base M4 MacBook Pro (14-inch, fan, 24 GiB) and one base M1
+MacBook Pro (13-inch, fan, 16 GiB), Qwen3-30B-A3B slab and layers 0–9 of
+DeepSeek-V4.1-Flash on its real weights, engine at `cfabcb3`,
 Wi-Fi between the two. Every number below is in [tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md), which
 [make_tables.py](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/make_tables.py) rebuilds from the raw files; all of these are on the fork branch `gpu-idle-gap-data` (see Files).
 
@@ -94,6 +95,84 @@ hold that ended after 4.5–13.4 s. With one gap per 21 s the step that
 straddles the end of the 20 s runs at the low clock, one step in six or seven
 here, which is why a gap every few seconds is steadier.
 
+## What holds the clock: wake-ups on a performance core
+
+December 27 ([helper/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/helper/tables.md)). The drop has a condition on the CPU side. The
+probe's `io8` pattern (40 s after 15 s of idle) with one other process on the Mac:
+
+| beside the probe | where macOS ran it | its wakes per second | ms per unit, seconds 2–8 | after second 25 | GPU MHz after second 25 |
+|---|---|---:|---:|---:|---:|
+| nothing | | | 16.9 | 53.8 | 499 |
+| a model download, six worker threads | | | 17.0 | 55.1 | 486 |
+| sleeps 20 µs at a time | P cores, 3.3 % of one core | 31,002 | 16.7 | 16.7 | 1558 |
+| sleeps 50 µs at a time | P cores, 3.3 % | 12,718 | 16.6 | 17.4 | 1507 |
+| sleeps 100 µs at a time | P cores, 1.6 % | 6,512 | 16.6 | 16.7 | 1561 |
+| sleeps 200 µs at a time (2 runs) | E cores for 72–81 % of its CPU time | 3,233–3,270 | 16.9 | 25.7, 26.0 | 1026, 1012 |
+| sleeps 300 µs at a time | E cores for 77 % | 2,175 | 16.9 | 36.5 | 732 |
+| sleeps 400 µs at a time | E cores for 71 % | 1,640 | 16.9 | 40.5 | 660 |
+| sleeps 1 ms at a time | E cores for 73 % | 673 | 16.9 | 47.6 | 559 |
+| sleeps 4 ms at a time | E cores | 180 | 17.0 | 69.3 | 383 |
+| never sleeps | P cores, 100 % of one core | – | 16.7 | 72.1 | 363 |
+| sleeps 20 µs at a time, `taskpolicy -b` | E cores | 825 | 16.9 | 69.0 | 384 |
+| never sleeps, `taskpolicy -b` | E cores, 95 % of one core | – | 17.0 | 69.2 | 384 |
+
+A process that wakes on a performance core every 0.1 ms or less keeps the GPU at its top state for the
+whole run, at 2–3 % of one core and 0.6–0.8 W on the performance cluster. Load does not: with a
+performance core 100 % busy (7.0 W) the clock falls as before, and it falls beside a running download.
+A helper on the efficiency cores does not either, whether `taskpolicy -b` puts it there or macOS does. A
+process that sleeps 0.2 ms or longer is moved to the efficiency cores for most of its time, the idle
+length from which #33 measured work leaving the performance cores, and the clock then falls the further
+the fewer wakes it has left.
+
+**DeepSeek-V4.1-Flash on the real weights.** Layers 0–9 of the converted checkpoint on the M4, engine at
+`cfabcb3` and not changed (`helper/ds_layers.py` builds the layers as `scripts/real_check.py` does),
+8 GiB expert cache, batch-1 decode of one fixed 64-token text three times in a row. The third pass
+starts 18 s after the first:
+
+| beside the engine | runs | ms per token, passes 1–2 | pass 3 | GPU MHz, passes 1–2 → pass 3 |
+|---|---:|---|---|---|
+| nothing | 5 | 104.6–113.5 | 126.5–144.1 | 841–1039 → 402–521 |
+| nothing; one 200 ms sleep per 3 s between tokens | 2 | 106.2–109.2 | 106.2–108.7 | 925–972 → 944–955 |
+| a process that sleeps 20 µs at a time | 3 | 102.4–105.5 | 105.7–107.5 | 1397–1515 → 1297–1430 |
+| nothing; a thread of the engine process that sleeps 20 µs at a time for the whole run (28,200–28,300 wakes per second) | 2 | 99.5–101.8 | 99.8–103.5 | 1501–1527 → 1477–1510 |
+| nothing; #33's `tick` thread, which wakes only while the compute thread is in a layer's host sync (10 of the 19 waits per token; 10,500–14,200 wakes per second over a pass) | 2 | 104.4–107.8 | 130.4–132.4 | 874–948 → 443–457 |
+| the 20 µs process under `taskpolicy -b` (E cores) | 1 | 108.3–110.2 | 142.8 | 939–1014 → 446 |
+| a process that never sleeps (one P core busy) | 1 | 107.8–109.9 | 154.7 | 961–984 → 338 |
+| nothing; speculative reads off | 2 | 116.3–122.7 | 153.8–163.8 | 766–819 → 361–384 |
+
+On the main model the clock falls 18–19 s into decode and a token then takes 18–34 % longer. The gap
+prevents it, at 6 % of wall time for the sleeps (112.8–115.2 ms per token with them). The waking process
+prevents it with no pause, and holds the GPU higher from the start (1297–1515 MHz against 841–1039). So
+does one thread of the engine's own process that sleeps 20 µs at a time for the whole run: 99.5–103.5 ms
+per token in all three passes, against 104.6–113.5 and then 126.5–144.1 with nothing.
+The wakes have to be continuous. #33's `tick` thread wakes at the same 20 µs but only inside the host
+syncs, which leaves the compute thread's own stretches and the other waits without a wake, and the clock
+falls as with nothing. The compute thread runs at 3.73–3.88 GHz on performance cores in every row, so
+the difference is the GPU's clock, and all 57 passes pick the same experts.
+
+**The Qwen setting of this PR** (M4 alone, 256 rows, 0.6 GiB slab, 64 steps; steps 9–64, two runs each):
+
+| | tok/s | GPU MHz | GPU W | P cluster W |
+|---|---|---|---|---|
+| no gap | 64.8, 65.4 | 908, 916 | 3.25, 3.21 | 1.21, 1.20 |
+| one 200 ms gap per 3 s (`PIPE_GPU_IDLE_GAP_MS=200`) | 72.6, 72.2 | 1471, 1452 | 4.23, 4.09 | 1.23, 1.29 |
+| no gap, beside a process that sleeps 20 µs at a time | 74.1, 71.7 | 1384, 1357 | 5.02, 4.69 | 1.77, 2.10 |
+
+The gap and the waking process are two remedies for one rule, and the engine reaches the same rate with
+either. It also bears on how an M4 number is taken: with anything on the machine that wakes a
+performance core several thousand times a second, the GPU runs at the other clock.
+
+**For 9 and 20 minutes.** The probe was also run for 20 minutes and for 9 minutes with nothing beside it,
+and for 9 minutes beside the process that sleeps 20 µs at a time, with the model download left running.
+Beside the waking process all 508 seconds after second 25 are at the top state (17.4 ms per unit,
+1527 MHz). With nothing beside it the probe averages 38.7 and 40.0 ms per unit, 2.3–2.4 times the
+top-state time, with 584 of 1,145 and 280 of 502 seconds at 40 ms or more. The remaining seconds come in
+22 spells of 7–70 s at the top state, and every one of them starts within 3 s of a sample in which other
+work filled the GPU (powered 97 % of the time or more; the probe alone keeps it powered 71–92 %, and
+macOS media analysis was running on the Mac). So the low clock is not a transient of the first minute.
+It lasts for as long as the workload has the GPU to itself, and it lifts when another client fills the
+GPU.
+
 ## What it does to an M4 + M1 pipeline
 
 256 rows × 2 waves, 0.6 GiB slab on each Mac, M4 first. Sweeping the split
@@ -125,7 +204,7 @@ these are not comparable with the 14-step numbers):
 | 31 / 17 | 200 ms once per 3 s | 123.6 | 2 of 33 |
 | 31 / 17 | 200 ms once per 21 s | 125.6† | 3 of 33 |
 
-14 steps, gap on the M4 only (`*`: earlier period rule, see below; †: slow reads, see below):
+14 steps, gap on the M4 only (`*`: earlier period rule, see below; †: slow reads, see "The steps with slow reads"):
 
 | M4 / M1 layers | off | 200 ms every step | 200 ms once per 3–10 s | 200 ms once per 21 s |
 |---|---|---|---|---|
@@ -238,6 +317,72 @@ predicted idle (0.1–0.2 s here), or `PIPE_GPU_IDLE_GAP_MS`, which removes the
 cliff (previous section). Neither is implemented or tried with the planner in
 the loop here.
 
+## The steps with slow reads: the SSD, on bytes that have been read many times
+
+† marks runs in which the M4's blocked-read rate fell from 4.5–4.9 to about
+3 GB/s for two to six steps while its GPU was at the top state: 57 steps over
+all traced runs. Their traces rule out SSD temperature, the CPU clock, a
+process that uses CPU and the prompt
+([table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#m4-steps-with-slow-reads-what-the-trace-shows-in-the-same-steps)).
+On December 27 the cause was measured directly
+([slow-reads/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/slow-reads/tables.md)). It is inside the drive, and it follows how
+often the bytes under the reads have been read.
+
+**In the engine.** Two M4-alone runs of the long setting (64 steps, one 200 ms
+gap per 3 s) with every `os.preadv` logged and the block driver's counters
+sampled ten times a second:
+
+| steps at 1200 MHz or more | n | blocked-read rate, GB/s | engine read, GB | drive read, GB | drive wrote, MB | `preadv` median, ms | reads in flight | drive time per read operation, ms | NAND °C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| slow (under 3.6 GB/s) | 4 | 3.04 | 8.06 | 8.00 | 0 | 8.74 | 7.60 | 7.22 | 51 |
+| usual (4.2 GB/s or more) | 113 | 4.79 | 8.28 | 8.22 | 0 | 6.42 | 7.69 | 4.67 | 47 |
+
+The engine issues the same reads (eight in flight, 2.65 MB each), the drive
+reads nothing else and writes nothing, and each read takes longer inside the
+drive. The change is a step: in the second run the median read went from 6.5
+to 9.1 ms at second 57 and back at second 75.
+
+**Without the engine.** `tools/ssd_read_probe.py` issues those reads with no
+model and no GPU work: eight threads, one `preadv` of one expert record at a
+random record-aligned offset, `F_NOCACHE`, 180 s. It shows the same two
+levels, 3.3–3.5 GB/s at 6.1–6.4 ms per read and 2.1–2.3 GB/s at 8.6–10.4 ms.
+A second is slow when its median read takes over 8 ms; a pass is the span read
+once. Twenty runs between 04:05 and 05:37, spans interleaved:
+
+| span | passes before each run | slow seconds of 180 |
+|---|---|---|
+| the 48 Qwen expert files the engine has read since Dec 24, 16.3 GB | many | 8, 49, 35, 35 |
+| a byte copy of them made at 04:12 | 0, 38, 76, 112, 148, 180, 215 | 1, 0, 13, 13, 68, 28, 52 |
+| 16.1 GB of DeepSeek expert files converted that night | 0, 38, 76 | 0, 1, 38 |
+| 36.0 GB of other DeepSeek expert files converted that night | 0, 17, 34, 51, 65, 81 | 0, 0, 0, 78, 27, 0 |
+
+A span that has just been written reads clean: 2 slow seconds in the 1,260 s
+that cover the first 51 to 76 passes of the three new spans. Slow spells then
+begin (at pass 55, 81 and 95) and come in units of 11–13 s. The files the
+engine has used for three days are slow in 18 % of seconds. Runs on the 36 GB
+span, clean at the time, were taken directly before and after a run on those
+files that had 35 slow seconds. On the 36 GB span the spells added up to
+105 s between passes 55 and 75 and then stopped; the next 17 passes had none.
+
+So the slow state belongs to the bytes, not to the moment. It is not
+temperature (spells at 38–39 °C NAND, none in runs that reached 47–48 °C) and
+not other I/O: in slow seconds the drive wrote 0.1–4.2 MB/s, as in the others,
+read nothing beyond the reader's bytes, and in 14 of 16 runs no process
+visible without root moved 1 MB.
+
+This is how a NAND drive handles read disturb: it counts the reads of each
+block, and past a limit it checks the block and rewrites it elsewhere, after
+which the count starts again. The drive here reports 16 KiB pages, 4,224 pages
+per block and `pages-in-read-verify` = 4,224 (`ioreg`); its firmware cannot be
+read, so the mechanism is inferred from when the spells occur.
+
+Streamed inference reads a small span over and over. One 64-step run of the
+long setting reads Qwen's 16.3 GB 33 times, and one 4,096-token DeepSeek
+prefill chunk reads 46.7 GB of the 54 GB that ten layers' experts occupy
+(below). A slab is therefore past its first 50 passes within two runs, and
+from then on a share of its reads (18 % of seconds here) runs at two thirds of
+the drive's rate.
+
 ## Why this may matter for §scaling
 
 `paper/sections/scaling.tex` reports that removing rank 0's idle cushion
@@ -258,10 +403,12 @@ near second 20 and `io8+gap200` does not, the tight state is this governor and
 the gap is worth a matched run on the four-Mac pipeline. This folder cannot
 say which: neither Mac here is fanless.
 
-## Conditions and limits
+## Conditions
 
-- One M4 and one M1; macOS 15; AC power; Low Power Mode off. Qwen only, one
-  slab size: the DeepSeek stage loop (`scripts/batch_pipe.py`) and the block
+- One M4 and one M1; macOS 15; AC power; Low Power Mode off. The switch of this
+  PR is in the Qwen slab engine, one slab size; DeepSeek-V4.1-Flash is measured
+  on its real weights from outside the engine (layers 0–9, "What holds the
+  clock"), and the DeepSeek stage loop (`scripts/batch_pipe.py`) and the block
   schedule (`--schedule flexgen`) are untouched.
 - The M4 is a daily-use laptop. A chat client, a notes app, an editor and an
   antivirus stayed open; 4.0 GB of swap was in use throughout, with no
@@ -269,24 +416,15 @@ say which: neither Mac here is fanless.
   running on it at 11:44.
 - † In six two-Mac runs the M4's reads slowed for two to six stage steps while
   its GPU was at the top state (blocked-read rate about 3 GB/s instead of
-  4.5–4.9). Over all traced runs there are 57 such steps, and the traces rule
-  out four causes
-  ([table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#m4-steps-with-slow-reads-what-the-trace-shows-in-the-same-steps)).
-  SSD temperature: the slow steps start at 40 °C NAND, and 89 % of the steps
-  at 55–60 °C are not slow. CPU clock: the P cores run at 4.33 GHz in the slow
-  steps and 4.32 GHz in the others. A process that uses CPU: in three runs
-  whose E cores drew 0.05 W, the slow steps drew the same 0.05 W and the P
-  cores were no busier. The prompt: seven runs of one setting read the same
-  bytes at every step; three have no slow step and four have them (step 9;
-  6–7; 6–7; 6, 13, 14). What these traces do not see is the storage path
-  itself (SSD controller, file system, page cache). The runs are kept and
-  marked.
+  4.5–4.9); 57 such steps over all traced runs. The cause is the SSD, see
+  "The steps with slow reads". The runs are kept and marked.
 - `*` Period runs before 12:05 used an earlier rule (first gap one period
   after the start; a natural wait of 200 ms restarted the period). Every-step
   runs are identical under both rules.
 - The 20 s hold and the 100–200 ms threshold are measured on this one M4 and
   this macOS.
-- Runs are 50 s to 4 min. Nothing here shows what an hour does.
+- Engine runs are 50 s to 4 min; the probe was also run for 20 minutes per arm
+  ("What holds the clock").
 - The budget section is two sessions; cells without a spread are one run.
   Two of the five uniform runs (124.3 and 113.2) are lock-in runs (M4 at
   854–988 MHz from its ninth step in the first). macOS media analysis was
@@ -326,5 +464,7 @@ On the fork branch [`gpu-idle-gap-data`](https://github.com/kangtegong/DeepInfer
 - `single/`: engine output and trace for each M4-alone run.
 - `pipe/`: both ranks' engine output and both Macs' traces for each two-Mac run; ids starting `m` or `n` are the budget runs (`study` in `runs.json`).
 - `sweep/untraced.json`: the `experiments.four_mac` cases, with per-step lines.
+- [`helper/`](https://github.com/kangtegong/DeepInfer-Mac/tree/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/helper): December 27, the probe, DeepSeek decode and the Qwen setting beside a second process or thread; `tables.py` prints `tables.md`, `ds_layers.py` runs the DeepSeek layers, the `d*.sh` files are the chains.
+- [`slow-reads/`](https://github.com/kangtegong/DeepInfer-Mac/tree/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/slow-reads): December 27, the read log of two engine runs, the model-free reader's runs and `tools/`; `make_tables.py` prints `tables.md`.
 
 Traces are gzip'd JSON lines; host names, addresses and home paths are replaced.
