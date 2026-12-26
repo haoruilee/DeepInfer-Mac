@@ -105,10 +105,26 @@ agree on all 10 tokens. With the option the 17 M1 runs at 0.15, 0.3, 0.6, 2 and 
 0.6, 2 and 4 GiB give one. The two Macs do not give each other's tokens in either mode (79–86 % equal), although each `gather_qmm` kernel gives the same bits on
 both for a fixed input (`checks/kernel_outputs.m1_vs_m4.json`): that difference comes from other operators.
 
-**DeepSeek** (no engine change here; no DeepSeek slab on these Macs). `MoE._experts_into` gives a prefill group one
+**DeepSeek** (no engine change here). `MoE._experts_into` gives a prefill group one
 sorted launch over `slab.proj(...)`, the whole slab, once it has 32 rows per expert. With 384 experts, top-6 and
 16-expert groups a `P`-token chunk gives a group `P / 4` pairs on average, so the launch is batched only while the slab
-has at most `P / 16` slots: 256 slots (4.75 GiB) for the default 4096-token chunk. The engine's own `_slab_ffn` on random
+has at most `P / 16` slots: 256 slots for the default 4096-token chunk.
+
+On the real weights (added Dec 27): layers 0–9 of DeepSeek-V4.1-Flash on the M4, engine at `cfabcb3`, one 4,096-token
+chunk of this repository's README and docs, Engram rows zero as in `scripts/decode_speed.py` ([deepseek/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gather-dispatch-data/paper/logs/qwen-gather-dispatch/deepseek/tables.md); `ds_prefill.py` there wraps
+`_slab_ffn` from outside the engine and can hand a launch its slot span or its slots gathered):
+
+| `--cache-gb` | slots per layer | pairs that miss the batched kernel | chunk as is, s | chunk with every launch batched, s |
+|---|---|---:|---|---|
+| 4 | 151 / 110 | 1.3 % of 238,477 | 24.4–25.6 | 24.2–25.7 |
+| 8 | 323 / 228 | 37.2 % of 239,773 | 27.6–30.8 | 24.6–25.6 |
+
+The larger cache is the slower one, although both read the same 46.7 GB of experts. By layer the miss share at 8 GiB is
+44–68 % in the five layers with 323 slots and 16–30 % in the five with 228, on either side of the 256 above. As is the
+logits of the two cache sizes differ in bits (same argmax); with every launch batched they are bit-identical. Batched,
+the chunk waits for the SSD for 12.1–12.6 of its 24–26 s.
+
+The engine's own `_slab_ffn` on random
 weights of the model's shapes (`bench_gather_dispatch.py --model deepseek --ffn`): 1024 pairs, 256 → 257 slots takes
 26.8 → 135.3 ms on the M4, against 25.2 ms with the 16 slots as a view and 31.0 ms with them gathered; 512 pairs,
 128 → 129 slots takes 13.1 → 68.5 ms on the M4 and 33.3 → 104.5 ms on the M1 (view 32.0, gathered 43.1).
