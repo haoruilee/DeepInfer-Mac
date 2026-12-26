@@ -79,6 +79,29 @@ def unpack(packed):
     return codes, scale, bias
 
 
+@lru_cache(maxsize=1)
+def _resize_kernel():
+    return mx.fast.metal_kernel(
+        name="qwen_resize_ragged_q8", input_names=["cache", "plan"], output_names=["out"],
+        ensure_row_contiguous=True, source="""
+            uint word = thread_position_in_grid.x;
+            uint head = thread_position_in_grid.y;
+            uint row = thread_position_in_grid.z;
+            uint src = plan[2 * row], valid = plan[2 * row + 1];
+            size_t heads = cache_shape[1], stride = size_t(cache_shape[2]) * cache_shape[3];
+            size_t dst = (row * heads + head) * threads_per_grid.x + word;
+            out[dst] = word < valid ? cache[(src * heads + head) * stride + word] : 0u;
+        """)
+
+
+def resize_ragged(cache, plan, cap):
+    """Copy committed Q8 words and zero the unused tail in the same pass."""
+    rows, heads, width = plan.shape[0], cache.shape[1], cache.shape[3]
+    return _resize_kernel()(
+        inputs=[cache, plan], grid=(cap * width, heads, rows), threadgroup=(256, 1, 1),
+        output_shapes=[(rows, heads, cap, width)], output_dtypes=[mx.uint32])[0]
+
+
 def _parts(length):
     return 1 if length <= 128 else 4 if length <= 512 else 8 if length <= 2048 else 16 if length <= 8192 else 32
 
