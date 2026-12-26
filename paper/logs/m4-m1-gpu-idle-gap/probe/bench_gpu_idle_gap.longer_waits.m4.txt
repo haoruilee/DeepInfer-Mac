@@ -1,0 +1,18 @@
+[gap-bench] GPU states (MHz): [0, 338, 618, 796, 928, 952, 1056, 1053, 1170, 1152, 1278, 1204, 1338, 1326, 1470, 1578]
+pattern        window       unit ms  duty | GPU MHz  top%   on   GPU W  max C  pressure
+io20+gap200    2-8 s         16.99  0.37 |  1535.0  95.4  0.508   5.27   49.8  0
+io20+gap200    after 25 s    17.01  0.37 |  1540.2  96.5  0.478   5.28   54.4  0
+io20+gap200    ms per unit, each second: 18 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 22 45 70 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17
+io40+gap200    2-8 s         17.23  0.26 |  1498.4  90.2   0.4   3.48   49.2  0
+io40+gap200    after 25 s    17.30  0.26 |  1494.4  89.2  0.408    3.5   52.2  0
+io40+gap200    ms per unit, each second: 18 17 17 18 17 17 18 17 17 18 17 17 18 17 17 18 17 17 26 59 76 17 17 17 18 17 17 18 17 17 18 17 17 18 17 17 18
+io8+gap200     2-8 s         16.95  0.58 |  1553.9  98.1  0.679   8.23   56.8  0
+io8+gap200     after 25 s    16.93  0.57 |  1553.8  98.1  0.676   8.36   63.1  0
+io8+gap200     ms per unit, each second: 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 20 38 55 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17
+io20+gap400    2-8 s         17.12  0.36 |  1512.3  93.9  0.485   5.15   55.7  0
+io20+gap400    after 25 s    17.12  0.37 |  1511.6  93.8  0.499   5.19   58.3  0
+io20+gap400    ms per unit, each second: 18 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17
+[gap-bench] io20+gap200: unit time x1.00 from seconds 2-8 to after second 25
+[gap-bench] io40+gap200: unit time x1.00 from seconds 2-8 to after second 25
+[gap-bench] io8+gap200: unit time x1.00 from seconds 2-8 to after second 25
+[gap-bench] io20+gap400: unit time x1.00 from seconds 2-8 to after second 25

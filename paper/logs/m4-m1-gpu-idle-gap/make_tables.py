@@ -127,6 +127,20 @@ def shipped_probe():
     print()
 
 
+def longer_waits_probe():
+    f = D / "probe" / "bench_gpu_idle_gap.longer_waits.m4.json"
+    if not f.exists():
+        return
+    print("### Longer waits with the gap (M4, 15:00, one run each, gap every 3 s)\n")
+    print("| pattern | duty | unit ms, 2–8 s | unit ms, after 25 s | GPU MHz, after 25 s | seconds with a unit over 25 ms |")
+    print("|---|---|---|---|---|---|")
+    for name, rec in json.loads(f.read_text())["patterns"].items():
+        a, b = rec["first"], rec["last"]
+        slow = ["%d" % round(x["since_s"]) for x in rec["rows"] if x["unit_ms"] > 25]
+        print("| `%s` | %.2f | %.1f | %.1f | %.0f | %s |" % (name, b["duty"], a["unit_ms"], b["unit_ms"], b["gpu_mhz"], ", ".join(slow) or "none"))
+    print()
+
+
 def single_rows():
     out = []
     for r in [x for x in RUNS if x["kind"] == "single"]:
@@ -227,41 +241,50 @@ def hold_table():
     print()
 
 
+def pipe_row(r):
+    """Engine record and trace statistics of one two-Mac run, per Mac."""
+    out = {"tok": None}
+    for rank, mac in ((0, "m4"), (1, "m1")):
+        lines = (D / "pipe" / f"{r['id']}.r{rank}.log").read_text().splitlines()
+        steps = [(float(m[1]), float(m[5]), float(m[6]), float(m[7]), float(m[8])) for m in (PIPE.match(l) for l in lines) if m]
+        rec = {}
+        for l in lines:
+            if " {" in l[:20] and '"stage_s"' in l:
+                rec = json.loads(l.split(" ", 1)[1])
+                out["tok"] = rec.get("tok_s_second_half", out["tok"])
+        samples, hz = load_soc(D / "pipe" / f"{r['id']}.{mac}.soc.jsonl.gz")
+        half = steps[len(steps) // 2:]
+        low = slow = 0
+        for t1, stage, _, gb, wait in steps:
+            one = soc_stats(samples, hz, t1 - stage, t1 + 0.13)
+            if one and one["mhz"] < 1200:
+                low += 1
+            elif one and gb / max(wait, 1e-6) < 3.6:
+                slow += 1
+        out[mac] = {"rec": rec, "soc": soc_stats(samples, hz, half[0][0] - half[0][1], half[-1][0]),
+                    "temp": soc_stats(samples, hz, steps[0][0] - steps[0][1], steps[-1][0])["temp"],
+                    "low": low, "slow": slow, "n": len(steps)}
+    return out
+
+
 def pipe_tables():
     print("## 3. M4 + M1 pipeline, traced (256 rows × 2 waves, 0.6 GiB slab per Mac, Wi-Fi)\n")
     print("The gap is set on the M4 only. tok/s, stage and idle are the engine's second-half means; the gap is not part of stage or idle.")
     print("`low clock` counts M4 stage steps whose on-time GPU clock was under 1200 MHz, over the whole run.")
-    print("`slow reads` counts M4 stage steps at 1200 MHz or more whose blocked-read rate fell under 3.6 GB/s (usual: 4.5–4.9).\n")
+    print("`slow reads` counts M4 stage steps at 1200 MHz or more whose blocked-read rate fell under 3.6 GB/s (usual: 4.5–4.9).")
+    print("`*` marks a period run made with the earlier period rule (see README).\n")
     print("| run | started | M4 / M1 layers | gap (M4) | steps | tok/s | M4 stage s | of which blocked on reads s | M4 idle s | M4 GPU MHz | M4 GPU W | low clock | slow reads | M1 stage s | M1 idle s | M1 GPU MHz | M1 top % | max °C M4 / M1 |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     summary = {}
-    for r in [x for x in RUNS if x["kind"] == "pipe"]:
-        cells, tok = [], None
-        for rank, mac in ((0, "m4"), (1, "m1")):
-            lines = (D / "pipe" / f"{r['id']}.r{rank}.log").read_text().splitlines()
-            steps = [(float(m[1]), float(m[5]), float(m[6]), float(m[7]), float(m[8])) for m in (PIPE.match(l) for l in lines) if m]
-            rec = {}
-            for l in lines:
-                if " {" in l[:20] and '"stage_s"' in l:
-                    rec = json.loads(l.split(" ", 1)[1])
-                    tok = rec.get("tok_s_second_half", tok)
-            samples, hz = load_soc(D / "pipe" / f"{r['id']}.{mac}.soc.jsonl.gz")
-            half = steps[len(steps) // 2:]
-            s = soc_stats(samples, hz, half[0][0] - half[0][1], half[-1][0])
-            whole = soc_stats(samples, hz, steps[0][0] - steps[0][1], steps[-1][0])
-            low = slow = 0
-            for t1, stage, _, gb, wait in steps:
-                one = soc_stats(samples, hz, t1 - stage, t1 + 0.13)
-                if one and one["mhz"] < 1200:
-                    low += 1
-                elif one and gb / max(wait, 1e-6) < 3.6:
-                    slow += 1
-            cells.append((rec["stage_s"], rec["idle_s"], s, whole["temp"], low, slow, len(steps), rec["ssd_wait_s"]))
-        (a, ai, sa, ta, low, slow, n, aw), (b, bi, sb, tb, _, _, _, _) = cells
+    for r in [x for x in RUNS if x["kind"] == "pipe" and not x.get("study")]:
+        row = pipe_row(r)
+        a, b, tok = row["m4"], row["m1"], row["tok"]
         k = r["m4_layers"]
         print("| `%s` | %s | %d / %d | %s | %d | %.1f | %.2f | %.2f | %.2f | %.0f | %.2f | %d/%d | %d/%d | %.2f | %.2f | %.0f | %.0f | %.0f / %.0f |" % (
-            r["id"], r["started"], k, 48 - k, gap_label(r), r["steps"], tok, a, aw, ai, sa["mhz"], sa["w"], low, n, slow, n, b, bi, sb["mhz"], sb["top"], ta, tb))
-        summary.setdefault((r["steps"], k, r["gap_ms"], r["every_s"], gap_label(r)), []).append((tok, sa["mhz"], slow))
+            r["id"], r["started"], k, 48 - k, gap_label(r), r["steps"], tok, a["rec"]["stage_s"], a["rec"]["ssd_wait_s"], a["rec"]["idle_s"],
+            a["soc"]["mhz"], a["soc"]["w"], a["low"], a["n"], a["slow"], a["n"], b["rec"]["stage_s"], b["rec"]["idle_s"],
+            b["soc"]["mhz"], b["soc"]["top"], a["temp"], b["temp"]))
+        summary.setdefault((r["steps"], k, r["gap_ms"], r["every_s"], gap_label(r)), []).append((tok, a["soc"]["mhz"], a["slow"]))
     print("\n### By length, split and setting\n")
     print("† marks a run with two or more slow-read steps.\n")
     print("| steps | M4 / M1 layers | gap (M4) | tok/s per run | M4 GPU MHz per run |")
@@ -296,13 +319,116 @@ def sweep_tables():
     print()
 
 
+def budget_tables():
+    runs = [x for x in RUNS if x["kind"] == "pipe" and x.get("study") == "budget"]
+    if not runs:
+        return
+    print("## 5. Per-node cache budgets on the M4 + M1 pair (`--cache-gb` per rank, the PR #17 schema)\n")
+    print("Same workload as section 3, one session. `hit` is the engine's slab hit rate, `GPU on` the share of the second half")
+    print("during which the GPU was powered. The gap, where set, is on the M4 only.\n")
+    print("| run | started | cache GiB M4 / M1 | M4 / M1 layers | gap (M4) | steps | tok/s | M4 stage s | M4 read wait s | M4 idle s | M4 hit | M4 GPU MHz | M4 GPU on | M4 GPU W | M1 stage s | M1 read wait s | M1 idle s | M1 hit | M1 GPU MHz | M1 GPU on | max °C M4 / M1 |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    by, own = {}, {"m4": {}, "m1": {}}
+    for r in runs:
+        row = pipe_row(r)
+        a, b, tok = row["m4"], row["m1"], row["tok"]
+        k, (c0, c1) = r["m4_layers"], r["cache_gib"]
+        print("| `%s` | %s | %g / %g | %d / %d | %s | %d | %.1f | %.2f | %.2f | %.2f | %.2f | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.0f | %.2f | %.0f / %.0f |" % (
+            r["id"], r["started"], c0, c1, k, 48 - k, gap_label(r), r["steps"], tok,
+            a["rec"]["stage_s"], a["rec"]["ssd_wait_s"], a["rec"]["idle_s"], a["rec"]["slab_hit_rate"], a["soc"]["mhz"], a["soc"]["on"], a["soc"]["w"],
+            b["rec"]["stage_s"], b["rec"]["ssd_wait_s"], b["rec"]["idle_s"], b["rec"]["slab_hit_rate"], b["soc"]["mhz"], b["soc"]["on"], a["temp"], b["temp"]))
+        label = "%d / %d%s%s" % (k, 48 - k, "" if not r["gap_ms"] else ", gap", "" if r["steps"] == 14 else ", %d steps" % r["steps"])
+        by.setdefault((c0, c1), []).append((r["steps"], r["gap_ms"], k, label, tok))
+        if not r["gap_ms"] and r["steps"] == 14:
+            for mac, x, c, n in (("m4", a, c0, k), ("m1", b, c1, 48 - k)):
+                own[mac].setdefault(c, []).append((n, 1e3 * x["rec"]["stage_s"] / n, 1e3 * x["rec"]["ssd_wait_s"] / n, x["soc"]["on"], x["soc"]["mhz"]))
+    print("\n### By budget\n")
+    print("| cache GiB M4 / M1 | total GiB | 29 / 19, no gap, 14 steps: tok/s | other runs: split and tok/s |")
+    print("|---|---|---|---|")
+    for (c0, c1), v in sorted(by.items(), key=lambda kv: (kv[0][0] + kv[0][1], -kv[0][0])):
+        base = [x[4] for x in v if x[0] == 14 and not x[1] and x[2] == 29]
+        rest = [x for x in v if not (x[0] == 14 and not x[1] and x[2] == 29)]
+        print("| %g / %g | %g | %s | %s |" % (c0, c1, round(c0 + c1, 2), ", ".join("%.1f" % t for t in base) or "–",
+                                           "; ".join("%s: %.1f" % (x[3], x[4]) for x in sorted(rest, key=lambda x: (x[0], x[2], x[1]))) or "–"))
+    print("\n### Stage time per layer against a Mac's own cache (no-gap, 14-step runs of this section)\n")
+    print("| Mac | own cache GiB | layers held | stage ms per layer | read wait ms per layer | stage minus read wait, ms per layer | GPU on | GPU MHz |")
+    print("|---|---|---|---|---|---|---|---|")
+    for mac, name in (("m4", "M4"), ("m1", "M1")):
+        for c in sorted(own[mac]):
+            v = sorted(own[mac][c])
+            print("| %s | %g | %s | %s | %s | %s | %s | %s |" % (
+                name, c, ", ".join("%d" % x[0] for x in v), ", ".join("%.1f" % x[1] for x in v), ", ".join("%.1f" % x[2] for x in v),
+                ", ".join("%.1f" % (x[1] - x[2]) for x in v), ", ".join("%.2f" % x[3] for x in v), ", ".join("%.0f" % x[4] for x in v)))
+    print()
+
+
+def planner_tables():
+    """Feed each no-gap 14-step run to the repository's next-start planner and compare its pick with what was measured there."""
+    import sys
+    sys.path.insert(0, str(D.parents[2]))
+    from deepinfer_mac import scaling as SC
+
+    cal = []        # (cache, m4_layers, tok/s, [rank records])
+    for r in RUNS:
+        if r["kind"] != "pipe" or r["gap_ms"] or r["steps"] != 14:
+            continue
+        recs = []
+        for rank in (0, 1):
+            for l in (D / "pipe" / f"{r['id']}.r{rank}.log").read_text().splitlines():
+                if " {" in l[:20] and '"stage_s"' in l:
+                    recs.append(json.loads(l.split(" ", 1)[1]))
+        cal.append((tuple(r["cache_gib"]), r["m4_layers"], recs[1]["tok_s_second_half"],
+                    [{"rank": x["rank"], "layers": x["stage_layers"], "stage_s": x["stage_s"], "ssd_wait_s": x["ssd_wait_s"],
+                      "GB_per_stage": x["ssd_gb_per_wave"], "steps": x["steps"], "waves": x["waves"]} for x in recs]))
+    for row in json.loads((D / "sweep" / "untraced.json").read_text()):
+        rk = row["ranks"]
+        if len(rk) != 2 or rk[0]["rows"] != 256 or row["case"] in ("qwen-affinity-on", "qwen-schedule-flexgen"):
+            continue
+        cal.append(((0.6, 0.6), int(rk[0]["layers"].split("-")[1]) + 1, rk[1]["tok_s_second_half"],
+                    [{"rank": x["rank"], "layers": x["layers"], "stage_s": x["stage_s"], "ssd_wait_s": x["ssd_wait_s"],
+                      "GB_per_stage": x["ssd_gb_per_wave"], "steps": 14, "waves": x["waves"]} for x in rk]))
+    measured = {}
+    for cache, k, tok, _ in cal:
+        measured.setdefault((cache, k), []).append(tok)
+
+    print("## 6. The next-start planner (`deepinfer_mac.scaling.plan_next_start_stages`, #28) on these runs\n")
+    print("Each no-gap 14-step run is given to the planner as its two rank records. `predicted` is the run's tok/s times")
+    print("the planner's own ratio of slowest stage before and after. `measured at the pick` lists every no-gap 14-step run")
+    print("at that split and budget.\n")
+    print("| cache GiB M4 / M1 | calibrated at | runs | tok/s there | planner picks | predicted tok/s | measured at the pick | measured mean against predicted |")
+    print("|---|---|---|---|---|---|---|---|")
+    same, rows = 0, {}
+    for cache, k, tok, recs in cal:
+        plan = SC.plan_next_start_stages(SC.extract_second_half_samples(recs))
+        p0, p1 = plan["calibration"]["node_profiles"]
+        same += abs(p0["comp_s_per_unit"] - p1["comp_s_per_unit"]) < 1e-12
+        pick = plan["stages"][0][1] - plan["stages"][0][0]
+        rows.setdefault((cache, k, pick), []).append((tok, tok * plan["baseline_slowest_s"] / plan["predicted_slowest_s"]))
+    for (cache, k, pick), v in sorted(rows.items(), key=lambda kv: (kv[0][0][0] + kv[0][0][1], -kv[0][0][0], kv[0][1], kv[0][2])):
+        got = measured.get((cache, pick), [])
+        toks, preds = [x[0] for x in v], [x[1] for x in v]
+        if pick == k:
+            pred, at, err = "stays", "–", "–"
+        else:
+            pred = "%.1f" % preds[0] if len(preds) == 1 else "%.1f–%.1f" % (min(preds), max(preds))
+            at = ", ".join("%.1f" % t for t in got) or "not measured"
+            err = "%+.1f %%" % (100 * (st.mean(got) / st.mean(preds) - 1)) if got else "–"
+        print("| %g / %g | %d / %d | %d | %s | %d / %d | %s | %s | %s |" % (
+            cache[0], cache[1], k, 48 - k, len(v), ", ".join("%.1f" % t for t in toks), pick, 48 - pick, pred, at, err))
+    print("\nIn %d of %d calibrations the planner's two node profiles carry the same `comp_s_per_unit`: the calibration divides each" % (same, len(cal)))
+    print("rank's compute time by its layers' relative weights, and those weights are that rank's own per-layer time over the mean.\n")
+
+
 if __name__ == "__main__":
     print("# Tables — GPU idle gap on a base M4 and a base M1\n")
     print("Generated by `make_tables.py` from the files in this folder.\n")
     probe_tables()
     probe_seconds()
     shipped_probe()
+    longer_waits_probe()
     single_tables()
     hold_table()
     pipe_tables()
     sweep_tables()
+    budget_tables()
+    planner_tables()

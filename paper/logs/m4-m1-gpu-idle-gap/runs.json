@@ -732,6 +732,465 @@
   "engine_m1": "cfabcb3"
  },
  {
+  "id": "m0a-c0.6-0.6-b29-gap0",
+  "kind": "pipe",
+  "started": "14:26:16",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m1-c4.0-0.6-b29-gap0",
+  "kind": "pipe",
+  "started": "14:27:28",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   4.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m1-c4.0-0.6-b33-gap0",
+  "kind": "pipe",
+  "started": "14:28:37",
+  "split": "0-32,33-47",
+  "m4_layers": 33,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   4.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m1-c4.0-0.6-b39-gap200-e3",
+  "kind": "pipe",
+  "started": "14:29:34",
+  "split": "0-38,39-47",
+  "m4_layers": 39,
+  "gap_ms": 200.0,
+  "every_s": 3.0,
+  "steps": 14,
+  "cache_gib": [
+   4.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m2-c0.6-4.0-b29-gap0",
+  "kind": "pipe",
+  "started": "14:30:33",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   4.0
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m2-c0.6-4.0-b30-gap0",
+  "kind": "pipe",
+  "started": "14:31:44",
+  "split": "0-29,30-47",
+  "m4_layers": 30,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   4.0
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m2-c0.6-4.0-b28-gap200-e3",
+  "kind": "pipe",
+  "started": "14:33:04",
+  "split": "0-27,28-47",
+  "m4_layers": 28,
+  "gap_ms": 200.0,
+  "every_s": 3.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   4.0
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m3-c0.9-0.3-b29-gap0",
+  "kind": "pipe",
+  "started": "14:34:17",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.9,
+   0.3
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m3-c0.9-0.3-b32-gap200-e3",
+  "kind": "pipe",
+  "started": "14:35:21",
+  "split": "0-31,32-47",
+  "m4_layers": 32,
+  "gap_ms": 200.0,
+  "every_s": 3.0,
+  "steps": 14,
+  "cache_gib": [
+   0.9,
+   0.3
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m4-c0.3-0.9-b29-gap0",
+  "kind": "pipe",
+  "started": "14:36:27",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.3,
+   0.9
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m4-c0.3-0.9-b28-gap0",
+  "kind": "pipe",
+  "started": "14:37:41",
+  "split": "0-27,28-47",
+  "m4_layers": 28,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.3,
+   0.9
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m4-c0.3-0.9-b29-gap200-e3",
+  "kind": "pipe",
+  "started": "14:38:55",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 200.0,
+  "every_s": 3.0,
+  "steps": 14,
+  "cache_gib": [
+   0.3,
+   0.9
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m5-c2.0-0.6-b29-gap0",
+  "kind": "pipe",
+  "started": "14:40:08",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   2.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m5-c2.0-0.6-b32-gap0",
+  "kind": "pipe",
+  "started": "14:41:15",
+  "split": "0-31,32-47",
+  "m4_layers": 32,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   2.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m5-c2.0-0.6-b34-gap200-e3",
+  "kind": "pipe",
+  "started": "14:42:16",
+  "split": "0-33,34-47",
+  "m4_layers": 34,
+  "gap_ms": 200.0,
+  "every_s": 3.0,
+  "steps": 14,
+  "cache_gib": [
+   2.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m6-c0.6-2.0-b29-gap0",
+  "kind": "pipe",
+  "started": "14:43:16",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   2.0
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m6-c0.6-2.0-b28-gap200-e3",
+  "kind": "pipe",
+  "started": "14:44:26",
+  "split": "0-27,28-47",
+  "m4_layers": 28,
+  "gap_ms": 200.0,
+  "every_s": 3.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   2.0
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "m0b-c0.6-0.6-b29-gap0",
+  "kind": "pipe",
+  "started": "14:45:41",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n1-c4.0-0.6-b35-gap0",
+  "kind": "pipe",
+  "started": "14:46:53",
+  "split": "0-34,35-47",
+  "m4_layers": 35,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   4.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n2-c0.6-0.3-b29-gap0",
+  "kind": "pipe",
+  "started": "14:47:45",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   0.3
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n3-c4.0-0.6-b36-gap0",
+  "kind": "pipe",
+  "started": "14:48:54",
+  "split": "0-35,36-47",
+  "m4_layers": 36,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   4.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n4-c0.6-0.15-b29-gap0",
+  "kind": "pipe",
+  "started": "14:49:44",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   0.15
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n5-c0.9-0.3-b29-gap0",
+  "kind": "pipe",
+  "started": "14:50:55",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.9,
+   0.3
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n6-c0.6-0.45-b29-gap0",
+  "kind": "pipe",
+  "started": "14:51:59",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   0.6,
+   0.45
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n7-c4.0-0.3-b34-gap0",
+  "kind": "pipe",
+  "started": "14:53:07",
+  "split": "0-33,34-47",
+  "m4_layers": 34,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 14,
+  "cache_gib": [
+   4.0,
+   0.3
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n8-c4.0-0.6-b35-gap0-long",
+  "kind": "pipe",
+  "started": "14:53:59",
+  "split": "0-34,35-47",
+  "m4_layers": 35,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 32,
+  "cache_gib": [
+   4.0,
+   0.6
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
+  "id": "n9-c0.9-0.3-b29-gap0-long",
+  "kind": "pipe",
+  "started": "14:55:42",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "gap_ms": 0.0,
+  "every_s": 0.0,
+  "steps": 32,
+  "cache_gib": [
+   0.9,
+   0.3
+  ],
+  "engine_m4": "cfabcb3 + this PR",
+  "engine_m1": "cfabcb3",
+  "study": "budget"
+ },
+ {
   "id": "f1.m1",
   "kind": "probe",
   "mac": "m1",
