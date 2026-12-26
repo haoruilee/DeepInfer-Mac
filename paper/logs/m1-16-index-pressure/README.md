@@ -11,7 +11,7 @@ expert cache the planner accepts (1.07 GiB). MLX's recommended working set on th
 
 Harness numbers are the median of 6 trials in ms, run 1 / run 2; run 2 has the arms in mirrored order.
 642 harness rows in all, every Top-512 equal to the capture. Items 7 to 9 add 354 rows with memory free
-(`chip-matrix/`), every output equal to its baseline's, and 100 rows on a base M4 (MacBook Pro Mac16,1, 24 GB,
+(`chip-matrix/`), every output equal to its baseline's, and 150 rows on a base M4 (MacBook Pro Mac16,1, 24 GB,
 macOS 15.7.9, MLX 0.33.0, December 27; `chip-matrix/m4/`). `tables.md`, the raw JSONL and the scripts cited
 below are on the fork branch
 [`index-pressure-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/index-pressure-data/paper/logs/m1-16-index-pressure).
@@ -384,7 +384,7 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
    The first pass is a block scorer that keeps maxima instead of scores. It reduces the heads on lanes 0–7 with
    the same two BF16 roundings, and that stage is again 34% of the pass and its roundings 23%, the shares of
    item 3. So on this chip `recompute` costs what `block` costs plus 43 ms of recompute. On the M4 `block` is
-   within 5% of `tiled`, and so is `recompute`.
+   within 5% of `tiled`, and `recompute` within 8%.
 
    `DEEPINFER_BLOCK_WIDE_REDUCE=1` now covers these two kernels as well (`chip-matrix/recompute*.jsonl`,
    the harness, run 1 / run 2, ms):
@@ -399,6 +399,20 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
    Every row returns the Top-512 of `tiled` and of the capture, and the peak does not change (0.05–0.08 GiB).
    With the option `recompute` is level with `block` + option (505 against 499 ms at 524K) for less than half
    its peak (81 against 196 MiB).
+
+   On a base M4 the stage is small (`chip-matrix/m4/stages-262144.jsonl`, 262K): the first pass takes 95.6 ms,
+   91.6 without the two roundings and 83.9 without the head reduction, so the reduction is 12% of the pass and
+   its roundings 4%, against 34% and 23% on the M1. The option there (`chip-matrix/m4/recompute*.jsonl`, the
+   harness, run 1 / run 2, ms):
+
+   | capture | `tiled` | `block` | `block` + option | `recompute` | `recompute` + option | change |
+   |---|---:|---:|---:|---:|---:|---:|
+   | 262K | 101 / 102 | 102 / 102 | 99.4 / 99.4 | 110 / 110 | 107 / 107 | -3% / -2% |
+   | 393K | 154 / 155 | 152 / 152 | 149 / 149 | 157 / 158 | 153 / 153 | -3% |
+   | 524K | 206 / 206 | 203 / 203 | 198 / 199 | 205 / 205 | 200 / 200 | -3% |
+   | 393K, 16 queries | 10.6 / 10.5 | 12.2 / 12.2 | 12.8 / 12.7 | 11.8 / 11.8 | 12.3 / 12.3 | +5% |
+
+   Same Top-512 in every row. As in `block`, the option gains 2–3% at 256 queries on the M4 and costs 5% at 16.
 
 ## Limits
 
@@ -415,8 +429,7 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
   rounding and IEEE half are faster.
 - Item 8 measures that the pragma alone removes the gap on a base M1 and changes nothing on a base M4. The
   code the Metal compiler emits for the unmarked loops was not read. M1 Pro, M1 Max, M2 and M3 are not
-  measured. The M4 ran with 4.2 GB of swap in use and a load average of 2.5–3.0 from system indexing.
-- The option in `recompute` (item 9) is timed on the M1 only.
+  measured. The M4 ran with 3.9–4.2 GB of swap in use and a load average of 1.0–3.0.
 - Item 7 is one layer's captures with memory free. The three kernels that need `MetalPerformancePrimitives.h`
   could not be built on this macOS, so their rows are empty.
 - In `stages/` the tile scorer's trials alternate between two levels with its place in the mix (`tables.md`
@@ -444,7 +457,8 @@ On the data branch, not in this PR:
 - `chip-matrix/`: items 7 and 8. `run1.jsonl` and `run2.jsonl` are the unmodified engine at `cfabcb3`,
   `fix1.jsonl` and `fix2.jsonl` the patched `flash_indexer_mlx.py` of this change (SHA-1 prefix `6611c8c6461e`),
   `probe-*.jsonl` the kernels alone, `victim.jsonl` the victim-cache replay, `tables.md` every table.
-  `m4/` is the two `fix` runs and the probe on a base M4 (`tools/chip-matrix-m4.sh`).
+  `m4/` is the two `fix` runs and the probe on a base M4 (`tools/chip-matrix-m4.sh`), and item 9's runs there
+  (`tools/chip-matrix-m4-recompute.sh`).
   `recompute*.jsonl` and `stages-*.jsonl` are item 9, with the patched file as it is now (SHA-1 prefix `c7b4d9a4289f`).
 - `tools/`: `block_stages.py` times the kernel's stages and its three callers, `index_modes.py` wraps the
   harness's `measure()` (held memory, extra modes, one JSON line per capture and mode), `index_parts.py`
