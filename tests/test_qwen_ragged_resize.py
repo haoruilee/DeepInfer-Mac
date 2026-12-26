@@ -80,6 +80,56 @@ def test_rebind_resizes_and_fills_arrivals(monkeypatch):
         assert mx.array_equal(before.v_cache[i], after.v_cache[i]).item()
 
 
+@pytest.mark.parametrize("keep_holes", [False, True])
+def test_ragged_growth_after_fragmentation(monkeypatch, keep_holes):
+    # Five runs at 75% occupancy. KEEP_HOLES may defer compaction until growth.
+    monkeypatch.setenv("DEEPINFER_Q8_KEEP_HOLES", str(int(keep_holes)))
+    a = SimpleNamespace(n_kv_heads=2, head_dim=128)
+    live = [i for i in range(16) if i not in {2, 5, 8, 11}]
+    lengths = [63 - i for i in live]
+    dense = list(range(len(live)))
+    resize = qwen.Q8.resize_ragged
+    calls = []
+
+    def counted(cache, plan, cap):
+        calls.append(cap)
+        return resize(cache, plan, cap)
+
+    monkeypatch.setattr(qwen.Q8, "resize_ragged", counted)
+
+    def grow(flag):
+        monkeypatch.setenv(FLAG, flag)
+        w = qwen.RollingKVState(a, 0, 1, kv_bits=8)
+        w.capacity, w.max_cap, w.slots = 16, 64, list(range(16))
+        shape = (16, a.n_kv_heads, 64, w.width)
+        # Distinct packed words, including dead rows and uncommitted tails.
+        w.k_cache[0] = mx.arange(1, int(np.prod(shape)) + 1, dtype=mx.uint32).reshape(shape)
+        w.v_cache[0] = w.k_cache[0] + 100000
+        assert w.rebind(live, lengths) == dense
+        assert w.slots == (live if keep_holes else dense)
+        bytes_per_token = 2 * a.n_kv_heads * w.width * w.dtype.size
+        first_copy = 0 if keep_holes else sum(lengths) * bytes_per_token
+        assert w.retained_copy_bytes == first_copy
+
+        # Write the last token that fits, then request the next cursor.
+        write = w.pos.write
+        w.k_cache[0][write] = 200001
+        w.v_cache[0][write] = 200002
+        w.advance()
+        assert w.pos.limit == 65
+        assert w.slots == dense and w.capacity == len(live) and w.max_cap == 128
+        assert w.positions.tolist() == [n + 1 for n in lengths]
+        assert w.retained_copy_bytes == first_copy + sum(n + 1 for n in lengths) * bytes_per_token
+        return w
+
+    off = grow("0")
+    assert not calls
+    on = grow("1")
+    assert calls == ([128, 128] if keep_holes else [64, 64, 128, 128])
+    assert mx.array_equal(off.k_cache[0], on.k_cache[0]).item()
+    assert mx.array_equal(off.v_cache[0], on.v_cache[0]).item()
+
+
 def test_moe_decode_after_ragged_growth(monkeypatch, tmp_path):
     root = tmp_path / "slab"
     convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path, is_moe=True), root)
@@ -91,6 +141,15 @@ def test_moe_decode_after_ragged_growth(monkeypatch, tmp_path):
         _, kvs, _ = qwen.prefill_stage_batch(model, model.embed(tokens), lengths, resident_slots=slots)
         live = [0, 1, 3, 5]
 
+        calls = []
+        resize = qwen.Q8.resize_ragged
+
+        def counted(cache, plan, cap):
+            calls.append(cap)
+            return resize(cache, plan, cap)
+
+        monkeypatch.setattr(qwen.Q8, "resize_ragged", counted)
+
         def decode(flag):
             monkeypatch.setenv(FLAG, flag)
             w = qwen.RollingKVState(model.a, model.lo, model.hi, kv_bits=8)
@@ -98,28 +157,28 @@ def test_moe_decode_after_ragged_growth(monkeypatch, tmp_path):
             w.rebind(live, [lengths[i] for i in live])
             assert w.slots == live and w.max_cap == 64
             ids = [12, 13, 14, 15]
-            outputs = []
-            for _ in range(40):
+            outputs, generated, growth = [], [], []
+            for step in range(1, 105):
+                old_cap = w.max_cap
                 h = qwen.step_stage_wave(model, w, model.embed(ids), resident_slots=slots)
+                if w.max_cap != old_cap:
+                    growth.append((step, old_cap, w.max_cap))
                 scores = model.head(mx.fast.rms_norm(h, model.norm, model.a.rms_norm_eps))
                 ids = mx.argmax(scores, axis=-1).tolist()
+                generated.append(ids)
                 outputs.append(np.asarray(scores.astype(mx.float32)).copy())
-            assert w.max_cap > 64 and w.retained_copy_bytes > 0
-            return np.stack(outputs)
+            assert growth == [(34, 64, 128), (98, 128, 192)]
+            assert w.retained_copy_bytes > 0
+            return np.stack(outputs), np.asarray(generated)
 
-        baseline = decode("0")
-        calls = []
-        resize = qwen.Q8.resize_ragged
-
-        def counted(*args):
-            calls.append(1)
-            return resize(*args)
-
-        monkeypatch.setattr(qwen.Q8, "resize_ragged", counted)
-        actual = decode("1")
-        assert len(calls) == 2 * (model.hi - model.lo)
+        baseline, baseline_ids = decode("0")
+        assert not calls
+        actual, actual_ids = decode("1")
+        per_growth = 2 * (model.hi - model.lo)
+        assert calls == [128] * per_growth + [192] * per_growth
+        assert actual_ids.shape == (104, len(live))
+        np.testing.assert_array_equal(actual_ids, baseline_ids)
         assert np.isfinite(actual).all()
         np.testing.assert_array_equal(actual.view(np.uint32), baseline.view(np.uint32))
-        np.testing.assert_array_equal(actual.argmax(-1), baseline.argmax(-1))
     finally:
         model.close()
