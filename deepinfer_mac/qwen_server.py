@@ -639,6 +639,10 @@ class RollingBatch:
             # short prompts in one sweep over the expert weights.
             full_width = 1 << (width - 1).bit_length()
             default_limit = min(self.streamed_prefill_limit, max(512, 32 * full_width))
+        elif width == 1 and not mixed and backend.kv_bits == 8:
+            # A lone prompt has no decode row to keep responsive, and every
+            # streamed chunk is one more sweep over the expert weights.
+            default_limit = self.streamed_prefill_limit
         else:
             default_limit = 256
         limit = backend.prefill_chunk or default_limit

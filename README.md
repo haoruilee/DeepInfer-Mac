@@ -526,7 +526,7 @@ Regenerate all figures from the published experiment records with `python script
 | Flag | Default | Effect |
 | :--- | :--- | :--- |
 | `--cache-gb` | DeepSeek: automatic; Qwen server: 4 GiB | Hard expert-slab budget; too-small budgets fail before allocation. For automatic DeepSeek sizing, use min(free RAM − dense − 4 GiB, RAM − dense − 9 GiB), floored at zero. Process RSS is measured separately. |
-| `--prefill-chunk N` | 4,096 (DeepSeek single request), 256 (Qwen single resident; wide workers adapt) | Wider chunks share more expert reads but use more temporary memory. See the [16K DeepSeek width and mHC replay](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt). |
+| `--prefill-chunk N` | 4,096 (DeepSeek single request), 256 (Qwen single resident; wide workers adapt), 2,048 (a lone streamed Qwen prompt with `--kv-bits 8`) | Wider chunks share more expert reads but use more temporary memory. See the [16K DeepSeek width and mHC replay](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt) and, for streamed Q8 prompts on a 16 GiB M1, the [prefill-chunk log](paper/logs/m1-16-q8-prefill-chunk/). |
 | `--packed-kv` | off, DeepSeek | Preserve original FP4 compressed KV codes; unpack only selected rows. |
 | `--paged-attention` | off, Qwen resident | Share full KV pages and grow private tails on demand. Requires resident greedy MoE. |
 | `--kv-bits 8` | 16 (BF16), Qwen MoE | Affine Q8 live contiguous decode cache with fused packed attention; choose this for memory-constrained greedy serving. |
