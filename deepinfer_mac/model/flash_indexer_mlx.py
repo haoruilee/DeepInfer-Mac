@@ -782,13 +782,13 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=1)
-def _m4_max_dense_kernel():
-    """PR #26 (wangruiping): 4 queries share a 32-key tile on Apple M4 Max; BF16 head order preserved."""
+@lru_cache(maxsize=2)
+def _dense32_kernel(register_loads: bool):
+    """PR #26 (wangruiping) shared 32-key tile, with optional M2 Pro fragment loads."""
     return mx.fast.metal_kernel(
-        name="flash_m4_max_dense32",
+        name="flash_m2_pro_dense32" if register_loads else "flash_m4_max_dense32",
         input_names=["q", "w", "k", "visible"], output_names=["out"],
-        header=_METAL_HEADER,
+        header=_METAL_HEADER + f"\n#define REGISTER_LOADS {int(register_loads)}\n",
         source="""
             uint row = thread_position_in_grid.x / 32;
             uint sg = thread_position_in_threadgroup.x / 32;
@@ -797,6 +797,15 @@ def _m4_max_dense_kernel():
             const device bfloat* qr = q + (size_t)row * 32 * 128;
             const device bfloat* kt = k + (size_t)col * 128;
             threadgroup float dots[4][32 * 32];
+            #if REGISTER_LOADS
+            // Apple 8x8 MMA fragment layout (also used by MLX Steel MMAFrag):
+            // a lane owns two successive columns; the key operand is transposed.
+            using Tile = simdgroup_float8x8;
+            uint x = ((lane & 8) >> 1) + 2 * (lane & 1);
+            uint y = ((lane & 16) >> 2) + ((lane >> 1) & 3);
+            #else
+            using Tile = simdgroup_bfloat8x8;
+            #endif
             simdgroup_float8x8 acc[4][4];
             #pragma clang loop unroll(full)
             for (int h = 0; h < 4; ++h) {
@@ -805,14 +814,25 @@ def _m4_max_dense_kernel():
             }
             #pragma clang loop unroll_count(2)
             for (int d = 0; d < 128; d += 8) {
-                simdgroup_bfloat8x8 b[4];
+                Tile b[4];
                 #pragma clang loop unroll(full)
-                for (int j = 0; j < 4; ++j)
+                for (int j = 0; j < 4; ++j) {
+                    #if REGISTER_LOADS
+                    b[j].thread_elements()[0] = float(kt[(j * 8 + x) * 128 + d + y]);
+                    b[j].thread_elements()[1] = float(kt[(j * 8 + x + 1) * 128 + d + y]);
+                    #else
                     simdgroup_load(b[j], kt + j * 8 * 128 + d, 128, ulong2(0, 0), true);
+                    #endif
+                }
                 #pragma clang loop unroll(full)
                 for (int h = 0; h < 4; ++h) {
-                    simdgroup_bfloat8x8 a;
+                    Tile a;
+                    #if REGISTER_LOADS
+                    a.thread_elements()[0] = float(qr[(h * 8 + y) * 128 + d + x]);
+                    a.thread_elements()[1] = float(qr[(h * 8 + y) * 128 + d + x + 1]);
+                    #else
                     simdgroup_load(a, qr + h * 8 * 128 + d, 128);
+                    #endif
                     #pragma clang loop unroll(full)
                     for (int j = 0; j < 4; ++j)
                         simdgroup_multiply_accumulate(acc[h][j], a, b[j], acc[h][j]);
@@ -837,15 +857,32 @@ def _m4_max_dense_kernel():
     )
 
 
-def _m4_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array) -> mx.array:
-    """PR #26: full-tile dense scorer where four queries share each 32-key tile."""
+def _dense32_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array, *, register_loads: bool) -> mx.array:
+    """Four queries share each 32-key tile. Both paths keep BF16 inputs and head rounding."""
     rows, n = len(q), len(keys)
     assert rows % 4 == 0 and n % 32 == 0
-    return _m4_max_dense_kernel()(
+    return _dense32_kernel(register_loads)(
         inputs=[q, w, keys, visible.astype(mx.int32)],
         grid=(rows * 32, n // 32, 1), threadgroup=(128, 1, 1),
         output_shapes=[(rows, n)], output_dtypes=[mx.bfloat16],
     )[0]
+
+
+def _m4_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array) -> mx.array:
+    return _dense32_scores(q, w, keys, visible, register_loads=False)
+
+
+def _dense32_mode(n: int) -> str | None:
+    m4 = os.environ.get("DEEPINFER_M4_MAX_DENSE") == "1" and n >= 32768
+    m2 = os.environ.get("DEEPINFER_M2_PRO_DENSE") == "1"
+    if not (m4 or m2) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        return None
+    chip = mx.device_info().get("device_name")
+    if m2 and chip == "Apple M2 Pro":
+        return "m2_pro_dense32"
+    if m4 and chip == "Apple M4 Max":
+        return "m4_max_dense32"
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -4009,8 +4046,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
@@ -4385,18 +4420,19 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("queued")
     elif (
-        # PR #26 (wangruiping): opt-in Apple M4 Max 4-query shared-tile dense scorer.
-        dense_mode == "auto" and os.environ.get("DEEPINFER_M4_MAX_DENSE") == "1"
-        and prescreen_mode == "0" and not (is_candidate_source or uses_candidates)
+        dense_mode == "auto" and prescreen_mode == "0"
+        and not (is_candidate_source or uses_candidates)
+        and 16384 <= T_s <= 262272 and T_s % 32 == 0
+        and (tile_mode := _dense32_mode(T_s))
         and topk == 512 and q.shape == (256, 32, 128) and w.shape == q.shape[:2]
-        and 32768 <= T_s <= 262272 and T_s % 32 == 0 and k_slab.shape[1:] == (128,)
-        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
-        and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M4 Max"
+        and k_slab.shape[1:] == (128,) and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
     ):
-        scores = _m4_max_dense_scores(q, w, k_slab, vis)
+        if tile_mode == "m2_pro_dense32":
+            scores = _dense32_scores(q, w, k_slab, vis, register_loads=True)
+        else:
+            scores = _m4_max_dense_scores(q, w, k_slab, vis)
         if profile is not None:
-            profile.setdefault("dense_mode", []).append("m4_max_dense32")
+            profile.setdefault("dense_mode", []).append(tile_mode)
     else:
         # PR #24: opt-in pair-wise tile evaluation for Apple M1 Pro long dense slabs.
         eval_pairs = (
