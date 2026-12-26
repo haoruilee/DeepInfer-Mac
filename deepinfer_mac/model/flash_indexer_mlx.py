@@ -650,9 +650,10 @@ def blocks_to_bool_mask(block_ids: mx.array, T: int, block: int = 8) -> mx.array
 
 
 def _wide_reduce() -> bool:
-    """Opt-in DEEPINFER_BLOCK_WIDE_REDUCE=1: `_score_blocks_kernel` computes the BF16-rounded head terms of a key block
-    on all 32 lanes of its SIMD group instead of 8, then adds them in the same order. Same operations, same bits.
-    On a base M1 that stage is a third of the kernel, and the scorer gets 17% faster (paper/logs/m1-16-index-pressure).
+    """Opt-in DEEPINFER_BLOCK_WIDE_REDUCE=1: `_score_blocks_kernel` and the two kernels of PR #20's `recompute`
+    compute the BF16-rounded head terms of a key block on all 32 lanes of their SIMD group instead of 8, then add
+    them in the same order. Same operations, same bits. On a base M1 that stage is a third of the block scorer,
+    which gets 17% faster (paper/logs/m1-16-index-pressure).
     """
     return os.environ.get("DEEPINFER_BLOCK_WIDE_REDUCE") == "1"
 
@@ -2777,8 +2778,8 @@ def _remap_prescreen_32_kernel():
     )
 
 
-@lru_cache(maxsize=2)
-def _score_max32_blocks_kernel(aligned=False):
+@lru_cache(maxsize=4)
+def _score_max32_blocks_kernel(aligned=False, wide=False):
     """Chip-agnostic PR #20 scorer: `simdgroup_bfloat8x8` -> 32-key block maxima ONLY (no `[R, T]` write!)."""
     src = """
         uint blk_group = threadgroup_position_in_grid.x / q_shape[0]; // 32 32-key blocks? No: 8 groups * 4 sgs = 32 32-key blocks (1024 keys)!
@@ -2867,11 +2868,27 @@ def _score_max32_blocks_kernel(aligned=False):
                 simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
                 simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
                 simdgroup_barrier(mem_flags::mem_threadgroup);
+                #if WIDE
+                {   // as in `_score_blocks_kernel`: each lane rounds 8 of the tile's 256 head terms, in place
+                    uint key8 = lane & 7u;
+                    uint h0 = (lane >> 3) * 8u;
+                    for (uint j = 0; j < 8; j++) {
+                        uint idx = (h0 + j) * 8u + key8;
+                        float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][idx]));
+                        dots_sh[sg][idx] = static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h0 + j]));
+                    }
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                #endif
                 if (lane < 8 && (k_base + (int)lane) < vis) {
                     float sum_acc = 0.0f;
                     for (int h = 0; h < 32; h++) {
+                        #if WIDE
+                        sum_acc += dots_sh[sg][h * 8 + lane];
+                        #else
                         float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
                         sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                        #endif
                     }
                     ushort mk = bf16_to_monotone_key(as_type<ushort>(static_cast<bfloat>(sum_acc)));
                     if (mk > best_mk) best_mk = mk;
@@ -2886,16 +2903,16 @@ def _score_max32_blocks_kernel(aligned=False):
         }
     """
     return mx.fast.metal_kernel(
-        name=f"flash_score_max32_{int(aligned)}",
+        name=f"flash_score_max32_{int(aligned)}{'_wide' if wide else ''}",
         input_names=["q", "w", "k", "visible"],
         output_names=["maxima"],
-        header=f"#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        header=f"#define ALIGNED {int(aligned)}\n#define WIDE {int(wide)}\n" + _METAL_HEADER,
         source=src,
     )
 
 
-@lru_cache(maxsize=2)
-def _refine_prescreen_32_kernel(aligned=False):
+@lru_cache(maxsize=4)
+def _refine_prescreen_32_kernel(aligned=False, wide=False):
     """Recompute exact BF16 scores for reserved [0..511] + up to 512 selected 32-key blocks ([R, 16896])."""
     src = """
         uint b = threadgroup_position_in_grid.x; // 0..527 (32-key block slot)
@@ -2977,6 +2994,18 @@ def _refine_prescreen_32_kernel(aligned=False):
         simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
         simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
         simdgroup_barrier(mem_flags::mem_threadgroup);
+        #if WIDE
+        {
+            uint key8 = lane & 7u;
+            uint h0 = (lane >> 3) * 8u;
+            for (uint j = 0; j < 8; j++) {
+                uint idx = (h0 + j) * 8u + key8;
+                float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][idx]));
+                dots_sh[sg][idx] = static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h0 + j]));
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        #endif
         if (lane < 8) {
             int pos = k_base + (int)lane;
             if (pos >= vis) {
@@ -2984,18 +3013,22 @@ def _refine_prescreen_32_kernel(aligned=False):
             } else {
                 float sum_acc = 0.0f;
                 for (int h = 0; h < 32; h++) {
+                    #if WIDE
+                    sum_acc += dots_sh[sg][h * 8 + lane];
+                    #else
                     float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
                     sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                    #endif
                 }
                 small[out_base + sg * 8 + lane] = static_cast<bfloat>(sum_acc);
             }
         }
     """
     return mx.fast.metal_kernel(
-        name=f"flash_refine_prescreen32_{int(aligned)}",
+        name=f"flash_refine_prescreen32_{int(aligned)}{'_wide' if wide else ''}",
         input_names=["q", "w", "k", "visible", "ids"],
         output_names=["small"],
-        header=f"#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        header=f"#define ALIGNED {int(aligned)}\n#define WIDE {int(wide)}\n" + _METAL_HEADER,
         source=src,
     )
 
@@ -3050,7 +3083,8 @@ def block_prescreen_recompute_topk(
     groups = (nb + 31) // 32
     vis32 = vis.astype(mx.int32)
     aligned = (T % 8 == 0)
-    maxima = _score_max32_blocks_kernel(aligned=aligned)(
+    wide = _wide_reduce()
+    maxima = _score_max32_blocks_kernel(aligned=aligned, wide=wide)(
         inputs=[q, w, k_slab, vis32],
         grid=(groups * R * 128, 1, 1),
         threadgroup=(128, 1, 1),
@@ -3058,7 +3092,7 @@ def block_prescreen_recompute_topk(
         output_dtypes=[mx.bfloat16],
     )[0]
     ids = radix_topk_sorted(maxima, mx.full((R,), nb, mx.int32), 512)
-    small = _refine_prescreen_32_kernel(aligned=aligned)(
+    small = _refine_prescreen_32_kernel(aligned=aligned, wide=wide)(
         inputs=[q, w, k_slab, vis32, ids],
         grid=(528 * 128, R, 1),
         threadgroup=(128, 1, 1),

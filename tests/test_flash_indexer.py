@@ -1638,3 +1638,51 @@ def test_simd_unroll_is_bit_identical_and_off_by_default(monkeypatch):
     assert all(mx.array_equal(a, b).item() for a, b in zip(got, ref))
     # Without the option the kernels are built from the source as it was: the marker expands to nothing.
     assert flash._UNROLL4[0] == "#define UNROLL4\n" and "unroll(full)" in flash._UNROLL4[1]
+
+
+def test_block_wide_reduce_recompute_is_bit_identical(monkeypatch):
+    """DEEPINFER_BLOCK_WIDE_REDUCE=1 in PR #20's `recompute`: its two kernels round on all 32 lanes and return the same bits."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(1227)
+    rows = 6
+    q = mx.array(rng.standard_normal((rows, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((rows, 32), dtype=np.float32)).astype(mx.bfloat16)   # negative weights too
+    for keys in (17024, 17003):   # more than 16,896: a multiple of 32, and a tail tile
+        k_np = rng.standard_normal((keys, 128), dtype=np.float32) * 4
+        k_np[600:640] = k_np[100:140]       # equal keys in other blocks
+        k_np[10000:10040] = k_np[100:140]
+        k = mx.array(k_np).astype(mx.bfloat16)
+        visible = mx.array([keys, keys - 5, 513, 512, 31, 0], mx.int32)
+        nb, aligned = (keys + 31) // 32, keys % 8 == 0
+
+        def maxima(wide):
+            return flash._score_max32_blocks_kernel(aligned=aligned, wide=wide)(
+                inputs=[q, w, k, visible], grid=((nb + 31) // 32 * rows * 128, 1, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, nb)], output_dtypes=[mx.bfloat16])[0]
+
+        ref = maxima(False)
+        assert mx.array_equal(maxima(True).view(mx.uint16), ref.view(mx.uint16)).item()
+        ids = flash.radix_topk_sorted(ref, mx.full((rows,), nb, mx.int32), 512)
+
+        def refined(wide):
+            return flash._refine_prescreen_32_kernel(aligned=aligned, wide=wide)(
+                inputs=[q, w, k, visible, ids], grid=(528 * 128, rows, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, 16896)], output_dtypes=[mx.bfloat16])[0]
+
+        assert mx.array_equal(refined(True).view(mx.uint16), refined(False).view(mx.uint16)).item()
+
+        # The whole path: the option reaches both kernels, and the Top-512 is the dense one either way.
+        built = []
+        real_max, real_refine = flash._score_max32_blocks_kernel, flash._refine_prescreen_32_kernel
+        monkeypatch.setattr(flash, "_score_max32_blocks_kernel", lambda **kw: built.append(kw.get("wide", False)) or real_max(**kw))
+        monkeypatch.setattr(flash, "_refine_prescreen_32_kernel", lambda **kw: built.append(kw.get("wide", False)) or real_refine(**kw))
+        dense = flash.radix_topk_sorted(flash._dense_slc_scores(q, w, k), visible, 512, pad_to=512)
+        monkeypatch.delenv("DEEPINFER_BLOCK_WIDE_REDUCE", raising=False)
+        off = flash.block_prescreen_recompute_topk(q, w, visible, k, 512)
+        monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", "1")
+        on = flash.block_prescreen_recompute_topk(q, w, visible, k, 512)
+        assert built == [False, False, True, True]
+        assert mx.array_equal(off, dense).item() and mx.array_equal(on, dense).item()
+        monkeypatch.setattr(flash, "_score_max32_blocks_kernel", real_max)
+        monkeypatch.setattr(flash, "_refine_prescreen_32_kernel", real_refine)
