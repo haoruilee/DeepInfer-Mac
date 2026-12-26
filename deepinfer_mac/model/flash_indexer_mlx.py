@@ -657,6 +657,19 @@ def _wide_reduce() -> bool:
     return os.environ.get("DEEPINFER_BLOCK_WIDE_REDUCE") == "1"
 
 
+def _simd_unroll() -> bool:
+    """Opt-in DEEPINFER_SIMD_UNROLL=1: the L20 block-maxima kernel and PR #27's four-block scorer mark their loops over
+    the 4x4 array of SIMD-group accumulators `#pragma clang loop unroll(full)`, as `_m4_max_dense_kernel` does.
+    Same operations in the same order, same bits. Unmarked, both kernels run about 20 times slower on a base M1
+    (paper/logs/m1-16-index-pressure).
+    """
+    return os.environ.get("DEEPINFER_SIMD_UNROLL") == "1"
+
+
+# `UNROLL4` stands before every loop of four in those two kernels: nothing by default, the pragma with the option.
+_UNROLL4 = ("#define UNROLL4\n", '#define UNROLL4 _Pragma("clang loop unroll(full)")\n')
+
+
 @lru_cache(maxsize=8)
 def _score_blocks_kernel(dense=False, aligned=False, wide=False):
     src = """
@@ -875,8 +888,8 @@ def _m4_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.a
     )[0]
 
 
-@lru_cache(maxsize=1)
-def _l20_block_scores_kernel():
+@lru_cache(maxsize=2)
+def _l20_block_scores_kernel(unroll: bool = False):
     """xieshubin2020 (Issue #12): 4 SIMD groups share a 32-key tile, storing only 8-key maxima."""
     src = """
         uint lane = thread_index_in_simdgroup;
@@ -893,22 +906,22 @@ def _l20_block_scores_kernel():
         }
 
         simdgroup_float8x8 acc[4][4];
-        for (uint i = 0; i < 4; ++i)
-            for (uint j = 0; j < 4; ++j)
+        UNROLL4 for (uint i = 0; i < 4; ++i)
+            UNROLL4 for (uint j = 0; j < 4; ++j)
                 acc[i][j] = simdgroup_float8x8(0.0f);
         for (uint d = 0; d < 128; d += 8) {
             simdgroup_bfloat8x8 ks[4];
-            for (uint j = 0; j < 4; ++j)
+            UNROLL4 for (uint j = 0; j < 4; ++j)
                 simdgroup_load(ks[j], keys + (size_t)(start + j * 8) * 128 + d, 128, ulong2(0), true);
-            for (uint i = 0; i < 4; ++i) {
+            UNROLL4 for (uint i = 0; i < 4; ++i) {
                 simdgroup_bfloat8x8 qs;
                 simdgroup_load(qs, q + (size_t)(r * 32 + i * 8) * 128 + d, 128);
-                for (uint j = 0; j < 4; ++j)
+                UNROLL4 for (uint j = 0; j < 4; ++j)
                     simdgroup_multiply_accumulate(acc[i][j], qs, ks[j], acc[i][j]);
             }
         }
-        for (uint i = 0; i < 4; ++i)
-            for (uint j = 0; j < 4; ++j)
+        UNROLL4 for (uint i = 0; i < 4; ++i)
+            UNROLL4 for (uint j = 0; j < 4; ++j)
                 simdgroup_store(acc[i][j], dots[sg] + i * 256 + j * 8, 32);
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -932,8 +945,8 @@ def _l20_block_scores_kernel():
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_l20_block_scores", input_names=["q", "w", "keys", "visible"],
-        output_names=["out"], header=_METAL_HEADER, source=src,
+        name="flash_l20_block_scores" + "_unrolled" * unroll, input_names=["q", "w", "keys", "visible"],
+        output_names=["out"], header=_UNROLL4[unroll] + _METAL_HEADER, source=src,
     )
 
 
@@ -948,7 +961,7 @@ def _l20_block_first(
     """
     rows, nb = len(q), len(keys) // 8
     vis = vis.astype(mx.int32)
-    maxima = _l20_block_scores_kernel()(
+    maxima = _l20_block_scores_kernel(_simd_unroll())(
         inputs=[q, w, keys, vis], grid=(((rows + 3) // 4) * 128, nb // 4, 1), threadgroup=(128, 1, 1),
         output_shapes=[(rows, nb)], output_dtypes=[mx.bfloat16],
     )[0]
@@ -956,41 +969,41 @@ def _l20_block_first(
     return score_candidate_blocks_topk(q, w, keys, blocks, vis, topk), blocks
 
 
-@lru_cache(maxsize=1)
-def _gather_four_blocks_kernel():
+@lru_cache(maxsize=2)
+def _gather_four_blocks_kernel(unroll: bool = False):
     """PR #27 (Neutize): score four independent 8-key blocks with one SIMD group and 4 KiB scratch."""
     return mx.fast.metal_kernel(
-        name="flash_gather_four_blocks",
+        name="flash_gather_four_blocks" + "_unrolled" * unroll,
         input_names=["q", "w", "k", "blocks", "visible"],
         output_names=["out"],
-        header=_METAL_HEADER,
+        header=_UNROLL4[unroll] + _METAL_HEADER,
         source="""
             uint r = threadgroup_position_in_grid.y;
             uint lane = thread_position_in_threadgroup.x;
             uint base = r * blocks_shape[1] + threadgroup_position_in_grid.x * 4;
             uint nblocks = k_shape[0] / 8;
             uint ids[4];
-            for (int j = 0; j < 4; j++) ids[j] = uint(blocks[base + j]);
+            UNROLL4 for (int j = 0; j < 4; j++) ids[j] = uint(blocks[base + j]);
 
             const device bfloat* query = q + (size_t)r * 32 * 128;
             simdgroup_float8x8 dots[4][4];
-            for (int h = 0; h < 4; h++)
-                for (int j = 0; j < 4; j++) dots[h][j] = simdgroup_float8x8(0.0f);
+            UNROLL4 for (int h = 0; h < 4; h++)
+                UNROLL4 for (int j = 0; j < 4; j++) dots[h][j] = simdgroup_float8x8(0.0f);
             for (int d = 0; d < 128; d += 8) {
                 simdgroup_bfloat8x8 heads[4], keys;
-                for (int h = 0; h < 4; h++)
+                UNROLL4 for (int h = 0; h < 4; h++)
                     simdgroup_load(heads[h], query + h * 8 * 128 + d, 128);
-                for (int j = 0; j < 4; j++) {
+                UNROLL4 for (int j = 0; j < 4; j++) {
                     uint block = ids[j] < nblocks ? ids[j] : 0;
                     simdgroup_load(keys, k + (size_t)block * 8 * 128 + d, 128, ulong2(0, 0), true);
-                    for (int h = 0; h < 4; h++)
+                    UNROLL4 for (int h = 0; h < 4; h++)
                         simdgroup_multiply_accumulate(dots[h][j], heads[h], keys, dots[h][j]);
                 }
             }
 
             threadgroup float tile[32 * 32];
-            for (int h = 0; h < 4; h++)
-                for (int j = 0; j < 4; j++)
+            UNROLL4 for (int h = 0; h < 4; h++)
+                UNROLL4 for (int j = 0; j < 4; j++)
                     simdgroup_store(dots[h][j], tile + h * 8 * 32 + j * 8, 32);
             simdgroup_barrier(mem_flags::mem_threadgroup);
             uint block = ids[lane / 8];
@@ -1019,7 +1032,7 @@ def _gathered_scores(q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, vi
         and mx.device_info().get("device_name") == "Apple M4 Pro"
     )
     if four_blocks:
-        kernel = _gather_four_blocks_kernel()
+        kernel = _gather_four_blocks_kernel(_simd_unroll())
         width, threads = NB * 8, 32
     else:
         kernel = _score_blocks_kernel(aligned=len(k) % 8 == 0, wide=_wide_reduce())

@@ -1591,3 +1591,50 @@ def test_block_wide_reduce_dispatch(monkeypatch):
     wide_on, got = run()
     assert wide_on == [True, True, True]
     assert all(mx.array_equal(a, b).item() for a, b in zip(got, ref))
+
+
+def test_simd_unroll_is_bit_identical_and_off_by_default(monkeypatch):
+    """DEEPINFER_SIMD_UNROLL=1: the two kernels that loop over 16 SIMD-group accumulators return the same bits."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal is required for these kernels")
+    rng = np.random.default_rng(1226)
+    rows, n = 16, 32768
+
+    def bf(*shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w, k = bf(rows, 32, 128), bf(rows, 32), bf(n, 128)
+    vis = mx.array([0, 1, 7, 8, 9, 511, 512, 513, 16383, 16384, 16385, n - 9, n - 8, n - 7, n - 1, n], dtype=mx.int32)
+    ids = np.empty((rows, 2048), dtype=np.int32)
+    for row in ids:
+        row[:] = np.sort(rng.choice(n // 8, 2048, replace=False))
+    ids[4, 3:] = -1
+    cand = mx.array(ids)
+    built = {"l20": [], "four": []}
+    real_l20, real_four = flash._l20_block_scores_kernel, flash._gather_four_blocks_kernel
+    monkeypatch.setattr(flash, "_l20_block_scores_kernel", lambda unroll=False: built["l20"].append(unroll) or real_l20(unroll))
+    monkeypatch.setattr(flash, "_gather_four_blocks_kernel", lambda unroll=False: built["four"].append(unroll) or real_four(unroll))
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})   # PR #27's kernel on any chip
+    monkeypatch.setenv("DEEPINFER_M4_PRO_GATHER", "1")
+
+    def run():
+        for calls in built.values():
+            calls.clear()
+        tokens, blocks = flash._l20_block_first(q, w, vis, k)
+        scores = flash._gathered_scores(q, w, k, cand, vis)
+        mx.eval(tokens, blocks, scores)
+        return dict(built), (tokens, blocks, scores.view(mx.uint16))
+
+    monkeypatch.delenv("DEEPINFER_SIMD_UNROLL", raising=False)
+    off, ref = run()
+    assert off == {"l20": [False], "four": [False, False]}   # block-first scores its candidates with the same kernel
+    monkeypatch.setenv("DEEPINFER_SIMD_UNROLL", "0")
+    assert run()[0] == off
+    monkeypatch.setenv("DEEPINFER_SIMD_UNROLL", "1")
+    on, got = run()
+    assert on == {"l20": [True], "four": [True, True]}
+    assert all(mx.array_equal(a, b).item() for a, b in zip(got, ref))
+    # Without the option the kernels are built from the source as it was: the marker expands to nothing.
+    assert flash._UNROLL4[0] == "#define UNROLL4\n" and "unroll(full)" in flash._UNROLL4[1]
