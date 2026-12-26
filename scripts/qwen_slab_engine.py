@@ -35,6 +35,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from deepinfer_mac import batch as BT  # noqa: E402
+from deepinfer_mac import cpu_warm  # noqa: E402
 from deepinfer_mac import format as F  # noqa: E402
 from deepinfer_mac import pipeline as PL  # noqa: E402
 from deepinfer_mac import scaling as SC  # noqa: E402
@@ -1409,6 +1410,7 @@ class QwenSlabLayer:
         self.prefill_slots = None
         self.forecast = _ActivationForecast()
         self.forecast_scales = {}
+        self.keep_warm = None  # set by QwenSlabModel when DEEPINFER_KEEP_WARM=1
 
     def route(self, h: mx.array) -> tuple[mx.array, mx.array]:
         assert self.gate is not None
@@ -1496,6 +1498,7 @@ class QwenSlabLayer:
         transport: _RouteTransport | None = None,
         far_layer: "QwenSlabLayer | None" = None,
     ) -> tuple[mx.array, np.ndarray | None]:
+        to_host = np.array if self.keep_warm is None else self.keep_warm.array
         if not self.a.is_moe:
             # 100% Dense SwiGLU FFN: `(E, k) = (1, 1)` record `e = 0` streamed through ExpertStore or mmap.
             if last_ids is not None:
@@ -1536,14 +1539,14 @@ class QwenSlabLayer:
                    if far_layer is not None else None)
             mx.async_eval(idx, w, forecast, *([far] if far is not None else []))
             width = min(activation_width, next_layer.readahead, self.a.top_k)
-            scores = np.array(forecast)[0]
+            scores = to_host(forecast)[0]
             if activation_adaptive:
                 rank, protect_next = next_layer.forecast.propose(scores, self.a.top_k, width)
             else:
                 rank = np.argsort(-scores, kind="stable")[:width].tolist()
             lookahead = (next_layer.key, rank)
             if far is not None:
-                scores = np.array(far)[0]
+                scores = to_host(far)[0]
                 order = np.argsort(-scores, kind="stable")
                 spread = max(float(scores[order[0]] - scores[order[min(15, len(order)-1)]]), 1e-6)
                 cutoff = scores[order[self.a.top_k]] if self.a.top_k < len(order) else scores[order[-1]]
@@ -1556,7 +1559,7 @@ class QwenSlabLayer:
             mx.async_eval(idx, w)
             next_layer.issue_readahead(next_ids)
             early, next_layer = next_layer, None
-        idx_np = np.array(idx).astype(np.int64)
+        idx_np = to_host(idx).astype(np.int64)
         flat_e = idx_np.reshape(-1)
         if transport is not None:
             transport.observe(self.key, actual_logits)
@@ -1784,6 +1787,10 @@ class QwenSlabModel:
                 self.layers[i].attn.q_norm,
                 self.layers[i].attn.k_norm,
             )
+        # A streamed layer waits for Metal before it can pick expert rows; see deepinfer_mac/cpu_warm.py.
+        self.keep_warm = cpu_warm.from_env(self.root / "experts" / f"L{hi - 1:02d}.bin")
+        for layer in self.layers.values():
+            layer.keep_warm = self.keep_warm
 
     def resident_slot_table(self) -> dict[int, mx.array]:
         """Bind physical slots for a greedy request only when no expert can be evicted.
@@ -1811,6 +1818,8 @@ class QwenSlabModel:
         return table
 
     def close(self) -> None:
+        if self.keep_warm is not None:
+            self.keep_warm.close()
         self.store.close()
 
 
