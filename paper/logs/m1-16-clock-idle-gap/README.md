@@ -2,7 +2,7 @@
 
 MacBook Pro M1 (MacBookPro17,1), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3` plus the keep-warm
 patch, Qwen3-30B-A3B slab (48 layers × 128 experts), AC power and lid open in every run.
-December 25 and 26, 2026. One machine. The tables (`tables.md`), the raw JSONL and the probes and scripts cited
+December 25 to 27, 2026. One M1; the model-free check was also run on a base M4. The tables (`tables.md`), the raw JSONL and the probes and scripts cited
 below are on the fork branch [`keep-warm-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/keep-warm-data/paper/logs/m1-16-clock-idle-gap).
 
 ## Finding
@@ -108,6 +108,31 @@ Grid `ssh-grid`: launched from launchd, helper: none.
 
 The slowdown on E cores ranges from 3.3 to 7.0 across runs because the E cores' own clock does: 0.97 GHz
 in the runs that show ×6.9 and 2.06 GHz in the runs that show ×3.3 (`e_ghz` in each JSON row).
+
+### The same check on a base M4
+
+MacBook Pro M4 (Mac16,1, 4P+6E), 24 GB, macOS 15.7.9, AC power, December 27. Two runs with no helper and one
+with `--tick 50` between them (`probe/m4/`). The Mac was in use (a remote-desktop session and the usual apps,
+load average 2.0 to 3.0, 3.0 GB of swap in use). The script was started from a desktop app and its main thread ran
+at user-interactive QoS (0x21). The sleep overshoots by different amounts from run to run, so each cell is given
+with its own idle time.
+
+| sleep asked, µs | no helper, run 1: idle µs | no helper, run 1 | no helper, run 2: idle µs | no helper, run 2 | 50 µs helper: idle µs | 50 µs helper |
+|---:|---:|---|---:|---|---:|---|
+| 0 | 0 | 4.03 GHz, ×1.00 | 0 | 4.02 GHz, ×1.00 | 0 | 4.01 GHz, ×1.00 |
+| 100 | 156 | 4.06 GHz, ×0.99 | 131 | 4.02 GHz, ×1.00 | 132 | 3.98 GHz, ×1.02 |
+| 150 | 232 | 2.74 GHz, 90% on P, ×1.55 | 194 | 4.02 GHz, ×1.00 | 193 | 3.98 GHz, ×1.01 |
+| 200 | 310 | 3.34 GHz, 6% on P, ×3.45 | 259 | 2.67 GHz, 51% on P, ×2.03 | 233 | 4.10 GHz, ×0.98 |
+| 300 | 465 | E cores, ×4.33 | 385 | 2.44 GHz, 19% on P, ×3.10 | 345 | 4.15 GHz, 98% on P, ×0.99 |
+| 400 | 530 | E cores, ×4.03 | 511 | E cores, ×4.37 | 435 | 4.23 GHz, ×0.95 |
+| 1000 | 1261 | 3.05 GHz, 13% on P, ×3.43 | 1262 | E cores, ×4.77 | 1046 | 4.29 GHz, ×0.93 |
+| 5000 | 6119 | E cores, ×4.58 | 6126 | E cores, ×5.40 | 5259 | 4.24 GHz, ×0.95 |
+| 20000 | 23167 | E cores, ×4.69 | 23502 | E cores, ×5.51 | 21157 | 4.30 GHz, ×0.94 |
+
+The threshold is where the M1's is. Up to 0.19 ms of idle per cycle the work runs at 4.0 GHz. At 0.23 to 0.26 ms
+it runs at 2.7 GHz and takes 1.55 to 2.03 times as long. From 0.31 ms on, 81 to 100% of it runs on E cores and it
+takes 3.1 to 5.5 times as long. With the helper it runs at 3.94 to 4.32 GHz at every sleep length. `tables.md` has
+all 14 sleep lengths.
 
 ## With the model
 
@@ -260,6 +285,29 @@ The first session with the shipped driver, when the helper still slept 50 µs (`
 
 distinct output token sequences per prompt: {'code': 1, 'explain': 1, 'story': 1, 'zh': 1}
 
+### What the helper costs in power
+
+Two passes in mirrored order at a 9 GiB cache (unset, `tick`, `read`, then `read`, `tick`, unset), 300 s per
+arm after a fill round of the six prompts, 256 tokens per request, board power from the PMU's one-minute
+means (`power/`). macOS media analysis and Spotlight indexing ran on this Mac throughout: 0.6 to 1.0 cores at
+the arm boundaries of pass 1, and 1.6 cores between the `tick` and unset arms of pass 2.
+
+| helper | decode tok/s, pass 1 / 2 | board W, pass 1 / 2 | J per token, pass 1 / 2 | both passes: decode tok/s | board W | J per token |
+|---|---|---|---|---:|---:|---:|
+| unset | 7.45 / 8.24 | 6.4 / 8.6 | 0.89 / 1.08 | 7.84 | 7.5 | 0.99 |
+| `DEEPINFER_KEEP_WARM=tick` | 12.57 / 12.09 | 10.9 / 12.5 | 0.91 / 1.09 | 12.33 (+57%) | 11.7 | 1.00 (+1%) |
+| `DEEPINFER_KEEP_WARM=1` (reads) | 12.51 / 12.52 | 13.7 / 12.8 | 1.16 / 1.08 | 12.51 (+60%) | 13.2 | 1.12 (+13%) |
+
+111 requests, one token sequence per prompt across every arm and pass; the idle board drew 2.8 and 2.9 W before the
+passes; swap did not grow.
+
+The sleeping helper draws 4.2 W more board power than no helper and decodes 57% faster, so a token costs the
+same energy: 0.91 against 0.89 J in pass 1 and 1.09 against 1.08 J in pass 2. The reading helper reaches the
+same speed for 1.5 W more. The process is busy on 0.37 cores with `tick` against 0.63 without it: at 3.0–3.1 GHz
+the same work takes fewer CPU-seconds than at 1.25–1.28 GHz. An earlier pair of runs with the reading helper alone
+gave 7% more energy per token at 9 GiB and 11% more at 4 GiB (`m1-16gb-keep-warm-power-e7f636a` and
+`-4gib-`).
+
 ## The micro-burst of `bench_keepwarm_vs_slack.py`: CPU or GPU
 
 `cor:dvfs-inversion` (`paper/sections/scaling.tex`) attributes the gain of keep-warm work between
@@ -342,15 +390,13 @@ measurements on this Mac. The source does not give them.
 
 ## Limits
 
-- One M1. The probe runs on any Apple-silicon Mac in under a minute, and I have run it only here.
+- The engine numbers are from one M1. The probe has been run on that M1 and on one base M4. M2 and M3 are not
+  measured, and the probe answers for either in under a minute.
 - One model, and only its streamed path. Resident layers do not wait for Metal per layer and never start
   the helper. The DeepSeek path has the same wait once per layer (`deepinfer_mac/model/model.py`, "the one
   host sync per layer"). At batch 1 its speculative reads (`--spec-k`, on by default) may supply the wakes
   the way read-ahead does here at 4 GiB. Demand reads alone would not. I cannot run that model on this Mac.
 - The helper thresholds come from Python's `time.sleep`, which overshoots: a 50 µs sleep wakes every 78 µs.
-- Power with the sleeping helper is not measured. The reader costs 5.8 W of board power at 9 GiB for 69%
-  more decode speed and 7% more energy per token, and at 4 GiB 11% more energy per token for 6% more speed
-  (`m1-16gb-keep-warm-power-e7f636a` and `-4gib-`).
 - The tick-period, read-ahead and micro-burst runs followed two 34.8K-token prefill runs, with 520 to
   600 MB of swap in use and falling. The GPU and final-driver runs followed index replays that held
   9.6 GiB, with 829 MB falling to 725 MB. The earlier runs had 270 MB. Swap did not grow during any run.
@@ -362,6 +408,7 @@ On the data branch, not in this PR:
     make_tables.py     prints every table above from the files below
     tables.md          its output
     probe/             bench_cpu_idle_gap.py --json, one file per run; probe.log
+    probe/m4/          the same check on the base M4, three runs; probe.log
     model/             ctlA–D, S: helper kinds and sleep lengths (ssh); ctlT–W: Terminal.app; ctlE–F: waits;
                        ctlG–H: read-ahead off
     model/gpuwarm/     decode with a second process keeping the GPU busy
@@ -369,5 +416,6 @@ On the data branch, not in this PR:
     engine/tickperiod/ the shipped driver, tick with 50, 20 and 5 µs sleeps
     engine/repro/      the shipped driver in the first session (sleeps of 50 µs)
     engine/smoke/      kw_power.py, 40 s per arm, unset / tick / read
+    power/             kw_power.py, 300 s per arm, unset / tick / read at 9 GiB, two passes; telemetry, tables, tools
     microburst/        microburst_cpu_gpu.py, three processes
     tools/             the probes, plans and runner scripts as they ran
