@@ -277,8 +277,9 @@ say which: neither Mac here is fanless.
   running during the second session, on the M4 until 15:37 (0.6–0.9 cores)
   and on the M1 throughout (0.9–1.8 cores), and on the M1 at 14:25. The M1's
   stage is about 5 % longer in most runs of that session (104–106 ms per
-  layer against 99–100), which is why 35 / 13 reads 183–188 there and 193.4
-  before. Peak engine memory with the 4 GiB slab was 6.0–7.0 GB on the M4 and
+  layer against 99–100), which accounts for 35 / 13 reading 183 there against
+  193.4 before; the one run of it without the longer stage reads 187.6. Peak
+  engine memory with the 4 GiB slab was 6.0–7.0 GB on the M4 and
   5.4–5.5 GB on the M1.
 - The SSD rate in the overlap table is taken from the blocking reads of each
   run, not measured separately; a higher true rate would lower the fitted

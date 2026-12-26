@@ -371,7 +371,7 @@ during which the GPU was powered. The gap, where set, is on the M4 only.
 
 ### Cells measured more than once (no gap)
 
-Runs from 15:29 on were made while macOS media analysis was using 0.6–1.8 cores on each Mac.
+Runs from 15:29 on were made while macOS media analysis was running: on the M1 throughout (0.9–1.8 cores), on the M4 until 15:37 (0.6–0.9 cores).
 
 | cache GiB M4 / M1 | M4 / M1 layers | steps | tok/s per run, in time order | mean ± sd |
 |---|---|---|---|---|
