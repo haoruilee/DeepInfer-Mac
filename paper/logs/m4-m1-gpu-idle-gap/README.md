@@ -288,8 +288,10 @@ say which: neither Mac here is fanless.
   0.15 GiB, 87.4–87.7 at 0.3 (three runs at 19 layers), 97.3 at 0.45,
   99.2–100.2 at 0.6 in the first session, 95.5 at 0.9, 92.5 at 2, 96.8 and
   99.8 at 4. The 0.3 GiB dip is why 0.9 / 0.3
-  measured 145.2 and 136.0 at 29 / 19; it is not explained here and nothing
-  above rests on it.
+  measured 145.2 and 136.0 at 29 / 19. Its cause is MLX's `gather_qmm`
+  dispatch (PR #41, `paper/logs/qwen-gather-dispatch/`): at 0.3 GiB 62–63 % of
+  the (row, expert) pairs still get the batched kernel, from 0.6 GiB up under
+  2 %. Nothing above rests on it.
 - With 0.3 GiB on the M4, and with 0.15 GiB on the M1, the powered-time clock
   is low from the first step (second-half means 1077–1159 MHz on the M4, 1078
   on the M1) and a gap does not change it (one run). Stage minus read wait
