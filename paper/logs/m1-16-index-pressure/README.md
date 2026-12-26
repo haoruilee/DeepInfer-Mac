@@ -11,7 +11,8 @@ expert cache the planner accepts (1.07 GiB). MLX's recommended working set on th
 
 Harness numbers are the median of 6 trials in ms, run 1 / run 2; run 2 has the arms in mirrored order.
 642 harness rows in all, every Top-512 equal to the capture. Items 7 and 8 add 304 rows with memory free
-(`chip-matrix/`), every output equal to its baseline's. `tables.md`, the raw JSONL and the scripts cited
+(`chip-matrix/`), every output equal to its baseline's, and 100 rows on a base M4 (MacBook Pro Mac16,1, 24 GB,
+macOS 15.7.9, MLX 0.33.0, December 27; `chip-matrix/m4/`). `tables.md`, the raw JSONL and the scripts cited
 below are on the fork branch
 [`index-pressure-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/index-pressure-data/paper/logs/m1-16-index-pressure).
 
@@ -327,6 +328,27 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
    as in the maintainer's record. With `DEEPINFER_BLOCK_WIDE_REDUCE=1` as well, block-first takes
    269 / 268, 392 / 384 and 503 / 502 ms.
 
+   **On a base M4 the option changes nothing** (`chip-matrix/m4/`, the same script and patched file, run 1 / run 2, ms):
+
+   | call | capture | as is | with the option | bits |
+   |---|---|---:|---:|---|
+   | block-first | 262K | 98.5 / 98.5 | 98.6 / 98.7 | same |
+   | block-first | 393K | 141 / 141 | 141 / 141 | same |
+   | block-first | 524K | 184 / 184 | 184 / 184 | same |
+   | PR #27's kernel, 256 queries | 262K | 10.9 / 10.9 | 11.0 / 11.0 | same |
+   | PR #27's kernel, 256 queries | 524K | 11.0 / 11.0 | 11.0 / 11.0 | same |
+   | PR #27's kernel, 16 queries | 393K | 0.95 / 0.98 | 0.95 / 0.97 | same |
+
+   The kernels alone: block maxima 84.9 → 85.0 ms at 262K and 170 → 170 at 524K, the four-block scorer
+   10.3 → 10.3 and 10.4 → 10.4. Every call is within 1% with and without the option, so the pragma costs
+   nothing where the unmarked kernels are already fast. That M4 gives the ratios of the maintainer's record:
+   block-first -6 / -11 / -13% against `tiled`, PR #27's kernel -16% against the general scorer.
+   `DEEPINFER_BLOCK_WIDE_REDUCE=1` on the same M4: `block` 104 → 101, 156 → 152 and 207 → 202 ms (-2 to -3%),
+   the gathered call 13.1 → 12.8 ms (-2%), and `block` at 16 queries 12.4 → 12.9 ms (+4%).
+
+   PR #26 also marks its 16-step loop `unroll_count(2)`. The same on these two kernels is a further 2–4% on
+   both chips with the same bits (`*_d2` in the probe) and is not in this change.
+
 ## Limits
 
 - The held memory is MLX ballast, not a loaded model. Nothing reads the SSD during these runs, and the
@@ -335,14 +357,14 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
 - One Mac, and one layer's captured inputs at 256 queries. The M4 column is the maintainer's record at
   `f850893`, possibly with another MLX version.
 - The stages are measured on this GPU only. The M4 record shows `block` 4–5% over `tiled`; how the
-  stages divide there, and what the 32-lane form does on other chips, is not measured, so the option is
-  off by default. `tools/block_stages.py` gives the rows of the two tables of items 3 and 4 in about
+  stages divide there is not measured. On a base M4 the 32-lane form takes 2–3% off at 256 queries and
+  adds 4% at 16 (item 8), so the option is off by default. `tools/block_stages.py` gives the rows of the two tables of items 3 and 4 in about
   40 s per capture.
 - Why BF16 conversion is slow on this GPU is not established. The measurement shows only that integer
   rounding and IEEE half are faster.
-- Item 8 measures that the pragma alone removes the gap. The code the Metal compiler emits for the unmarked
-  loops was not read, and `DEEPINFER_SIMD_UNROLL=1` is not timed on an M4, where the unmarked kernels are
-  already fast (the maintainer's record), so it is off by default. M1 Pro, M1 Max, M2 and M3 are not measured.
+- Item 8 measures that the pragma alone removes the gap on a base M1 and changes nothing on a base M4. The
+  code the Metal compiler emits for the unmarked loops was not read. M1 Pro, M1 Max, M2 and M3 are not
+  measured. The M4 ran with 4.2 GB of swap in use and a load average of 2.5–3.0 from system indexing.
 - Item 7 is one layer's captures with memory free. The three kernels that need `MetalPerformancePrimitives.h`
   could not be built on this macOS, so their rows are empty.
 - In `stages/` the tile scorer's trials alternate between two levels with its place in the mix (`tables.md`
@@ -370,6 +392,7 @@ On the data branch, not in this PR:
 - `chip-matrix/`: items 7 and 8. `run1.jsonl` and `run2.jsonl` are the unmodified engine at `cfabcb3`,
   `fix1.jsonl` and `fix2.jsonl` the patched `flash_indexer_mlx.py` of this change (SHA-1 prefix `6611c8c6461e`),
   `probe-*.jsonl` the kernels alone, `victim.jsonl` the victim-cache replay, `tables.md` every table.
+  `m4/` is the two `fix` runs and the probe on a base M4 (`tools/chip-matrix-m4.sh`).
 - `tools/`: `block_stages.py` times the kernel's stages and its three callers, `index_modes.py` wraps the
   harness's `measure()` (held memory, extra modes, one JSON line per capture and mode), `index_parts.py`
   times scoring and selection apart, `chip_matrix.py` runs every opt-in against its baseline,
