@@ -2,8 +2,8 @@
 
 MacBook Pro M1 (MacBookPro17,1), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3` plus the keep-warm
 patch, Qwen3-30B-A3B slab (48 layers × 128 experts), AC power and lid open in every run.
-December 25 to 27, 2026. One M1; the model-free check was also run on a base M4. The tables (`tables.md`), the raw JSONL and the probes and scripts cited
-below are on the fork branch [`keep-warm-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/keep-warm-data/paper/logs/m1-16-clock-idle-gap).
+December 25 to 27, 2026. One base M1; the model-free check and the engine A/B were also run on a base M4.
+The tables (`tables.md`), the raw JSONL and the probes and scripts cited below are on the fork branch [`keep-warm-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/keep-warm-data/paper/logs/m1-16-clock-idle-gap).
 
 ## Finding
 
@@ -37,6 +37,10 @@ is no such rule. The clock follows how long the performance (P) cores are left i
    of it. In decode it is the other way round: keeping the GPU busy changes nothing, because the GPU never
    idles for more than the 0.5 ms of CPU work between two waits, while those 1 ms waits are five times the
    CPU cluster's 0.2 ms.
+7. **A base M4 has the same threshold and loses far less to it.** Its decode has the same 48 waits per
+   token (0.69 ms each at 9 GiB), but without a helper its compute thread comes back at 3.3–3.9 GHz of
+   4.0–4.1, where the M1's comes back at 1.2–1.3 of 3.1. The option gives +1 to +2% at 9 GiB and +8 to +18%
+   at 4 GiB on the M4, against +56 to +60% at 9 GiB on the M1.
 
 ## Check a Mac without a model
 
@@ -308,6 +312,61 @@ the same work takes fewer CPU-seconds than at 1.25–1.28 GHz. An earlier pair o
 gave 7% more energy per token at 9 GiB and 11% more at 4 GiB (`m1-16gb-keep-warm-power-e7f636a` and
 `-4gib-`).
 
+### The engine on a base M4
+
+The M4 of the model-free check above (MacBook Pro, 4P+6E, 24 GB, macOS 15.7.9, AC power), December 27, nobody at
+the keyboard, 2.1 to 2.2 GB of swap in use and not growing. The shipped driver, the two commands of "The option"
+and the reader, each arm twice in mirrored order (`engine/m4`):
+
+| cache GiB | decode tok/s: unset | `DEEPINFER_KEEP_WARM=tick` | `DEEPINFER_KEEP_WARM=1` | requests per arm |
+|---:|---:|---:|---:|---:|
+| 4 | 7.19 | 7.76 (+8%) | 7.81 (+9%) | 8 |
+| 9 | 17.39 | 17.63 (+1%) | 17.73 (+2%) | 8 |
+
+All 48 requests gave one token sequence per prompt.
+
+`kw_power.py` keeps the expert cache across requests and reads the compute thread's cycle counters. 60 s per arm
+after a fill round of the six prompts, two passes in mirrored order (`engine/m4-clock`):
+
+| cache GiB | helper | requests | decode tok/s, pass 1 / 2 | compute thread on P cores, GHz, pass 1 / 2 | its CPU per token, ms | process busy cores | P-cluster W |
+|---:|---|---:|---|---|---:|---:|---:|
+| 9 | unset | 16 | 17.94 / 18.07 | 3.86 / 3.86 | 18.1 | 0.38 | 2.0 |
+| 9 | `DEEPINFER_KEEP_WARM=tick` | 16 | 18.39 / 18.47 (+2%) | 3.96 / 3.97 | 18.0 | 0.44 | 2.9 |
+| 4 | unset | 11 | 6.30 / 6.62 | 3.48 / 3.35 | 30.7 | 0.26 | 1.2 |
+| 4 | `DEEPINFER_KEEP_WARM=tick` | 12 | 7.70 / 7.54 (+18%) | 4.03 / 4.01 | 25.9 | 0.28 | 2.4 |
+
+One token sequence per prompt at each cache size; the compute thread spent none of its CPU time on E cores.
+
+The waits, with `tools/decode_sections_op.py` as in "Where decode sits" (`model/m4E`; one prompt, the cache
+cleared before each repeat; macOS media analysis and Spotlight indexing were running, load average 2.7 to 3.6):
+
+| cache GiB | helper | runs | decode tok/s | compute thread on P cores, GHz | waits for Metal over 0.2 ms, per token | their median, ms | compute-thread CPU per such wait, ms |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 9 | none | 4 | 12.97 | 3.31 | 48 | 0.69 | 0.46 |
+| 9 | sleeps of 50 µs | 4 | 13.86 (+7%) | 4.10 | 48 | 0.74 | 0.39 |
+| 4 | none | 4 | 6.18 | 3.72 | 48 | 1.57 | 0.60 |
+| 4 | sleeps of 50 µs | 4 | 6.80 (+10%) | 4.10 | 48 | 1.39 | 0.54 |
+
+The M4's decode has the same 48 waits per token, every one longer than the threshold (0.69 ms at 9 GiB), and the
+helper brings the compute thread to 4.0–4.1 GHz in every row. What differs between the chips is how far the clock
+falls without it: to 3.3–3.9 GHz on the M4, 81 to 97% of the clock with the helper, and to 1.2–1.3 GHz on the M1,
+39 to 42%. The model-free check shows the same difference one step earlier: after a gap of 0.23 to 0.26 ms the
+M4's work ran at 2.7 GHz, 67% of its full clock, and the M1's at 1.23 GHz, 39%.
+
+On both Macs the helper leaves the compute thread's work as it is and changes only how long it takes
+(9 GiB, 63 decoded tokens, 4 runs per row, `model/ctlE`, `ctlF`, `m4E`):
+
+| Mac | helper | compute thread: billion cycles | its CPU s | decode s |
+|---|---|---:|---:|---:|
+| M1 | none | 5.50 | 4.23 | 9.16 |
+| M1 | sleeps of 50 µs | 5.05 | 1.62 | 5.86 |
+| base M4 | none | 4.65 | 1.41 | 4.86 |
+| base M4 | sleeps of 50 µs | 4.81 | 1.17 | 4.54 |
+
+The M1 gets back 2.61 s of compute-thread time and 3.30 s of decode, the M4 0.24 s and 0.32 s. Decode therefore
+gains 1 to 18% on the M4 where the M1 gains 56 to 60% at 9 GiB. The helper costs 0.9 to 1.2 W in the P cluster
+of the M4.
+
 ## The micro-burst of `bench_keepwarm_vs_slack.py`: CPU or GPU
 
 `cor:dvfs-inversion` (`paper/sections/scaling.tex`) attributes the gain of keep-warm work between
@@ -390,8 +449,8 @@ measurements on this Mac. The source does not give them.
 
 ## Limits
 
-- The engine numbers are from one M1. The probe has been run on that M1 and on one base M4. M2 and M3 are not
-  measured, and the probe answers for either in under a minute.
+- The engine and the probe are measured on one base M1 and one base M4. M2 and M3 are not measured, and the
+  probe answers for either in under a minute.
 - One model, and only its streamed path. Resident layers do not wait for Metal per layer and never start
   the helper. The DeepSeek path has the same wait once per layer (`deepinfer_mac/model/model.py`, "the one
   host sync per layer"). At batch 1 its speculative reads (`--spec-k`, on by default) may supply the wakes
@@ -410,12 +469,15 @@ On the data branch, not in this PR:
     probe/             bench_cpu_idle_gap.py --json, one file per run; probe.log
     probe/m4/          the same check on the base M4, three runs; probe.log
     model/             ctlA–D, S: helper kinds and sleep lengths (ssh); ctlT–W: Terminal.app; ctlE–F: waits;
-                       ctlG–H: read-ahead off
+                       ctlG–H: read-ahead off; m4E: the waits on the base M4
     model/gpuwarm/     decode with a second process keeping the GPU busy
     engine/final/      the shipped driver with the helper as shipped (sleeps of 20 µs), unset / tick / read
     engine/tickperiod/ the shipped driver, tick with 50, 20 and 5 µs sleeps
     engine/repro/      the shipped driver in the first session (sleeps of 50 µs)
     engine/smoke/      kw_power.py, 40 s per arm, unset / tick / read
+    engine/m4/         the shipped driver on the base M4, unset / tick / read at 9 and 4 GiB; the runner scripts; run.log
+                       (its four `kw_power ... exit 1` lines at 03:27 are a wrong import path, rerun from 03:29)
+    engine/m4-clock/   kw_power.py on the base M4, 60 s per arm, unset / tick at 9 and 4 GiB, two passes; SoC traces
     power/             kw_power.py, 300 s per arm, unset / tick / read at 9 GiB, two passes; telemetry, tables, tools
     microburst/        microburst_cpu_gpu.py, three processes
     tools/             the probes, plans and runner scripts as they ran
