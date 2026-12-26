@@ -10,7 +10,9 @@ allocated during the run (`--ballast-gib`). 8.7 GiB is the dense weights (7.6 Gi
 expert cache the planner accepts (1.07 GiB). MLX's recommended working set on this Mac is 10.67 GiB.
 
 Harness numbers are the median of 6 trials in ms, run 1 / run 2; run 2 has the arms in mirrored order.
-642 harness rows in all, every Top-512 equal to the capture. `tables.md` has every table.
+642 harness rows in all, every Top-512 equal to the capture. `tables.md`, the raw JSONL and the scripts cited
+below are on the fork branch
+[`index-pressure-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/index-pressure-data/paper/logs/m1-16-index-pressure).
 
 ## Finding
 
@@ -273,6 +275,8 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
   (0.9–1.1 GiB of scratch): in run 1 of `wide-mix/` with 8.7–9.6 GiB held, and once in `sweep-1/`.
 
 ## Files
+
+On the data branch, not in this PR:
 
 - `make_tables.py` prints every table (`tables.md`) from the JSONL files.
 - `sweep-1/`, `sweep-2/`, `other-opt-ins/`: the unmodified engine at `cfabcb3`.

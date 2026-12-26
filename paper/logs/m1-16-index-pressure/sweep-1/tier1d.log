@@ -1,8 +1,0 @@
-[12-26 00:47:29] start cfabcb3 | AC Power | swap used 520.50M | load { 3.53 3.50 3.29 }
-[12-26 00:48:54] held87 r1 exit 0 | AC Power | swap used 520.50M | load { 3.32 3.54 3.33 }
-[12-26 00:50:23] held96 r1 exit 0 | AC Power | swap used 885.12M | load { 3.77 3.57 3.36 }
-[12-26 00:51:48] held87-scan4 r1 exit 0 | AC Power | swap used 877.12M | load { 3.08 3.40 3.31 }
-[12-26 00:53:13] held87-scan4 r2 exit 0 | AC Power | swap used 845.12M | load { 3.08 3.38 3.31 }
-[12-26 00:54:41] held96 r2 exit 0 | AC Power | swap used 837.12M | load { 2.65 3.22 3.26 }
-[12-26 00:56:06] held87 r2 exit 0 | AC Power | swap used 837.12M | load { 3.37 3.24 3.26 }
-[12-26 00:56:06] end | AC Power | swap used 837.12M | load { 3.37 3.24 3.26 }
