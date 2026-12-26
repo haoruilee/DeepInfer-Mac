@@ -1,0 +1,25 @@
+1798250778.045 [single] step  0/24:  3.09s (  82.8 tok/s) | SSD 7.07 GB (wait 1.51s) | peak 3.04 GiB
+1798250780.925 [single] step  1/24:  2.88s (  88.9 tok/s) | SSD 6.30 GB (wait 1.40s) | peak 3.04 GiB
+1798250783.979 [single] step  2/24:  3.05s (  83.8 tok/s) | SSD 6.91 GB (wait 1.52s) | peak 3.04 GiB
+1798250787.101 [single] step  3/24:  3.12s (  82.0 tok/s) | SSD 7.23 GB (wait 1.55s) | peak 3.04 GiB
+1798250790.474 [single] step  4/24:  3.37s (  75.9 tok/s) | SSD 7.69 GB (wait 1.52s) | peak 3.04 GiB
+1798250793.863 [single] step  5/24:  3.39s (  75.5 tok/s) | SSD 8.14 GB (wait 1.71s) | peak 3.04 GiB
+1798250797.273 [single] step  6/24:  3.41s (  75.1 tok/s) | SSD 8.18 GB (wait 1.71s) | peak 3.04 GiB
+1798250800.777 [single] step  7/24:  3.50s (  73.1 tok/s) | SSD 8.01 GB (wait 1.80s) | peak 3.04 GiB
+1798250804.507 [single] step  8/24:  3.73s (  68.6 tok/s) | SSD 8.56 GB (wait 1.94s) | peak 3.04 GiB
+1798250807.878 [single] step  9/24:  3.37s (  76.0 tok/s) | SSD 7.67 GB (wait 1.74s) | peak 3.04 GiB
+1798250811.313 [single] step 10/24:  3.43s (  74.5 tok/s) | SSD 7.41 GB (wait 1.69s) | peak 3.04 GiB
+1798250814.667 [single] step 11/24:  3.35s (  76.3 tok/s) | SSD 7.62 GB (wait 1.74s) | peak 3.04 GiB
+1798250818.316 [single] step 12/24:  3.65s (  70.2 tok/s) | SSD 8.57 GB (wait 1.90s) | peak 3.04 GiB
+1798250821.746 [single] step 13/24:  3.43s (  74.6 tok/s) | SSD 7.78 GB (wait 1.77s) | peak 3.04 GiB
+1798250825.276 [single] step 14/24:  3.53s (  72.5 tok/s) | SSD 8.05 GB (wait 1.81s) | peak 3.04 GiB
+1798250828.738 [single] step 15/24:  3.46s (  73.9 tok/s) | SSD 7.81 GB (wait 1.77s) | peak 3.04 GiB
+1798250832.248 [single] step 16/24:  3.51s (  72.9 tok/s) | SSD 8.16 GB (wait 1.67s) | peak 3.04 GiB
+1798250835.634 [single] step 17/24:  3.39s (  75.6 tok/s) | SSD 7.99 GB (wait 1.69s) | peak 3.04 GiB
+1798250839.030 [single] step 18/24:  3.40s (  75.4 tok/s) | SSD 8.13 GB (wait 1.71s) | peak 3.04 GiB
+1798250842.461 [single] step 19/24:  3.43s (  74.6 tok/s) | SSD 8.20 GB (wait 1.71s) | peak 3.04 GiB
+1798250845.788 [single] step 20/24:  3.33s (  76.9 tok/s) | SSD 7.88 GB (wait 1.66s) | peak 3.04 GiB
+1798250849.205 [single] step 21/24:  3.42s (  74.9 tok/s) | SSD 8.07 GB (wait 1.73s) | peak 3.04 GiB
+1798250852.596 [single] step 22/24:  3.39s (  75.5 tok/s) | SSD 8.02 GB (wait 1.67s) | peak 3.04 GiB
+1798250855.916 [single] step 23/24:  3.32s (  77.1 tok/s) | SSD 7.87 GB (wait 1.65s) | peak 3.04 GiB
+1798250856.005 {"mode": "single_mac", "model_type": "qwen3_moe", "n_layers": 48, "io_mode": "fnocache", "policy": "cycle", "page_cache": false, "anchors": true, "cache_gb": 0.6, "rows": 256, "prompts": 16, "prompt_len": 32, "steps": 24, "tokens": 6144, "temp": 0.0, "seed": 7, "ttft_s": 5.986, "tok_s_all": 75.89, "tok_s_second_half": 74.48, "tpot_p50_s": 3.423, "tpot_p95_s": 3.583, "tpot_p99_s": 3.636, "ssd_gb_per_step": 8.044, "ssd_wait_s": 1.728, "slab_hit_rate": 0.3389, "store_breakdown": {"resident_hits": 3822, "async_prefetch_hits": 21381, "blocking_misses": 49158, "resident_hit_pct": 5.14, "async_prefetch_hit_pct": 28.75, "blocking_miss_pct": 66.11, "shield_hits": 0, "ssd_bytes": 187336654848, "remote_hits": 0, "remote_bytes": 0, "remote_fallbacks": 0}, "joules_per_token": 0.1567, "peak_gb": 3.043, "compressor_gb": 1.0, "hw_profile": {"duration_s": 81.044, "num_hw_samples": 184, "gpu": {"util_mean_pct": 60.7, "util_p50_pct": 59.0, "util_p95_pct": 70.0, "util_max_pct": 86.0, "renderer_mean_pct": 32.3, "in_use_peak_gib": 2.967}, "power_and_thermal": {"board_watts_mean": 11.67, "board_watts_p50": 4.16, "board_watts_p95": 23.08, "board_watts_max": 23.08, "pmu_accumulator_watts": 20.282, "temp_start_c": 2.75, "temp_end_c": 2.75, "temp_peak_c": 2.75, "thermal_distribution": {"nominal_pct": 100.0}}, "nand_io": {"physical_read_gb": 186.059, "physical_write_mb": 84.804, "read_ops": 564113, "write_ops": 7809, "mean_read_kb_per_op": 322.1, "sustained_physical_read_gbs": 2.296, "write_to_read_ratio_pct": 0.04558}, "unified_memory_vm": {"wired_before_gib": 5.076, "wired_after_gib": 4.195, "file_backed_ubc_before_gib": 7.637, "file_backed_ubc_after_gib": 7.667, "file_backed_ubc_delta_gib": 0.03, "compressor_before_gib": 0.933, "compressor_after_gib": 0.932, "pageouts_delta": 0, "swapouts_delta": 0}}, "moe_routing_profile": {"n_layers_sampled": 48, "n_experts": 128, "top_k": 8, "total_expert_dispatches": 2359296, "active_experts_per_layer_mean": 116.62, "active_experts_per_layer_min": 109, "active_experts_per_layer_max": 126, "active_expert_fraction": 0.9111, "expert_load_imbalance_I_exp_mean": 7.738, "expert_load_imbalance_I_exp_max": 13.083, "top10pct_experts_token_share_pct": 36.73, "gini_skew_mean": 0.5553, "routing_entropy_bits_mean": 6.199, "routing_entropy_max_bits": 7.0}}
