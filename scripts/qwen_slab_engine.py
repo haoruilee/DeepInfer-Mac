@@ -1286,6 +1286,29 @@ def _projection_window(projections, lo, hi):
     return tuple(None if p is None else (*(x[lo:hi] for x in p[:3]), p[3]) for p in projections)
 
 
+def _gather_window(projections, pair_slots):
+    """Give a streamed group's sorted `gather_qmm` a weight array it can batch over.
+
+    MLX picks the batched `gather_qmm_rhs` kernel only when `B // E >= 4`, where `E` is the number of
+    matrices in the weight array (`GatherQMM::eval_gpu`). Over a whole slab `E` is the slot count, so
+    a group of `B` pairs falls back to one vector product per pair once the cache holds more than
+    `B / 4` slots. Pass the group's slot span as a view when that satisfies the rule, otherwise its
+    distinct slots gathered into a compact array. Returns `(projections, pair_slots)`.
+    """
+    b = int(pair_slots.size)
+    if b < 16 or b // int(projections[0][0].shape[0]) >= 4:
+        return projections, pair_slots
+    lo, hi = int(pair_slots[0]), int(pair_slots[-1]) + 1
+    if b // (hi - lo) >= 4:
+        return _projection_window(projections, lo, hi), (pair_slots - lo).astype(np.uint32)
+    uniq, inverse = np.unique(pair_slots, return_inverse=True)
+    if b // uniq.size >= 4:
+        take = mx.array(uniq.astype(np.uint32))
+        return (tuple(None if p is None else (*(x[take] for x in p[:3]), p[3]) for p in projections),
+                inverse.astype(np.uint32))
+    return projections, pair_slots
+
+
 class _ActivationForecast:
     """Calibrate a next-layer router's score margin using its actual routes.
 
@@ -1405,6 +1428,8 @@ class QwenSlabLayer:
         self.crosswave_anchors = crosswave_anchors
         self.hit_first = hit_first
         self.readahead = readahead
+        # Opt-in: batch the sorted gathers of wide waves over the slots they use (see _gather_window).
+        self.gather_window = os.environ.get("DEEPINFER_QWEN_GATHER_WINDOW", "").strip().lower() in ("1", "on", "true", "yes")
         self.routing_counts = np.zeros(a.n_experts, dtype=np.int64) if a.is_moe else None
         self.prefill_slots = None
         self.forecast = _ActivationForecast()
@@ -1438,7 +1463,12 @@ class QwenSlabLayer:
 
     def resident_projections(self, h, slots, decode=False):
         projections = self.store.slabs[self.key].moe_projections()
-        if not decode and h.shape[0] >= 64 and self.prefill_slots is not None:
+        if self.gather_window:
+            # Same rule as the streamed groups (ffn_forward), for prefill and decode alike.
+            wide = h.shape[0] * self.a.top_k >= 16 and h.shape[0] * self.a.top_k // self.a.n_experts >= 4
+        else:
+            wide = not decode and h.shape[0] >= 64
+        if wide and self.prefill_slots is not None:
             bound, local, lo, hi = self.prefill_slots
             if slots is bound:
                 # Large sorted gathers use the layer's expert count to
@@ -1633,6 +1663,10 @@ class QwenSlabLayer:
         pairs = mx.zeros((flat_e.size, h.shape[1]), dtype=h.dtype if compact_pairs else mx.float32)
         next_queued = False
         prev_y = None
+        # Window a group only where the layer as one launch over its own experts would be batched
+        # (the resident prefill window and the raw reference), so the streamed kernel follows theirs.
+        window_groups = (self.gather_window and isinstance(st, ExpertStore)
+                         and flat_e.size >= 16 and flat_e.size // self.a.n_experts >= 4)
 
         for gi, group in enumerate(groups):
             if hasattr(st, "prefetch"):
@@ -1680,6 +1714,8 @@ class QwenSlabLayer:
                 s_ord = np.argsort(pair_slots, kind="stable")
                 pair_pos = pair_pos[s_ord]
                 pair_slots = pair_slots[s_ord]
+            if window_groups:
+                (p1, p3, p2), pair_slots = _gather_window((p1, p3, p2), pair_slots)
             rows_np = (pair_pos // topk).astype(np.int32)
             r = mx.array(rows_np)
             rhs = mx.array(pair_slots)

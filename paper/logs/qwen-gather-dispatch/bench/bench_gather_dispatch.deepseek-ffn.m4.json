@@ -1,0 +1,44 @@
+{
+ "mlx": "0.33.0",
+ "machine": "arm64",
+ "model": "deepseek",
+ "what": "_slab_ffn",
+ "rows": [
+  {
+   "pairs": 512,
+   "slots": 16,
+   "batched_kernel": true,
+   "whole_slab_ms": 12.823,
+   "span_ms": 12.769,
+   "bit_identical": true,
+   "max_abs_diff_over_max_abs": 0.0
+  },
+  {
+   "pairs": 512,
+   "slots": 128,
+   "batched_kernel": true,
+   "whole_slab_ms": 13.168,
+   "span_ms": 12.777,
+   "bit_identical": true,
+   "max_abs_diff_over_max_abs": 0.0
+  },
+  {
+   "pairs": 512,
+   "slots": 129,
+   "batched_kernel": false,
+   "whole_slab_ms": 67.595,
+   "span_ms": 12.79,
+   "bit_identical": false,
+   "max_abs_diff_over_max_abs": 0.01462
+  },
+  {
+   "pairs": 512,
+   "slots": 215,
+   "batched_kernel": false,
+   "whole_slab_ms": 67.732,
+   "span_ms": 12.776,
+   "bit_identical": false,
+   "max_abs_diff_over_max_abs": 0.0119
+  }
+ ]
+}
