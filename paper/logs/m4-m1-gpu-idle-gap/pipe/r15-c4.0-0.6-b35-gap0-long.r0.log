@@ -1,0 +1,35 @@
+1798267426.683 [pipe] stages=0-34,35-47 hosts=['m4', 'm1'] rows=256 waves=2 steps=32
+1798267439.147 [rank 0] wave 1 step  0: stage  1.22s idle  0.00s SSD 1.99 GB (wait 0.02s) peak 6.97 GiB
+1798267441.931 [rank 0] wave 1 step  1: stage  1.23s idle  0.17s SSD 2.17 GB (wait 0.00s) peak 6.97 GiB
+1798267444.594 [rank 0] wave 1 step  2: stage  1.23s idle  0.23s SSD 2.27 GB (wait 0.00s) peak 6.97 GiB
+1798267447.406 [rank 0] wave 1 step  3: stage  1.25s idle  0.34s SSD 2.25 GB (wait 0.01s) peak 6.97 GiB
+1798267450.167 [rank 0] wave 1 step  4: stage  1.23s idle  0.20s SSD 2.22 GB (wait 0.00s) peak 6.97 GiB
+1798267452.934 [rank 0] wave 1 step  5: stage  1.22s idle  0.07s SSD 1.93 GB (wait 0.00s) peak 6.97 GiB
+1798267455.776 [rank 0] wave 1 step  6: stage  1.21s idle  0.05s SSD 1.51 GB (wait 0.03s) peak 6.97 GiB
+1798267458.552 [rank 0] wave 1 step  7: stage  1.22s idle  0.08s SSD 1.84 GB (wait 0.01s) peak 6.97 GiB
+1798267461.687 [rank 0] wave 1 step  8: stage  1.24s idle  0.00s SSD 1.93 GB (wait 0.02s) peak 6.97 GiB
+1798267464.772 [rank 0] wave 1 step  9: stage  1.25s idle  0.00s SSD 2.06 GB (wait 0.02s) peak 6.97 GiB
+1798267467.634 [rank 0] wave 1 step 10: stage  1.22s idle  0.06s SSD 1.77 GB (wait 0.01s) peak 6.97 GiB
+1798267470.505 [rank 0] wave 1 step 11: stage  1.26s idle  0.17s SSD 2.12 GB (wait 0.03s) peak 6.97 GiB
+1798267473.269 [rank 0] wave 1 step 12: stage  1.24s idle  0.06s SSD 1.98 GB (wait 0.02s) peak 6.97 GiB
+1798267476.076 [rank 0] wave 1 step 13: stage  1.26s idle  0.00s SSD 2.16 GB (wait 0.03s) peak 6.97 GiB
+1798267478.895 [rank 0] wave 1 step 14: stage  1.25s idle  0.05s SSD 2.29 GB (wait 0.02s) peak 6.97 GiB
+1798267481.649 [rank 0] wave 1 step 15: stage  1.25s idle  0.00s SSD 2.37 GB (wait 0.03s) peak 6.97 GiB
+1798267484.505 [rank 0] wave 1 step 16: stage  1.28s idle  0.00s SSD 2.27 GB (wait 0.04s) peak 6.97 GiB
+1798267487.469 [rank 0] wave 1 step 17: stage  1.41s idle  0.09s SSD 2.25 GB (wait 0.17s) peak 6.97 GiB
+1798267490.696 [rank 0] wave 1 step 18: stage  1.54s idle  0.00s SSD 2.48 GB (wait 0.29s) peak 6.97 GiB
+1798267493.753 [rank 0] wave 1 step 19: stage  1.47s idle  0.00s SSD 2.36 GB (wait 0.23s) peak 6.97 GiB
+1798267496.801 [rank 0] wave 1 step 20: stage  1.46s idle  0.00s SSD 2.33 GB (wait 0.22s) peak 6.97 GiB
+1798267499.838 [rank 0] wave 1 step 21: stage  1.40s idle  0.00s SSD 2.53 GB (wait 0.15s) peak 6.97 GiB
+1798267502.911 [rank 0] wave 1 step 22: stage  1.55s idle  0.00s SSD 2.55 GB (wait 0.30s) peak 6.97 GiB
+1798267505.881 [rank 0] wave 1 step 23: stage  1.49s idle  0.01s SSD 2.45 GB (wait 0.24s) peak 6.97 GiB
+1798267508.578 [rank 0] wave 1 step 24: stage  1.26s idle  0.01s SSD 2.56 GB (wait 0.02s) peak 6.97 GiB
+1798267511.573 [rank 0] wave 1 step 25: stage  1.29s idle  0.22s SSD 2.72 GB (wait 0.03s) peak 6.97 GiB
+1798267514.318 [rank 0] wave 1 step 26: stage  1.28s idle  0.14s SSD 2.64 GB (wait 0.02s) peak 6.97 GiB
+1798267517.178 [rank 0] wave 1 step 27: stage  1.30s idle  0.13s SSD 2.65 GB (wait 0.03s) peak 6.97 GiB
+1798267519.928 [rank 0] wave 1 step 28: stage  1.26s idle  0.14s SSD 2.27 GB (wait 0.01s) peak 6.97 GiB
+1798267523.024 [rank 0] wave 1 step 29: stage  1.28s idle  0.00s SSD 2.57 GB (wait 0.02s) peak 6.97 GiB
+1798267526.220 [rank 0] wave 1 step 30: stage  1.26s idle  0.07s SSD 2.50 GB (wait 0.01s) peak 6.97 GiB
+1798267527.745 [rank 0] wave 0 step 31: stage  1.32s idle  0.20s SSD 2.89 GB (wait 0.06s) peak 6.97 GiB
+1798267529.075 [rank 0] wave 1 step 31: stage  1.27s idle  0.05s SSD 2.52 GB (wait 0.02s) peak 6.97 GiB
+1798267529.305 {"rank": 0, "host": "m4", "hosts": ["m4", "m1"], "model_type": "qwen3_moe", "n_layers_total": 48, "stage_layers": "0-34", "stages_spec": "0-34,35-47", "schedule": "wave", "io_mode": "fnocache", "policy": "cycle", "page_cache": false, "anchors": true, "anchor_cap_per_layer": 43, "affinity": false, "cache_gb": 4.0, "rows": 256, "waves": 2, "prompts_per_wave": 16, "steps": 32, "temp": 0.0, "seed": 7, "completed_wave_steps": 64, "ttft_s": 8.711, "stage_s": 1.3824, "idle_s": 0.0969, "gpu_idle_gap_s": 0.0, "ssd_gb_per_wave": 2.569, "ssd_wait_s": 0.129, "slab_hit_rate": 0.9564, "store_breakdown": {"resident_hits": 84969, "async_prefetch_hits": 51889, "blocking_misses": 6240, "resident_hit_pct": 59.38, "async_prefetch_hit_pct": 36.26, "blocking_miss_pct": 4.36, "shield_hits": 0, "ssd_bytes": 154413858816, "remote_hits": 0, "remote_bytes": 0, "remote_fallbacks": 0}, "tb4_network": {"decode_sent_mb": 67.109, "wire_mb_per_wave": 1.049}, "peak_gb": 6.975, "compressor_gb": 1.835, "hw_profile": {"duration_s": 92.805, "num_hw_samples": 211, "gpu": {"util_mean_pct": 88.0, "util_p50_pct": 90.0, "util_p95_pct": 94.0, "util_max_pct": 94.0, "renderer_mean_pct": 49.4, "in_use_peak_gib": 7.005}, "power_and_thermal": {"board_watts_mean": 33.16, "board_watts_p50": 34.68, "board_watts_p95": 34.68, "board_watts_max": 34.68, "pmu_accumulator_watts": 26.504, "temp_start_c": 45.75, "temp_end_c": 49.75, "temp_peak_c": 49.75, "thermal_distribution": {"nominal_pct": 100.0}}, "nand_io": {"physical_read_gb": 154.186, "physical_write_mb": 15.561, "read_ops": 400424, "write_ops": 1675, "mean_read_kb_per_op": 376.0, "sustained_physical_read_gbs": 1.661, "write_to_read_ratio_pct": 0.01009}, "unified_memory_vm": {"wired_before_gib": 4.659, "wired_after_gib": 7.64, "file_backed_ubc_before_gib": 5.561, "file_backed_ubc_after_gib": 5.566, "file_backed_ubc_delta_gib": 0.005, "compressor_before_gib": 2.902, "compressor_after_gib": 1.709, "pageouts_delta": 0, "swapouts_delta": 0}}, "moe_routing_profile": {"n_layers_sampled": 35, "n_experts": 128, "top_k": 8, "total_expert_dispatches": 4587520, "active_experts_per_layer_mean": 123.86, "active_experts_per_layer_min": 119, "active_experts_per_layer_max": 127, "active_expert_fraction": 0.9676, "expert_load_imbalance_I_exp_mean": 7.1, "expert_load_imbalance_I_exp_max": 10.625, "top10pct_experts_token_share_pct": 35.66, "gini_skew_mean": 0.5397, "routing_entropy_bits_mean": 6.258, "routing_entropy_max_bits": 7.0}, "wave_groups": [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]]}

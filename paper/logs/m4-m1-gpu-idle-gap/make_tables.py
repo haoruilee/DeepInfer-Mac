@@ -328,11 +328,13 @@ def budget_tables():
     print("during which the GPU was powered. The gap, where set, is on the M4 only.\n")
     print("| run | started | cache GiB M4 / M1 | M4 / M1 layers | gap (M4) | steps | tok/s | M4 stage s | M4 read wait s | M4 idle s | M4 hit | M4 GPU MHz | M4 GPU on | M4 GPU W | M1 stage s | M1 read wait s | M1 idle s | M1 hit | M1 GPU MHz | M1 GPU on | max °C M4 / M1 |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
-    by, own = {}, {"m4": {}, "m1": {}}
+    by, own, cells, model = {}, {"m4": {}, "m1": {}}, {}, {"m4": [], "m1": []}
     for r in runs:
         row = pipe_row(r)
         a, b, tok = row["m4"], row["m1"], row["tok"]
         k, (c0, c1) = r["m4_layers"], r["cache_gib"]
+        if not r["gap_ms"]:
+            cells.setdefault((c0 + c1, -c0, c0, c1, k, r["steps"]), []).append(tok)
         print("| `%s` | %s | %g / %g | %d / %d | %s | %d | %.1f | %.2f | %.2f | %.2f | %.2f | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.0f | %.2f | %.0f / %.0f |" % (
             r["id"], r["started"], c0, c1, k, 48 - k, gap_label(r), r["steps"], tok,
             a["rec"]["stage_s"], a["rec"]["ssd_wait_s"], a["rec"]["idle_s"], a["rec"]["slab_hit_rate"], a["soc"]["mhz"], a["soc"]["on"], a["soc"]["w"],
@@ -342,14 +344,24 @@ def budget_tables():
         if not r["gap_ms"] and r["steps"] == 14:
             for mac, x, c, n in (("m4", a, c0, k), ("m1", b, c1, 48 - k)):
                 own[mac].setdefault(c, []).append((n, 1e3 * x["rec"]["stage_s"] / n, 1e3 * x["rec"]["ssd_wait_s"] / n, x["soc"]["on"], x["soc"]["mhz"]))
+                model[mac].append((c, n, x["rec"], x["soc"]["mhz"], r["id"]))
     print("\n### By budget\n")
     print("| cache GiB M4 / M1 | total GiB | 29 / 19, no gap, 14 steps: tok/s | other runs: split and tok/s |")
     print("|---|---|---|---|")
     for (c0, c1), v in sorted(by.items(), key=lambda kv: (kv[0][0] + kv[0][1], -kv[0][0])):
         base = [x[4] for x in v if x[0] == 14 and not x[1] and x[2] == 29]
-        rest = [x for x in v if not (x[0] == 14 and not x[1] and x[2] == 29)]
+        rest = {}
+        for x in sorted((x for x in v if not (x[0] == 14 and not x[1] and x[2] == 29)), key=lambda x: (x[0], x[2], x[1])):
+            rest.setdefault(x[3], []).append(x[4])
         print("| %g / %g | %g | %s | %s |" % (c0, c1, round(c0 + c1, 2), ", ".join("%.1f" % t for t in base) or "–",
-                                           "; ".join("%s: %.1f" % (x[3], x[4]) for x in sorted(rest, key=lambda x: (x[0], x[2], x[1]))) or "–"))
+                                           "; ".join("%s: %s" % (k, ", ".join("%.1f" % t for t in ts)) for k, ts in rest.items()) or "–"))
+    print("\n### Cells measured more than once (no gap)\n")
+    print("Runs from 15:29 on were made while macOS media analysis was using 0.6–1.8 cores on each Mac.\n")
+    print("| cache GiB M4 / M1 | M4 / M1 layers | steps | tok/s per run, in time order | mean ± sd |")
+    print("|---|---|---|---|---|")
+    for (_, _, c0, c1, k, steps), v in sorted(cells.items()):
+        if len(v) > 1:
+            print("| %g / %g | %d / %d | %d | %s | %s |" % (c0, c1, k, 48 - k, steps, ", ".join("%.1f" % t for t in v), mean_sd(v)))
     print("\n### Stage time per layer against a Mac's own cache (no-gap, 14-step runs of this section)\n")
     print("| Mac | own cache GiB | layers held | stage ms per layer | read wait ms per layer | stage minus read wait, ms per layer | GPU on | GPU MHz |")
     print("|---|---|---|---|---|---|---|---|")
@@ -359,6 +371,47 @@ def budget_tables():
             print("| %s | %g | %s | %s | %s | %s | %s | %s |" % (
                 name, c, ", ".join("%d" % x[0] for x in v), ", ".join("%.1f" % x[1] for x in v), ", ".join("%.1f" % x[2] for x in v),
                 ", ".join("%.1f" % (x[1] - x[2]) for x in v), ", ".join("%.2f" % x[3] for x in v), ", ".join("%.0f" % x[4] for x in v)))
+    print("\n### The read-overlap term of `deepinfer_mac.scaling.stage_time` against these runs\n")
+    print("The model has `io_stall = max(0.025 s/GB × read, read / ssd_gbs − overlap × t_cmp)`, with `overlap` 0.76–0.80 in every preset.")
+    print("Here `t_cmp` is the Mac's stage time per layer at 4 GiB (no blocking reads) times its layers, `stall` is stage minus that,")
+    print("and the SSD rate is the volume of blocking misses over the blocked time of the same run. `fitted overlap` solves the formula")
+    print("for the measured stall; it is not given where the M4 was below 1200 MHz (the stall then includes the clock) or where no read blocked.\n")
+    print("| Mac | own cache GiB | layers | read GB per step | of it async-prefetched % | SSD GB/s while blocked | read / ssd s | t_cmp s | stall, measured s | stall, model at 0.78 s | fitted overlap | run |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    fits = {"m4": [], "m1": []}
+    for mac, name in (("m4", "M4"), ("m1", "M1")):
+        ref = [x[2]["stage_s"] / x[1] for x in model[mac] if x[0] == 4.0]
+        tau = st.mean(ref)
+        for c, n, rec, mhz, rid in sorted(model[mac], key=lambda x: (x[0], x[1], x[2]["stage_s"])):
+            sb, gb, wait = rec["store_breakdown"], rec["ssd_gb_per_wave"], rec["ssd_wait_s"]
+            miss = sb["async_prefetch_hits"] + sb["blocking_misses"]
+            tcmp, stall = tau * n, rec["stage_s"] - tau * n
+            if wait > 0.02 and sb["blocking_misses"]:
+                ssd = gb * sb["blocking_misses"] / miss / wait
+                raw = gb / ssd
+                pred = "%.2f" % max(0.025 * gb, raw - 0.78 * tcmp)
+                low = mac == "m4" and mhz < 1200
+                fit = "–" if low else "%.2f" % ((raw - stall) / tcmp)
+                if c >= 4:
+                    fit = "–"           # a few blocking misses only; no read volume to fit
+                elif not low:
+                    fits[mac].append((c, (raw - stall) / tcmp, stall, max(0.025 * gb, raw - 0.78 * tcmp)))
+                ssd_s, raw_s = "%.2f" % ssd, "%.2f" % raw
+            else:
+                ssd_s = raw_s = fit = "–"
+                pred = "%.2f" % (0.025 * gb)
+            print("| %s | %g | %d | %.2f | %.0f | %s | %s | %.2f | %+.2f | %s | %s | `%s` |" % (
+                name, c, n, gb, 100 * sb["async_prefetch_hits"] / max(1, miss), ssd_s, raw_s, tcmp, stall, pred, fit, rid.split("-")[0]))
+    v = [f[1] for f in fits["m4"]]
+    print("\nM4, %d runs at %g–%g GiB with the clock up: fitted overlap %.2f–%.2f, mean %.2f, median %.2f." % (
+        len(v), min(f[0] for f in fits["m4"]), max(f[0] for f in fits["m4"]), min(v), max(v), st.mean(v), st.median(v)))
+    for c in sorted({f[0] for f in fits["m4"]}):
+        w = [f for f in fits["m4"] if f[0] == c]
+        print("At %g GiB (%d runs) the measured stall is %.2f–%.2f s and the model at 0.78 gives %.2f–%.2f s." % (
+            c, len(w), min(f[2] for f in w), max(f[2] for f in w), min(f[3] for f in w), max(f[3] for f in w)))
+    v1 = [f for f in fits["m1"]]
+    print("M1, %d runs with blocking reads: measured stall %+.2f to %+.2f s against %.2f–%.2f s from the model at 0.78; the M1 never stalls, so its overlap is not identified beyond the values shown, which are lower bounds." % (
+        len(v1), min(f[2] for f in v1), max(f[2] for f in v1), min(f[3] for f in v1), max(f[3] for f in v1)))
     print()
 
 
@@ -391,7 +444,7 @@ def planner_tables():
     for cache, k, tok, _ in cal:
         measured.setdefault((cache, k), []).append(tok)
 
-    print("## 6. The next-start planner (`deepinfer_mac.scaling.plan_next_start_stages`, #28) on these runs\n")
+    print("## 6. The next-start planner (`deepinfer_mac.scaling.plan_next_start_stages`, roadmap item 28) on these runs\n")
     print("Each no-gap 14-step run is given to the planner as its two rank records. `predicted` is the run's tok/s times")
     print("the planner's own ratio of slowest stage before and after. `measured at the pick` lists every no-gap 14-step run")
     print("at that split and budget.\n")

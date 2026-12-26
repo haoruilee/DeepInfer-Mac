@@ -29,7 +29,7 @@ The same work with no waits holds the top state at 18.6 W and 78 °C, so the
 drop is neither a thermal nor a power limit. (Repeated at the end of the day on
 a warm M4, the no-wait pattern settled one state lower, 1475 MHz at 82 °C and
 7 % slower; the patterns with waits fell 2.9–4.1× again.) The thermal pressure
-level is 0 in all 151 traces in this folder.
+level is 0 in all 189 traces in this folder.
 
 **One contiguous idle of 200 ms returns the GPU to its top state for about
 20 s, and gaps inside those 20 s do not extend it.** With one 200 ms gap every
@@ -138,81 +138,89 @@ The M1 stays at 1266–1277 MHz in every run above.
 
 `docs/hotos2027_story_zh.md` lists heterogeneous memory budgets on real
 machines (the per-node `qwen_cache_gib` of #17) as still to be measured. This
-is a two-Mac instance: same workload, `--cache-gb` set per rank, one session
-(14:26–14:58), 14 steps, no gap unless marked
-([all 27 runs](tables.md#5-per-node-cache-budgets-on-the-m4--m1-pair---cache-gb-per-rank-the-pr-17-schema)).
+is a two-Mac instance: same workload, `--cache-gb` set per rank, no gap, 14
+steps, two sessions (14:26–14:58 and 15:29–15:54), the second interleaved
+([all 46 runs](tables.md#5-per-node-cache-budgets-on-the-m4--m1-pair---cache-gb-per-rank-the-pr-17-schema)).
 
 | cache GiB, M4 / M1 | 29 / 19 | after moving the split |
 |---|---|---|
-| 0.6 / 0.6 | 133.3, 124.3 | (29 / 19 is the best split, see above) |
-| 2 / 0.6 | 135.5 | 32 / 16: 158.5 |
-| 4 / 0.6 | 135.3 | 33 / 15: 167.5 · 35 / 13: 193.4 · 36 / 12: 196.2 · 35 / 13 over 32 steps: 183.0 |
+| 0.6 / 0.6 | 126.6 ± 8.4 (n=5) | (29 / 19 is the best split, see above) |
+| 2 / 0.6 | 135.5 | 32 / 16: 153.5 ± 4.4 (n=3) |
+| 4 / 0.6 | 135.3 | 33 / 15: 167.5 · 35 / 13: 186.8 ± 5.0 (n=4) · 36 / 12: 186.2 ± 6.9 (n=4) |
 | 4 / 0.3 | | 34 / 14: 191.3 |
 | 0.6 / 2 | 136.1 | |
-| 0.6 / 4 | 133.7 | 30 / 18: 110.3 |
+| 0.6 / 4 | 130.8 ± 2.3 (n=4) | 30 / 18: 110.3 |
 
-**The same 3.4 GiB is worth +45 % on the M4 (133.3 → 193.4) and nothing on the
-M1 (133.7)**, and on the M4 it is worth nothing until the split moves: at
-29 / 19 the M4 stage falls from 1.79 to 1.04 s and the pipeline still waits
-for the M1's 1.89 s.
+**The same 3.4 GiB is worth +47 % on the M4 and nothing on the M1.** Round by
+round, 35 / 13 with 4 / 0.6 is 38–61 % above the uniform run beside it
+(193.4 / 133.3, 182.6 / 113.2, 183.4 / 133.3, 187.6 / 128.8). Over 32 steps it
+is 176.7 ± 5.5 (n=3) against 123.3 ± 6.5 (n=2). On the M4 the cache is worth
+nothing until the split moves: at 29 / 19 its stage falls from 1.79 to 1.04 s
+and the pipeline still waits for the M1's 1.89 s.
 
-Why, per layer ([table](tables.md#stage-time-per-layer-against-a-macs-own-cache-no-gap-14-step-runs-of-this-section)):
+**This is the read-overlap term of the repository's own stage model**
+(`deepinfer_mac.scaling.stage_time`): reads cost
+`read / ssd_gbs − overlap × t_cmp`, floored at a small start-up term, so they
+are free while they fit under compute
+([table](tables.md#the-read-overlap-term-of-deepinfer_macscalingstage_time-against-these-runs)).
 
-| | M4, 0.6 GiB, top clock | M4, 4 GiB | M1, 0.6 GiB | M1, 4 GiB |
-|---|---|---|---|---|
-| blocked on reads, ms per layer | 29–35 | 0–0.5 | 15–19 | 0 |
-| stage, ms per layer | 58.5–62.6 | 35.0–35.9 | 99.2–100.2 | 96.8, 99.8 |
-| stage minus read wait, ms per layer | 27–33 | 35–36 | 80–85 | 97, 100 |
-| GPU powered, share of time | 0.65–0.74 | 0.82–0.97 (33–36 layers) | 0.85–0.93 | 0.93 (0.76 with 0.57 s idle) |
+| per step at 0.6 GiB, 29 / 19 | M4 (29 layers) | M1 (19 layers) |
+|---|---|---|
+| compute: the stage at 4 GiB, no blocking reads | 1.03 s | 1.90 s |
+| reads at the SSD's rate (3.0–3.4 GB/s on both) | 1.26–1.42 s | 0.87–0.90 s |
+| stall, model with the preset overlap 0.78 | 0.45–0.62 s | 0.07 s |
+| stall, measured (stage minus compute) | 0.66–0.78 s | −0.01 to +0.08 s |
 
-The engine's read wait is the time the stage thread blocks; the GPU may still
-be working through what was queued before. On the M1 the GPU is busy
-0.85–0.93 of the time, so reads overlap compute: removing 15–19 ms of wait
-per layer removes 0–3 ms of stage, and stage minus wait climbs from 80 to
-97 ms. On the M4 the GPU is off for a third of the step, so most of the wait is
-exposed: removing 30 ms removes 23–28 ms. **Cache pays on the Mac whose GPU is
-idle during its reads, which the trace's powered share shows without a second
-run. `ssd_wait_s` alone does not**: it reads 30 ms per layer on the M4 and 19
-on the M1, and removing it gives back 23–28 and 0–3.
+The M1 computes for longer than its reads take, so they hide, as the model
+says: over 27 runs from 0.15 to 0.9 GiB its stall is −0.24 to +0.08 s. The
+M4's reads outlast its compute, and it hides less of them than the presets
+assume: solving the formula for the measured stall gives an overlap of
+0.49–0.62 (median 0.61) in 17 runs from 0.6 to 2 GiB, where every preset has
+0.76–0.80. At 2 GiB that is 0.24–0.30 s of stall where the model gives
+0.08–0.11. The model's planner (`plan_thermal_io_stages`) takes one `cache_gb`
+for all nodes; these runs are what a per-node one would be checked against.
 
 This also ties back to the clock. With 4 GiB the M4 has no short waits left,
-and it holds 1574–1575 MHz at 34–36 layers with 0.04–0.13 s of idle per step
+and it holds 1570–1575 MHz at 34–36 layers with 0.04–0.18 s of idle per step
 and no gap: the engine's version of the probe's back-to-back pattern. Over
-32 steps it settles at 1472 MHz and 83 °C, the state the warm probe settled in
-(1475 MHz, 82 °C). The other way round, 0.6 / 4 at 30 / 18 takes the M4's idle
-away while its waits are still there, and it is the cliff again (853 MHz,
-110.3 tok/s).
+32 steps the mean is 1472–1561 MHz at 80–83 °C, toward the state the warm
+probe settled in (1475 MHz, 82 °C).
+The other way round, 0.6 / 4 at 30 / 18 takes the M4's idle away while its
+waits are still there, and it is the cliff again (853 MHz, 110.3 tok/s).
 
-## The next-start planner (#28) on these runs
+## The next-start planner (roadmap item 28) on these runs
 
 `plan_next_start_stages` has only synthetic samples behind it in the test
-suite. [Section 6 of the tables](tables.md#6-the-next-start-planner-deepinfer_macscalingplan_next_start_stages-28-on-these-runs)
-gives it each of the 46 no-gap 14-step runs here as two rank records and
+suite, and `docs/optimization_roadmap_acceptance_zh.md` lists its
+real-machine check as pending. [Section 6 of the tables](tables.md#6-the-next-start-planner-deepinfer_macscalingplan_next_start_stages-roadmap-item-28-on-these-runs)
+gives it each of the 60 no-gap 14-step runs here as two rank records and
 compares its pick with the runs measured at that pick.
 
 | calibrated at | planner picks | predicted tok/s | measured there |
 |---|---|---|---|
-| 0.6 / 0.6, 24 / 24 (4 runs) | 29 / 19 | 134.9–135.7 | 124.3–134.2 (6 runs), mean −3.2 % |
-| 2 / 0.6, 29 / 19 | 32 / 16 | 161.0 | 158.5 |
+| 0.6 / 0.6, 24 / 24 (4 runs) | 29 / 19 | 134.9–135.7 | 113.2–134.2 (9 runs), mean −4.6 % |
+| 2 / 0.6, 29 / 19 | 32 / 16 | 161.0 | 158.5, 150.4, 151.6 |
 | 4 / 0.6, 29 / 19 | 33 / 15 | 171.4 | 167.5 |
-| 4 / 0.6, 33 / 15 | 35 / 13, then stays | 182.4 | 193.4 |
-| 0.6 / 0.6, 29 / 19 (3 of 6 runs) | 30 / 18 | 137.6–140.0 | 130.6, 120.0, 134.6 |
-| 0.6 / 4, 29 / 19 | 30 / 18 | 137.1 | 110.3 (−19.5 %) |
+| 4 / 0.6, 33 / 15 | 35 / 13, then 35 or 36 | 182.4 | 182.6–193.4 (4 runs) |
+| 0.6 / 0.6, 29 / 19 (5 of 9 runs) | 30 / 18 | 135.9–140.0 | 130.6, 120.0, 134.6 |
+| 0.6 / 4, 29 / 19 (4 runs) | 30 / 18 | 135.3–138.4 | 110.3 (−19.5 %) |
 
-Of the 18 calibrate-and-pick pairs that have a run at the pick, the planner is
-optimistic in 17: by under 5 % in eleven, by 6–8 % in four, and by 11.9 and
+Of the 19 calibrate-and-pick pairs that have a run at the pick, the planner is
+optimistic in 16: by under 5 % in eight, by 5–8 % in six, and by 11.9 and
 19.5 % in two (in the 11.9 % run the M4's read wait rose from 1.0 to 1.5 s for
 three steps). From an equal split it finds 29 / 19, and on 4 / 0.6 it reaches
-35 / 13 in two steps. Two things follow from how it calibrates:
+35 / 13 in two steps and stays at 35–36, which measure the same. Two things
+follow from how it calibrates:
 
-- **It has no node term.** Both node profiles come out with the same
-  `comp_s_per_unit` in 46 of 46 calibrations, because each layer's weight is
-  its own rank's time over the mean. A slow Mac is read as heavy layers, so a
-  layer that changes Mac keeps the price it had: sending five to seven layers
-  to the M1 (32 / 16 and 34 / 14 → 27 / 21) is 6.6–7.1 % optimistic, and the
-  first step from 4 / 0.6 stops at 33 rather than 35–36.
+- **It has no node term.** `comp_s_per_unit` is a rank's compute over the sum
+  of its layers' weights, and a layer's weight is its time over the mean, so
+  the quotient is the mean layer time on every rank (60 of 60 calibrations
+  here). A slow Mac is read as heavy layers, and a layer that changes Mac
+  keeps the price it had: sending five to seven layers to the M1 (32 / 16 and
+  34 / 14 → 27 / 21) is 6.6–7.1 % optimistic, and the first step from 4 / 0.6
+  stops at 33 rather than 35–36.
 - **It prices the M4's layers at the cost they had with idle.** All three
-  picks of 30 / 18 are optimistic, by 6.1, 7.7 and 19.5 %, and near the optimum
+  picks of 30 / 18 are optimistic, by 6.1, 7.4 and 19.5 %, and near the optimum
   on 0.6 / 0.6 it does not settle: from 29 / 19 it stays, goes to 30 / 18 or
   back to 28 / 20 depending on the run, and from a slow 30 / 18 or 31 / 17 it
   jumps back to 26–27.
@@ -263,14 +271,22 @@ say which: neither Mac here is fanless.
 - The 20 s hold and the 100–200 ms threshold are measured on this one M4 and
   this macOS.
 - Runs are 50 s to 4 min. Nothing here shows what an hour does.
-- The budget section is one session with one run per cell except where two
-  values are listed; the last uniform run of it (124.3) is a lock-in run (M4
-  at 854–988 MHz from its ninth step). A system media-analysis process was
-  using one core of the M1 at 14:25. Peak engine memory with the 4 GiB slab
-  was 6.0–7.0 GB on the M4 and 5.4–5.5 GB on the M1.
+- The budget section is two sessions; cells without a spread are one run.
+  Two of the five uniform runs (124.3 and 113.2) are lock-in runs (M4 at
+  854–988 MHz from its ninth step in the first). macOS media analysis was
+  running during the second session, on the M4 until 15:37 (0.6–0.9 cores)
+  and on the M1 throughout (0.9–1.8 cores), and on the M1 at 14:25. The M1's
+  stage is about 5 % longer in most runs of that session (104–106 ms per
+  layer against 99–100), which is why 35 / 13 reads 183–188 there and 193.4
+  before. Peak engine memory with the 4 GiB slab was 6.0–7.0 GB on the M4 and
+  5.4–5.5 GB on the M1.
+- The SSD rate in the overlap table is taken from the blocking reads of each
+  run, not measured separately; a higher true rate would lower the fitted
+  overlap further.
 - The M1's stage per layer is not monotonic in its own cache: 93.7 ms at
-  0.15 GiB, 87.4–87.7 at 0.3 (three runs at 19 layers), 97.3 at 0.45, 99.2–100.2 at 0.6,
-  95.5 at 0.9, 92.5 at 2, 96.8 and 99.8 at 4. The 0.3 GiB dip is why 0.9 / 0.3
+  0.15 GiB, 87.4–87.7 at 0.3 (three runs at 19 layers), 97.3 at 0.45,
+  99.2–100.2 at 0.6 in the first session, 95.5 at 0.9, 92.5 at 2, 96.8 and
+  99.8 at 4. The 0.3 GiB dip is why 0.9 / 0.3
   measured 145.2 and 136.0 at 29 / 19; it is not explained here and nothing
   above rests on it.
 - With 0.3 GiB on the M4, and with 0.15 GiB on the M1, the powered-time clock
