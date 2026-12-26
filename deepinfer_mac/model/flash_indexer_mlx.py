@@ -4218,6 +4218,37 @@ def _queued_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
     return mx.concatenate(reduced, axis=0)
 
 
+def _m4_row_topk(
+    q: mx.array, w: mx.array, vis: mx.array, keys: mx.array, source: bool, *, profile=None,
+) -> tuple[mx.array, mx.array | None]:
+    """Keep up to two full-key score tiles in flight. Retain only the selected IDs."""
+    # A 32-row tile of 262272 BF16 scores per row takes just over 16 MiB.
+    # Avoid extra launches when the whole slab already fits in that budget.
+    step = len(q) if len(q) * len(keys) <= 32 * 262272 else 32
+    groups = []
+    for start in range(0, len(q), step):
+        if len(groups) >= 2:
+            mx.eval(*groups[-2])
+            if profile is not None:
+                profile["host_syncs"] = profile.get("host_syncs", 0) + 1
+        rows = slice(start, start + step)
+        v = vis[rows]
+        # PR #26 needs multiples of four rows and 32 keys. Each query keeps
+        # its full key range, including ties and the forced last L20 block.
+        scores = _m4_max_dense_scores(q[rows], w[rows], keys, v)
+        ids = radix_topk_sorted(scores, v, 512)
+        group = (ids, select_candidate_block_ids(scores, v, 2048, 8)) if source else (ids,)
+        if start + step < len(q):
+            mx.async_eval(*group)
+        groups.append(group)
+
+    if len(groups) == 1:
+        return groups[0][0], groups[0][1] if source else None
+    tokens = mx.concatenate([group[0] for group in groups], axis=0)
+    blocks = mx.concatenate([group[1] for group in groups], axis=0) if source else None
+    return tokens, blocks
+
+
 def _dense_slab(
     q: mx.array,
     w: mx.array,
@@ -4339,6 +4370,22 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block_prescreen_recompute")
         return block_prescreen_recompute_topk(q, w, vis, k_slab, topk), None
+
+    # Opt-in base M4. Keep explicit modes, candidate consumers and pressure fallbacks intact.
+    if (
+        os.environ.get("DEEPINFER_M4_ROW_TOPK") == "1"
+        and dense_mode == "auto" and prescreen_mode == "0" and not high_pressure
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
+        and not uses_candidates and (not is_candidate_source or (cand_topk_blocks, cand_block_size) == (2048, 8))
+        and topk == 512 and R in (16, 256) and SLC_KEY_TILE <= T_s <= 262272 and T_s % 32 == 0
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M4"
+    ):
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m4_row_topk")
+        return _m4_row_topk(q, w, vis, k_slab, is_candidate_source, profile=profile)
 
     # PR #25: opt-in base Apple M6 MPP dispatch (reuses PR #16 scorer & PR #20 exact tiles).
     if (
