@@ -87,6 +87,21 @@ for mac in ("M1", "M4"):
             rng(f(a, "ssd_wait_s"), "%.2f"), rng(f(w, "ssd_wait_s"), "%.2f")))
     print()
 
+long = [r for r in runs if r["kind"] == "long"]
+if long:
+    print("### 3b. M4 alone over 24 steps, with and without PR #39's idle gap\n")
+    print("Local merge of this branch and PR #39's `PIPE_GPU_IDLE_GAP_MS` (a 200 ms GPU-idle gap before every step, counted in the step time).")
+    print("tok/s, step time and the GPU columns are the second half of the run (12 steps); read wait is the run's mean.\n")
+    print("| run | cache GiB | gather window | idle gap ms | tok/s | step s | read wait s/step | GPU busy s/step | GPU MHz while busy | GPU W | GPU J/step | first six steps, s |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for r in sorted(long, key=lambda r: (r["cache_gb"], r["mode"] != "as is", r["gap_ms"], r["id"])):
+        s_ = r.get("soc") or {}
+        print("| `%s` | %g | %s | %d | %.1f | %.2f | %.2f | %.2f | %d | %.1f | %.1f | %s |" % (
+            r["id"], r["cache_gb"], "off" if r["mode"] == "as is" else "on", r["gap_ms"], r["tok_s_second_half"], r["step_mean_second_half_s"],
+            r["ssd_wait_s"], s_["gpu_busy_s_per_step"], s_["gpu_mhz_while_busy"], s_["gpu_w"], s_["gpu_j_per_step"],
+            " ".join("%.2f" % x for x in r["step_s"][:6])))
+    print()
+
 tk = [r for r in single if r.get("tokens")]
 if tk:
     print("## 4. Generated tokens (`PIPE_TOKEN_DUMP`; greedy, same 16 prompts and seed, 10 steps)\n")

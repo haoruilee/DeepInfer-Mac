@@ -143,6 +143,22 @@ tok/s is the second half of the run; GPU columns are means over the last five st
 | 2 | 809 | 92.2 (n=1) | 77.5 (n=1) | −16 | 2.70 → 3.35 | 2.12 → 2.64 | 1449 → 583 | 16.8 → 5.2 | 1.29 → 1.33 |
 | 4 | 1618 | 121.0 (n=1) | 116.8 (n=1) | −4 | 2.12 → 2.15 | 1.89 → 1.58 | 1570 → 1062 | 23.5 → 6.7 | 0.46 → 0.90 |
 
+### 3b. M4 alone over 24 steps, with and without PR #39's idle gap
+
+Local merge of this branch and PR #39's `PIPE_GPU_IDLE_GAP_MS` (a 200 ms GPU-idle gap before every step, counted in the step time).
+tok/s, step time and the GPU columns are the second half of the run (12 steps); read wait is the run's mean.
+
+| run | cache GiB | gather window | idle gap ms | tok/s | step s | read wait s/step | GPU busy s/step | GPU MHz while busy | GPU W | GPU J/step | first six steps, s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `L02-off-gap0-c0.6` | 0.6 | off | 0 | 66.5 | 3.85 | 1.45 | 3.21 | 929 | 3.3 | 12.7 | 2.86 2.67 2.84 2.89 3.05 3.58 |
+| `L04-off-gap200-c0.6` | 0.6 | off | 200 | 76.2 | 3.36 | 1.69 | 2.19 | 1533 | 5.5 | 18.6 | 2.87 2.86 3.03 3.10 3.31 3.39 |
+| `L03-on-gap0-c0.6` | 0.6 | on | 0 | 63.3 | 4.04 | 1.66 | 3.18 | 453 | 1.2 | 4.9 | 3.11 2.79 2.87 3.14 4.67 5.46 |
+| `L01-on-gap200-c0.6` | 0.6 | on | 200 | 72.2 | 3.55 | 1.99 | 1.98 | 935 | 1.2 | 4.4 | 2.90 2.90 2.97 3.20 3.49 3.46 |
+| `L05-off-gap0-c4.0` | 4 | off | 0 | 122.3 | 2.09 | 0.41 | 1.89 | 1571 | 12.4 | 25.9 | 1.96 1.75 1.79 1.97 2.06 2.05 |
+| `L07-off-gap200-c4.0` | 4 | off | 200 | 110.9 | 2.31 | 0.40 | 1.93 | 1567 | 10.9 | 25.1 | 1.96 1.96 2.01 2.18 2.27 2.26 |
+| `L08-on-gap0-c4.0` | 4 | on | 0 | 105.2 | 2.44 | 0.80 | 1.97 | 785 | 2.4 | 5.8 | 1.99 1.53 1.59 1.92 1.98 2.04 |
+| `L06-on-gap200-c4.0` | 4 | on | 200 | 102.4 | 2.50 | 1.10 | 1.59 | 1155 | 2.8 | 7.0 | 1.95 1.78 1.81 2.14 2.19 2.39 |
+
 ## 4. Generated tokens (`PIPE_TOKEN_DUMP`; greedy, same 16 prompts and seed, 10 steps)
 
 The 256 rows are 16 prompts with 16 copies each; within every run the 16 copies of a prompt are identical.

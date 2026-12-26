@@ -29,7 +29,7 @@ round differently (bfloat16): the results differ by up to 0.6 % of the largest v
 a view would recover only 5–24 % more, because a group's slots are spread over most of the slab (span p50 199 of 242 at 0.6 GiB);
 gathering the group's distinct slots recovers the rest.
 
-**One Mac** (table 3). `on` is the option below.
+**One Mac** (table 3). `on` is the option below. M1 rows are 10-step runs, M4 rows the second half of 24-step runs.
 
 | | cache GiB | tok/s as is | tok/s on | GPU J/step as is → on | GPU MHz while busy as is → on |
 |---|---|---|---|---|---|
@@ -37,14 +37,19 @@ gathering the group's distinct slots recovers the rest.
 | M1 | 0.6 | 51.2–53.8 | 66.9–69.1 | 39.6–41.4 → 14.6–15.9 | 1276–1277 → 1113–1155 |
 | M1 | 2 | 55.8–58.1 | 79.6–80.2 | 40.4–41.1 → 16.6–17.0 | 1277 → 1222–1225 |
 | M1 | 4 | 60.4 | 95.5–99.5 | 40.8 → 17.1–17.8 | 1277 → 1274–1275 |
-| M4 | 0.6 | 68.1–68.7 | 49.6–58.3 | 12.6–12.8 → 4.8–4.9 | 945–946 → 369–413 |
-| M4 | 2 | 92.2 | 77.5 | 16.8 → 5.2 | 1449 → 583 |
-| M4 | 4 | 121.0 | 116.8 | 23.5 → 6.7 | 1570 → 1062 |
+| M4 | 0.6 | 66.5 | 63.3 | 12.7 → 4.9 | 929 → 453 |
+| M4 | 4 | 122.3 | 105.2 | 25.9 → 5.8 | 1571 → 785 |
 
 As is, the M1 is fastest at 0.3 GiB among 0.15–2 GiB (the non-monotonic curve in PR #39): above it the GPU does 1.4
-times the work per step (29 → 40 J) on the per-pair kernel. With the option the curve is monotonic. On the M4 the GPU's
-work falls just as much (GPU energy per step 2.6–3.5 times lower), but the M4 lowers its GPU clock under the lighter
-load (PR #39), so alone it is not faster: −3 % at 4 GiB, −16 % at 2, −15 to −28 % at 0.6.
+times the work per step (29 → 40 J) on the per-pair kernel. With the option the curve is monotonic.
+
+On the M4 alone the saving does not become time. The GPU's busy time per step stays where it was (3.21 → 3.18 s at
+0.6 GiB, 1.89 → 1.97 s at 4 GiB) and its clock halves (929 → 453 and 1571 → 785 MHz): half the GPU cycles, 2.6–4.5
+times less GPU energy per step, and a run 5–14 % slower, by about the growth of its read wait (+0.21 and +0.39 s a
+step; table 3b). Before the clock falls the
+windowed run is the faster one: at 4 GiB its second and third steps take 1.53 and 1.59 s against 1.75 and 1.79 s as is.
+PR #39's 200 ms idle gap holds 1533 MHz for the engine as is (76.2 tok/s at 0.6 GiB) but only 935 and 1155 MHz for the
+windowed engine (72.2 and 102.4 tok/s at 0.6 and 4 GiB). The 10-step M4 runs in table 3 read −21, −16 and −4 %.
 
 **Two Macs** (M4 rank 0, M1 rank 1, table 5; one run per cell). `net` is stage time minus read wait.
 
@@ -58,8 +63,9 @@ load (PR #39), so alone it is not faster: −3 % at 4 GiB, −16 % at 2, −15 t
 | 4 / 0.6 | on | 33 / 15 | 217.0 | 20.3 | 46.7 | 11.5 |
 
 The same two as-is cells read 126.6 ± 8.4 (n = 5) and 186.8 ± 5.0 (n = 4) in PR #39's logs. In the pipeline the M4 keeps
-1379–1435 MHz at 4 GiB and its compute per layer falls 42 %; the reads it used to hide behind that compute now show as
-waits (0.03 → 0.21–0.51 s per wave), which is the read-overlap term of `scaling.stage_time`. With the option on the M1
+1379–1435 MHz at 4 GiB through the 31–33 s of decode (632–959 MHz at 0.6 GiB) and its compute per layer falls 42 %;
+the reads it used to hide behind that compute now show as waits (0.03 → 0.21–0.51 s per wave), which is the
+read-overlap term of `scaling.stage_time`. With the option on the M1
 only, 4 / 0.6 at 32 / 16 gives 201.3 tok/s against 209.9 with both.
 
 **Generated tokens** (table 4). As is, the output depends on `--cache-gb`: three different outputs at 0.3, 0.6 and
@@ -88,16 +94,18 @@ kernel.
   `test_online_refill_preserves_independent_streams[False-True-16]`, which expects a request to get the same tokens
   alone and inside a 16-row wave (16 rows cross the rule's threshold in the 16-expert test model). The other 419 pass.
 - The gather copies each group's slots. A store that gave a group adjacent slots would make it a view; not attempted.
-- The M4's clock behaviour under the lighter load is recorded, not changed. One M4, with a fan.
-- One run per two-Mac cell. Spotlight indexing used about one core on the M1 throughout; a macOS security scan used
-  0.7–0.9 of a core on the M4 during the two-Mac runs from `p02` on.
+- Why the M4 keeps its clock in the two-Mac runs at 4 GiB (there it idles 0.08–0.38 s a wave waiting for the M1) and
+  not alone, even with the 200 ms gap, is not established. One M4, with a fan.
+- Two-Mac runs are 14 steps (31–55 s of decode), one run per cell; longer ones were not taken with the option.
+- Background load: Spotlight indexing, about one core on the M1 throughout; on the M4 a macOS security scan, 0.7–0.9
+  of a core during the two-Mac runs from `p02` on, and media analysis plus Spotlight, about 1.2 cores during the `L` runs.
 - The two Macs do not produce the same tokens as each other in either mode (table 4); not looked into.
 - Wide resident decode with the option is covered by the tests only, not timed.
 
 ## Files
 
-`runs.json` (61 runs), `logs/`, `traces/` (IOReport samples every 0.25 s, gzip), `tokens/` (token arrays), `bench/`
+`runs.json` (69 runs), `logs/`, `traces/` (IOReport samples every 0.25 s, gzip), `tokens/` (token arrays), `bench/`
 (kernel timings), `run_gq.py` (the `mx.gather_qmm` wrapper behind the `g` runs: `count`, `slice` = span view only,
 `take` = span or gather). Run ids: `s`, `u` = `cfabcb3`; `g` = `cfabcb3` under the wrapper; `w` = first revision of this
 branch (rule per group; same launches at 256 rows); `x`, `m`, `p` = this branch one cleanup before the commit; `y` =
-the committed file.
+the committed file; `L` = this branch merged locally with PR #39's `PIPE_GPU_IDLE_GAP_MS`.
