@@ -548,7 +548,12 @@ def extract_second_half_samples(
     link_gbs_by_rank: dict[int, float] | None = None,
     remote_traffic_bytes_by_rank: dict[int, float] | None = None,
 ) -> list[MeasuredStageSample]:
-    """Convert `batch_pipe.py` rank records (and optional `stage.log` entries) into second-half samples."""
+    """Convert rank records and optional stage logs into second-half timing samples.
+
+    Link counters cover the full decode, so traffic is estimated by the run-wide
+    mean per wave-step. Explicit remote traffic overrides are already per wave-step.
+    With logs, sample_count counts retained entries. Summaries estimate it in wave-steps.
+    """
     out: list[MeasuredStageSample] = []
     for rec in sorted(rank_records, key=lambda r: int(r["rank"])):
         rk = int(rec["rank"])
@@ -557,6 +562,11 @@ def extract_second_half_samples(
         n = hi - lo
         logs = list(log_entries_by_rank.get(rk, ())) if log_entries_by_rank else []
         half = logs[len(logs) // 2 :] if logs else []
+        # A FlexGen or cohort log entry can cover several logical waves.
+        if logs and ("steps" not in rec or "waves" not in rec):
+            wave_steps = len(logs)  # legacy one-entry-per-wave logs
+        else:
+            wave_steps = max(1, int(rec.get("steps", 1)) * int(rec.get("waves", 1)))
         if half:
             # Prefer exact second-half log means when available.
             if all("layer_s" in e and len(e["layer_s"]) == n for e in half):
@@ -573,15 +583,15 @@ def extract_second_half_samples(
             wait_total = float(rec.get("ssd_wait_s", 0.0))
             read_total = float(rec.get("GB_per_stage", 0.0)) * 1e9
             comp = tuple(max(0.0, stage_mean - wait_total) / n for _ in range(n))
-            cnt = max(1, int(rec.get("steps", 1) * rec.get("waves", 1)) // 2)
+            cnt = (wave_steps + 1) // 2
         waits = tuple(wait_total / n for _ in range(n))
         reads = tuple(read_total / n for _ in range(n))
         sb = rec.get("store_breakdown") if isinstance(rec.get("store_breakdown"), dict) else {}
-        act_wire = float(rec.get("activation_wire_bytes", rec.get("activation_bytes", 0.0))) / max(1, cnt)
+        act_wire = float(rec.get("activation_wire_bytes", rec.get("activation_bytes", 0.0))) / wave_steps
         if remote_traffic_bytes_by_rank is not None and rk in remote_traffic_bytes_by_rank:
             rem_b = float(remote_traffic_bytes_by_rank[rk])
         else:
-            rem_b = float(sb.get("remote_bytes", 0.0)) / max(1, cnt)
+            rem_b = float(sb.get("remote_bytes", 0.0)) / wave_steps
         link_gbs = float((link_gbs_by_rank or {}).get(rk, 1.8))
         out.append(MeasuredStageSample(
             rank=rk, lo=lo, hi=hi,
