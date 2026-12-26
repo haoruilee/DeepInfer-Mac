@@ -21,6 +21,7 @@ MODES = {
     "chunked": {"DEEPINFER_DOSA_MIN_KEYS": str(1 << 30), "DEEPINFER_DENSE_MODE": "chunked"},
     "chunked_online": {"DEEPINFER_DOSA_MIN_KEYS": str(1 << 30), "DEEPINFER_DENSE_MODE": "chunked_online"},
     "default": {"DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto"},
+    "m2_pro": {"DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto", "DEEPINFER_M2_PRO_DENSE": "1"},
     "legacy": {"DEEPINFER_DENSE_MODE": "tiled", "DEEPINFER_DOSA_POLICY": "legacy"},
     "early": {"DEEPINFER_DOSA_MIN_KEYS": "65536", "DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto"},
     "force": {"DEEPINFER_DOSA_MIN_KEYS": "1", "DEEPINFER_DOSA_POLICY": "force"},
@@ -31,6 +32,7 @@ MODES = {
 _MANAGED_ENV = (
     "DEEPINFER_DOSA_MIN_KEYS",
     "DEEPINFER_DENSE_MODE",
+    "DEEPINFER_M2_PRO_DENSE",
     "DEEPINFER_DENSE_CHUNK_KEYS",
     "DEEPINFER_DOSA_POLICY",
     "DEEPINFER_DOSA_ANCHORS",
