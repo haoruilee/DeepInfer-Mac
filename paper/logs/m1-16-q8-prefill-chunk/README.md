@@ -48,9 +48,10 @@ Every run at the same prompt length produced the same output tokens, at all four
 
 ## Reproduce
 
+The driver is `tools/entry_mac_context.py` with `tools/entry_mac_sweep.py` on the data branch (below); copy both into `experiments/`.
+
 ```sh
 cd experiments
-cp ../paper/logs/m1-16-q8-prefill-chunk/tools/entry_mac_*.py .
 python entry_mac_context.py run "$SLAB" --rows 640 --cache 4 --kv-bits 8 --task copy --query 0 --tokens 64
 python entry_mac_context.py run "$SLAB" --rows 640 --cache 4 --kv-bits 8 --chunk 256 --task copy --query 0 --tokens 64
 python entry_mac_context.py run "$SLAB" --rows 640 --cache 4 --kv-bits 16 --rolling --task copy --query 0 --tokens 64
@@ -59,6 +60,8 @@ python entry_mac_context.py run "$SLAB" --rows 640 --cache 4 --kv-bits 16 --roll
 `--rows` 256, 640, 1280 and 2560 give 3,274, 8,266, 16,866 and 34,786 prompt tokens.
 
 ## Files
+
+On the fork branch [`q8-prefill-chunk-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/q8-prefill-chunk-data/paper/logs/m1-16-q8-prefill-chunk), not in this PR:
 
 - `long/` – the explicit 256 and 2,048 rows (and the BF16 rows of the same request, which take the direct path and are not affected by this change).
 - `default/` – this branch with no flag against `--prefill-chunk 256`, and the script that ran it.

@@ -1,6 +1,0 @@
-[12-25 02:21:41] start rows=[1280 2560] --task copy --query 0 --tokens 64 --swap-limit-mb 1024 | swap: total = 2048.00M  used = 355.81M  free = 1692.19M  (encrypted) | load: { 3.73 3.24 3.20 }
-[context] n1280-c4-b8-p256-r0: exit 0
-[context] n1280-c4-b8-p2048-r0: exit 0
-[context] n2560-c4-b8-p256-r0: exit 0
-[context] n2560-c4-b8-p2048-r0: exit 0
-[12-25 03:03:12] end | swap: total = 2048.00M  used = 789.06M  free = 1258.94M  (encrypted)
