@@ -1,2 +1,0 @@
-[22:38:52] ssh plain 9  exit 0 | AC Power | load { 2.70 3.59 3.46 } | swap used 269.56M | front app: Terminal
-[22:39:29] ssh plain 9  exit 0 | AC Power | load { 2.32 3.38 3.39 } | swap used 269.56M | front app: Terminal

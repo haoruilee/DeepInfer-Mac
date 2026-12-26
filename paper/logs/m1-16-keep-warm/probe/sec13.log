@@ -1,8 +1,0 @@
-[03:21:54] ssh plain 9  exit 0 | Now drawing from 'AC Power' | load { 2.37 2.66 2.59 }
-[03:22:26] ssh plain 10  exit 0 | Now drawing from 'AC Power' | load { 2.34 2.63 2.58 }
-[03:23:04] ssh plain 9.5  exit 0 | Now drawing from 'AC Power' | load { 2.91 2.75 2.63 }
-[03:23:42] ssh plain 6  exit 0 | Now drawing from 'AC Power' | load { 2.32 2.62 2.58 }
-[03:24:22] ssh plain 4  exit 0 | Now drawing from 'AC Power' | load { 2.21 2.57 2.56 }
-[03:25:08] ssh plain 3  exit 0 | Now drawing from 'AC Power' | load { 3.00 2.71 2.61 }
-[03:25:46] ssh plain 8  exit 0 | Now drawing from 'AC Power' | load { 3.62 2.90 2.69 }
-[03:26:35] ssh plain 2  exit 0 | Now drawing from 'AC Power' | load { 3.12 2.84 2.67 }

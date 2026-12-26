@@ -1,5 +1,0 @@
-[01:52:54] ssh plain 9  exit 0 | Now drawing from 'AC Power' | load { 4.69 3.73 3.34 }
-[01:53:30] ssh app 9  exit 0 | Now drawing from 'AC Power' | load { 3.90 3.63 3.32 }
-[01:54:06] ssh tier0 9  exit 0 | Now drawing from 'AC Power' | load { 4.15 3.73 3.37 }
-[01:54:45] ssh plain 6  exit 0 | Now drawing from 'AC Power' | load { 3.62 3.64 3.35 }
-[01:55:22] ssh app 6  exit 0 | Now drawing from 'AC Power' | load { 3.73 3.68 3.38 }

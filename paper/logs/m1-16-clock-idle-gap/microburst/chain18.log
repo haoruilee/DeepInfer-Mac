@@ -1,4 +1,0 @@
-[12-25 23:52:38] waiting for chain17 | AC Power | load { 2.58 2.25 2.43 } | swap used 269.56M
-[12-26 00:36:03] mb-1 exit 0 | AC Power | load { 2.90 3.49 3.27 } | swap used 528.50M
-[12-26 00:38:03] mb-2 exit 0 | AC Power | load { 2.78 3.26 3.20 } | swap used 520.50M
-[12-26 00:40:03] mb-3 exit 0 | AC Power | load { 2.81 3.14 3.16 } | swap used 520.50M

@@ -2,11 +2,12 @@
 
 MacBook Pro M1 (MacBookPro17,1), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3` plus the keep-warm
 patch, Qwen3-30B-A3B slab (48 layers × 128 experts), AC power and lid open in every run.
-December 25 and 26, 2026. One machine.
+December 25 and 26, 2026. One machine. The tables (`tables.md`), the raw JSONL and the probes and scripts cited
+below are on the fork branch [`keep-warm-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/keep-warm-data/paper/logs/m1-16-clock-idle-gap).
 
 ## Finding
 
-[`m1-16-keep-warm`](../m1-16-keep-warm/) showed that decode on this Mac stops getting faster between 4 and
+[`m1-16-keep-warm`](https://github.com/kangtegong/DeepInfer-Mac/tree/keep-warm-data/paper/logs/m1-16-keep-warm) showed that decode on this Mac stops getting faster between 4 and
 9 GiB of expert cache because the compute thread's clock falls from 3.1 to 1.3 GHz, and that a helper
 thread reading the SSD brings the clock back. It could not say which rule ties the clock to reads. There
 is no such rule. The clock follows how long the performance (P) cores are left idle.
@@ -355,6 +356,8 @@ measurements on this Mac. The source does not give them.
   9.6 GiB, with 829 MB falling to 725 MB. The earlier runs had 270 MB. Swap did not grow during any run.
 
 ## Files
+
+On the data branch, not in this PR:
 
     make_tables.py     prints every table above from the files below
     tables.md          its output

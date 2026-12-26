@@ -1,6 +1,0 @@
-plain 6 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 50
-plain 6
-plain 4 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 50
-plain 4
-plain 9 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 50
-plain 9

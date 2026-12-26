@@ -1,6 +1,0 @@
-[12-25 03:11:28] start rows=[640] caches=[4] repeat=1 | swap: total = 2048.00M  used = 741.06M  free = 1306.94M  (encrypted) | Now drawing from 'AC Power'
-[context] n640-c4-b16-r0: exit 0
-[12-25 03:13:13] kw0 r1 done | Now drawing from 'AC Power'
-[context] n640-c4-b16-r0: exit 0
-[12-25 03:14:56] kw1 r1 done | Now drawing from 'AC Power'
-[12-25 03:14:56] end | swap: total = 2048.00M  used = 733.06M  free = 1314.94M  (encrypted) | Now drawing from 'AC Power'

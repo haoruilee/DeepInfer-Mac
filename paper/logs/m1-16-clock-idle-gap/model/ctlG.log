@@ -1,4 +1,0 @@
-[00:28:29] ssh plain 4  exit 0 | AC Power | load { 4.11 3.75 3.18 } | swap used 536.50M | front app: Terminal
-[00:29:16] ssh plain 4 --readahead 0 exit 0 | AC Power | load { 3.48 3.65 3.17 } | swap used 536.50M | front app: Terminal
-[00:29:59] ssh plain 4 --readahead 0 --spin 1 --spin-kind sleep --spin-gate gpu --spin-sleep-us 50 exit 0 | AC Power | load { 2.83 3.45 3.12 } | swap used 536.50M | front app: Terminal
-[00:30:37] ssh plain 9 --readahead 0 exit 0 | AC Power | load { 3.40 3.53 3.16 } | swap used 536.50M | front app: Terminal
