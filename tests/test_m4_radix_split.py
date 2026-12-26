@@ -1,0 +1,99 @@
+"""Exact split selection, including positions tied across slice boundaries."""
+
+import mlx.core as mx
+import numpy as np
+import pytest
+
+from deepinfer_mac.model import flash_indexer_mlx as ix
+
+
+@pytest.fixture
+def m4(monkeypatch):
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal required")
+    for name in ("RADIX_BANDS", "RADIX_SCAN4", "M4_RADIX_SPLIT"):
+        monkeypatch.delenv("DEEPINFER_" + name, raising=False)
+    # Exercise the dispatch even when running this test on another Metal Mac.
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4"})
+
+
+@pytest.mark.parametrize("rows, size", [(9, 131072), (16, 196609), (32, 262272)])
+def test_split_matches_ordered_ids(m4, monkeypatch, rows, size):
+    data = np.random.default_rng(912).standard_normal((rows, size), dtype=np.float32)
+    width = (size + 7) // 8
+    data[0] = 0
+    data[0, ::2] = -0.0
+    data[1] = -np.inf
+    data[1, 5::1001] = 3.5  # sparse valid scores mixed with invalid positions
+    data[2] = np.nan
+    data[3, :width] = 30  # all winners concentrated in the first slice
+    data[4, width - 257:width + 257] = 30
+    data[4, -1] = np.inf
+    data[5, 500:] = np.inf  # invisible values must not win
+    data[8, -1] = np.inf  # the last slice is partly visible
+    visible = [size, size, size, size, size, 500, 0, 512, size - 1] + [size] * (rows - 9)
+    scores = mx.array(data).astype(mx.bfloat16)
+    limits = mx.array(visible, mx.int32)
+    ref = ix.radix_topk_sorted(scores, limits, 512, 517)
+    monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
+    got = ix.radix_topk_sorted(scores, limits, 512, 517)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+    np.testing.assert_array_equal(np.asarray(got[0, :512]), np.arange(512))
+    assert np.all(np.asarray(got[:, 512:]) == -1)
+    assert not np.any(np.asarray(got[8]) == size - 1)
+    np.testing.assert_array_equal(np.asarray(got[4, :512]), np.r_[width - 257:width + 254, size - 1])
+
+
+@pytest.mark.parametrize("rows", [1, 8, 9])
+@pytest.mark.parametrize("lo,hi", [(1, 2), (0x8002, 0x8001)])
+def test_merge_keeps_bf16_subnormals(m4, monkeypatch, rows, lo, hi):
+    # The last 510 keys outrank every earlier one, even though both BF16
+    # values would round to zero in a floating-point mask on some GPUs.
+    size = 131073
+    bits = np.full((rows, size), lo, dtype=np.uint16)
+    bits[:, -510:] = hi
+    scores = mx.array(bits).view(mx.bfloat16)
+    visible = mx.full((rows,), size, mx.int32)
+    if rows == 9:
+        monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
+    ids = ix.radix_topk_sorted(scores, visible, 512)
+    expected = np.r_[0, 1, size - 510:size]
+    np.testing.assert_array_equal(np.asarray(ids), np.tile(expected, (rows, 1)))
+
+
+def test_split_dispatch(m4, monkeypatch):
+    calls = []
+
+    def record(kernel):
+        def inner(**kwargs):
+            calls.append((kernel, kwargs["inputs"][0].shape, kwargs["grid"][0] // 128))
+            return kernel(**kwargs)
+        return inner
+
+    make = ix._radix_topk_kernel
+    scan4 = ix._radix_topk_scan4_kernel()
+    normal, bands, split = make(False), make(True), make(True, 8)
+    monkeypatch.setattr(ix, "_radix_topk_kernel", lambda *args: record(make(*args)))
+    monkeypatch.setattr(ix, "_radix_topk_scan4_kernel", lambda: record(scan4))
+
+    def run(rows=9, size=131072, k=512):
+        calls.clear()
+        ix.radix_topk_sorted(mx.zeros((rows, size), mx.bfloat16), mx.full((rows,), size, mx.int32), k)
+        return calls.copy()
+
+    assert run() == [(normal, (9, 131072), 9)]
+    short = run(rows=8)
+    monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
+    assert run() == [(split, (9, 131072), 72), (normal, (9, 4096), 9)]
+    assert run(size=131073) == [(split, (9, 131073), 72), (normal, (9, 4096), 9)]
+    assert run(rows=8) == short
+    for args in [(9, 131071, 512), (9, 262273, 512), (33, 131072, 512), (9, 131072, 511)]:
+        assert run(*args) == [(normal, args[:2], args[0])]
+    monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "1")
+    assert run(rows=16) == [(bands, (16, 131072), 16)]
+    monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "1")
+    assert run() == [(scan4, (9, 131072), 9)]
+    monkeypatch.delenv("DEEPINFER_RADIX_SCAN4")
+    monkeypatch.delenv("DEEPINFER_RADIX_BANDS")
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})
+    assert run() == [(normal, (9, 131072), 9)]
