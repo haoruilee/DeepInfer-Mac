@@ -1,8 +1,9 @@
 # Sorted `gather_qmm` over a slab: the kernel MLX picks follows the cache size
 
-Qwen3-30B-A3B, 256 rows, greedy, MLX 0.33.0, engine `cfabcb3`. M1 MacBook Pro (13-inch, fan, 16 GiB) and M4 MacBook Pro (fan, 24 GB),
-2026-12-26.
-All numbers are in `tables.md`; `python make_tables.py > tables.md` rebuilds it from `runs.json`, `bench/` and `tokens/`.
+Qwen3-30B-A3B, 256 rows, greedy, MLX 0.33.0, base `cfabcb3`. M1 MacBook Pro (13-inch, fan, 16 GiB) and M4 MacBook Pro
+(fan, 24 GB), 2026-12-26. The tables cited below (`tables.md`, every run), the logs, IOReport traces, token arrays,
+kernel timings and checks are on the fork branch
+[`gather-dispatch-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/gather-dispatch-data/paper/logs/qwen-gather-dispatch).
 
 ## Mechanism
 
@@ -13,43 +14,64 @@ The source marks both thresholds as still to be tuned.
 
 The streamed group loop (`QwenSlabLayer.ffn_forward`) passes `slab.moe_projections()`, the whole slab, so `E` is the
 cache's slot count: 121 at 0.3 GiB, 242 at 0.6, 809 at 2. A group of up to 16 experts on a 256-row wave carries
-224 / 480 / 701 pairs (p10 / p50 / p90 at 0.6 GiB), so the batched kernel is lost as the cache grows. The engine already handles
-this for resident prefill (`resident_projections` exposes the layer's run of slots for that reason) and for a
+224 / 480 / 701 pairs (p10 / p50 / p90 at 0.6 GiB), so the batched kernel is lost as the cache grows. The engine already
+handles this for resident prefill (`resident_projections` exposes the layer's run of slots for that reason) and for a
 single-group streamed prefill; streamed groups in general and wide resident decode pass the whole slab.
+
+## The option
+
+`DEEPINFER_QWEN_GATHER_WINDOW=1` (default off). In a wave of 64 rows or more, the width from which resident prefill
+already takes its window, every streamed group hands MLX a launch it batches: the group's slot span as a view when that
+satisfies the rule, otherwise its distinct slots gathered into a compact array; a group with under 16 pairs or under
+four pairs per slot repeats its pairs and keeps one copy of each result. Resident decode of that width takes the layer's
+window as resident prefill does. Narrower waves are untouched.
+
+The batched kernel gives a (row, slot) pair the same bits whatever else is in the launch: repeated, alone, or with only
+its own slot (`no_model_checks.py` on both Macs, and `tests/test_qwen_gather_window.py`). So with the option the result of
+a wide wave does not depend on the cache size. In the 7-layer test model the logits at three cache sizes are
+bit-identical with the option and equal those the smallest cache gives as is; as is they differ between cache sizes.
+
+`pytest -q`: 422 passed, 11 skipped with the option unset and with it exported (the 11 need the DeepSeek reference, which is
+not installed here).
 
 ## What was measured
 
 **Kernel alone** (`scripts/bench_gather_dispatch.py`, table 1). One Qwen projection, 256 pairs over 16 experts: 64 → 65
-slots takes 1.65 → 5.04 ms on the M1 and 0.95 → 2.39 ms on the M4; at 1024 pairs, 256 → 257 slots takes 6.5 → 19.2 ms
-and 2.6 → 8.2 ms. A 16-slot view of the same array stays at the batched time whatever the slab size. The two kernels
-round differently (bfloat16): the results differ by up to 0.6 % of the largest value.
+slots takes 1.65 → 5.03 ms on the M1 and 1.01 → 2.32 ms on the M4; at 1024 pairs, 256 → 257 slots takes 6.5 → 19.1 ms
+and 2.6 → 8.0 ms. A 16-slot view of the same array stays at the batched time whatever the slab size; gathering 16 slots
+spread over the array, copy included, takes 2.6 / 3.9 / 6.6 ms on the M1 and 1.4 / 1.9 / 2.9 ms on the M4 at
+256 / 512 / 1024 pairs. The two kernels round differently (bfloat16): the results differ by up to 0.6 % of the largest
+value. For one fixed input each kernel gives the same bits on the M1 and on the M4.
 
-**Launches in the engine** (M1, table 2). Share of (row, expert) pairs on the batched kernel: 97.5 % at 0.15 GiB,
-62–63 % at 0.3, 10 % at 0.45, 1.3–1.7 % at 0.6, 0 % at 0.9 and 2 GiB. From 0.3 GiB up, passing the group's slot span as
-a view would recover only 5–24 % more, because a group's slots are spread over most of the slab (span p50 199 of 242 at 0.6 GiB);
-gathering the group's distinct slots recovers the rest.
+**Launches in the engine** (M1, tables 2 and 2b). As is, the share of (row, expert) pairs on the batched kernel is
+97.5 % at 0.15 GiB, 62–63 % at 0.3, 10 % at 0.45, 1.3–1.7 % at 0.6, 0 % at 0.9 and 2 GiB. From 0.3 GiB up a group's slots
+are spread over most of the slab (span p50 199 of 242 at 0.6 GiB), so a view alone would recover 5–24 % more. With the
+option every launch is batched: 5,274 of 5,274 at 0.15 GiB, 4,966 of 4,966 at 0.6 and at 4 GiB, with 58–114 repeated
+pairs among 2.36 million.
 
-**One Mac** (table 3). `on` is the option below. M1 rows are 10-step runs, M4 rows the second half of 24-step runs.
+**One Mac** (table 3). M1 rows are 10-step runs of the committed file, M4 rows the second half of 24-step runs.
 
-| | cache GiB | tok/s as is | tok/s on | GPU J/step as is → on | GPU MHz while busy as is → on |
-|---|---|---|---|---|---|
-| M1 | 0.3 | 60.2–62.5 | 65.9–66.6 | 28.2–29.1 → 14.6–14.8 | 1274–1275 → 1059–1080 |
-| M1 | 0.6 | 51.2–53.8 | 66.9–69.1 | 39.6–41.4 → 14.6–15.9 | 1276–1277 → 1113–1155 |
-| M1 | 2 | 55.8–58.1 | 79.6–80.2 | 40.4–41.1 → 16.6–17.0 | 1277 → 1222–1225 |
-| M1 | 4 | 60.4 | 95.5–99.5 | 40.8 → 17.1–17.8 | 1277 → 1274–1275 |
-| M4 | 0.6 | 66.5 | 63.3 | 12.7 → 4.9 | 929 → 453 |
-| M4 | 4 | 122.3 | 105.2 | 25.9 → 5.8 | 1571 → 785 |
+| | cache GiB | tok/s as is | tok/s on | GPU J/step as is → on | GPU MHz while busy as is → on | expert reads GB/s as is → on |
+|---|---|---|---|---|---|---|
+| M1 | 0.15 | 54.7–57.8 | 58.7 | 14.4–14.8 → 13.5 | 1038–1053 → 1025 | 1.85–1.95 → 1.96 |
+| M1 | 0.3 | 60.0–62.5 | 66.2–66.5 | 28.1–29.1 → 14.4–14.6 | 1274–1275 → 1062–1085 | 1.98–2.06 → 2.19–2.20 |
+| M1 | 0.6 | 51.2–53.8 | 69.0–69.2 | 39.6–41.4 → 14.9–15.4 | 1276–1277 → 1120–1150 | 1.61–1.69 → 2.20 |
+| M1 | 2 | 55.8–58.1 | 78.5–80.7 | 40.4–41.1 → 16.1–16.7 | 1277 → 1209–1224 | 1.47–1.54 → 2.08–2.12 |
+| M1 | 4 | 60.4–60.6 | 98.8–99.4 | 39.5–40.8 → 17.0–17.5 | 1277 → 1275 | 1.16 → 1.87–1.88 |
+| M4 | 0.6 | 66.5 | 63.3 | 12.7 → 4.9 | 929 → 453 | 2.09 → 1.97 |
+| M4 | 4 | 122.3 | 105.2 | 25.9 → 5.8 | 1571 → 785 | 2.29 → 1.90 |
 
 As is, the M1 is fastest at 0.3 GiB among 0.15–2 GiB (the non-monotonic curve in PR #39): above it the GPU does 1.4
-times the work per step (29 → 40 J) on the per-pair kernel. With the option the curve is monotonic.
+times the work per step (29 → 40 J) on the per-pair kernel. With the option the curve is monotonic and every cache size gives the same tokens (below).
 
-On the M4 alone the saving does not become time. The GPU's busy time per step stays where it was (3.21 → 3.18 s at
-0.6 GiB, 1.89 → 1.97 s at 4 GiB) and its clock halves (929 → 453 and 1571 → 785 MHz): half the GPU cycles, 2.6–4.5
-times less GPU energy per step, and a run 5–14 % slower, by about the growth of its read wait (+0.21 and +0.39 s a
-step; table 3b). Before the clock falls the
-windowed run is the faster one: at 4 GiB its second and third steps take 1.53 and 1.59 s against 1.75 and 1.79 s as is.
-PR #39's 200 ms idle gap holds 1533 MHz for the engine as is (76.2 tok/s at 0.6 GiB) but only 935 and 1155 MHz for the
-windowed engine (72.2 and 102.4 tok/s at 0.6 and 4 GiB). The 10-step M4 runs in table 3 read −21, −16 and −4 %.
+What a Mac gains is set by how far it is from its expert read rate. No run on either Mac read experts faster than
+2.2 GB/s (M1) and 2.5 GB/s (M4). As is the M1 waits for its GPU, 87–99 % busy at its top clock from 0.45 GiB up, and
+reads at 1.2–1.7 GB/s; with the option it reaches 2.2 GB/s at 0.3 and 0.6 GiB, where its GPU clock starts to fall
+(1062–1150 MHz), and at 4 GiB it is still on its GPU (+64 %). The M4 as is already reads at 2.1–2.3 GB/s. There the
+saving does not become time: the GPU's busy time per step stays where it was (3.21 → 3.18 s at 0.6 GiB, 1.89 → 1.97 s
+at 4 GiB) while its clock halves, the blocking read wait grows by 0.21 and 0.39 s a step, and the run is 5–14 % slower
+for 2.6–4.5 times less GPU energy (table 3b). Before the clock falls the windowed run is the faster one: at 4 GiB its
+second and third steps take 1.53 and 1.59 s against 1.75 and 1.79 s as is.
 
 **Two Macs** (M4 rank 0, M1 rank 1, table 5; 14 steps, mean ± sd over n runs). `net` is stage time minus read wait.
 
@@ -72,45 +94,31 @@ hide behind that compute now show as waits (0.03 → 0.25–0.37 s per wave), wh
 (one run each).
 
 **Generated tokens** (table 4). As is, the output depends on `--cache-gb`: three different outputs at 0.3, 0.6 and
-2–4 GiB on the M1 (`u01`–`u03` are `cfabcb3` itself; 4 GiB is this branch with the option unset), two on the M4. Between 0.6 and 2 GiB on the M1, 12 of 16 prompts
-agree on all 10 tokens. With the option every cache size gives one output on each Mac.
+2–4 GiB on the M1 (`u01`–`u03` are `cfabcb3` itself), two on the M4; between 0.6 and 2 GiB on the M1, 12 of 16 prompts
+agree on all 10 tokens. With the option the 17 M1 runs at 0.15, 0.3, 0.6, 2 and 4 GiB give one output. The two Macs
+do not give each other's tokens in either mode (79–88 % equal), although each `gather_qmm` kernel gives the same bits on
+both for a fixed input (`checks/kernel_outputs.m1_vs_m4.json`): that difference comes from other operators.
 
-**DeepSeek** (not run here: no DeepSeek slab on these Macs). `Block._experts_into` gives a prefill group one sorted
-launch over `slab.proj(...)`, the whole slab, once it has 32 rows per expert. With 384 experts, top-6 and 16-expert
-groups a `P`-token chunk gives a group about `P / 4` pairs, so under even routing the launch is sorted from 2048 tokens
-and batched only while the slab has at most `P / 16` slots: 256 slots (4.75 GiB) for the default 4096-token chunk. The
-engine's own `_slab_ffn` on random weights of the model's shapes, 512 pairs: 128 → 129 slots takes 13.2 → 67.6 ms on the
-M4 and 33.4 → 104.6 ms on the M1 (`bench_gather_dispatch.py --model deepseek --ffn`).
-`python scripts/gather_dispatch_count.py -m deepinfer_mac …` counts the launches of a real run.
+**DeepSeek** (no engine change here; no DeepSeek slab on these Macs). `MoE._experts_into` gives a prefill group one
+sorted launch over `slab.proj(...)`, the whole slab, once it has 32 rows per expert. With 384 experts, top-6 and
+16-expert groups a `P`-token chunk gives a group `P / 4` pairs on average, so the launch is batched only while the slab
+has at most `P / 16` slots: 256 slots (4.75 GiB) for the default 4096-token chunk. The engine's own `_slab_ffn` on random
+weights of the model's shapes (`bench_gather_dispatch.py --model deepseek --ffn`): 1024 pairs, 256 → 257 slots takes
+26.8 → 135.3 ms on the M4, against 25.2 ms with the 16 slots as a view and 31.0 ms with them gathered; 512 pairs,
+128 → 129 slots takes 13.1 → 68.5 ms on the M4 and 33.3 → 104.5 ms on the M1 (view 32.0, gathered 43.1).
+`python scripts/gather_dispatch_count.py -m deepinfer_mac …` reports, for a real run, how many pairs miss the batched
+kernel and how many a view or a gather would recover.
 
-## The option
+## Scope
 
-`DEEPINFER_QWEN_GATHER_WINDOW=1` (default off). For a wave wide enough that the layer as one launch over its own experts
-would be batched (`rows × top_k // n_experts >= 4`: 64 rows for this model), each streamed group passes its slot span as
-a view when that satisfies MLX's rule and otherwise its distinct slots gathered into a compact array (16 × 2.65 MB per
-group). The resident path applies the same rule to decode as well as prefill, so streamed and resident stay on one
-kernel.
-
-## Limits
-
-- Default off because the kernels round differently: outputs change (table 4), and with the option on one test fails,
-  `test_online_refill_preserves_independent_streams[False-True-16]`, which expects a request to get the same tokens
-  alone and inside a 16-row wave (16 rows cross the rule's threshold in the 16-expert test model). The other 419 pass.
-- The gather copies each group's slots. A store that gave a group adjacent slots would make it a view; not attempted.
-- Alone, PR #39's 200 ms gap restores only 935 and 1155 MHz with the option on, while 0.27 s of idle a wave in the
-  pipeline goes with 1419–1463 MHz at 4 GiB; why is not established. One M4, with a fan.
-- Two-Mac runs are 14 steps (29–55 s of decode), three or four per cell in two sessions about 75 min apart; longer ones
-  were not taken with the option. The splits were moved by hand, not by the planner.
+- The option's M1 numbers are the committed file (`z` runs). The M4-alone and two-Mac runs with the option (`m`, `L`,
+  `p`, `r`) used the previous revision, which left launches under 16 pairs or under four pairs per slot on the per-pair
+  kernel: 114 repeated pairs among 2,359,296 per run. On the M1 the two revisions read 66.9–68.9 and 69.0–69.2 tok/s at
+  0.6 GiB, 99.3–99.5 and 98.8–99.4 at 4 GiB.
+- Two-Mac runs are 14 steps (29–55 s of decode), three or four per cell; the splits were moved by hand, not by the
+  planner. The `L` runs are a local merge with PR #39's `PIPE_GPU_IDLE_GAP_MS`.
 - Background load: Spotlight indexing, about one core on the M1 throughout; on the M4 a macOS security scan, 0.7–0.9
-  of a core during the two-Mac runs from `p02` on, and media analysis plus Spotlight, about 1.2 cores during the `L` runs. During the `r` runs the M1 had media
-  analysis and Spotlight at about 1.2 cores; the M4 was quiet except Spotlight at one core when two runs started.
-- The two Macs do not produce the same tokens as each other in either mode (table 4); not looked into.
-- Wide resident decode with the option is covered by the tests only, not timed.
-
-## Files
-
-`runs.json` (85 runs), `logs/`, `traces/` (IOReport samples every 0.25 s, gzip), `tokens/` (token arrays), `bench/`
-(kernel timings), `run_gq.py` (the `mx.gather_qmm` wrapper behind the `g` runs: `count`, `slice` = span view only,
-`take` = span or gather). Run ids: `s`, `u` = `cfabcb3`; `g` = `cfabcb3` under the wrapper; `w` = first revision of this
-branch (rule per group; same launches at 256 rows); `x`, `m`, `p` = this branch one cleanup before the commit; `y`, `r` =
-the committed file; `L` = this branch merged locally with PR #39's `PIPE_GPU_IDLE_GAP_MS`.
+  of a core during the two-Mac runs from `p02` on, and media analysis plus Spotlight, about 1.2 cores during the `L`
+  runs. During the `r` runs the M1 had media analysis and Spotlight at about 1.2 cores.
+- Run ids: `s`, `u` = `cfabcb3`; `g` = `cfabcb3` under an `mx.gather_qmm` wrapper (`run_gq.py`); `w` = first revision;
+  `x`, `y`, `m`, `p`, `r`, `L` = second revision; `z` = the committed file.
