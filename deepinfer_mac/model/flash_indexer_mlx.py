@@ -782,18 +782,22 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=1)
-def _m4_max_dense_kernel():
+@lru_cache(maxsize=2)
+def _m4_max_dense_kernel(partial=False):
     """PR #26 (wangruiping): 4 queries share a 32-key tile on Apple M4 Max; BF16 head order preserved."""
     return mx.fast.metal_kernel(
-        name="flash_m4_max_dense32",
+        name="flash_m4_max_dense32_tail" if partial else "flash_m4_max_dense32",
         input_names=["q", "w", "k", "visible"], output_names=["out"],
-        header=_METAL_HEADER,
+        header=f"#define PARTIAL {int(partial)}\n" + _METAL_HEADER,
         source="""
             uint row = thread_position_in_grid.x / 32;
             uint sg = thread_position_in_threadgroup.x / 32;
             uint lane = thread_position_in_threadgroup.x % 32;
-            uint col = threadgroup_position_in_grid.y * 32;
+            uint tile = threadgroup_position_in_grid.y * 32;
+            // Each SIMD group owns one row. All barriers below are SIMD-local.
+            if (PARTIAL && row >= q_shape[0]) return;
+            // Read an in-bounds 32-key window even for the last partial tile.
+            uint col = PARTIAL ? min(tile, uint(k_shape[0]) - 32u) : tile;
             const device bfloat* qr = q + (size_t)row * 32 * 128;
             const device bfloat* kt = k + (size_t)col * 128;
             threadgroup float dots[4][32 * 32];
@@ -831,6 +835,8 @@ def _m4_max_dense_kernel():
                 float x = float(bfloat(dots[sg][h * 32 + lane]));
                 total += float(bfloat(max(x, 0.0f) * float(w[row * 32 + h])));
             }
+            // Earlier tiles own the overlapping columns.
+            if (PARTIAL && col + lane < tile) return;
             out[(size_t)row * k_shape[0] + col + lane] =
                 int(col + lane) < visible[row] ? bfloat(total) : as_type<bfloat>((ushort)0xFF80);
         """,
@@ -838,12 +844,12 @@ def _m4_max_dense_kernel():
 
 
 def _m4_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array) -> mx.array:
-    """PR #26: full-tile dense scorer where four queries share each 32-key tile."""
+    """PR #26 scorer, with a separate specialization for partial tiles."""
     rows, n = len(q), len(keys)
-    assert rows % 4 == 0 and n % 32 == 0
-    return _m4_max_dense_kernel()(
+    assert rows > 0 and n >= 32
+    return _m4_max_dense_kernel(partial=rows % 4 != 0 or n % 32 != 0)(
         inputs=[q, w, keys, visible.astype(mx.int32)],
-        grid=(rows * 32, n // 32, 1), threadgroup=(128, 1, 1),
+        grid=(((rows + 3) // 4) * 128, (n + 31) // 32, 1), threadgroup=(128, 1, 1),
         output_shapes=[(rows, n)], output_dtypes=[mx.bfloat16],
     )[0]
 
@@ -4224,23 +4230,24 @@ def _m4_row_topk(
     """Keep up to two full-key score tiles in flight. Retain only the selected IDs."""
     # A 32-row tile of 262272 BF16 scores per row takes just over 16 MiB.
     # Avoid extra launches when the whole slab already fits in that budget.
-    step = len(q) if len(q) * len(keys) <= 32 * 262272 else 32
+    count = 1 if len(q) * len(keys) <= 32 * 262272 else (len(q) + 31) // 32
     groups = []
-    for start in range(0, len(q), step):
+    for part in range(count):
         if len(groups) >= 2:
             mx.eval(*groups[-2])
             if profile is not None:
                 profile["host_syncs"] = profile.get("host_syncs", 0) + 1
-        rows = slice(start, start + step)
+        # Balance rows so a short final group cannot trigger the small-batch
+        # radix path. Each query retains its full visible key range.
+        rows = slice(part * len(q) // count, (part + 1) * len(q) // count)
         v = vis[rows]
-        # PR #26 needs multiples of four rows and 32 keys. Each query keeps
-        # its full key range, including ties and the forced last L20 block.
         scores = _m4_max_dense_scores(q[rows], w[rows], keys, v)
         ids = radix_topk_sorted(scores, v, 512)
         group = (ids, select_candidate_block_ids(scores, v, 2048, 8)) if source else (ids,)
-        if start + step < len(q):
+        if part + 1 < count:
             mx.async_eval(*group)
         groups.append(group)
+        del scores
 
     if len(groups) == 1:
         return groups[0][0], groups[0][1] if source else None
@@ -4377,7 +4384,7 @@ def _dense_slab(
         and dense_mode == "auto" and prescreen_mode == "0" and not high_pressure
         and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
         and not uses_candidates and (not is_candidate_source or (cand_topk_blocks, cand_block_size) == (2048, 8))
-        and topk == 512 and R in (16, 256) and SLC_KEY_TILE <= T_s <= 262272 and T_s % 32 == 0
+        and topk == 512 and 16 <= R <= SLAB_QUERIES and SLC_KEY_TILE <= T_s <= 262272
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
         and mx.metal.is_available() and mx.default_device() == mx.gpu

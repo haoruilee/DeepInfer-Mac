@@ -9,9 +9,12 @@ import pytest
 from deepinfer_mac.model import flash_indexer_mlx as ix
 
 
-@pytest.mark.parametrize("rows,n", [(16, 16384), (256, 16512), (256, 32800)])
+@pytest.mark.parametrize("rows,n,waits", [
+    (16, 16384, 0), (17, 16385, 0), (18, 16415, 0), (256, 16512, 0),
+    (256, 32800, 6), (255, 32917, 6),
+])
 @pytest.mark.parametrize("source", [False, True])
-def test_row_queue_parity(rows, n, source):
+def test_row_queue_parity(rows, n, waits, source):
     if not mx.metal.is_available() or mx.default_device() != mx.gpu:
         pytest.skip("Metal GPU required")
     rng = np.random.default_rng(n)
@@ -22,8 +25,8 @@ def test_row_queue_parity(rows, n, source):
     q = bf(rows + 1, 32, 128)[1:]
     # Equal scores across the entire row, signed weights and repeated keys.
     w = mx.where((mx.arange(rows) % 5 == 0)[:, None], 0, bf(rows, 32))
-    half = bf(n // 2 + 1, 128)[1:]
-    keys = mx.concatenate([half, half])
+    half = bf((n + 1) // 2 + 1, 128)[1:]
+    keys = mx.concatenate([half, half])[:n]
     lengths = [0, 1, 7, 8, 31, 32, 511, 512, 513, n // 2 + 1, n - 1, n]
     vis = mx.array(np.resize(lengths, rows), mx.int32)
 
@@ -37,7 +40,26 @@ def test_row_queue_parity(rows, n, source):
         np.testing.assert_array_equal(np.asarray(blocks), np.asarray(candidate_ids))
     else:
         assert blocks is None
-    assert prof.get("host_syncs", 0) == (6 if n == 32800 else 0)
+    assert prof.get("host_syncs", 0) == waits
+
+
+def test_partial_score_tiles():
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal GPU required")
+    rng = np.random.default_rng(42)
+
+    def bf(*shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w, keys = bf(9, 32, 128)[1:], bf(9, 32)[1:], bf(96, 128)[1:]
+    for extra in range(32):
+        n = 64 + extra
+        rows = 5 + extra % 4
+        vis = mx.array([n, n - 1, 63, 64, 0, 1, 31, 32][:rows], mx.int32)
+        args = q[:rows], w[:rows], keys[:n], vis
+        actual = ix._m4_max_dense_scores(*args)
+        expected = ix._dense_block_scores(*args)
+        np.testing.assert_array_equal(np.asarray(actual.view(mx.uint16)), np.asarray(expected.view(mx.uint16)))
 
 
 def test_row_queue_dispatch(monkeypatch):
@@ -67,11 +89,12 @@ def test_row_queue_dispatch(monkeypatch):
     assert route() == "tiled"
     monkeypatch.setenv("DEEPINFER_M4_ROW_TOPK", "1")
     assert route() == route(source=True) == route(rows=16) == "m4_row_topk"
-    for n in (16384, 16512, 196736, 262272):
+    for n in (16384, 16512, 196693, 196736, 262271, 262272):
         assert route(n=n) == "m4_row_topk"
-    for n in (16352, 196693, 262304):
+    for n in (16383, 262273):
         assert route(n=n) == "tiled"
-    assert route(uses=True) == route(rows=255) == route(k=511) == route(dtype=mx.float16) == "tiled"
+    assert route(rows=17, n=16385) == route(rows=255) == "m4_row_topk"
+    assert route(uses=True) == route(rows=15) == route(k=511) == route(dtype=mx.float16) == "tiled"
     assert route(source=True, blocks=512) == route(source=True, size=16) == "tiled"
     device["device_name"] = "Apple M4 Pro"
     assert route() == "tiled"
