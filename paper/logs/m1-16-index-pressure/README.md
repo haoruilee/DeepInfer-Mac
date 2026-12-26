@@ -1,7 +1,7 @@
 # M1 16 GiB: the index opt-ins on a base M1, and two bit-identical fixes
 
 MacBook Pro M1 (MacBookPro17,1, 4P+4E, 8-core GPU), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3`,
-AC power, launched over ssh. December 26, 2026. One machine. No model weights are involved: this is the
+AC power, launched over ssh. December 26 and 27, 2026. Items 1–9 involve no model weights: they are the
 Tier 1 harness (`experiments/dosa_captured_ab.py`) on the captured DeepSeek layer-2 index inputs
 (256 queries; 131,200 / 196,736 / 262,272 compressed keys for 262K / 393K / 524K tokens), Top-512.
 
@@ -414,24 +414,57 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
 
    Same Top-512 in every row. As in `block`, the option gains 2–3% at 256 queries on the M4 and costs 5% at 16.
 
-## Limits
+10. **DeepSeek-V4.1-Flash on the real weights, on this Mac: the engine's own prefill returns the same indices
+    and the same logits, and the index stage takes 9–16% less.** December 27 (`deepseek/`). Layers 0–2 of the
+    converted checkpoint (layer 2 is the first index layer), this PR's engine files, the repository's
+    Markdown as the prompt, fed in 4,096-token chunks as `deepinfer_mac.engine.LLM` feeds it. `ds_index.py`
+    wraps `run_flash_indexer` from outside the engine, times every call and hashes the key indices it
+    returns; the engine scores each chunk in 16 blocks of 256 queries.
 
-- The held memory is MLX ballast, not a loaded model. Nothing reads the SSD during these runs, and the
-  page cache of a 338 GiB checkpoint is absent. DeepSeek-V4.1-Flash itself has not been run on this Mac
-  (it needs 340 GB of disk).
-- One Mac, and one layer's captured inputs at 256 queries. The M4 column is the maintainer's record at
-  `f850893`, possibly with another MLX version.
-- The stages are measured on this GPU only. The M4 record shows `block` 4–5% over `tiled`; how the
-  stages divide there is not measured. On a base M4 the 32-lane form takes 2–3% off at 256 queries and
-  adds 4% at 16 (item 8), so the option is off by default. `tools/block_stages.py` gives the rows of the two tables of items 3 and 4 in about
-  40 s per capture.
-- Why BF16 conversion is slow on this GPU is not established. The measurement shows only that integer
-  rounding and IEEE half are faster.
-- Item 8 measures that the pragma alone removes the gap on a base M1 and changes nothing on a base M4. The
-  code the Metal compiler emits for the unmarked loops was not read. M1 Pro, M1 Max, M2 and M3 are not
-  measured. The M4 ran with 3.9–4.2 GB of swap in use and a load average of 1.0–3.0.
+    | prompt, tokens (keys at the end) | `DEEPINFER_DENSE_MODE`, expert cache | scorer the engine reached, launches | layer-2 index stage, s: as is | with the option | change | prefill, s: as is → option | experts read, GB | indices and logits |
+    |---|---|---|---|---|---|---|---:|---|
+    | 65,536 (32,768) | `block`, 4 GiB | block kernel, 256 | 9.97 / 10.02 | 8.41 / 8.37 | -16% / -16% | 248 / 257 → 247 / 258 | 258 | same bits |
+    | 188,416 (94,208) | unset, 9 GiB | tile scorer, 496, then block kernel, 240 | 80.6 / 79.5 | 72.8 / 72.4 | -10% / -9% | 1193 / 1123 → 1144 / 1113 | 723 | same bits |
+
+    Run 2 has the arms in mirrored order. The hash over every index array the stage returned (one Top-512
+    per query) is the same with and without the option in all eight runs, and so is the hash of the final
+    logits. In the second row nothing is forced: with a 9 GiB expert cache on this 16 GiB Mac the engine's own
+    pressure rule sends the last 15 of the 46 chunks, from 126,976 tokens on, to the block kernel. The
+    option acts on those 240 launches and takes 7.1–7.8 s off the stage (peak MLX memory 13.2 GiB;
+    275–289 MB of swap in use, 15 MB more after the second run and level otherwise).
+
+11. **Why the roundings cost so much on this GPU: a BF16 rounding costs 16–18 times an IEEE-half one here,
+    and more than the multiply-add it rounds.** `tools/cast_bench.py` times the rounding alone, without a
+    model or the repo: a kernel adds 1,024 rounded products per input value, and the variants differ only
+    in the rounding (`cast/`, run 1 / run 2, picoseconds per product at 1,048,576 values).
+
+    | GPU | multiply-add, no rounding | + `static_cast<bfloat>` | + the same rounding in three integer operations | + `static_cast<half>` |
+    |---|---|---|---|---|
+    | base M1 | 5.9 / 5.9 | 7.5 / 7.4 | 4.2 / 4.2 | 0.47 / 0.42 |
+    | base M4 | 3.2 / 3.2 | 0.17 / 0.14 | 1.9 / 1.9 | 0.13 / 0.15 |
+
+    The outputs have the same bits on both GPUs (the `bfloat` and integer columns agree with each other as
+    well). On the M4's GPU a BF16 rounding costs what an IEEE-half one costs, a twentieth of the
+    multiply-add. On the M1's GPU it costs more than the multiply-add itself and 1.8 times the three
+    integer operations that give the same bits, while on the M4 those three operations cost about twelve
+    times its cast. So the M4's GPU rounds to BF16 at the price of a native conversion and the M1's does
+    not. That is the 23% of the block pass on this M1 against 4% on the M4 (item 9), and it is why
+    spreading the roundings over all 32 lanes pays here and not there.
+
+## Conditions
+
+- Measured on one base M1 and, for the options, one base M4. In items 1–9 the memory a loaded model would
+  hold is MLX ballast and nothing reads the SSD; item 10 is DeepSeek-V4.1-Flash itself, layers 0–2 on its
+  real weights with the experts read from the SSD.
+- The M4 column of the first tables is the maintainer's record at `f850893`, possibly with another MLX
+  version.
+- The option is off by default: on a base M4 the 32-lane form takes 2–3% off at 256 queries and adds 4–5%
+  at 16 (items 8 and 9). `tools/block_stages.py` gives the rows of the two tables of items 3 and 4 in about
+  40 s per capture, `tools/cast_bench.py` the row of item 11 in under a minute.
+- Items 8 and 11 time the kernels; the code the Metal compiler emits was not disassembled. The M4 ran with
+  3.9–4.2 GB of swap in use and a load average of 1.0–3.0.
 - Item 7 is one layer's captures with memory free. The three kernels that need `MetalPerformancePrimitives.h`
-  could not be built on this macOS, so their rows are empty.
+  do not build on this macOS, so their rows are empty.
 - In `stages/` the tile scorer's trials alternate between two levels with its place in the mix (`tables.md`
   has the ranges), so its median there is not a clean number. The harness rows (`tiled`) are the ones to
   quote for it.
@@ -460,9 +493,11 @@ On the data branch, not in this PR:
   `m4/` is the two `fix` runs and the probe on a base M4 (`tools/chip-matrix-m4.sh`), and item 9's runs there
   (`tools/chip-matrix-m4-recompute.sh`).
   `recompute*.jsonl` and `stages-*.jsonl` are item 9, with the patched file as it is now (SHA-1 prefix `c7b4d9a4289f`).
+- `deepseek/`: item 10. `ix65.*`, `ix188.*` and `ix188b.*` are the chains (`m1ix.sh`), `ds_index.py` the wrapper, `tables.py` prints `tables.md`.
+- `cast/`: item 11, two runs per Mac of `tools/cast_bench.py --n 1048576 --k 1024`; `tables.py` prints `tables.md`.
 - `tools/`: `block_stages.py` times the kernel's stages and its three callers, `index_modes.py` wraps the
   harness's `measure()` (held memory, extra modes, one JSON line per capture and mode), `index_parts.py`
   times scoring and selection apart, `chip_matrix.py` runs every opt-in against its baseline,
-  `unroll_probe.py` times the two kernels with and without the pragma, `recompute_stages.py` the steps of
+  `unroll_probe.py` times the two kernels with and without the pragma, `cast_bench.py` the cost of one rounding, `recompute_stages.py` the steps of
   `recompute`, `chip_tables.py` prints
   `chip-matrix/tables.md`, and the shell scripts are the arms as they ran.
