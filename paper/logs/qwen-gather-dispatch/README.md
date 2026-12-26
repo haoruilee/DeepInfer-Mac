@@ -31,8 +31,9 @@ its own slot (`no_model_checks.py` on both Macs, and `tests/test_qwen_gather_win
 a wide wave does not depend on the cache size. In the 7-layer test model the logits at three cache sizes are
 bit-identical with the option and equal those the smallest cache gives as is; as is they differ between cache sizes.
 
-`pytest -q`: 422 passed, 11 skipped with the option unset and with it exported (the 11 need the DeepSeek reference, which is
-not installed here).
+`pytest -q` with DeepSeek's reference code and tokenizer (CONTRIBUTING.md): 503 passed, 1 failed with the option unset and with it exported,
+`tests/test_parity.py` 6 passed. The one failure, `test_batch.py::test_prefill_equal_prompts_and_flexgen_schedule`, fails the same way on
+unmodified `cfabcb3` on this M4 (#16 lists it among its four on `b0653c3`).
 
 ## What was measured
 
