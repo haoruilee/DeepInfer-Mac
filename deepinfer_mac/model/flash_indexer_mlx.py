@@ -978,10 +978,12 @@ def _gather_four_blocks_kernel():
     )
 
 
-def _gathered_scores(q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array) -> mx.array:
-    """PR #27: opt-in M4 Pro 4-block gathered scorer; falls back to general `_score_blocks_kernel`."""
+def _gathered_scores(
+    q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array, *, m5_four: bool = False
+) -> mx.array:
+    """Reuse the #27 scorer on supported M4 Pro or separately gated M5 inputs."""
     R, NB = blocks.shape
-    four_blocks = (
+    four_blocks = m5_four or (
         os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1"
         and 16 <= R <= 256 and NB == 2048
         and 16384 <= len(k) <= 262272 and len(k) % 8 == 0
@@ -1025,6 +1027,105 @@ def _candidate_positions():
         """)
 
 
+@lru_cache(maxsize=1)
+def _m5_candidate_topk_kernel():
+    """Select 512 of 16,384 compact scores and emit global IDs in position order."""
+    return mx.fast.metal_kernel(
+        name="flash_m5_candidate_topk",
+        input_names=["scores", "blocks"],
+        output_names=["out"],
+        header=_METAL_HEADER,
+        source="""
+            uint row = threadgroup_position_in_grid.x;
+            uint tid = thread_position_in_threadgroup.x;
+            uint lane = tid & 31, sg = tid >> 5;
+            auto bits = reinterpret_cast<const device ushort*>(scores) + row * 16384;
+            threadgroup atomic_uint hist[16][256];
+            threadgroup uint cut[2], counts[16];
+
+            // Each SIMD group owns a contiguous span of 1024 scores.
+            // Use the high byte first, then only the winning bucket's low byte.
+            uint wanted = 512, threshold = 0;
+            for (int pass = 0; pass < 2; ++pass) {
+                for (uint j = lane; j < 256; j += 32)
+                    atomic_store_explicit(&hist[sg][j], 0u, memory_order_relaxed);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint j = lane; j < 1024; j += 32) {
+                    uint key = bf16_to_monotone_key(bits[sg * 1024 + j]);
+                    if (!pass || (key >> 8) == threshold) {
+                        uint digit = pass ? key & 255 : key >> 8;
+                        atomic_fetch_add_explicit(&hist[sg][digit], 1u, memory_order_relaxed);
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                if (sg == 0) {
+                    uint seen = 0;
+                    for (int hi = 255; hi > 0; hi -= 32) {
+                        uint digit = uint(hi) - lane, n = 0;
+                        for (uint g = 0; g < 16; ++g)
+                            n += atomic_load_explicit(&hist[g][digit], memory_order_relaxed);
+                        uint before = seen + simd_prefix_exclusive_sum(n);
+                        if (before < wanted && before + n >= wanted) {
+                            cut[0] = digit;
+                            cut[1] = wanted - before;
+                        }
+                        seen += simd_sum(n);
+                        if (seen >= wanted) break;
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                threshold = (threshold << 8) | cut[0];
+                wanted = cut[1];
+            }
+
+            // One mask pair per lane. Both counts fit in 16 bits even for a full
+            // row of ties, so one packed prefix suffices for both rank streams.
+            uint first = tid * 32, above = 0, equal = 0;
+            for (uint i = 0; i < 32; ++i) {
+                uint key = bf16_to_monotone_key(bits[first + i]);
+                above |= uint(key > threshold) << i;
+                equal |= uint(key == threshold) << i;
+            }
+            uint count = popcount(above) + (popcount(equal) << 16);
+            uint prefix = simd_prefix_exclusive_sum(count);
+            uint group_count = simd_sum(count);
+            if (lane == 0) counts[sg] = group_count;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint g = 0; g < sg; ++g) prefix += counts[g];
+
+            uint used = min(wanted, prefix >> 16);
+            uint dest = (prefix & 65535u) + used;
+            if (used == wanted) equal = 0;
+            // Only the lane straddling the tie cutoff has surplus high bits.
+            while (popcount(equal) > wanted - used)
+                equal ^= 1u << (31u - clz(equal));
+            for (uint mask = above | equal; mask; mask &= mask - 1) {
+                uint i = ctz(mask), j = first + i;
+                int block = blocks[row * 2048 + (j >> 3)];
+                // Match radix_topk_sorted: invalidate padding *after* ordering.
+                bool padding = threshold == 0x007Fu && (equal & (1u << i));
+                out[row * 512 + dest++] = padding ? -1 : block * 8 + int(j & 7u);
+            }
+        """,
+    )
+
+
+def _use_m5_candidate_topk(q, w, k, blocks, visible, topk):
+    rows = len(q)
+    return (
+        os.environ.get("DEEPINFER_M5_CANDIDATE_TOPK") == "1"
+        and topk == 512 and 16 <= rows <= 127 and blocks.shape == (rows, 2048)
+        and 20480 < len(k) <= 262272 and len(k) % 8 == 0
+        and q.shape == (rows, 32, 128) and w.shape == (rows, 32) and k.shape[1:] == (128,)
+        and q.dtype == w.dtype == k.dtype == mx.bfloat16
+        and blocks.dtype == mx.int32 and visible.shape == (rows,)
+        and os.environ.get("DEEPINFER_RADIX_SCAN4") != "1"
+        and os.environ.get("DEEPINFER_RADIX_BANDS") != "1"
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M5"
+    )
+
+
 def score_candidate_blocks_topk(
     q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array, topk: int
 ) -> mx.array:
@@ -1032,7 +1133,12 @@ def score_candidate_blocks_topk(
     R, NB = blocks.shape
     if NB == 0:
         return mx.full((R, topk), -1, dtype=mx.int32)
-    sc_local = _gathered_scores(q, w, k, blocks, visible)
+    use_m5 = _use_m5_candidate_topk(q, w, k, blocks, visible, topk)
+    sc_local = _gathered_scores(q, w, k, blocks, visible, m5_four=use_m5)
+    if use_m5:
+        return _m5_candidate_topk_kernel()(
+            inputs=[sc_local, blocks], grid=(R * 512, 1, 1), threadgroup=(512, 1, 1),
+            output_shapes=[(R, 512)], output_dtypes=[mx.int32])[0]
     vis_local = mx.full((R,), NB * 8, dtype=mx.int32)
     local_idx = radix_topk_sorted(sc_local, vis_local, topk, pad_to=topk)
     return _candidate_positions()(
@@ -4009,8 +4115,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
