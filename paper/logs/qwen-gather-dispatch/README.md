@@ -51,22 +51,25 @@ windowed run is the faster one: at 4 GiB its second and third steps take 1.53 an
 PR #39's 200 ms idle gap holds 1533 MHz for the engine as is (76.2 tok/s at 0.6 GiB) but only 935 and 1155 MHz for the
 windowed engine (72.2 and 102.4 tok/s at 0.6 and 4 GiB). The 10-step M4 runs in table 3 read −21, −16 and −4 %.
 
-**Two Macs** (M4 rank 0, M1 rank 1, table 5; one run per cell). `net` is stage time minus read wait.
+**Two Macs** (M4 rank 0, M1 rank 1, table 5; 14 steps, mean ± sd over n runs). `net` is stage time minus read wait.
 
-| cache GiB M4 / M1 | mode | layers M4 / M1 | tok/s | M4 net ms/layer | M1 net ms/layer | GPU J/wave, both |
-|---|---|---|---|---|---|---|
-| 0.6 / 0.6 | as is | 29 / 19 | 118.7 | 29.2 | 80.1 | 25.2 |
-| 0.6 / 0.6 | on | 29 / 19 | 141.2 | 28.3 | 45.4 | 8.5 |
-| 0.6 / 0.6 | on | 25 / 23 | 152.3 | 24.0 | 42.8 | 10.5 |
-| 4 / 0.6 | as is | 35 / 13 | 188.1 | 35.1 | 84.0 | 30.2 |
-| 4 / 0.6 | on | 35 / 13 | 202.0 | 20.5 | 48.4 | 10.1 |
-| 4 / 0.6 | on | 33 / 15 | 217.0 | 20.3 | 46.7 | 11.5 |
+| cache GiB M4 / M1 | mode | layers M4 / M1 | n | tok/s | M4 net ms/layer | M1 net ms/layer | M4 GPU MHz | M4 idle s/wave | GPU J/wave, both |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.6 / 0.6 | as is | 29 / 19 | 4 | 126.3 ± 6.4 | 28.0 | 79.9 | 1415–1511 | 0.20 | 25.0 |
+| 0.6 / 0.6 | on | 29 / 19 | 3 | 132.4 ± 16.3 | 35.4 | 45.5 | 386–649 | 0.02 | 8.8 |
+| 0.6 / 0.6 | on | 25 / 23 | 4 | 148.0 ± 5.5 | 24.2 | 43.1 | 899–983 | 0.27 | 10.4 |
+| 4 / 0.6 | as is | 35 / 13 | 4 | 185.9 ± 3.6 | 35.1 | 83.8 | 1564–1575 | 0.12 | 29.9 |
+| 4 / 0.6 | on | 35 / 13 | 3 | 217.6 ± 16.5 | 21.0 | 48.0 | 1028–1503 | 0.10 | 10.1 |
+| 4 / 0.6 | on | 33 / 15 | 4 | 217.2 ± 2.5 | 20.1 | 46.8 | 1419–1463 | 0.27 | 11.5 |
 
-The same two as-is cells read 126.6 ± 8.4 (n = 5) and 186.8 ± 5.0 (n = 4) in PR #39's logs. In the pipeline the M4 keeps
-1379–1435 MHz at 4 GiB through the 31–33 s of decode (632–959 MHz at 0.6 GiB) and its compute per layer falls 42 %;
-the reads it used to hide behind that compute now show as waits (0.03 → 0.21–0.51 s per wave), which is the
-read-overlap term of `scaling.stage_time`. With the option on the M1
-only, 4 / 0.6 at 32 / 16 gives 201.3 tok/s against 209.9 with both.
+The M1's compute per layer falls 43–46 % in every run with the option. At the as-is split that leaves the M4 almost no
+idle (0.02 and 0.10 s a wave) and its clock differs from run to run (386–649 and 1028–1503 MHz), so the rate does too
+(113.5–142.4 and 202.0–234.8 tok/s). With two to four layers moved to the M1 the M4 idles 0.27 s a wave, its clock
+stays in a narrow band and the rate repeats: +17 % at both cache sizes. PR #39's logs read 126.6 ± 8.4 (n = 5) and
+186.8 ± 5.0 (n = 4) for the two as-is cells. At 4 GiB the M4's compute per layer falls 40–43 %; the reads it used to
+hide behind that compute now show as waits (0.03 → 0.25–0.37 s per wave), which is the read-overlap term of
+`scaling.stage_time`. With the option on the M1 only, 4 / 0.6 at 32 / 16 gives 201.3 tok/s against 209.9 with both
+(one run each).
 
 **Generated tokens** (table 4). As is, the output depends on `--cache-gb`: three different outputs at 0.3, 0.6 and
 2–4 GiB on the M1 (`u01`–`u03` are `cfabcb3` itself; 4 GiB is this branch with the option unset), two on the M4. Between 0.6 and 2 GiB on the M1, 12 of 16 prompts
@@ -94,18 +97,20 @@ kernel.
   `test_online_refill_preserves_independent_streams[False-True-16]`, which expects a request to get the same tokens
   alone and inside a 16-row wave (16 rows cross the rule's threshold in the 16-expert test model). The other 419 pass.
 - The gather copies each group's slots. A store that gave a group adjacent slots would make it a view; not attempted.
-- Why the M4 keeps its clock in the two-Mac runs at 4 GiB (there it idles 0.08–0.38 s a wave waiting for the M1) and
-  not alone, even with the 200 ms gap, is not established. One M4, with a fan.
-- Two-Mac runs are 14 steps (31–55 s of decode), one run per cell; longer ones were not taken with the option.
+- Alone, PR #39's 200 ms gap restores only 935 and 1155 MHz with the option on, while 0.27 s of idle a wave in the
+  pipeline goes with 1419–1463 MHz at 4 GiB; why is not established. One M4, with a fan.
+- Two-Mac runs are 14 steps (29–55 s of decode), three or four per cell in two sessions about 75 min apart; longer ones
+  were not taken with the option. The splits were moved by hand, not by the planner.
 - Background load: Spotlight indexing, about one core on the M1 throughout; on the M4 a macOS security scan, 0.7–0.9
-  of a core during the two-Mac runs from `p02` on, and media analysis plus Spotlight, about 1.2 cores during the `L` runs.
+  of a core during the two-Mac runs from `p02` on, and media analysis plus Spotlight, about 1.2 cores during the `L` runs. During the `r` runs the M1 had media
+  analysis and Spotlight at about 1.2 cores; the M4 was quiet except Spotlight at one core when two runs started.
 - The two Macs do not produce the same tokens as each other in either mode (table 4); not looked into.
 - Wide resident decode with the option is covered by the tests only, not timed.
 
 ## Files
 
-`runs.json` (69 runs), `logs/`, `traces/` (IOReport samples every 0.25 s, gzip), `tokens/` (token arrays), `bench/`
+`runs.json` (85 runs), `logs/`, `traces/` (IOReport samples every 0.25 s, gzip), `tokens/` (token arrays), `bench/`
 (kernel timings), `run_gq.py` (the `mx.gather_qmm` wrapper behind the `g` runs: `count`, `slice` = span view only,
 `take` = span or gather). Run ids: `s`, `u` = `cfabcb3`; `g` = `cfabcb3` under the wrapper; `w` = first revision of this
-branch (rule per group; same launches at 256 rows); `x`, `m`, `p` = this branch one cleanup before the commit; `y` =
+branch (rule per group; same launches at 256 rows); `x`, `m`, `p` = this branch one cleanup before the commit; `y`, `r` =
 the committed file; `L` = this branch merged locally with PR #39's `PIPE_GPU_IDLE_GAP_MS`.

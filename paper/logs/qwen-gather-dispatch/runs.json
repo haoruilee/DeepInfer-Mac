@@ -3861,5 +3861,821 @@
     "cpu_w": 1.23
    }
   }
+ },
+ {
+  "id": "r01-off-c0.6-0.6-b29",
+  "kind": "pipe",
+  "started": "18:01:35",
+  "engine": "this PR",
+  "mode": "as is",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 123.45,
+  "m4": {
+   "stage_s": 1.8878,
+   "idle_s": 0.1851,
+   "ssd_wait_s": 1.0844,
+   "ssd_gb_per_wave": 4.3298,
+   "layers": "0-28",
+   "soc": {
+    "samples": 39,
+    "gpu_busy_share": 0.615,
+    "gpu_busy_s_per_step": 1.276,
+    "gpu_w": 4.15,
+    "gpu_j_per_step": 8.6,
+    "gpu_mhz_while_busy": 1488,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.735,
+    "cpu_w": 1.2
+   }
+  },
+  "m1": {
+   "stage_s": 1.8842,
+   "idle_s": 0.1877,
+   "ssd_wait_s": 0.3653,
+   "ssd_gb_per_wave": 2.841,
+   "layers": "29-47",
+   "soc": {
+    "samples": 39,
+    "gpu_busy_share": 0.782,
+    "gpu_busy_s_per_step": 1.622,
+    "gpu_w": 7.28,
+    "gpu_j_per_step": 15.09,
+    "gpu_mhz_while_busy": 1273,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.989,
+    "cpu_w": 0.95
+   }
+  }
+ },
+ {
+  "id": "r02-on-c0.6-0.6-b25",
+  "kind": "pipe",
+  "started": "18:02:46",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-24,25-47",
+  "m4_layers": 25,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 140.72,
+  "m4": {
+   "stage_s": 1.6345,
+   "idle_s": 0.2225,
+   "ssd_wait_s": 1.0087,
+   "ssd_gb_per_wave": 3.6061,
+   "layers": "0-24",
+   "soc": {
+    "samples": 35,
+    "gpu_busy_share": 0.529,
+    "gpu_busy_s_per_step": 0.962,
+    "gpu_w": 1.17,
+    "gpu_j_per_step": 2.12,
+    "gpu_mhz_while_busy": 899,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.0,
+    "cpu_w": 1.18
+   }
+  },
+  "m1": {
+   "stage_s": 1.6932,
+   "idle_s": 0.1301,
+   "ssd_wait_s": 0.6955,
+   "ssd_gb_per_wave": 3.4053,
+   "layers": "25-47",
+   "soc": {
+    "samples": 33,
+    "gpu_busy_share": 0.646,
+    "gpu_busy_s_per_step": 1.175,
+    "gpu_w": 4.26,
+    "gpu_j_per_step": 7.74,
+    "gpu_mhz_while_busy": 1188,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.616,
+    "cpu_w": 1.98
+   }
+  }
+ },
+ {
+  "id": "r03-on-c0.6-0.6-b29",
+  "kind": "pipe",
+  "started": "18:03:49",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 142.38,
+  "m4": {
+   "stage_s": 1.7925,
+   "idle_s": 0.0433,
+   "ssd_wait_s": 0.9954,
+   "ssd_gb_per_wave": 4.2761,
+   "layers": "0-28",
+   "soc": {
+    "samples": 34,
+    "gpu_busy_share": 0.698,
+    "gpu_busy_s_per_step": 1.255,
+    "gpu_w": 1.29,
+    "gpu_j_per_step": 2.31,
+    "gpu_mhz_while_busy": 649,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.0,
+    "cpu_w": 1.25
+   }
+  },
+  "m1": {
+   "stage_s": 1.398,
+   "idle_s": 0.4249,
+   "ssd_wait_s": 0.5378,
+   "ssd_gb_per_wave": 2.8061,
+   "layers": "29-47",
+   "soc": {
+    "samples": 34,
+    "gpu_busy_share": 0.537,
+    "gpu_busy_s_per_step": 0.965,
+    "gpu_w": 3.48,
+    "gpu_j_per_step": 6.26,
+    "gpu_mhz_while_busy": 1179,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.578,
+    "cpu_w": 1.06
+   }
+  }
+ },
+ {
+  "id": "r04-off-c4.0-0.6-b35",
+  "kind": "pipe",
+  "started": "18:04:52",
+  "engine": "this PR",
+  "mode": "as is",
+  "split": "0-34,35-47",
+  "m4_layers": 35,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 189.33,
+  "m4": {
+   "stage_s": 1.2464,
+   "idle_s": 0.1335,
+   "ssd_wait_s": 0.0154,
+   "ssd_gb_per_wave": 2.3133,
+   "layers": "0-34",
+   "soc": {
+    "samples": 25,
+    "gpu_busy_share": 0.948,
+    "gpu_busy_s_per_step": 1.282,
+    "gpu_w": 14.17,
+    "gpu_j_per_step": 19.17,
+    "gpu_mhz_while_busy": 1575,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.998,
+    "cpu_w": 1.16
+   }
+  },
+  "m1": {
+   "stage_s": 1.2907,
+   "idle_s": 0.0844,
+   "ssd_wait_s": 0.2086,
+   "ssd_gb_per_wave": 1.8648,
+   "layers": "35-47",
+   "soc": {
+    "samples": 25,
+    "gpu_busy_share": 0.91,
+    "gpu_busy_s_per_step": 1.23,
+    "gpu_w": 8.57,
+    "gpu_j_per_step": 11.58,
+    "gpu_mhz_while_busy": 1272,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.986,
+    "cpu_w": 1.03
+   }
+  }
+ },
+ {
+  "id": "r05-on-c4.0-0.6-b33",
+  "kind": "pipe",
+  "started": "18:05:45",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-32,33-47",
+  "m4_layers": 33,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 217.07,
+  "m4": {
+   "stage_s": 0.9116,
+   "idle_s": 0.2728,
+   "ssd_wait_s": 0.2533,
+   "ssd_gb_per_wave": 1.98,
+   "layers": "0-32",
+   "soc": {
+    "samples": 22,
+    "gpu_busy_share": 0.649,
+    "gpu_busy_s_per_step": 0.766,
+    "gpu_w": 4.79,
+    "gpu_j_per_step": 5.65,
+    "gpu_mhz_while_busy": 1463,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.76,
+    "cpu_w": 1.3
+   }
+  },
+  "m1": {
+   "stage_s": 1.1066,
+   "idle_s": 0.0759,
+   "ssd_wait_s": 0.4055,
+   "ssd_gb_per_wave": 2.1907,
+   "layers": "33-47",
+   "soc": {
+    "samples": 22,
+    "gpu_busy_share": 0.699,
+    "gpu_busy_s_per_step": 0.824,
+    "gpu_w": 4.61,
+    "gpu_j_per_step": 5.43,
+    "gpu_mhz_while_busy": 1175,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.575,
+    "cpu_w": 1.26
+   }
+  }
+ },
+ {
+  "id": "r06-on-c4.0-0.6-b35",
+  "kind": "pipe",
+  "started": "18:06:30",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-34,35-47",
+  "m4_layers": 35,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 215.86,
+  "m4": {
+   "stage_s": 1.0946,
+   "idle_s": 0.0988,
+   "ssd_wait_s": 0.2956,
+   "ssd_gb_per_wave": 2.203,
+   "layers": "0-34",
+   "soc": {
+    "samples": 23,
+    "gpu_busy_share": 0.788,
+    "gpu_busy_s_per_step": 0.935,
+    "gpu_w": 3.4,
+    "gpu_j_per_step": 4.04,
+    "gpu_mhz_while_busy": 1028,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.141,
+    "cpu_w": 1.33
+   }
+  },
+  "m1": {
+   "stage_s": 0.9584,
+   "idle_s": 0.2341,
+   "ssd_wait_s": 0.3355,
+   "ssd_gb_per_wave": 1.8422,
+   "layers": "35-47",
+   "soc": {
+    "samples": 22,
+    "gpu_busy_share": 0.607,
+    "gpu_busy_s_per_step": 0.72,
+    "gpu_w": 4.09,
+    "gpu_j_per_step": 4.85,
+    "gpu_mhz_while_busy": 1188,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.631,
+    "cpu_w": 1.05
+   }
+  }
+ },
+ {
+  "id": "r07-on-c4.0-0.6-b35",
+  "kind": "pipe",
+  "started": "18:07:15",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-34,35-47",
+  "m4_layers": 35,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 234.8,
+  "m4": {
+   "stage_s": 1.0037,
+   "idle_s": 0.1124,
+   "ssd_wait_s": 0.3117,
+   "ssd_gb_per_wave": 2.203,
+   "layers": "0-34",
+   "soc": {
+    "samples": 20,
+    "gpu_busy_share": 0.747,
+    "gpu_busy_s_per_step": 0.814,
+    "gpu_w": 5.57,
+    "gpu_j_per_step": 6.08,
+    "gpu_mhz_while_busy": 1503,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.767,
+    "cpu_w": 1.65
+   }
+  },
+  "m1": {
+   "stage_s": 0.9588,
+   "idle_s": 0.155,
+   "ssd_wait_s": 0.3374,
+   "ssd_gb_per_wave": 1.8422,
+   "layers": "35-47",
+   "soc": {
+    "samples": 21,
+    "gpu_busy_share": 0.693,
+    "gpu_busy_s_per_step": 0.756,
+    "gpu_w": 4.69,
+    "gpu_j_per_step": 5.11,
+    "gpu_mhz_while_busy": 1193,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.653,
+    "cpu_w": 1.43
+   }
+  }
+ },
+ {
+  "id": "r08-on-c4.0-0.6-b33",
+  "kind": "pipe",
+  "started": "18:07:59",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-32,33-47",
+  "m4_layers": 33,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 214.31,
+  "m4": {
+   "stage_s": 0.9143,
+   "idle_s": 0.2823,
+   "ssd_wait_s": 0.2563,
+   "ssd_gb_per_wave": 1.98,
+   "layers": "0-32",
+   "soc": {
+    "samples": 22,
+    "gpu_busy_share": 0.673,
+    "gpu_busy_s_per_step": 0.804,
+    "gpu_w": 5.04,
+    "gpu_j_per_step": 6.03,
+    "gpu_mhz_while_busy": 1450,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.703,
+    "cpu_w": 1.49
+   }
+  },
+  "m1": {
+   "stage_s": 1.1062,
+   "idle_s": 0.0918,
+   "ssd_wait_s": 0.4044,
+   "ssd_gb_per_wave": 2.1907,
+   "layers": "33-47",
+   "soc": {
+    "samples": 22,
+    "gpu_busy_share": 0.734,
+    "gpu_busy_s_per_step": 0.877,
+    "gpu_w": 4.76,
+    "gpu_j_per_step": 5.69,
+    "gpu_mhz_while_busy": 1166,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.551,
+    "cpu_w": 1.29
+   }
+  }
+ },
+ {
+  "id": "r09-off-c4.0-0.6-b35",
+  "kind": "pipe",
+  "started": "18:08:44",
+  "engine": "this PR",
+  "mode": "as is",
+  "split": "0-34,35-47",
+  "m4_layers": 35,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 181.23,
+  "m4": {
+   "stage_s": 1.245,
+   "idle_s": 0.1562,
+   "ssd_wait_s": 0.0162,
+   "ssd_gb_per_wave": 2.3133,
+   "layers": "0-34",
+   "soc": {
+    "samples": 26,
+    "gpu_busy_share": 0.852,
+    "gpu_busy_s_per_step": 1.203,
+    "gpu_w": 12.41,
+    "gpu_j_per_step": 17.53,
+    "gpu_mhz_while_busy": 1564,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.971,
+    "cpu_w": 1.0
+   }
+  },
+  "m1": {
+   "stage_s": 1.301,
+   "idle_s": 0.1083,
+   "ssd_wait_s": 0.208,
+   "ssd_gb_per_wave": 1.8648,
+   "layers": "35-47",
+   "soc": {
+    "samples": 26,
+    "gpu_busy_share": 0.852,
+    "gpu_busy_s_per_step": 1.203,
+    "gpu_w": 8.02,
+    "gpu_j_per_step": 11.33,
+    "gpu_mhz_while_busy": 1272,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.986,
+    "cpu_w": 0.96
+   }
+  }
+ },
+ {
+  "id": "r10-on-c0.6-0.6-b29",
+  "kind": "pipe",
+  "started": "18:09:37",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 113.55,
+  "m4": {
+   "stage_s": 2.2717,
+   "idle_s": 0.0,
+   "ssd_wait_s": 0.8144,
+   "ssd_gb_per_wave": 4.2761,
+   "layers": "0-28",
+   "soc": {
+    "samples": 42,
+    "gpu_busy_share": 0.85,
+    "gpu_busy_s_per_step": 1.917,
+    "gpu_w": 1.11,
+    "gpu_j_per_step": 2.49,
+    "gpu_mhz_while_busy": 386,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.0,
+    "cpu_w": 1.09
+   }
+  },
+  "m1": {
+   "stage_s": 1.4057,
+   "idle_s": 0.8668,
+   "ssd_wait_s": 0.5351,
+   "ssd_gb_per_wave": 2.8061,
+   "layers": "29-47",
+   "soc": {
+    "samples": 41,
+    "gpu_busy_share": 0.481,
+    "gpu_busy_s_per_step": 1.084,
+    "gpu_w": 3.09,
+    "gpu_j_per_step": 6.97,
+    "gpu_mhz_while_busy": 1173,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.559,
+    "cpu_w": 0.99
+   }
+  }
+ },
+ {
+  "id": "r11-on-c0.6-0.6-b25",
+  "kind": "pipe",
+  "started": "18:10:47",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-24,25-47",
+  "m4_layers": 25,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 146.98,
+  "m4": {
+   "stage_s": 1.4522,
+   "idle_s": 0.3177,
+   "ssd_wait_s": 0.8577,
+   "ssd_gb_per_wave": 3.6061,
+   "layers": "0-24",
+   "soc": {
+    "samples": 33,
+    "gpu_busy_share": 0.542,
+    "gpu_busy_s_per_step": 0.944,
+    "gpu_w": 1.23,
+    "gpu_j_per_step": 2.14,
+    "gpu_mhz_while_busy": 946,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.0,
+    "cpu_w": 1.2
+   }
+  },
+  "m1": {
+   "stage_s": 1.7106,
+   "idle_s": 0.0407,
+   "ssd_wait_s": 0.7188,
+   "ssd_gb_per_wave": 3.4053,
+   "layers": "25-47",
+   "soc": {
+    "samples": 32,
+    "gpu_busy_share": 0.745,
+    "gpu_busy_s_per_step": 1.297,
+    "gpu_w": 4.84,
+    "gpu_j_per_step": 8.42,
+    "gpu_mhz_while_busy": 1174,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.59,
+    "cpu_w": 1.42
+   }
+  }
+ },
+ {
+  "id": "r12-off-c0.6-0.6-b29",
+  "kind": "pipe",
+  "started": "18:11:50",
+  "engine": "this PR",
+  "mode": "as is",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 130.71,
+  "m4": {
+   "stage_s": 1.7058,
+   "idle_s": 0.2752,
+   "ssd_wait_s": 0.9043,
+   "ssd_gb_per_wave": 4.3298,
+   "layers": "0-28",
+   "soc": {
+    "samples": 36,
+    "gpu_busy_share": 0.668,
+    "gpu_busy_s_per_step": 1.309,
+    "gpu_w": 4.88,
+    "gpu_j_per_step": 9.55,
+    "gpu_mhz_while_busy": 1511,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.893,
+    "cpu_w": 1.24
+   }
+  },
+  "m1": {
+   "stage_s": 1.8915,
+   "idle_s": 0.0753,
+   "ssd_wait_s": 0.3815,
+   "ssd_gb_per_wave": 2.841,
+   "layers": "29-47",
+   "soc": {
+    "samples": 36,
+    "gpu_busy_share": 0.897,
+    "gpu_busy_s_per_step": 1.758,
+    "gpu_w": 8.54,
+    "gpu_j_per_step": 16.73,
+    "gpu_mhz_while_busy": 1275,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.994,
+    "cpu_w": 1.13
+   }
+  }
+ },
+ {
+  "id": "r13-on-c0.6-0.6-b25",
+  "kind": "pipe",
+  "started": "18:12:59",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-24,25-47",
+  "m4_layers": 25,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 152.13,
+  "m4": {
+   "stage_s": 1.455,
+   "idle_s": 0.2819,
+   "ssd_wait_s": 0.8564,
+   "ssd_gb_per_wave": 3.6061,
+   "layers": "0-24",
+   "soc": {
+    "samples": 32,
+    "gpu_busy_share": 0.539,
+    "gpu_busy_s_per_step": 0.907,
+    "gpu_w": 1.21,
+    "gpu_j_per_step": 2.04,
+    "gpu_mhz_while_busy": 983,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.0,
+    "cpu_w": 1.23
+   }
+  },
+  "m1": {
+   "stage_s": 1.6567,
+   "idle_s": 0.0576,
+   "ssd_wait_s": 0.6674,
+   "ssd_gb_per_wave": 3.4053,
+   "layers": "25-47",
+   "soc": {
+    "samples": 32,
+    "gpu_busy_share": 0.755,
+    "gpu_busy_s_per_step": 1.271,
+    "gpu_w": 5.04,
+    "gpu_j_per_step": 8.49,
+    "gpu_mhz_while_busy": 1189,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.636,
+    "cpu_w": 1.45
+   }
+  }
+ },
+ {
+  "id": "r14-off-c0.6-0.6-b29",
+  "kind": "pipe",
+  "started": "18:14:00",
+  "engine": "this PR",
+  "mode": "as is",
+  "split": "0-28,29-47",
+  "m4_layers": 29,
+  "steps": 14,
+  "cache_gb": [
+   0.6,
+   0.6
+  ],
+  "tok_s_second_half": 132.48,
+  "m4": {
+   "stage_s": 1.7336,
+   "idle_s": 0.2186,
+   "ssd_wait_s": 0.9331,
+   "ssd_gb_per_wave": 4.3298,
+   "layers": "0-28",
+   "soc": {
+    "samples": 37,
+    "gpu_busy_share": 0.668,
+    "gpu_busy_s_per_step": 1.29,
+    "gpu_w": 4.44,
+    "gpu_j_per_step": 8.59,
+    "gpu_mhz_while_busy": 1509,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.822,
+    "cpu_w": 1.36
+   }
+  },
+  "m1": {
+   "stage_s": 1.8821,
+   "idle_s": 0.0557,
+   "ssd_wait_s": 0.3634,
+   "ssd_gb_per_wave": 2.841,
+   "layers": "29-47",
+   "soc": {
+    "samples": 36,
+    "gpu_busy_share": 0.89,
+    "gpu_busy_s_per_step": 1.719,
+    "gpu_w": 8.49,
+    "gpu_j_per_step": 16.4,
+    "gpu_mhz_while_busy": 1274,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.991,
+    "cpu_w": 1.11
+   }
+  }
+ },
+ {
+  "id": "r15-on-c4.0-0.6-b33",
+  "kind": "pipe",
+  "started": "18:15:09",
+  "engine": "this PR",
+  "mode": "on",
+  "split": "0-32,33-47",
+  "m4_layers": 33,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 220.43,
+  "m4": {
+   "stage_s": 0.9115,
+   "idle_s": 0.2786,
+   "ssd_wait_s": 0.2518,
+   "ssd_gb_per_wave": 1.98,
+   "layers": "0-32",
+   "soc": {
+    "samples": 22,
+    "gpu_busy_share": 0.677,
+    "gpu_busy_s_per_step": 0.786,
+    "gpu_w": 5.09,
+    "gpu_j_per_step": 5.91,
+    "gpu_mhz_while_busy": 1450,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.736,
+    "cpu_w": 1.33
+   }
+  },
+  "m1": {
+   "stage_s": 1.1064,
+   "idle_s": 0.0843,
+   "ssd_wait_s": 0.405,
+   "ssd_gb_per_wave": 2.1907,
+   "layers": "33-47",
+   "soc": {
+    "samples": 22,
+    "gpu_busy_share": 0.755,
+    "gpu_busy_s_per_step": 0.876,
+    "gpu_w": 4.95,
+    "gpu_j_per_step": 5.74,
+    "gpu_mhz_while_busy": 1169,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.575,
+    "cpu_w": 1.35
+   }
+  }
+ },
+ {
+  "id": "r16-off-c4.0-0.6-b35",
+  "kind": "pipe",
+  "started": "18:15:54",
+  "engine": "this PR",
+  "mode": "as is",
+  "split": "0-34,35-47",
+  "m4_layers": 35,
+  "steps": 14,
+  "cache_gb": [
+   4.0,
+   0.6
+  ],
+  "tok_s_second_half": 185.08,
+  "m4": {
+   "stage_s": 1.2781,
+   "idle_s": 0.1059,
+   "ssd_wait_s": 0.0507,
+   "ssd_gb_per_wave": 2.3133,
+   "layers": "0-34",
+   "soc": {
+    "samples": 26,
+    "gpu_busy_share": 0.898,
+    "gpu_busy_s_per_step": 1.242,
+    "gpu_w": 12.97,
+    "gpu_j_per_step": 17.93,
+    "gpu_mhz_while_busy": 1571,
+    "gpu_top_state": "P15",
+    "gpu_top_state_share_of_busy": 0.989,
+    "cpu_w": 1.08
+   }
+  },
+  "m1": {
+   "stage_s": 1.2969,
+   "idle_s": 0.0901,
+   "ssd_wait_s": 0.2075,
+   "ssd_gb_per_wave": 1.8648,
+   "layers": "35-47",
+   "soc": {
+    "samples": 26,
+    "gpu_busy_share": 0.901,
+    "gpu_busy_s_per_step": 1.246,
+    "gpu_w": 8.55,
+    "gpu_j_per_step": 11.82,
+    "gpu_mhz_while_busy": 1270,
+    "gpu_top_state": "P6",
+    "gpu_top_state_share_of_busy": 0.981,
+    "cpu_w": 1.05
+   }
+  }
  }
 ]

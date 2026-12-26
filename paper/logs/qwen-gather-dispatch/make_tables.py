@@ -156,9 +156,32 @@ if pipe:
     print("## 5. Two Macs (M4 rank 0, M1 rank 1), 256 rows, 14 steps, wave schedule\n")
     print("Both ranks run this branch; `on` sets the option on both ranks, `on, M1 only` on rank 1. `stage` is seconds per wave on that Mac, `wait` the part of it")
     print("blocked on expert reads, `net ms/layer` is (stage − wait) per layer. GPU columns are means over the last six waves of each Mac's trace.\n")
+    order = {"as is": 0, "on, M1 only": 1, "on": 2}
+    cells = {}
+    for r in pipe:
+        cells.setdefault((tuple(r["cache_gb"]), order[r["mode"]], -r["m4_layers"], r["mode"]), []).append(r)
+    def ms(v, fmt="%.1f"):
+        m_ = sum(v) / len(v)
+        if len(v) == 1:
+            return fmt % m_
+        sd = (sum((x - m_) ** 2 for x in v) / (len(v) - 1)) ** 0.5
+        return (fmt + " ± " + fmt) % (m_, sd)
+    print("### 5a. By cell (mean ± sample standard deviation over the runs of the cell)\n")
+    print("| cache GiB M4 / M1 | mode | layers M4 / M1 | n | tok/s | tok/s range | M4 net ms/layer | M1 net ms/layer | M4 GPU MHz | GPU J/wave, both Macs | M4 idle s/wave | M4 read wait s/wave |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for key in sorted(cells):
+        rs = cells[key]; b = rs[0]["m4_layers"]
+        tok = [r["tok_s_second_half"] for r in rs]
+        net = lambda m, n: [1e3 * (r[m]["stage_s"] - r[m]["ssd_wait_s"]) / n for r in rs]
+        mhz = [r["m4"]["soc"]["gpu_mhz_while_busy"] for r in rs]
+        print("| %g / %g | %s | %d / %d | %d | %s | %.1f–%.1f | %s | %s | %d–%d | %s | %s | %s |" % (
+            key[0][0], key[0][1], key[3], b, 48 - b, len(rs), ms(tok), min(tok), max(tok), ms(net("m4", b)), ms(net("m1", 48 - b)),
+            min(mhz), max(mhz), ms([r["m4"]["soc"]["gpu_j_per_step"] + r["m1"]["soc"]["gpu_j_per_step"] for r in rs]),
+            ms([r["m4"]["idle_s"] for r in rs], "%.2f"), ms([r["m4"]["ssd_wait_s"] for r in rs], "%.2f")))
+    print()
+    print("### 5b. Every two-Mac run\n")
     print("| run | cache GiB M4 / M1 | layers M4 / M1 | mode | tok/s | M4 stage s | M4 wait s | M4 net ms/layer | M4 GPU MHz | M4 GPU J/wave | M1 stage s | M1 wait s | M1 net ms/layer | M1 GPU MHz | M1 GPU J/wave |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
-    order = {"as is": 0, "on, M1 only": 1, "on": 2}
     for r in sorted(pipe, key=lambda r: (r["cache_gb"], order[r["mode"]], -r["m4_layers"], r["id"])):
         b = r["m4_layers"]
         cell = lambda m, n: "%.3f | %.3f | %.1f | %s | %s" % (
