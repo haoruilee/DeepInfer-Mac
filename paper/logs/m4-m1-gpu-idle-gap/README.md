@@ -2,8 +2,8 @@
 
 December 26. One base M4 MacBook Pro (14-inch, fan, 24 GiB) and one base M1
 MacBook Pro (13-inch, fan, 16 GiB), Qwen3-30B-A3B slab, engine at `cfabcb3`,
-Wi-Fi between the two. Every number below is in [tables.md](tables.md), which
-[make_tables.py](make_tables.py) rebuilds from the raw files in this folder.
+Wi-Fi between the two. Every number below is in [tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md), which
+[make_tables.py](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/make_tables.py) rebuilds from the raw files; all of these are on the fork branch `gpu-idle-gap-data` (see Files).
 
 GPU clock, power and temperature come from [`scripts/soc_trace.py`](../../../scripts/soc_trace.py),
 which reads the IOReport performance-state and energy counters without root,
@@ -51,7 +51,7 @@ faster at full clock (16.4 against 25.0 ms).
 ## Streamed decode is such a workload
 
 A stage alternates GPU bursts with blocking expert reads. M4 alone, 256 rows,
-0.6 GiB slab, no gap ([step table](tables.md#step-by-step-where-the-clock-goes-first-run-without-a-gap)):
+0.6 GiB slab, no gap ([step table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#step-by-step-where-the-clock-goes-first-run-without-a-gap)):
 steps 0–3 run at 1555–1559 MHz and 6.0–7.2 W with 1.26–1.36 s of compute; from
 step 5 the clock is 930–1040 MHz and later 710–890 MHz, GPU power 2.3–4.2 W,
 compute 2.1–3.1 s. Compute time × clock stays within 1964–2309 across all 24
@@ -78,7 +78,7 @@ the top clock the M4 spends about half of each step blocked on reads
 (1.65–1.78 s of 3.4–3.6 s).
 
 The engine shows the same 20 s rule, less cleanly
-([table](tables.md#after-each-gap-how-long-the-top-state-lasted-m4-alone-one-200-ms-gap-per-21-s)).
+([table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#after-each-gap-how-long-the-top-state-lasted-m4-alone-one-200-ms-gap-per-21-s)).
 A gap taken while the clock was still high did not extend the hold (4 of 4). A
 gap taken at the low clock brought the top state back within 0.5–1.5 s and
 held it for 20.1–20.4 s in 7 of 12 cases and for 4.5–13.4 s in the other 5
@@ -140,7 +140,7 @@ The M1 stays at 1266–1277 MHz in every run above.
 machines (the per-node `qwen_cache_gib` of #17) as still to be measured. This
 is a two-Mac instance: same workload, `--cache-gb` set per rank, no gap, 14
 steps, two sessions (14:26–14:58 and 15:29–15:54), the second interleaved
-([all 46 runs](tables.md#5-per-node-cache-budgets-on-the-m4--m1-pair---cache-gb-per-rank-the-pr-17-schema)).
+([all 46 runs](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#5-per-node-cache-budgets-on-the-m4--m1-pair---cache-gb-per-rank-the-pr-17-schema)).
 
 | cache GiB, M4 / M1 | 29 / 19 | after moving the split |
 |---|---|---|
@@ -162,7 +162,7 @@ and the pipeline still waits for the M1's 1.89 s.
 (`deepinfer_mac.scaling.stage_time`): reads cost
 `read / ssd_gbs − overlap × t_cmp`, floored at a small start-up term, so they
 are free while they fit under compute
-([table](tables.md#the-read-overlap-term-of-deepinfer_macscalingstage_time-against-these-runs)).
+([table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#the-read-overlap-term-of-deepinfer_macscalingstage_time-against-these-runs)).
 
 | per step at 0.6 GiB, 29 / 19 | M4 (29 layers) | M1 (19 layers) |
 |---|---|---|
@@ -192,7 +192,7 @@ waits are still there, and it is the cliff again (853 MHz, 110.3 tok/s).
 
 `plan_next_start_stages` has only synthetic samples behind it in the test
 suite, and `docs/optimization_roadmap_acceptance_zh.md` lists its
-real-machine check as pending. [Section 6 of the tables](tables.md#6-the-next-start-planner-deepinfer_macscalingplan_next_start_stages-roadmap-item-28-on-these-runs)
+real-machine check as pending. [Section 6 of the tables](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#6-the-next-start-planner-deepinfer_macscalingplan_next_start_stages-roadmap-item-28-on-these-runs)
 gives it each of the 60 no-gap 14-step runs here as two rank records and
 compares its pick with the runs measured at that pick.
 
@@ -303,7 +303,9 @@ say which: neither Mac here is fanless.
 
 ## Files
 
-- [tables.md](tables.md), [make_tables.py](make_tables.py), [runs.json](runs.json): every run with its setting and start time.
+On the fork branch [`gpu-idle-gap-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap), not in this PR:
+
+- [tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md), [make_tables.py](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/make_tables.py), [runs.json](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/runs.json): every run with its setting and start time.
 - `probe/`: per-second unit times (`*.bench.jsonl`) and traces for both Macs; `bench_gpu_idle_gap.*` is the script as shipped.
 - `single/`: engine output and trace for each M4-alone run.
 - `pipe/`: both ranks' engine output and both Macs' traces for each two-Mac run; ids starting `m` or `n` are the budget runs (`study` in `runs.json`).
