@@ -49,7 +49,8 @@ are spread over most of the slab (span p50 199 of 242 at 0.6 GiB), so a view alo
 option every launch is batched: 5,274 of 5,274 at 0.15 GiB, 4,966 of 4,966 at 0.6 and at 4 GiB, with 58–114 repeated
 pairs among 2.36 million.
 
-**One Mac** (table 3). M1 rows are 10-step runs of the committed file, M4 rows the second half of 24-step runs.
+**One Mac** (tables 3 and 3b), committed file. M1 rows are 10-step runs, M4 rows the second half of 24-step runs, two per cell
+in mirrored order.
 
 | | cache GiB | tok/s as is | tok/s on | GPU J/step as is → on | GPU MHz while busy as is → on | expert reads GB/s as is → on |
 |---|---|---|---|---|---|---|
@@ -58,8 +59,8 @@ pairs among 2.36 million.
 | M1 | 0.6 | 51.2–53.8 | 69.0–69.2 | 39.6–41.4 → 14.9–15.4 | 1276–1277 → 1120–1150 | 1.61–1.69 → 2.20 |
 | M1 | 2 | 55.8–58.1 | 78.5–80.7 | 40.4–41.1 → 16.1–16.7 | 1277 → 1209–1224 | 1.47–1.54 → 2.08–2.12 |
 | M1 | 4 | 60.4–60.6 | 98.8–99.4 | 39.5–40.8 → 17.0–17.5 | 1277 → 1275 | 1.16 → 1.87–1.88 |
-| M4 | 0.6 | 66.5 | 63.3 | 12.7 → 4.9 | 929 → 453 | 2.09 → 1.97 |
-| M4 | 4 | 122.3 | 105.2 | 25.9 → 5.8 | 1571 → 785 | 2.29 → 1.90 |
+| M4 | 0.6 | 69.2–69.5 | 61.5–61.6 | 13.0–13.7 → 5.0–5.1 | 974–977 → 440 | 2.18 → 1.92 |
+| M4 | 4 | 122.2–122.5 | 93.3–114.8 | 24.5–25.0 → 5.6–6.0 | 1570 → 687–874 | 2.29–2.30 → 1.67–2.06 |
 
 As is, the M1 is fastest at 0.3 GiB among 0.15–2 GiB (the non-monotonic curve in PR #39): above it the GPU does 1.4
 times the work per step (29 → 40 J) on the per-pair kernel. With the option the curve is monotonic and every cache size gives the same tokens (below).
@@ -67,36 +68,40 @@ times the work per step (29 → 40 J) on the per-pair kernel. With the option th
 What a Mac gains is set by how far it is from its expert read rate. No run on either Mac read experts faster than
 2.2 GB/s (M1) and 2.5 GB/s (M4). As is the M1 waits for its GPU, 87–99 % busy at its top clock from 0.45 GiB up, and
 reads at 1.2–1.7 GB/s; with the option it reaches 2.2 GB/s at 0.3 and 0.6 GiB, where its GPU clock starts to fall
-(1062–1150 MHz), and at 4 GiB it is still on its GPU (+64 %). The M4 as is already reads at 2.1–2.3 GB/s. There the
-saving does not become time: the GPU's busy time per step stays where it was (3.21 → 3.18 s at 0.6 GiB, 1.89 → 1.97 s
-at 4 GiB) while its clock halves, the blocking read wait grows by 0.21 and 0.39 s a step, and the run is 5–14 % slower
-for 2.6–4.5 times less GPU energy (table 3b). Before the clock falls the windowed run is the faster one: at 4 GiB its
-second and third steps take 1.53 and 1.59 s against 1.75 and 1.79 s as is.
+(1062–1150 MHz), and at 4 GiB it is still on its GPU (+64 %). The M4 as is already reads at 2.1–2.5 GB/s. There the
+saving does not become time: the GPU is busy as long per step as before or longer (3.07 → 3.27 s at 0.6 GiB,
+1.89 → 1.79–2.20 s at 4 GiB) while its clock halves (975 → 440 and 1570 → 687–874 MHz), the blocking read wait grows
+by 0.30 and 0.32–0.51 s a step, and the run is 11 % slower at 0.6 GiB and 6 and 24 % slower at 4 GiB, for 2.5–4.5
+times less GPU energy. Before the clock falls the windowed run is the faster one: at 4 GiB its second and third steps
+take 1.54–1.59 and 1.59–1.70 s against 1.73 and 1.77–1.78 s as is.
 
-**Two Macs** (M4 rank 0, M1 rank 1, table 5; 14 steps, mean ± sd over n runs). `net` is stage time minus read wait.
+**Two Macs** (M4 rank 0, M1 rank 1, table 5; 14 steps, mean ± sd over n runs), committed file on both. `net` is stage
+time minus read wait. The option-on cells are one interleaved session; the as-is cells pool its three runs with the
+four earlier ones.
 
 | cache GiB M4 / M1 | mode | layers M4 / M1 | n | tok/s | M4 net ms/layer | M1 net ms/layer | M4 GPU MHz | M4 idle s/wave | GPU J/wave, both |
 |---|---|---|---|---|---|---|---|---|---|
-| 0.6 / 0.6 | as is | 29 / 19 | 4 | 126.3 ± 6.4 | 28.0 | 79.9 | 1415–1511 | 0.20 | 25.0 |
-| 0.6 / 0.6 | on | 29 / 19 | 3 | 132.4 ± 16.3 | 35.4 | 45.5 | 386–649 | 0.02 | 8.8 |
-| 0.6 / 0.6 | on | 25 / 23 | 4 | 148.0 ± 5.5 | 24.2 | 43.1 | 899–983 | 0.27 | 10.4 |
-| 4 / 0.6 | as is | 35 / 13 | 4 | 185.9 ± 3.6 | 35.1 | 83.8 | 1564–1575 | 0.12 | 29.9 |
-| 4 / 0.6 | on | 35 / 13 | 3 | 217.6 ± 16.5 | 21.0 | 48.0 | 1028–1503 | 0.10 | 10.1 |
-| 4 / 0.6 | on | 33 / 15 | 4 | 217.2 ± 2.5 | 20.1 | 46.8 | 1419–1463 | 0.27 | 11.5 |
+| 0.6 / 0.6 | as is | 29 / 19 | 7 | 125.9 ± 4.7 | 27.8 | 81.9 | 1415–1511 | 0.23 | 25.5 |
+| 0.6 / 0.6 | on | 29 / 19 | 2 | 118.3 ± 9.9 | 40.2 | 46.7 | 364–460 | 0.02 | 7.8 |
+| 0.6 / 0.6 | on | 25 / 23 | 3 | 148.6 ± 3.9 | 23.9 | 43.5 | 924–980 | 0.23 | 10.7 |
+| 4 / 0.6 | as is | 35 / 13 | 7 | 184.7 ± 3.8 | 35.0 | 84.4 | 1564–1575 | 0.13 | 29.7 |
+| 4 / 0.6 | on | 35 / 13 | 2 | 229.6 ± 1.4 | 19.8 | 48.8 | 1472–1484 | 0.13 | 11.0 |
+| 4 / 0.6 | on | 33 / 15 | 3 | 216.4 ± 1.8 | 19.9 | 47.4 | 1442–1450 | 0.28 | 12.2 |
 
-The M1's compute per layer falls 43–46 % in every run with the option. At the as-is split that leaves the M4 almost no
-idle (0.02 and 0.10 s a wave) and its clock differs from run to run (386–649 and 1028–1503 MHz), so the rate does too
-(113.5–142.4 and 202.0–234.8 tok/s). With two to four layers moved to the M1 the M4 idles 0.27 s a wave, its clock
-stays in a narrow band and the rate repeats: +17 % at both cache sizes. PR #39's logs read 126.6 ± 8.4 (n = 5) and
-186.8 ± 5.0 (n = 4) for the two as-is cells. At 4 GiB the M4's compute per layer falls 40–43 %; the reads it used to
-hide behind that compute now show as waits (0.03 → 0.25–0.37 s per wave), which is the read-overlap term of
-`scaling.stage_time`. With the option on the M1 only, 4 / 0.6 at 32 / 16 gives 201.3 tok/s against 209.9 with both
-(one run each).
+The M1's compute per layer falls 42–47 % in every cell with the option. At 0.6 / 0.6 the as-is split then leaves the
+M4 almost no idle (0.02 s a wave): its GPU clock falls to 364–460 MHz, its compute per layer rises (27.8 → 40.2 ms)
+and the pair is no faster than as is (111.3 and 125.3 tok/s). With four layers moved to the M1 the M4 idles 0.23 s a
+wave, holds 924–980 MHz and the rate repeats: +18 %. At 4 / 0.6 the M4's compute per layer falls 43 % and it holds
+1442–1484 MHz at either split: +24 % at the as-is split (two runs) and +17 % with two layers moved (three runs). The
+reads it used to hide behind that compute now show as waits (0.02 → 0.25–0.31 s per wave), which is the read-overlap
+term of `scaling.stage_time`. The second revision's runs of the moved splits read 148.0 ± 5.5 and 217.2 ± 2.5 (n = 4
+each); with the option on the M1 only it gave 201.3 tok/s at 4 / 0.6, 32 / 16, against 209.9 with both (one run each).
+PR #39's logs read 126.6 ± 8.4 (n = 5) and 186.8 ± 5.0 (n = 4) for the two as-is cells.
 
 **Generated tokens** (table 4). As is, the output depends on `--cache-gb`: three different outputs at 0.3, 0.6 and
 2–4 GiB on the M1 (`u01`–`u03` are `cfabcb3` itself), two on the M4; between 0.6 and 2 GiB on the M1, 12 of 16 prompts
-agree on all 10 tokens. With the option the 17 M1 runs at 0.15, 0.3, 0.6, 2 and 4 GiB give one output. The two Macs
-do not give each other's tokens in either mode (79–88 % equal), although each `gather_qmm` kernel gives the same bits on
+agree on all 10 tokens. With the option the 17 M1 runs at 0.15, 0.3, 0.6, 2 and 4 GiB give one output, and the M4's runs at
+0.6, 2 and 4 GiB give one. The two Macs do not give each other's tokens in either mode (79–86 % equal), although each `gather_qmm` kernel gives the same bits on
 both for a fixed input (`checks/kernel_outputs.m1_vs_m4.json`): that difference comes from other operators.
 
 **DeepSeek** (no engine change here; no DeepSeek slab on these Macs). `MoE._experts_into` gives a prefill group one
@@ -111,14 +116,15 @@ kernel and how many a view or a gather would recover.
 
 ## Scope
 
-- The option's M1 numbers are the committed file (`z` runs). The M4-alone and two-Mac runs with the option (`m`, `L`,
-  `p`, `r`) used the previous revision, which left launches under 16 pairs or under four pairs per slot on the per-pair
-  kernel: 114 repeated pairs among 2,359,296 per run. On the M1 the two revisions read 66.9–68.9 and 69.0–69.2 tok/s at
-  0.6 GiB, 99.3–99.5 and 98.8–99.4 at 4 GiB.
-- Two-Mac runs are 14 steps (29–55 s of decode), three or four per cell; the splits were moved by hand, not by the
-  planner. The `L` runs are a local merge with PR #39's `PIPE_GPU_IDLE_GAP_MS`.
-- Background load: Spotlight indexing, about one core on the M1 throughout; on the M4 a macOS security scan, 0.7–0.9
-  of a core during the two-Mac runs from `p02` on, and media analysis plus Spotlight, about 1.2 cores during the `L`
-  runs. During the `r` runs the M1 had media analysis and Spotlight at about 1.2 cores.
+- Every number above is the committed file (`z`, `n`, `K`, `q` runs for the option). Runs of the two earlier revisions
+  (`w`, `x`, `y`, `m`, `L`, `p`, `r`) are in the tables under their revision; the second left launches under 16 pairs or
+  under four pairs per slot on the per-pair kernel (114 repeated pairs among 2,359,296 per run).
+- Two-Mac runs are 14 steps (29–55 s of decode); the splits were moved by hand, not by the planner.
+- Background load: Spotlight indexing, about one core on the M1 throughout. During the `q` runs both Macs ran macOS
+  media analysis or Spotlight indexing, 0.6–1.2 cores on the M4 and 0.8–1.8 on the M1; on the M4 it started with `K08`,
+  the slower of the two option-on runs at 4 GiB. Earlier sessions: a macOS security scan on the M4, 0.7–0.9 of a core
+  from `p02` on; media analysis plus Spotlight, about 1.2 cores, on the M4 during the `L` runs and on the M1 during
+  the `r` runs.
 - Run ids: `s`, `u` = `cfabcb3`; `g` = `cfabcb3` under an `mx.gather_qmm` wrapper (`run_gq.py`); `w` = first revision;
-  `x`, `y`, `m`, `p`, `r`, `L` = second revision; `z` = the committed file.
+  `x`, `y`, `m`, `p`, `r`, `L` = second revision (`L`: merged locally with PR #39's `PIPE_GPU_IDLE_GAP_MS`);
+  `z`, `n`, `K`, `q` = the committed file.
