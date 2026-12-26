@@ -1076,6 +1076,58 @@ def test_short_query_exact_decode_batch_invariance():
     assert got_s[0, :12].tolist() == list(range(12)) and got_s[0, 12:].tolist() == [-1] * 500
 
 
+def test_short_mpp_dispatch_uses_visible_length(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    q = mx.ones((2, 32, 128), mx.bfloat16)
+    w = mx.ones((2, 32), mx.bfloat16)
+    keys = mx.ones((32769, 128), mx.bfloat16)
+    calls = []
+    monkeypatch.setattr(flash, "_on_m5_gpu", lambda: True)
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M5"})
+
+    def record(q, w, k):
+        calls.append(len(k))
+        return mx.ones((len(q), len(k)), mx.bfloat16)
+
+    monkeypatch.setattr(flash, "_mpp_dense_scores", record)
+
+    def run(n):
+        profile = {}
+        mx.eval(flash._short_query_exact_topk(q, w, mx.array([1, n]), keys, 512, profile=profile))
+        return profile.get("m5_short_mpp_rows", 0)
+
+    monkeypatch.delenv("DEEPINFER_M5_SHORT_MPP", raising=False)
+    assert run(32769) == 0
+    monkeypatch.setenv("DEEPINFER_M5_SHORT_MPP", "1")
+    assert run(512) == run(32767) == 0
+    assert run(32768) == 2
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M5 Pro"})
+    assert run(32769) == 0
+    assert calls == [32768]
+
+
+def test_short_mpp_matches_decode_with_tail_and_mixed_lengths(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not flash._on_m5_gpu() or mx.device_info().get("device_name") != "Apple M5":
+        pytest.skip("requires base M5")
+    rng = np.random.default_rng(120512)
+    q = fp4_act_quant(mx.array(rng.standard_normal((8, 32, 128), dtype=np.float32)).astype(mx.bfloat16))
+    keys = fp4_act_quant(mx.array(rng.standard_normal((32832, 128), dtype=np.float32)).astype(mx.bfloat16))
+    w = mx.array(rng.standard_normal((8, 32), dtype=np.float32) * 0.25).astype(mx.bfloat16)
+    vis = mx.array([0, 1, 511, 512, 513, 4096, 32768, 32769], mx.int32)
+    for rows in (1, 2, 4, 8):
+        args = (q[-rows:], w[-rows:], vis[-rows:], keys, 512)
+        monkeypatch.setenv("DEEPINFER_M5_SHORT_MPP", "0")
+        expected = np.asarray(flash._short_query_exact_topk(*args))
+        monkeypatch.setenv("DEEPINFER_M5_SHORT_MPP", "1")
+        profile = {}
+        result = flash._short_query_exact_topk(*args, profile=profile)
+        assert profile["m5_short_mpp_rows"] == rows
+        np.testing.assert_array_equal(np.asarray(result), expected)
+
+
 def test_radix_scan4_matches_baseline(monkeypatch):
     """Issue #12 comment #7 (holyeng): 4-pos/thread scan matches baseline across ties/NaN/tails."""
     rng = np.random.default_rng(1207)

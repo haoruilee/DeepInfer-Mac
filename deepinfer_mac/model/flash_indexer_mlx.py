@@ -3664,7 +3664,22 @@ def _short_query_exact_topk(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("short_direct")
         return idx
-    scores = _dense_slc_scores(q, w, index_k[:t_eff])
+    # Short decode bypasses the prefill dispatcher. Reuse its fused scorer only
+    # over the measured range, after trimming away unused cache capacity.
+    use_mpp = (
+        os.environ.get("DEEPINFER_M5_SHORT_MPP") == "1"
+        and 1 <= R <= 8 and 32768 <= t_eff <= 262272
+        and cand_mask_slice is None
+        and q.shape[1:] == (32, 128) and w.shape == (R, 32) and index_k.shape[1:] == (128,)
+        and q.dtype == w.dtype == index_k.dtype == mx.bfloat16
+        and _on_m5_gpu() and mx.device_info().get("device_name") == "Apple M5"
+    )
+    if use_mpp:
+        scores = _mpp_dense_scores(q, w, index_k[:t_eff])
+        if profile is not None:
+            profile["m5_short_mpp_rows"] = profile.get("m5_short_mpp_rows", 0) + R
+    else:
+        scores = _dense_slc_scores(q, w, index_k[:t_eff])
     if cand_mask_slice is not None:
         neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
         scores = mx.where(cand_mask_slice[:, :t_eff], scores, neg_inf)
@@ -4009,8 +4024,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
