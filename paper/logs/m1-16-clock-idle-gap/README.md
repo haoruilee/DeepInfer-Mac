@@ -3,6 +3,7 @@
 MacBook Pro M1 (MacBookPro17,1), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3` plus the keep-warm
 patch, Qwen3-30B-A3B slab (48 layers × 128 experts), AC power and lid open in every run.
 December 25 to 27, 2026. One base M1; the model-free check and the engine A/B were also run on a base M4.
+DeepSeek-V4.1-Flash is measured on its real weights (section "DeepSeek-V4.1-Flash on the real weights").
 The tables (`tables.md`), the raw JSONL and the probes and scripts cited below are on the fork branch [`keep-warm-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/keep-warm-data/paper/logs/m1-16-clock-idle-gap).
 
 ## Finding
@@ -367,6 +368,56 @@ The M1 gets back 2.61 s of compute-thread time and 3.30 s of decode, the M4 0.24
 gains 1 to 18% on the M4 where the M1 gains 56 to 60% at 9 GiB. The helper costs 0.9 to 1.2 W in the P cluster
 of the M4.
 
+## DeepSeek-V4.1-Flash on the real weights
+
+December 27 ([deepseek/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/keep-warm-data/paper/logs/m1-16-clock-idle-gap/deepseek/tables.md)). Layers 0–2 of the converted checkpoint on
+this M1, engine at `cfabcb3` and not changed: `ds_layers.py` builds the layers as `scripts/real_check.py`
+does and routes the model module's `np.array`, the one host sync per layer, through
+`KeepWarm(tick=True).array` of this PR. Batch-1 decode of one fixed text after a 22-token prompt, several
+passes in a row, two runs per row in mirrored order.
+
+| what decode reads from the SSD | helper | ms per token | compute thread, CPU ms per token on P / E cores | GHz on P cores | median wait for Metal, ms |
+|---|---|---|---|---|---|
+| nothing (16 tokens per pass, 8 GiB cache, passes 2–6) | none | 46.8–50.9 | 0.0–2.3 / 20.5–27.6 | on the E cores | 4.01–4.59 |
+| nothing | `tick` | 35.0–36.3 | 4.8–5.0 / 0.0 | 2.81–2.92 | 3.07–3.15 |
+| nothing | a second process that sleeps 20 µs at a time | 34.7–35.6 | 4.6–4.8 / 0.0 | 2.99–3.01 | 3.07–3.13 |
+| nothing; speculative reads off | none | 44.6–47.8 | 0.0–1.6 / 19.9–25.7 | on the E cores | 4.64–5.30 |
+| nothing; speculative reads off | `tick` | 34.2–34.4 | 4.5–4.7 / 0.0 | 2.82–2.94 | 3.17–3.21 |
+| 27 % of the routed experts (pass 1 of the same runs) | none | 57.2–58.1 | 6.4–6.6 / 0.0 | 2.96–3.01 | 3.26–3.29 |
+| 27 % | `tick` | 56.8–57.5 | 6.6 / 0.0 | 2.97–3.02 | 3.15–3.18 |
+| 18–20 % (64 tokens per pass, 8 GiB) | none | 49.2–53.5 | 6.0–6.5 / 0.0 | 2.71–2.84 | 3.29–3.36 |
+| 18–20 % | `tick` | 50.9–54.6 | 6.0–6.3 / 0.0 | 2.88–2.92 | 3.21–3.36 |
+| 37–39 % (64 tokens per pass, 4 GiB) | none | 64.3–66.1 | 6.2–6.5 / 0.0 | 2.90–2.92 | 3.33–3.38 |
+| 37–39 % | `tick` | 64.6–65.8 | 6.4–6.6 / 0.0 | 2.87–2.89 | 3.28–3.33 |
+
+Once every routed expert is in the cache the compute thread leaves the performance cores. It runs on the
+efficiency cores at 1.3–1.5 GHz, uses four to six times the CPU time, and a token takes 46.8–50.9 ms.
+With the helper it stays on a performance core at 2.8–2.9 GHz and a token takes 35.0–36.3 ms, 27–28 %
+less in both run pairs. A second process that only sleeps 20 µs at a time does the same, so it is the
+wakes and nothing the helper computes. The wait for Metal is three times Qwen's here (3.1 ms against
+1.08 ms), and where Qwen's thread is slowed on its performance core, this one is moved off it.
+
+Speculative reads (`--spec-k`, on by default) do not supply the wakes once what they predict is cached:
+with them off the rows read the same. Expert reads do. With 18–39 % of the routed experts coming from
+the SSD the thread holds 2.7–3.0 GHz with no helper and the helper changes nothing, as with Qwen at
+4 GiB. So on DeepSeek the option matters in the same place as on Qwen: where the cache is large enough
+that decode stops reading.
+
+All 84 passes pick the same experts per text (`picks_sha`). macOS indexing (`mds_stores`,
+`mediaanalysisd`) ran on the efficiency cores during the three chains: the E cluster was 80–100 % busy
+in most passes and 50–62 % in one unhelped run, which read 45.5–47.8 ms per token, so the unhelped
+time is not the daemons' share of those cores. The performance cluster was idle before each chain.
+
+**Base M4**, layers 0–9, 8 GiB cache, 16 tokens per pass (`d7`): the compute thread is on performance
+cores at 3.75–3.84 GHz in all 36 passes, with or without the helper, at 15.6–17.9 ms of CPU per token.
+There is no CPU clock to recover on the M4 on this model, as on Qwen. A token's time there follows the
+GPU's clock: 95.0–97.2 ms at 1048–1168 MHz, 92.2–92.7 ms at 1446–1508 MHz beside a process that sleeps
+20 µs at a time, 135.6 ms once it has fallen to 443 MHz. That clock is the subject of #39.
+
+The option of this PR is wired into the Qwen slab layer. On DeepSeek the same call is applied from
+outside the engine, at the one line it would change: `np.array` → `KeepWarm.array` at the host sync in
+`deepinfer_mac/model/model.py`.
+
 ## The micro-burst of `bench_keepwarm_vs_slack.py`: CPU or GPU
 
 `cor:dvfs-inversion` (`paper/sections/scaling.tex`) attributes the gain of keep-warm work between
@@ -447,18 +498,19 @@ Read in `xnu-11215.1.10` (macOS 15.0). The performance controller itself is clos
 The 0.2 ms threshold, the move to E cores and the time a long burst needs to regain the clock are
 measurements on this Mac. The source does not give them.
 
-## Limits
+## Conditions
 
-- The engine and the probe are measured on one base M1 and one base M4. M2 and M3 are not measured, and the
-  probe answers for either in under a minute.
-- One model, and only its streamed path. Resident layers do not wait for Metal per layer and never start
-  the helper. The DeepSeek path has the same wait once per layer (`deepinfer_mac/model/model.py`, "the one
-  host sync per layer"). At batch 1 its speculative reads (`--spec-k`, on by default) may supply the wakes
-  the way read-ahead does here at 4 GiB. Demand reads alone would not. I cannot run that model on this Mac.
+- The engine and the probe are measured on one base M1 and one base M4; the probe gives the same table
+  on any other Apple-silicon Mac in under a minute.
+- Streamed paths only. Resident layers do not wait for Metal per layer and never start the helper. Qwen
+  is measured through the shipped driver with the option of this PR; DeepSeek-V4.1-Flash on its real
+  weights with the same call applied from outside the engine (layers 0–2 on the M1, 0–9 on the M4, see
+  "DeepSeek-V4.1-Flash on the real weights").
 - The helper thresholds come from Python's `time.sleep`, which overshoots: a 50 µs sleep wakes every 78 µs.
 - The tick-period, read-ahead and micro-burst runs followed two 34.8K-token prefill runs, with 520 to
   600 MB of swap in use and falling. The GPU and final-driver runs followed index replays that held
-  9.6 GiB, with 829 MB falling to 725 MB. The earlier runs had 270 MB. Swap did not grow during any run.
+  9.6 GiB, with 829 MB falling to 725 MB. The earlier runs had 270 MB; the DeepSeek chains 264 MB. Swap
+  did not grow during any run.
 
 ## Files
 
@@ -480,4 +532,6 @@ On the data branch, not in this PR:
     engine/m4-clock/   kw_power.py on the base M4, 60 s per arm, unset / tick at 9 and 4 GiB, two passes; SoC traces
     power/             kw_power.py, 300 s per arm, unset / tick / read at 9 GiB, two passes; telemetry, tables, tools
     microburst/        microburst_cpu_gpu.py, three processes
+    deepseek/          DeepSeek-V4.1-Flash, real weights: decode on layers 0–2 (M1) and 0–9 (M4) with and without the helper;
+                       ds_layers.py, the chain scripts, SoC traces, tables.py and its output tables.md
     tools/             the probes, plans and runner scripts as they ran
