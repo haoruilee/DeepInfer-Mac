@@ -929,19 +929,20 @@ def _l20_block_first(
     return score_candidate_blocks_topk(q, w, keys, blocks, vis, topk), blocks
 
 
-@lru_cache(maxsize=1)
-def _gather_four_blocks_kernel():
+@lru_cache(maxsize=2)
+def _gather_four_blocks_kernel(partial: bool = False):
     """PR #27 (Neutize): score four independent 8-key blocks with one SIMD group and 4 KiB scratch."""
     return mx.fast.metal_kernel(
-        name="flash_gather_four_blocks",
+        name="flash_gather_four_blocks_tail" if partial else "flash_gather_four_blocks",
         input_names=["q", "w", "k", "blocks", "visible"],
         output_names=["out"],
-        header=_METAL_HEADER,
+        header=f"#define PARTIAL {int(partial)}\n" + _METAL_HEADER,
         source="""
             uint r = threadgroup_position_in_grid.y;
             uint lane = thread_position_in_threadgroup.x;
             uint base = r * blocks_shape[1] + threadgroup_position_in_grid.x * 4;
-            uint nblocks = k_shape[0] / 8;
+            uint nkeys = k_shape[0];
+            uint nblocks = (nkeys + (PARTIAL ? 7 : 0)) / 8;
             uint ids[4];
             for (int j = 0; j < 4; j++) ids[j] = uint(blocks[base + j]);
 
@@ -955,7 +956,9 @@ def _gather_four_blocks_kernel():
                     simdgroup_load(heads[h], query + h * 8 * 128 + d, 128);
                 for (int j = 0; j < 4; j++) {
                     uint block = ids[j] < nblocks ? ids[j] : 0;
-                    simdgroup_load(keys, k + (size_t)block * 8 * 128 + d, 128, ulong2(0, 0), true);
+                    // Read the final eight whole rows, even when only 1..7 of them belong to this block.
+                    uint first = PARTIAL ? min(block * 8, nkeys - 8) : block * 8;
+                    simdgroup_load(keys, k + (size_t)first * 128 + d, 128, ulong2(0, 0), true);
                     for (int h = 0; h < 4; h++)
                         simdgroup_multiply_accumulate(dots[h][j], heads[h], keys, dots[h][j]);
                 }
@@ -967,32 +970,38 @@ def _gather_four_blocks_kernel():
                     simdgroup_store(dots[h][j], tile + h * 8 * 32 + j * 8, 32);
             simdgroup_barrier(mem_flags::mem_threadgroup);
             uint block = ids[lane / 8];
+            uint pos = block * 8 + lane % 8;
+            // Undo the left shift only for real keys. Even masked lanes must read inside the tile.
+            uint col = lane;
+            if (PARTIAL && block + 1 == nblocks && pos < nkeys)
+                col += nblocks * 8 - nkeys;
             float sum = 0.0f;
             for (int h = 0; h < 32; h++) {
-                float dot = float(bfloat(tile[h * 32 + lane]));
+                float dot = float(bfloat(tile[h * 32 + col]));
                 sum += float(bfloat(max(dot, 0.0f) * float(w[r * 32 + h])));
             }
-            bool valid = block < nblocks && int(block * 8 + lane % 8) < visible[r];
+            bool valid = block < nblocks && (!PARTIAL || pos < nkeys) && int(pos) < visible[r];
             out[base * 8 + lane] = valid ? bfloat(sum) : as_type<bfloat>((ushort)0xFF80);
         """,
     )
 
 
 def _gathered_scores(q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array) -> mx.array:
-    """PR #27: opt-in M4 Pro 4-block gathered scorer; falls back to general `_score_blocks_kernel`."""
+    """Opt in to four-block scoring for M4 decode batches or M4 Pro prefill (#27)."""
     R, NB = blocks.shape
+    short = 1 <= R <= 8 and len(k) > 20480 and os.environ.get("DEEPINFER_M4_GATHER") == "1"
+    prefill = (16 <= R <= 256 and len(k) >= 16384 and len(k) % 8 == 0
+               and os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1")
     four_blocks = (
-        os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1"
-        and 16 <= R <= 256 and NB == 2048
-        and 16384 <= len(k) <= 262272 and len(k) % 8 == 0
+        (short or prefill) and NB == 2048 and len(k) <= 262272
         and q.shape == (R, 32, 128) and w.shape == (R, 32) and k.shape[1:] == (128,)
         and q.dtype == w.dtype == k.dtype == mx.bfloat16
         and blocks.dtype == mx.int32 and visible.shape == (R,)
         and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M4 Pro"
+        and mx.device_info().get("device_name") == ("Apple M4" if short else "Apple M4 Pro")
     )
     if four_blocks:
-        kernel = _gather_four_blocks_kernel()
+        kernel = _gather_four_blocks_kernel(partial=len(k) % 8 != 0)
         width, threads = NB * 8, 32
     else:
         kernel = _score_blocks_kernel(aligned=len(k) % 8 == 0)
@@ -4009,8 +4018,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
