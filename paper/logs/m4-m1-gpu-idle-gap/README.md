@@ -77,14 +77,22 @@ than the clock ratio because at
 the top clock the M4 spends about half of each step blocked on reads
 (1.65–1.78 s of 3.4–3.6 s).
 
-The engine shows the same 20 s rule, less cleanly
+The engine shows the same 20 s rule
 ([table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#after-each-gap-how-long-the-top-state-lasted-m4-alone-one-200-ms-gap-per-21-s)).
-A gap taken while the clock was still high did not extend the hold (4 of 4). A
-gap taken at the low clock brought the top state back within 0.5–1.5 s and
-held it for 20.1–20.4 s in 7 of 12 cases and for 4.5–13.4 s in the other 5
-(two more ran into the end of their run). What ends a hold early is not
-identified, which is why a gap every few seconds is steadier here than one gap
-per hold.
+A gap taken while the clock was still high did not extend the hold: in the
+three runs the clock fell 20.4–20.7 s after the run's first GPU work, 11.9–12.2 s
+after that gap (a fourth such gap ran into the end of its run). A gap taken at
+the low clock brought the top state back within 0.5–1.5 s, and the clock fell
+20.0–21.0 s after the gap in 12 of 12 cases (two more ran into the end of
+their run). Inside those 20 s the clock follows how busy the GPU is in the
+step
+([table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#inside-the-20-s-after-a-gap-the-clock-follows-the-gpus-busy-share)):
+with the GPU on for 68–73 % of the step the top state takes 88 % of the
+on-time, at 64–68 % it takes 68 %, and under 64 % (steps whose reads slowed)
+34 %, at 1308–1414 MHz. An earlier version of the table read those dips as a
+hold that ended after 4.5–13.4 s. With one gap per 21 s the step that
+straddles the end of the 20 s runs at the low clock, one step in six or seven
+here, which is why a gap every few seconds is steadier.
 
 ## What it does to an M4 + M1 pipeline
 
@@ -261,9 +269,17 @@ say which: neither Mac here is fanless.
   running on it at 11:44.
 - † In six two-Mac runs the M4's reads slowed for two to six stage steps while
   its GPU was at the top state (blocked-read rate about 3 GB/s instead of
-  4.5–4.9). All six have the gap on and at most 0.09 s of M4 idle per step, so
-  the M4 was reading without a pause. Whether its SSD throttles under that or
-  another process took the bandwidth is not resolved; the runs are kept and
+  4.5–4.9). Over all traced runs there are 57 such steps, and the traces rule
+  out four causes
+  ([table](https://github.com/kangtegong/DeepInfer-Mac/blob/gpu-idle-gap-data/paper/logs/m4-m1-gpu-idle-gap/tables.md#m4-steps-with-slow-reads-what-the-trace-shows-in-the-same-steps)).
+  SSD temperature: the slow steps start at 40 °C NAND, and 89 % of the steps
+  at 55–60 °C are not slow. CPU clock: the P cores run at 4.33 GHz in the slow
+  steps and 4.32 GHz in the others. A process that uses CPU: in three runs
+  whose E cores drew 0.05 W, the slow steps drew the same 0.05 W and the P
+  cores were no busier. The prompt: seven runs of one setting read the same
+  bytes at every step; three have no slow step and four have them (step 9;
+  6–7; 6–7; 6, 13, 14). What these traces do not see is the storage path
+  itself (SSD controller, file system, page cache). The runs are kept and
   marked.
 - `*` Period runs before 12:05 used an earlier rule (first gap one period
   after the start; a natural wait of 200 ms restarted the period). Every-step
