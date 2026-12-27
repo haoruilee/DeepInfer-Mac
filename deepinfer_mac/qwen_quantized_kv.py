@@ -9,11 +9,30 @@ from functools import lru_cache
 
 import mlx.core as mx
 
-from .paged_attention import _merge_parts
-
 
 GROUP = 32
 WORDS = 9
+
+
+@lru_cache(maxsize=1)
+def _merge_parts():
+    """One SIMD group per 32 output channels; no expanded weighted tensor."""
+    return mx.fast.metal_kernel(
+        name="qwen_merge_parts",
+        input_names=["partial", "lse"],
+        output_names=["result"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            float z = lane < PARTS ? lse[row*PARTS+lane] : -INFINITY;
+            float weight = exp(z - simd_max(z));
+            weight /= simd_sum(weight);
+            float acc = 0;
+            for (uint i = 0; i < PARTS; ++i)
+                acc += simd_shuffle(weight, ushort(i)) * partial[(row*PARTS+i)*DIM+d];
+            result[row*DIM+d] = OUT(acc);
+        """)
 
 
 @lru_cache(maxsize=1)

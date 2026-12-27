@@ -44,9 +44,9 @@ def test_split_matches_ordered_ids(m4, monkeypatch, rows, size):
     np.testing.assert_array_equal(np.asarray(got[4, :512]), np.r_[width - 257:width + 254, size - 1])
 
 
-@pytest.mark.parametrize("rows", [1, 8, 9])
+@pytest.mark.parametrize("rows,split", [(1, False), (8, False), (1, True), (8, True), (9, True)])
 @pytest.mark.parametrize("lo,hi", [(1, 2), (0x8002, 0x8001)])
-def test_merge_keeps_bf16_subnormals(m4, monkeypatch, rows, lo, hi):
+def test_merge_keeps_bf16_subnormals(m4, monkeypatch, rows, split, lo, hi):
     # The last 510 keys outrank every earlier one, even though both BF16
     # values would round to zero in a floating-point mask on some GPUs.
     size = 131073
@@ -54,7 +54,7 @@ def test_merge_keeps_bf16_subnormals(m4, monkeypatch, rows, lo, hi):
     bits[:, -510:] = hi
     scores = mx.array(bits).view(mx.bfloat16)
     visible = mx.full((rows,), size, mx.int32)
-    if rows == 9:
+    if split:
         monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
     ids = ix.radix_topk_sorted(scores, visible, 512)
     expected = np.r_[0, 1, size - 510:size]
@@ -72,7 +72,8 @@ def test_split_dispatch(m4, monkeypatch):
 
     make = ix._radix_topk_kernel
     scan4 = ix._radix_topk_scan4_kernel()
-    normal, bands, split = make(False), make(True), make(True, 8)
+    normal, bands = make(False), make(True)
+    split, merge = make(True, "pack"), make(True, "merge")
     monkeypatch.setattr(ix, "_radix_topk_kernel", lambda *args: record(make(*args)))
     monkeypatch.setattr(ix, "_radix_topk_scan4_kernel", lambda: record(scan4))
 
@@ -82,11 +83,12 @@ def test_split_dispatch(m4, monkeypatch):
         return calls.copy()
 
     assert run() == [(normal, (9, 131072), 9)]
-    short = run(rows=8)
     monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
-    assert run() == [(split, (9, 131072), 72), (normal, (9, 4096), 9)]
-    assert run(size=131073) == [(split, (9, 131073), 72), (normal, (9, 4096), 9)]
-    assert run(rows=8) == short
+    assert run() == [(split, (9, 131072), 72), (merge, (9, 4096), 9)]
+    assert run(size=131073) == [(split, (9, 131073), 72), (merge, (9, 4096), 9)]
+    assert run(rows=8) == [(split, (8, 131072), 128), (merge, (8, 8192), 8)]
+    assert run(rows=1, size=32768) == [(split, (1, 32768), 4), (merge, (1, 2048), 1)]
+    assert run(rows=1, size=32767) == [(normal, (1, 32767), 1)]
     for args in [(9, 131071, 512), (9, 262273, 512), (33, 131072, 512), (9, 131072, 511)]:
         assert run(*args) == [(normal, args[:2], args[0])]
     monkeypatch.setenv("DEEPINFER_RADIX_BANDS", "1")
@@ -97,3 +99,52 @@ def test_split_dispatch(m4, monkeypatch):
     monkeypatch.delenv("DEEPINFER_RADIX_BANDS")
     monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})
     assert run() == [(normal, (9, 131072), 9)]
+
+
+def test_winner_scores_preserve_all_bf16_encodings():
+    # A mask, including the one before a shard exchange, is a bit copy.
+    bits = mx.arange(65536, dtype=mx.int32)[None, :].astype(mx.uint16)
+    ids = mx.arange(65535, -2, -1, dtype=mx.int32)[None, :]
+    got = ix._winner_scores(bits.view(mx.bfloat16), ids).view(mx.uint16)
+    np.testing.assert_array_equal(np.asarray(got[0]), np.r_[65535:-1:-1, 0xff80])
+
+
+def test_paged_overflow_preserves_subnormal_token_and_block_ranks():
+    # HOT keys have subnormal scores. Refine a distinct zero-scoring key on
+    # another page; the last block is forced independently of the token rank.
+    q = mx.zeros((1, 32, 128), mx.bfloat16)
+    w = mx.ones((1, 32), mx.bfloat16)
+    keys = mx.ones((8192, 128), mx.bfloat16)
+    keep = mx.zeros((1, 256), mx.uint32)
+    keep[0, 128] = 1
+    hot = mx.array([0, 8, 16, 24, 32])
+    scores = mx.array([[1, 2, 2, 0x8001, 0x8002]], mx.uint16).view(mx.bfloat16)
+    ids, blocks, pages = ix._paged_refine_overflow_rows(
+        q, w, mx.array([8192]), keys, keep, mx.array([[0, 1]]), scores, hot,
+        topk=2, is_candidate_source=True, cand_topk_blocks=3, page_budget=64,
+    )
+    assert pages == 1
+    assert ids.tolist() == [[8, 16]]
+    assert blocks.tolist() == [[1, 2, 1023]]
+
+
+def test_packed_radix_short_strides_and_hidden_tails(m4, monkeypatch):
+    # #28's strided short batches. Include +/-0, NaNs, infinities, very
+    # sparse survivors and an unaligned tail. Last visible ID exceeds 16 bits.
+    size = 262271
+    bits = np.full((size, 8), 0x8000, np.uint16)
+    bits[::2] = 0
+    bits[::31, 0] = 0x7fc1
+    bits[-1, :2] = 0x7f80
+    bits[:, 2] = 0xff80
+    bits[[12, size - 1], 2] = [1, 2]
+    scores = mx.array(bits).T.view(mx.bfloat16)
+    visible = mx.array([size, size - 1, size, 511, 0, -1, 512, size + 1], mx.int32)
+    ref = ix.radix_topk_sorted(scores, visible, 512, 519)
+    monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
+    got = ix.radix_topk_sorted(scores, visible, 512, 519)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+    assert got[0, 511].item() == size - 1
+    assert got[1, 511].item() == 511
+    assert got[2, 511].item() == size - 1
+    assert np.all(np.asarray(got[:, 512:]) == -1)
