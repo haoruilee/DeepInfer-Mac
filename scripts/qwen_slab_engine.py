@@ -344,6 +344,7 @@ class QwenGQA:
         self.rope_base, self.rope_inverse, self.rope_amplitude = a.rope_parameters
         self.rope_log2 = mx.array(math.log2(self.rope_base), mx.float32) if self.rope_base is not None else None
         self.qkv_proj, self.qkv_cuts = self._pack_qkv()
+        self.q8_fast_peak = _qwen_env_flag("DEEPINFER_Q8_FAST_PEAK")
 
     def _pack_qkv(self):
         # Aligned affine-Q4 projections can share one resident weight buffer.
@@ -517,7 +518,8 @@ class QwenGQA:
                 k_cache[cursor.write] = packed_k.squeeze(2)
                 v_cache[cursor.write] = packed_v.squeeze(2)
                 positions, physical, length = cursor.offsets, cursor.write[0].reshape(-1), cursor.limit
-            o = Q8.attention(q, k_cache, v_cache, positions, physical, length)
+            o = Q8.attention(q, k_cache, v_cache, positions, physical, length,
+                             fast_peak=self.q8_fast_peak)
         elif isinstance(pos, (int, np.integer)):
             p = int(pos)
             k_cache[:, :, p : p + 1, :] = k.astype(mx.bfloat16)
@@ -2130,23 +2132,38 @@ class RollingKVState:
         for dst, src, length in transfers:
             groups.setdefault(length, []).append((dst, src))
         a = self.a
+        plan = None
+        if (self.kv_bits == 8 and len(groups) > 1 and _qwen_env_flag("DEEPINFER_Q8_RAGGED_RESIZE")
+                and all(0 <= n <= min(cap, self.max_cap) for n in groups)
+                and all(0 <= src < self.capacity for pairs in groups.values() for _, src in pairs)):
+            # Share one (source row, valid words per head) map across all K/V
+            # tensors. A new arrival has zero valid words until rebind fills it.
+            entries = [(0, 0)] * rows
+            for length, pairs in groups.items():
+                for dst, src in pairs:
+                    entries[dst] = (int(src), int(length) * self.width)
+            plan = mx.array(entries, mx.uint32)
         for cache in (self.k_cache, self.v_cache):
             for i in range(self.lo, self.hi):
                 old = cache.pop(i, None)
-                buf = mx.zeros((rows, a.n_kv_heads, cap, self.width), self.dtype)
-                for length, pairs in groups.items():
-                    dst, src = zip(*pairs)
-                    if len(pairs) == 1:
-                        buf[dst[0]:dst[0]+1, :, :length] = old[src[0]:src[0]+1, :, :length]
-                    else:
-                        buf[mx.array(dst), :, :length] = old[mx.array(src), :, :length]
-                    self.retained_copy_bytes += len(pairs) * length * a.n_kv_heads * self.width * self.dtype.size
+                if plan is not None:
+                    buf = Q8.resize_ragged(old, plan, cap)
+                else:
+                    buf = mx.zeros((rows, a.n_kv_heads, cap, self.width), self.dtype)
+                    for length, pairs in groups.items():
+                        dst, src = zip(*pairs)
+                        if len(pairs) == 1:
+                            buf[dst[0]:dst[0]+1, :, :length] = old[src[0]:src[0]+1, :, :length]
+                        else:
+                            buf[mx.array(dst), :, :length] = old[mx.array(src), :, :length]
                 del old
                 if cap >= 4096:
                     mx.eval(buf)
                 cache[i] = buf
         if cap >= 4096:
             mx.clear_cache()
+        copied = sum(int(length) * len(pairs) for length, pairs in groups.items())
+        self.retained_copy_bytes += 2 * (self.hi - self.lo) * copied * a.n_kv_heads * self.width * self.dtype.size
         self.capacity, self.max_cap = rows, cap
 
     def _expanded(self, required):
@@ -2160,7 +2177,7 @@ class RollingKVState:
         """Issue #12#19: skip Q8 shrink+regrow copies when gaps are small and occupancy >= 75%.
 
         Strict guards: opt-in `DEEPINFER_Q8_KEEP_HOLES=1`, Q8 cache, no new rows this step,
-        unchanged time capacity, occupancy >= 75%, and total dead hole bytes <= 2 MiB.
+        unchanged time capacity, occupancy >= 75%, <= 2 MiB dead per layer and <= 64 MiB per stage.
         """
         if self.kv_bits != 8 or arriving_count != 0 or cap != self.max_cap or self.capacity <= 0:
             return False
@@ -2169,11 +2186,10 @@ class RollingKVState:
         holes = self.capacity - kept_count
         if holes <= 0 or kept_count * 4 < self.capacity * 3:
             return False
-        hole_bytes = (
-            2 * (self.hi - self.lo) * holes * self.a.n_kv_heads
-            * self.max_cap * self.width * self.dtype.size
-        )
-        return hole_bytes <= (2 << 20)
+        # Q8 indexes physical rows directly. Charge the full allocated time
+        # stride for both K and V, even when a departing row was shorter.
+        dead_per_layer = 2 * holes * self.a.n_kv_heads * self.max_cap * self.width * self.dtype.size
+        return dead_per_layer <= (2 << 20) and (self.hi - self.lo) * dead_per_layer <= (64 << 20)
 
     def rebind(self, sources, positions, *, consume=()):
         """Bind old logical row indices and fresh SeqKV objects; return slot order."""

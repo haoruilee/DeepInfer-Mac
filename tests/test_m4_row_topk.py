@@ -30,7 +30,7 @@ def test_row_queue_parity(rows, n, waits, source):
     lengths = [0, 1, 7, 8, 31, 32, 511, 512, 513, n // 2 + 1, n - 1, n]
     vis = mx.array(np.resize(lengths, rows), mx.int32)
 
-    scores = ix._dense_block_scores(q, w, keys, vis)
+    scores = ix._dense_slc_scores(q, w, keys)
     expected = ix.radix_topk_sorted(scores, vis, 512)
     prof = {}
     tokens, blocks = ix._m4_row_topk(q, w, vis, keys, source, profile=prof)
@@ -43,23 +43,31 @@ def test_row_queue_parity(rows, n, waits, source):
     assert prof.get("host_syncs", 0) == waits
 
 
-def test_partial_score_tiles():
+@pytest.mark.parametrize("rows,n", [(16, 16385), (16, 131073), (65, 131073)])
+def test_row_queue_tiled_tail_rounding(rows, n):
     if not mx.metal.is_available() or mx.default_device() != mx.gpu:
         pytest.skip("Metal GPU required")
-    rng = np.random.default_rng(42)
 
-    def bf(*shape):
-        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+    # In the one-key MLX slab, cancellation can round the final score to
+    # zero. Scoring that key as part of a 32-key tile can put it above ID 511.
+    q = mx.zeros((rows, 32, 128), mx.bfloat16)
+    w = mx.zeros((rows, 32), mx.bfloat16)
+    keys = mx.zeros((n, 128), mx.bfloat16)
+    q[:, 0, :] = 1
+    w[:, 0] = 1
+    keys[:511, 0] = 1
+    keys[511, 0] = 2**-27
+    keys[-1, 0] = 1
+    keys[-1, 64] = -1
+    keys[-1, 65] = 2**-26
+    vis = mx.full((rows,), n, mx.int32)
 
-    q, w, keys = bf(9, 32, 128)[1:], bf(9, 32)[1:], bf(96, 128)[1:]
-    for extra in range(32):
-        n = 64 + extra
-        rows = 5 + extra % 4
-        vis = mx.array([n, n - 1, 63, 64, 0, 1, 31, 32][:rows], mx.int32)
-        args = q[:rows], w[:rows], keys[:n], vis
-        actual = ix._m4_max_dense_scores(*args)
-        expected = ix._dense_block_scores(*args)
-        np.testing.assert_array_equal(np.asarray(actual.view(mx.uint16)), np.asarray(expected.view(mx.uint16)))
+    scores = ix._dense_slc_scores(q, w, keys)
+    expected = ix.radix_topk_sorted(scores, vis, 512)
+    expected_blocks = ix.select_candidate_block_ids(scores, vis, 2048, 8)
+    tokens, blocks = ix._m4_row_topk(q, w, vis, keys, True)
+    np.testing.assert_array_equal(np.asarray(tokens), np.asarray(expected))
+    np.testing.assert_array_equal(np.asarray(blocks), np.asarray(expected_blocks))
 
 
 def test_row_queue_dispatch(monkeypatch):
