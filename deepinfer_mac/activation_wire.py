@@ -393,8 +393,12 @@ def unpack_activation_numpy(shape, blocks) -> np.ndarray:
     return out
 
 
-def pack_activation(values: np.ndarray):
-    """Store sign/mantissa in one byte and exponent in 3 bits, with exact escapes."""
+def pack_activation(values: np.ndarray, *, compact: bool = True):
+    """Pack BF16 values into independent blocks, or scratch views for immediate scatter/gather.
+
+    With compact=False even one live block pins the full native scratch allocation.
+    Use views only while sending a frame, never to queue or cache the encoded data.
+    """
     if values.dtype != np.uint16 or values.size < _MIN_VALUES or values.size % 8:
         return None
     lib = _native_lib()
@@ -412,7 +416,8 @@ def pack_activation(values: np.ndarray):
     total_bytes = int(sizes.sum())
     if total_bytes >= values.nbytes:
         return None
-    return [scratch[c, : int(sizes[c])].copy() for c in range(n_chunks)]
+    blocks = [scratch[c, : int(sizes[c])] for c in range(n_chunks)]
+    return [b.copy() for b in blocks] if compact else blocks
 
 
 def unpack_activation(shape, blocks) -> np.ndarray:
