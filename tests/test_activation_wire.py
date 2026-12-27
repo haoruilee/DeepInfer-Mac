@@ -41,6 +41,24 @@ def test_activation_wire_all_escape_masks_and_single_group_tail():
         np.testing.assert_array_equal(unpack_activation_numpy(values.shape, blocks), values)
 
 
+def test_activation_wire_escape_window_and_partial_vector():
+    from deepinfer_mac.activation_wire import _CHUNK, pack_activation_numpy
+
+    # The first two groups have no escapes. The next two fill all 16
+    # positions of one escape window; 0-3 complete groups follow it.
+    values = np.full(_CHUNK + 56, 124 << 7, dtype=np.uint16)
+    values[_CHUNK + 16 : _CHUNK + 32] = np.arange(240, 256, dtype=np.uint16) << 7
+    values[_CHUNK + 33 :: 2] = 0xFF81
+    for tail in (32, 40, 48, 56):
+        x = values[:_CHUNK + tail]
+        expected = pack_activation_numpy(x)
+        blocks = pack_activation(x)
+        for own, ref in zip(blocks, expected, strict=True):
+            assert own.flags.owndata
+            np.testing.assert_array_equal(own, ref)
+        np.testing.assert_array_equal(unpack_activation(x.shape, expected), x)
+
+
 def test_activation_wire_keeps_small_or_incompressible_arrays_raw():
     assert pack_activation(np.zeros(4, dtype=np.uint16)) is None
     assert pack_activation(np.arange(1 << 16, dtype=np.uint16)) is None

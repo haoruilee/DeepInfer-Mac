@@ -18,12 +18,13 @@ from deepinfer_mac import activation_wire as wire, batch, pipeline
 
 
 class Sender(pipeline.Stage):
-    """Use the compact public encoder as the copying control."""
+    """Keep the copying control independent of the public encoder's allocation policy."""
 
     def _pack_hidden(self, hidden):
-        if self.compact:
-            return wire.pack_activation(hidden)
-        return super()._pack_hidden(hidden)
+        blocks = super()._pack_hidden(hidden)
+        if self.compact and blocks is not None:
+            return [block.copy() for block in blocks]
+        return blocks
 
 
 def endpoint(stage, rank, sock):
