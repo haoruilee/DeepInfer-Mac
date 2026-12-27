@@ -1699,6 +1699,62 @@ def test_simd_unroll_is_bit_identical_and_off_by_default(monkeypatch):
     assert flash._UNROLL4[0] == "#define UNROLL4\n" and "unroll(full)" in flash._UNROLL4[1]
 
 
+@pytest.mark.parametrize("tail", range(1, 8))
+def test_four_block_tail_dispatch_composes_with_unroll_and_wide_reduce(monkeypatch, tail):
+    """A final block of 1-7 keys through `_gathered_scores`, under every setting of the two options.
+
+    The four-block scorer takes #44's partial kernel with or without the unroll pragma and never the 32-lane
+    reduction; the general scorer takes the 32-lane reduction and never the pragma. Each of the eight settings
+    returns the score bits and the ordered Top-512 of the default path with no option set.
+    """
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal is required for these kernels")
+    rng = np.random.default_rng(1228 + tail)
+    rows, n = 8, 24576 + tail
+    last = (n - 1) // 8
+
+    def bf(*shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w, keys = bf(rows, 32, 128), bf(rows, 32), bf(n, 128)
+    w[-1] = 0  # every visible score of the last row ties
+    blocks = np.broadcast_to(np.arange(2048, dtype=np.int32), (rows, 2048)).copy()
+    blocks[1:, -1] = last  # the partial block closes a group of four ...
+    blocks[0, tail % 4] = last  # ... or sits in any of its four slots, followed by padding
+    blocks[0, tail % 4 + 1:] = -1
+    visible = np.full(rows, n, dtype=np.int32)
+    visible[1:] -= np.arange(rows - 1)  # some rows also hide part of the tail
+    args = q, w, keys, mx.array(blocks), mx.array(visible)
+    names = ("DEEPINFER_M4_GATHER", "DEEPINFER_SIMD_UNROLL", "DEEPINFER_BLOCK_WIDE_REDUCE")
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4"})
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    scores, top = flash._gathered_scores(*args), flash.score_candidate_blocks_topk(*args, 512)
+    mx.eval(scores, top)
+    ref_scores, ref_top = np.array(scores.view(mx.uint16)), np.array(top)
+    assert (ref_scores[:, -8:][:, :tail] != 0xFF80).any() and (ref_scores[1:, -8:][:, tail:] == 0xFF80).all()
+
+    built = []
+    four, general = flash._gather_four_blocks_kernel, flash._score_blocks_kernel
+    monkeypatch.setattr(flash, "_gather_four_blocks_kernel",
+                        lambda partial=False, unroll=False: built.append(("four", partial, unroll)) or four(partial, unroll))
+    monkeypatch.setattr(flash, "_score_blocks_kernel",
+                        lambda dense=False, aligned=False, wide=False: built.append(("general", aligned, wide)) or general(dense, aligned, wide))
+    for gather in (False, True):
+        for unroll in (False, True):
+            for wide in (False, True):
+                for name, on in zip(names, (gather, unroll, wide)):
+                    monkeypatch.setenv(name, "1" if on else "0")
+                built.clear()
+                scores, top = flash._gathered_scores(*args), flash.score_candidate_blocks_topk(*args, 512)
+                mx.eval(scores, top)
+                assert set(built) == {("four", True, unroll) if gather else ("general", False, wide)}
+                np.testing.assert_array_equal(np.array(scores.view(mx.uint16)), ref_scores)
+                np.testing.assert_array_equal(np.array(top), ref_top)
+
+
 def test_block_wide_reduce_recompute_is_bit_identical(monkeypatch):
     """DEEPINFER_BLOCK_WIDE_REDUCE=1 in PR #20's `recompute`: its two kernels round on all 32 lanes and return the same bits."""
     from deepinfer_mac.model import flash_indexer_mlx as flash
