@@ -530,6 +530,7 @@ Regenerate all figures from the published experiment records with `python script
 | `--packed-kv` | off, DeepSeek | Preserve original FP4 compressed KV codes; unpack only selected rows. |
 | `--paged-attention` | off, Qwen resident | Share full KV pages and grow private tails on demand. Requires resident greedy MoE. |
 | `--kv-bits 8` | 16 (BF16), Qwen MoE | Affine Q8 live contiguous decode cache with fused packed attention; choose this for memory-constrained greedy serving. |
+| `DEEPINFER_Q8_FAST_PEAK=1` | off, Qwen | Opt in before model construction to a predicated softmax update for contiguous Q8 decode on base M4. Applies to four BF16 query rows, 32 or 64 heads, four KV heads, head dim 128 and a batch maximum of 2,048–32,768 tokens. [Synthetic A/B](experiments/qwen_q8_fast_peak_ab.py). |
 | `--resident-compact-rows` / `--compact-rows` | 4 / 16, Qwen | Resident wave up to 32, streamed wave up to 512. |
 | `--skip-miss 0.08` | off | Skip an uncached expert carrying < 8% of a token's routing weight. Earlier, non-interleaved measurement: +19% decode speed; top-1 agreement 91.2% → 88.8%. |
 | `--skip-miss 0.12` | off | +29% decode speed, agreement 88.8%, NLL +13%. |

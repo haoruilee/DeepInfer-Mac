@@ -344,6 +344,7 @@ class QwenGQA:
         self.rope_base, self.rope_inverse, self.rope_amplitude = a.rope_parameters
         self.rope_log2 = mx.array(math.log2(self.rope_base), mx.float32) if self.rope_base is not None else None
         self.qkv_proj, self.qkv_cuts = self._pack_qkv()
+        self.q8_fast_peak = _qwen_env_flag("DEEPINFER_Q8_FAST_PEAK")
 
     def _pack_qkv(self):
         # Aligned affine-Q4 projections can share one resident weight buffer.
@@ -517,7 +518,8 @@ class QwenGQA:
                 k_cache[cursor.write] = packed_k.squeeze(2)
                 v_cache[cursor.write] = packed_v.squeeze(2)
                 positions, physical, length = cursor.offsets, cursor.write[0].reshape(-1), cursor.limit
-            o = Q8.attention(q, k_cache, v_cache, positions, physical, length)
+            o = Q8.attention(q, k_cache, v_cache, positions, physical, length,
+                             fast_peak=self.q8_fast_peak)
         elif isinstance(pos, (int, np.integer)):
             p = int(pos)
             k_cache[:, :, p : p + 1, :] = k.astype(mx.bfloat16)
