@@ -1,6 +1,8 @@
 """Base M4: paired selector and full indexer replays, no checkpoint required.
 
 From the repo root: python experiments/m4_radix_split_ab.py --pairs 20
+For 2–8 rows the full replay also isolates PR #31 and its interaction with
+packed selection. Selector timings always start with the same BF16 scores.
 Run in a fresh process with PYTHONPATH=. or an editable install.
 """
 
@@ -22,11 +24,14 @@ from unpack_frontier_captures import DEFAULT, unpack
 
 def measure(fn, truth, pairs, **meta):
     modes = ("stock", "split")
+    if meta["part"] == "indexer" and 2 <= meta["rows"] <= 8:
+        modes += ("short_dense", "combined")
     times = {m: [] for m in modes}
     peaks = dict.fromkeys(modes, 0)
     for i in range(-4, pairs):
         for mode in modes if i % 2 == 0 else modes[::-1]:
-            os.environ["DEEPINFER_M4_RADIX_SPLIT"] = "1" if mode == "split" else "0"
+            os.environ["DEEPINFER_M4_RADIX_SPLIT"] = "1" if mode in ("split", "combined") else "0"
+            os.environ["DEEPINFER_M4_SHORT_DENSE"] = "1" if mode in ("short_dense", "combined") else "0"
             before = mx.get_active_memory()
             mx.reset_peak_memory()
             start = perf_counter_ns()
@@ -55,7 +60,11 @@ def replay(path, rows, pairs, *, trim=False):
                            candidate_block_size=8, candidate_topk_blocks=2048),
                            uses_candidates=False, is_candidate_source=False)
     mx.eval(q, w, keys, vis)
-    meta = dict(capture=path.name, rows=rows, keys=len(keys), mlx=mx.__version__)
+    meta = dict(capture=path.name, rows=rows, keys=len(keys), mlx=mx.__version__,
+                device=mx.device_info()["device_name"])
+    # Each replay constructs its reference scores with both opt-ins off.
+    os.environ["DEEPINFER_M4_SHORT_DENSE"] = "0"
+    os.environ["DEEPINFER_M4_RADIX_SPLIT"] = "0"
     scores = ix._dense_slc_scores(q, w, keys)
     mx.eval(scores)
     measure(lambda x=scores: ix.radix_topk_sorted(x, vis, 512), truth, pairs, part="select", **meta)
@@ -67,7 +76,7 @@ def replay(path, rows, pairs, *, trim=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=20)
-    parser.add_argument("--rows", type=int, nargs="+", choices=range(9, 33), default=[9, 16, 32])
+    parser.add_argument("--rows", type=int, nargs="+", choices=range(1, 33), default=[1, 8, 9, 16, 32])
     args = parser.parse_args()
     if args.pairs <= 0 or args.pairs % 2:
         parser.error("use a positive even number of pairs for AB/BA")
@@ -75,7 +84,7 @@ if __name__ == "__main__":
         parser.error("the opt-in path requires base M4 Metal")
     if any(k.startswith("DEEPINFER_") for k in os.environ):
         parser.error("unset DEEPINFER_* overrides before comparing")
-    mx.set_cache_limit(512 << 20)
+    mx.set_cache_limit(96 << 20)
     with TemporaryDirectory() as tmp:
         unpack(DEFAULT, Path(tmp))
         for prefix in (262144, 393216, 524288):

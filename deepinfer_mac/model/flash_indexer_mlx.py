@@ -104,30 +104,54 @@ inline int ordered_slot(uint flag, uint tid, threadgroup uint* counts,
 
 
 @lru_cache(maxsize=None)
-def _radix_topk_kernel(banded: bool = False, parts: int = 1):
+def _radix_topk_kernel(banded: bool = False, stage: str = ""):
     """Exact BF16 monotone radix Top-K.
 
     `banded=True` (PR #22, opt-in `DEEPINFER_RADIX_BANDS=1`) uses 2-bank high-byte
     histograms, 4 contiguous per-SIMD-group bands, and 128-key tile max skipping
     (up to 512 full tiles/group) while preserving exact `(bf16_score, -pos)` order.
-    With multiple parts, each group reads a contiguous slice directly from
-    the original row and returns absolute positions, including a short tail.
+    For bounded partitions we carry each winner in one uint: its exact
+    monotone key and 16-bit position within the slice. The final scan knows
+    which slice owns slot j (j // K), even when the last slice is short.
     """
+    name = "flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16"
+    prefix = f"constexpr bool banded = {str(banded).lower()};\n"
+    if stage:
+        name += "_" + stage
+        prefix += f"#define RADIX_{stage.upper()} 1\n"
     src = """
         uint r = threadgroup_position_in_grid.x;
         uint tid = thread_position_in_threadgroup.x; // 0..127
         uint sg = tid >> 5;                          // 0..3
-        int pitch = scores_shape[1];
-        int T = pitch, start = 0;
-        int vis = min(T, max(0, (int)visible[r / parts]));
-        if (parts > 1) {
-            // No padded score matrix. The last group may own fewer keys.
-            int width = (pitch + parts - 1) / parts;
-            start = int(r % parts) * width;
-            T = min(width, pitch - start);
-            vis = min(T, max(0, vis - start));
-        }
         int K = K_param[0];
+        int T = scores_shape[1];
+
+        #if defined(RADIX_PACK)
+        int parts = K_param[1], width = K_param[2];
+        int start = int(r % parts) * width;
+        auto row = scores + size_t(r / parts) * T + start;
+        T = min(width, T - start);
+        int vis = clamp((int)visible[r / parts], 0, scores_shape[1]) - start;
+        vis = clamp(vis, 0, T);
+        auto key_at = [&](int j) { return bf16_to_monotone_key(as_type<ushort>(row[j])); };
+        auto emit = [&](size_t slot, int j, ushort key) {
+            out[slot] = (uint(key) << 16) | uint(j);
+        };
+        #elif defined(RADIX_MERGE)
+        int vis = T, width = K_param[2];
+        auto row = scores + size_t(r) * T;
+        auto key_at = [&](int j) { return ushort(row[j] >> 16); };
+        auto emit = [&](size_t slot, int j, ushort key) {
+            out[slot] = key > 0x007F ? (j / K) * width + int(row[j] & 65535u) : -1;
+        };
+        #else
+        int vis = min(T, max(0, (int)visible[r]));
+        auto row = scores + size_t(r) * T;
+        auto key_at = [&](int j) { return bf16_to_monotone_key(as_type<ushort>(row[j])); };
+        auto emit = [&](size_t slot, int j, ushort key) {
+            out[slot] = key > 0x007F ? j : -1;
+        };
+        #endif
 
         // Two counters per high byte reduce contention on concentrated
         // scores. The low pass needs just one and reuses the spare storage.
@@ -136,20 +160,9 @@ def _radix_topk_kernel(banded: bool = False, parts: int = 1):
         threadgroup uint sc[3];
         threadgroup uint sg_counts[4];
 
-        if (T <= 0) {
-            for (int i = (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
-            return;
-        }
-        auto row = scores + (size_t)(r / parts) * pitch + start;
         if (T <= K) {
-            for (int i = (int)tid; i < K; i += 128) {
-                int val = -1;
-                if (i < vis) {
-                    ushort b = as_type<ushort>(row[i]);
-                    if ((b & 0x7FFF) <= 0x7F80 && b != 0xFF80) val = start + i;
-                }
-                out[(size_t)r * K + i] = val;
-            }
+            for (int i = (int)tid; i < K; i += 128)
+                emit((size_t)r * K + i, i, i < vis ? key_at(i) : 0x007F);
             return;
         }
 
@@ -173,17 +186,17 @@ def _radix_topk_kernel(banded: bool = False, parts: int = 1):
         int stride = banded ? 32 : 128;
         auto counts = (threadgroup atomic_uint*)&whist[sg][lane & (banks - 1)];
         for (int j = lo + offset * 4; j < end4; j += stride * 4) {
-            ushort k0 = bf16_to_monotone_key(as_type<ushort>(row[j]));
-            ushort k1 = bf16_to_monotone_key(as_type<ushort>(row[j + 1]));
-            ushort k2 = bf16_to_monotone_key(as_type<ushort>(row[j + 2]));
-            ushort k3 = bf16_to_monotone_key(as_type<ushort>(row[j + 3]));
+            ushort k0 = key_at(j);
+            ushort k1 = key_at(j + 1);
+            ushort k2 = key_at(j + 2);
+            ushort k3 = key_at(j + 3);
             atomic_fetch_add_explicit(counts + (k0 >> 8) * banks, 1u, memory_order_relaxed);
             atomic_fetch_add_explicit(counts + (k1 >> 8) * banks, 1u, memory_order_relaxed);
             atomic_fetch_add_explicit(counts + (k2 >> 8) * banks, 1u, memory_order_relaxed);
             atomic_fetch_add_explicit(counts + (k3 >> 8) * banks, 1u, memory_order_relaxed);
         }
         for (int j = max(lo, end4) + offset; j < end; j += stride) {
-            ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
+            ushort key = key_at(j);
             atomic_fetch_add_explicit(counts + (key >> 8) * banks, 1u, memory_order_relaxed);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -234,7 +247,7 @@ def _radix_topk_kernel(banded: bool = False, parts: int = 1):
             int j = base + (int)lane * 4;
             ushort peak = 0;
             for (int u = 0; u < 4; ++u) {
-                ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
+                ushort key = key_at(j + u);
                 peak = max(peak, key);
                 if ((uint)(key >> 8) == hi_star)
                     atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
@@ -244,14 +257,14 @@ def _radix_topk_kernel(banded: bool = False, parts: int = 1):
         }
         for (int j = full + offset * 4; j < end4; j += stride * 4) {
             for (int u = 0; u < 4; u++) {
-                ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
+                ushort key = key_at(j + u);
                 if ((uint)(key >> 8) == hi_star) {
                     atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
                 }
             }
         }
         for (int j = max(lo, end4) + offset; j < end; j += stride) {
-            ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
+            ushort key = key_at(j);
             if ((uint)(key >> 8) == hi_star) {
                 atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
             }
@@ -299,7 +312,7 @@ def _radix_topk_kernel(banded: bool = False, parts: int = 1):
                 if (tile < full && peaks[(tile - lo) >> 7] < key_star) continue;
                 for (int base = tile; base < min(end, tile + 128); base += 32) {
                     int j = base + (int)lane;
-                    ushort key = j < end ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+                    ushort key = j < end ? key_at(j) : neg_inf_key;
                     uint flag = key > key_star ? 1u : key == key_star ? 65536u : 0u;
                     if (!simd_any(flag != 0u)) continue;
                     uint prior = simd_prefix_exclusive_sum(flag);
@@ -307,7 +320,7 @@ def _radix_topk_kernel(banded: bool = False, parts: int = 1):
                     uint rank = prior >> 16;
                     if (flag == 1u || (flag && rank < ties)) {
                         uint dest = written + (prior & 65535u) + min(ties, rank);
-                        out[(size_t)r * K + dest] = start + j;
+                        emit((size_t)r * K + dest, j, key);
                     }
                     uint take = min(ties, total >> 16);
                     written += (total & 65535u) + take;
@@ -322,24 +335,23 @@ def _radix_topk_kernel(banded: bool = False, parts: int = 1):
         uint written = 0, ties = sc[1];
         for (int base = 0; base < scan_limit; base += 128) {
             int j = base + (int)tid;
-            ushort key = j < vis ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+            ushort key = j < vis ? key_at(j) : neg_inf_key;
             uint flag = j >= scan_limit ? 0u : key > key_star ? 1u : key == key_star ? 65536u : 0u;
             int dest = ordered_slot(flag, tid, sg_counts, written, ties);
             if (dest >= 0 && dest < K)
-                out[(size_t)r * K + dest] = key > neg_inf_key ? start + j : -1;
+                emit((size_t)r * K + dest, j, key);
             if (written >= (uint)K) break;
         }
         if (written < (uint)K) {
-            for (int i = written + (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
+            for (int i = written + (int)tid; i < K; i += 128) emit((size_t)r * K + i, 0, neg_inf_key);
         }
     """
-    name = "flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16"
     return mx.fast.metal_kernel(
-        name=name if parts == 1 else f"{name}_p{parts}",
+        name=name,
         input_names=["scores", "visible", "K_param"],
         output_names=["out"],
         header=_METAL_HEADER,
-        source=f"constexpr int parts = {parts}; constexpr bool banded = {str(banded).lower()};\n" + src,
+        source=prefix + src,
     )
 
 
@@ -550,6 +562,30 @@ def _merge_radix_winners(scores_bf16: mx.array, ids: mx.array, k: int, target_w:
     return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
 
 
+def _packed_radix_topk(scores: mx.array, visible: mx.array, k: int) -> mx.array:
+    """Two Metal passes, four bytes per survivor, no padded matrix or random score gather.
+
+    Uses the contiguous partitions of #45 and two-stage selection of #28.
+    Each global winner is among its own slice's first K in score/position order.
+    Source-ordered emission and exactly K slots per slice preserve global ties.
+    """
+    rows, n = scores.shape
+    parts = min(16, (n + 8191) // 8192) if rows <= 8 else 8
+    width = (n + parts - 1) // parts
+    assert k <= width <= 65536
+    params = mx.array([k, parts, width], mx.int32)
+    packed = _radix_topk_kernel(True, "pack")(
+        inputs=[scores, visible, params],
+        grid=(rows * parts * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, parts * k)], output_dtypes=[mx.uint32],
+    )[0]
+    return _radix_topk_kernel(True, "merge")(
+        inputs=[packed, visible, params],
+        grid=(rows * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, k)], output_dtypes=[mx.int32],
+    )[0]
+
+
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
     """Exact sorted ascending Top-K indices matching `topk_positions` + `sort` + `-1` invalid padding."""
     R, T = scores_bf16.shape
@@ -557,7 +593,18 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     k_eff = min(k, T)
     if k_eff <= 0:
         return mx.full((R, target_w), -1, dtype=mx.int32)
-    if R <= 8 and T >= 32768 and k_eff <= 512:
+    scan4 = os.environ.get("DEEPINFER_RADIX_SCAN4") == "1"
+    bands = os.environ.get("DEEPINFER_RADIX_BANDS") == "1"
+    if (
+        not (scan4 or bands) and 1 <= R <= 32 and k_eff == 512
+        and (32768 if R <= 8 else 131072) <= T <= 262272
+        and os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
+        and scores_bf16.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M4"
+    ):
+        idx = _packed_radix_topk(scores_bf16, visible.astype(mx.int32), k_eff)
+    elif R <= 8 and T >= 32768 and k_eff <= 512:
         # Small decode batches (R <= 8) otherwise serialize histogram passes
         # on only 1..8 threadgroups. Partition along the key axis so every
         # global winner survives its contiguous slice in global ID order.
@@ -571,35 +618,16 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
         ids = mx.where(local < 0, -1, local + offsets[None, :, None]).reshape(R, -1)
         return _merge_radix_winners(scores_bf16, ids, k_eff, target_w)
 
-    # Base M4: at 9 rows the short-query path stops. Split long rows into
-    # 72..256 groups, then merge 4096 ordered IDs with the ordinary kernel.
-    # Explicit scan4/bands requests take precedence over this experiment.
-    parts = 1
-    if os.environ.get("DEEPINFER_RADIX_SCAN4") == "1":
-        kern = _radix_topk_scan4_kernel()
-    elif (
-        9 <= R <= 32 and 131072 <= T <= 262272 and k_eff == 512
-        and scores_bf16.dtype == mx.bfloat16
-        and os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
-        and os.environ.get("DEEPINFER_RADIX_BANDS") != "1"
-        and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M4"
-    ):
-        parts = 8
-        kern = _radix_topk_kernel(True, parts)
     else:
-        banded = (R >= 16 and 16384 <= T <= 524288 and k_eff <= 512
-                  and os.environ.get("DEEPINFER_RADIX_BANDS") == "1")
-        kern = _radix_topk_kernel(banded)
-    idx = kern(
-        inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
-        grid=(R * parts * 128, 1, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(R, parts * k_eff)],
-        output_dtypes=[mx.int32],
-    )[0]
-    if parts > 1:
-        return _merge_radix_winners(scores_bf16, idx, k_eff, target_w)
+        banded = bands and R >= 16 and 16384 <= T <= 524288 and k_eff <= 512
+        kern = _radix_topk_scan4_kernel() if scan4 else _radix_topk_kernel(banded)
+        idx = kern(
+            inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
+            grid=(R * 128, 1, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(R, k_eff)],
+            output_dtypes=[mx.int32],
+        )[0]
     if k_eff < target_w:
         idx = mx.concatenate([idx, mx.full((R, target_w - k_eff), -1, dtype=mx.int32)], axis=-1)
     return idx
