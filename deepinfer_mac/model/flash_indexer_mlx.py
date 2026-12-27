@@ -4009,8 +4009,6 @@ def _shared_page_refine_kernel(group: int = 2):
 
 def _page_overlap_stats(keep_words: mx.array, group: int = 2) -> dict:
     """Measure survivor overlap ratio across adjacent row groups of size `group` (#16)."""
-    import numpy as np
-
     R, nw = keep_words.shape
     if R < group or nw == 0:
         return {"group": group, "overlap_ratio": 1.0, "sum_survivors": 0, "union_survivors": 0, "groups": 0}
@@ -5445,6 +5443,43 @@ def distributed_query_topk(attn, q, w, visible, keys, mesh):
     return mx.concatenate([mx.array(unpack_query_ids(blocks[i])) for i in range(mesh.world)], axis=0).astype(mx.int32) - 1
 
 
+@lru_cache(maxsize=1)
+def _decode_bf16_order():
+    """Ascending sort keys for descending BF16 scores, matching the Metal radix kernel."""
+    import numpy as np
+
+    bits = np.arange(65536, dtype=np.uint16)
+    bits[0x8000] = 0  # equal signed zeros
+    bits[(bits & 0x7fff) > 0x7f80] = 0xff80  # NaNs rank with -inf
+    order = np.where(bits < 0x8000, bits ^ 0x7fff, bits)
+    order.flags.writeable = False
+    return order
+
+
+def _merge_decode_shards(shards, k):
+    """Merge one already host-resident row. Shards must be sorted by global offset."""
+    import numpy as np
+
+    ids = np.concatenate([s[1][0] for s in shards], dtype=np.int32)
+    scores = _decode_bf16_order()[np.concatenate([s[2][0] for s in shards])]
+    padding = (ids == 0) | (scores == 0xff80)
+    pos = 0
+    for offset, local, _, _, _ in shards:
+        end = pos + local.shape[1]
+        ids[pos:end] += offset - 1  # one-based local to zero-based global
+        pos = end
+    ids[padding] = -1
+
+    # Earlier keys win a score tie. Emit in position order, including any
+    # -1 slots selected at the cutoff, just like radix_topk_sorted.
+    chosen = np.argsort(scores, kind="stable")[:k]
+    keep = np.zeros(ids.size, dtype=bool)
+    keep[chosen] = True
+    result = np.full((1, k), -1, dtype=np.int32)
+    result[0, :chosen.size] = ids[keep]
+    return mx.array(result)
+
+
 def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     """Exact key-sharded Top-K for independent 32x128 index layers.
 
@@ -5496,6 +5531,9 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     # A global winner must be in its local top K. Ordering shards by
     # global offset preserves the earlier-key tie rule for equal scores.
     shards.sort(key=lambda x: x[0])
+    if (rows == 1 and k == 512 and 2 <= len(shards) <= 4
+            and os.environ.get("DEEPINFER_HOST_INDEX_MERGE") == "1"):
+        return _merge_decode_shards(shards, k)
     global_ids = []
     global_scores = []
     for offset, local, sc_bits, _, _ in shards:
