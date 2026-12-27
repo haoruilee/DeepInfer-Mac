@@ -522,13 +522,21 @@ class ExpertStore:
     # -- slots
 
     def _evictable(self, slab: Slab, protect: set[int] = frozenset()):
-        pinned = slab.pins[0] | slab.pins[1] | set(slab.busy) | protect
-        for k, slot in slab.lru.items():  # oldest first
-            if slot in pinned:
-                continue
-            fut = self.inflight.get(k)
-            if fut is None or fut.done():
-                yield k, slot
+        """Return eligible (expert, slot) pairs in LRU order under the store lock."""
+        pinned = slab.pins[0].union(slab.pins[1], slab.busy, protect)
+        lru, inflight = slab.lru, self.inflight
+        if len(inflight) * 2 > len(lru):
+            # The future table spans all slabs. Don't scan a dense queue for a small slab.
+            get = inflight.get
+            return [item for item in lru.items() if item[1] not in pinned
+                    and ((fut := get(item[0])) is None or fut.done())]
+        # Typically only a handful of slots still have writers. Pin those once
+        # instead of looking up the (layer, expert) tuple on every LRU entry.
+        for k, fut in inflight.items():
+            slot = lru.get(k)
+            if slot is not None and slot not in pinned and not fut.done():
+                pinned.add(slot)
+        return [item for item in lru.items() if item[1] not in pinned]
 
     def _take_slots(self, slab: Slab, count: int, optional: bool, protect: set[int], key: str):
         """Yield slots under the store lock. The caller protects each slot before resuming.
@@ -551,7 +559,7 @@ class ExpertStore:
             # With enough free space, neither admission nor replacement
             # needs a walk over the existing records.
             if not free or (optional and free < slab.request_limit + limit):
-                candidates = list(self._evictable(slab, protect))
+                candidates = self._evictable(slab, protect)
                 if optional:
                     limit = min(limit, free + len(candidates) - slab.request_limit)
                     if limit <= 0:

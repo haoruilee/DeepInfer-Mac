@@ -1,0 +1,1 @@
+{"slots": 404, "case": "story", "forecast": true, "calls": 3792, "timed_calls": 3408, "exact": true, "with_pending": 1711, "with_inflight": 3758, "scheduled_bytes": 43751964672, "baseline_ms": [954.9101, 1130.532, 1256.758, 1601.459], "candidate_ms": [1829.0798, 1664.5705, 968.1013, 1285.7715], "delta_pct": 23.59}
