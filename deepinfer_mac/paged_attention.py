@@ -1694,7 +1694,7 @@ def _cascade_shared_bf16_kernel(borrowed: bool = False):
             float mass[ROW_TILE][QGROUP];
 
             for (uint r = 0; r < ROW_TILE; ++r) {
-                bool valid_r = (base_r + r) < n_rows;
+                bool valid_r = FULL_PAIRS || (base_r + r) < n_rows;
                 uint row = valid_r ? uint(row_ids[base_r + r]) : 0u;
                 for (uint g = 0; g < QGROUP; ++g) {
                     peak[r][g] = -INFINITY;
@@ -1726,11 +1726,25 @@ def _cascade_shared_bf16_kernel(borrowed: bool = False):
                         val[j] = float(rv[offset + j]);
                     }
                     for (uint r = 0; r < ROW_TILE; ++r) {
-                        if (base_r + r >= n_rows) continue;
+                        if (!FULL_PAIRS && base_r + r >= n_rows) continue;
                         for (uint g = 0; g < QGROUP; ++g) {
                             float dotp = 0.0f;
                             for (uint j = 0; j < N; ++j) dotp += qr[r][g][j] * key[j];
                             float score = simd_sum(dotp) * scale;
+                            if (FULL_PAIRS) {
+                                // Scale whichever term has the smaller logit. Keep a single
+                                // FMA per channel and the same running-max reduction order.
+                                bool higher = score > peak[r][g];
+                                float factor = fast::exp(-abs(score - peak[r][g]));
+                                for (uint j = 0; j < N; ++j) {
+                                    float a = acc[r][g][j];
+                                    acc[r][g][j] = fma(factor, higher ? a : val[j], higher ? val[j] : a);
+                                }
+                                float m = mass[r][g];
+                                mass[r][g] = fma(factor, higher ? m : 1.0f, higher ? 1.0f : m);
+                                peak[r][g] = higher ? score : peak[r][g];
+                                continue;
+                            }
                             if (score > peak[r][g]) {
                                 float decay = fast::exp(peak[r][g] - score);
                                 for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(acc[r][g][j], decay, val[j]);
@@ -1759,7 +1773,7 @@ def _cascade_shared_bf16_kernel(borrowed: bool = False):
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (tid < DIM) {
                 for (uint r = 0; r < ROW_TILE; ++r) {
-                    if (base_r + r >= n_rows) continue;
+                    if (!FULL_PAIRS && base_r + r >= n_rows) continue;
                     for (uint g = 0; g < QGROUP; ++g) {
                         uint idx = r * QGROUP + g;
                         float top = peaks[idx][0];
@@ -2110,6 +2124,9 @@ class PageCursor:
         )
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
         self.cascade_groups = cascade_groups or []
+        self.cascade_bf16_2x2 = bool(self.cascade_groups) and os.environ.get(
+            "DEEPINFER_CASCADE_BF16_2X2"
+        ) == "1"
         self.adaptive_split = adaptive_split
         self.allow_split_64 = allow_split_64
         self.chip = chip
@@ -2293,6 +2310,11 @@ class PageCursor:
             row_tile, qgroup, simds = _choose_cascade_config(n_g, repeats, dim)
             if row_tile < 2 or shared_len <= 0:
                 continue
+            # Opt in only for Qwen 32:4 BF16. Four row/head pairs instead of eight
+            # halve threadgroup storage, with the same per-head SIMD reduction.
+            paired = self.cascade_bf16_2x2 and keys.dtype == mx.bfloat16 and (heads, n_kv, dim) == (32, 4, 128)
+            if paired:
+                row_tile, qgroup = 2, 2
             covered.update(g_rows)
             parts = min(32, max(1, shared_len // 4))
             use_borrowed = prefix is not None and grp["has_borrowed"]
@@ -2309,6 +2331,8 @@ class PageCursor:
                 ("PAGE_SIZE", PAGE), ("PARTS", parts),
                 ("ROW_TILE", row_tile), ("QGROUP", qgroup), ("SIMDS", simds),
             ]
+            if not is_q8:
+                template.append(("FULL_PAIRS", paired and n_g % 2 == 0))
             kernel_fn = _cascade_shared_q8_kernel if is_q8 else _cascade_shared_bf16_kernel
             p_out, p_lse = kernel_fn(use_borrowed)(
                 inputs=inputs, template=template,
