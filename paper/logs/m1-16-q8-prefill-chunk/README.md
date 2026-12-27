@@ -30,6 +30,21 @@ All rows copy the 16 numbers correctly. Zero swap growth through 16.9K tokens; a
 | 8,266 | 256 | 164.9 | 76.1 | 6.33 | 3.85 | 0 | yes |
 | 8,266 | 256 | 165.3 | 76.1 | 6.33 | 3.85 | 0 | yes |
 
+## A short request that arrives during the lone prefill
+
+December 28, after review (`wait/`). The 8,266-token Q8 prompt is being prefilled alone (`--compact-rows 16`, expert cache 4 GiB) and a 14-token request with 8 new tokens arrives just after the call whose chunk starts at token 2,048 has begun. `tools/lone_prefill_wait.py` calls `RollingBatch.advance` the way the server's dispatch loop does and hands the request to the next call. Order: not set, 256, 256, not set, then the long request alone.
+
+| `--prefill-chunk` | short request | chunk in flight when it arrives: tokens | s it waits for that chunk | its first token, s after arrival | its last token, s after arrival | long request: first token s |
+|---|---|---:|---:|---:|---:|---:|
+| not set | arrives | 2,048 | 26.2 | 28.9 | 66.2 | 135.0 |
+| 256 | arrives | 256 | 4.7 | 7.2 | 42.5 | 163.2 |
+| 256 | arrives | 256 | 4.7 | 7.2 | 42.4 | 165.9 |
+| not set | arrives | 2,048 | 26.3 | 28.9 | 66.4 | 135.3 |
+| not set | none | – | – | – | – | 119.7 |
+| 256 | none | – | – | – | – | 162.8 |
+
+With 2,048-token chunks the short request waits one chunk, 26 s here against 4.7 s, and its first token comes 21.7 s later; the long request reaches its first token 28–31 s sooner. Once the short request is in, the long prompt goes on in 256-token chunks beside it and returns to 2,048 when it has finished. The six runs give one output for the long request and one for the short one, and swap did not grow.
+
 ## BF16 through the same worker
 
 `Backend.generate` prefills a lone BF16 prompt in one chunk, but the HTTP server gives MoE requests to `RollingBatch` whenever draft tokens are off, so a lone BF16 prompt sent to `serve` is also cut into 256-token chunks. The 8,266-token prompt at `cfabcb3`, through `RollingBatch` (`--rolling`), order 256, 2,048, 2,048, 256, with the `Backend.generate` row from `long/` for reference:
@@ -66,7 +81,8 @@ On the fork branch [`q8-prefill-chunk-data`](https://github.com/kangtegong/DeepI
 - `long/` – the explicit 256 and 2,048 rows (and the BF16 rows of the same request, which take the direct path and are not affected by this change).
 - `default/` – this branch with no flag against `--prefill-chunk 256`, and the script that ran it.
 - `bf16-server-path/` – BF16 through `RollingBatch` at 256 and 2,048, and the script that ran it.
-- `tools/` – the driver. `entry_mac_context.py` imports its guard and counters from `entry_mac_sweep.py`.
+- `wait/` – the short request that arrives during the lone prefill: `wait.jsonl`, the run log, `tables.py`.
+- `tools/` – the driver. `entry_mac_context.py` imports its guard and counters from `entry_mac_sweep.py`. `lone_prefill_wait.py` is the driver of `wait/`, `wait34_m1.sh` the arms as they ran.
 - `make_tables.py` – prints every table above from the JSONL.
 
 ## Limits
@@ -74,5 +90,5 @@ On the fork branch [`q8-prefill-chunk-data`](https://github.com/kangtegong/DeepI
 - One machine and one task.
 - The explicit rows ran once each; the no-flag comparison ran twice per arm.
 - Only Q8 is changed. BF16 through the server's worker is measured above at one prompt length and left as it is.
-- A request that arrives while a lone prompt is prefilling waits for the chunk in flight, and a 2,048-token chunk takes longer than a 256-token one: on average 43 s against 7.5 s at 34.8K tokens (first-token time divided by the number of chunks). The automatic choice stays at the 2,048 tokens measured here for that reason.
+- A request that arrives while a lone prompt is prefilling waits for the chunk in flight: 26 s against 4.7 s at 8.3K tokens (measured above), and on average 43 s against 7.5 s at 34.8K tokens (first-token time divided by the number of chunks). The automatic choice stays at the 2,048 tokens measured here for that reason.
 - macOS's `mediaanalysisd` was running in the background during all of these runs, using about 0.9 of a core at background priority.
