@@ -14,7 +14,6 @@ with no model: fixed GPU work units (one fp16 matmul each) in several pacing pat
 
 For each pattern it prints the unit time and GPU clock over seconds 2-8 and after second 25, and
 the unit time of every second.
-`PIPE_GPU_IDLE_GAP_MS` in `scripts/qwen_slab_engine.py` applies the `+gap` pacing to a real stage.
 """
 from __future__ import annotations
 

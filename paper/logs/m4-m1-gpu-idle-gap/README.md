@@ -58,9 +58,13 @@ step 5 the clock is 930–1040 MHz and later 710–890 MHz, GPU power 2.3–4.2 
 compute 2.1–3.1 s. Compute time × clock stays within 1964–2309 across all 24
 steps: the extra time is the clock. The die stays at 53–68 °C.
 
-`PIPE_GPU_IDLE_GAP_MS` (this PR, off by default) sleeps before a step until the
-GPU has been idle that long; `PIPE_GPU_IDLE_GAP_EVERY_S` makes it due at most
-once per period. Second half of each run, gap included in the step time:
+The runs with a gap use a pacing patch that is not in this PR (fork branch
+[`gpu-idle-gap-pacing`](https://github.com/kangtegong/DeepInfer-Mac/tree/gpu-idle-gap-pacing), `GpuIdleGap` in
+`scripts/qwen_slab_engine.py`): `PIPE_GPU_IDLE_GAP_MS` sleeps before a step until the
+GPU has been idle that long, and `PIPE_GPU_IDLE_GAP_EVERY_S` makes it due at most
+once per period. This PR is the observation: the trace, the probe and these runs. In the `single` rows the
+sleep is inside the step time. In the two-Mac rows tok/s is end to end and includes it; the per-stage time
+(`stage_s`), which the planner samples, does not. Second half of each run:
 
 | gap | 24 steps, tok/s | GPU MHz | GPU W | 64 steps, tok/s |
 |---|---|---|---|---|
@@ -150,7 +154,7 @@ syncs, which leaves the compute thread's own stretches and the other waits witho
 falls as with nothing. The compute thread runs at 3.73–3.88 GHz on performance cores in every row, so
 the difference is the GPU's clock, and all 57 passes pick the same experts.
 
-**The Qwen setting of this PR** (M4 alone, 256 rows, 0.6 GiB slab, 64 steps; steps 9–64, two runs each):
+**The Qwen setting above** (M4 alone, 256 rows, 0.6 GiB slab, 64 steps; steps 9–64, two runs each):
 
 | | tok/s | GPU MHz | GPU W | P cluster W |
 |---|---|---|---|---|
@@ -394,6 +398,7 @@ things on an Air, and five minutes tell them apart:
 
 ```bash
 python scripts/bench_gpu_idle_gap.py
+# with the pacing patch (branch gpu-idle-gap-pacing):
 PIPE_GPU_IDLE_GAP_MS=200 PIPE_GPU_IDLE_GAP_EVERY_S=3 python scripts/qwen_slab_engine.py single <slab> --rows 256 --prompts 16 --steps 24 --cache-gb 0.6
 ```
 
@@ -405,8 +410,8 @@ say which: neither Mac here is fanless.
 
 ## Conditions
 
-- One M4 and one M1; macOS 15; AC power; Low Power Mode off. The switch of this
-  PR is in the Qwen slab engine, one slab size; DeepSeek-V4.1-Flash is measured
+- One M4 and one M1; macOS 15; AC power; Low Power Mode off. The pacing patch (not in
+  this PR) is in the Qwen slab engine, one slab size; DeepSeek-V4.1-Flash is measured
   on its real weights from outside the engine (layers 0–9, "What holds the
   clock"), and the DeepSeek stage loop (`scripts/batch_pipe.py`) and the block
   schedule (`--schedule flexgen`) are untouched.
