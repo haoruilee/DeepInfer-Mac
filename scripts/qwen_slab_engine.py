@@ -2175,7 +2175,7 @@ class RollingKVState:
         """Issue #12#19: skip Q8 shrink+regrow copies when gaps are small and occupancy >= 75%.
 
         Strict guards: opt-in `DEEPINFER_Q8_KEEP_HOLES=1`, Q8 cache, no new rows this step,
-        unchanged time capacity, occupancy >= 75%, and total dead hole bytes <= 2 MiB.
+        unchanged time capacity, occupancy >= 75%, <= 2 MiB dead per layer and <= 64 MiB per stage.
         """
         if self.kv_bits != 8 or arriving_count != 0 or cap != self.max_cap or self.capacity <= 0:
             return False
@@ -2184,11 +2184,10 @@ class RollingKVState:
         holes = self.capacity - kept_count
         if holes <= 0 or kept_count * 4 < self.capacity * 3:
             return False
-        hole_bytes = (
-            2 * (self.hi - self.lo) * holes * self.a.n_kv_heads
-            * self.max_cap * self.width * self.dtype.size
-        )
-        return hole_bytes <= (2 << 20)
+        # Q8 indexes physical rows directly. Charge the full allocated time
+        # stride for both K and V, even when a departing row was shorter.
+        dead_per_layer = 2 * holes * self.a.n_kv_heads * self.max_cap * self.width * self.dtype.size
+        return dead_per_layer <= (2 << 20) and (self.hi - self.lo) * dead_per_layer <= (64 << 20)
 
     def rebind(self, sources, positions, *, consume=()):
         """Bind old logical row indices and fresh SeqKV objects; return slot order."""
