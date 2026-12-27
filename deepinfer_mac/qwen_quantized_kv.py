@@ -9,11 +9,30 @@ from functools import lru_cache
 
 import mlx.core as mx
 
-from .paged_attention import _merge_parts
-
 
 GROUP = 32
 WORDS = 9
+
+
+@lru_cache(maxsize=1)
+def _merge_parts():
+    """One SIMD group per 32 output channels; no expanded weighted tensor."""
+    return mx.fast.metal_kernel(
+        name="qwen_merge_parts",
+        input_names=["partial", "lse"],
+        output_names=["result"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            float z = lane < PARTS ? lse[row*PARTS+lane] : -INFINITY;
+            float weight = exp(z - simd_max(z));
+            weight /= simd_sum(weight);
+            float acc = 0;
+            for (uint i = 0; i < PARTS; ++i)
+                acc += simd_shuffle(weight, ushort(i)) * partial[(row*PARTS+i)*DIM+d];
+            result[row*DIM+d] = OUT(acc);
+        """)
 
 
 @lru_cache(maxsize=1)
@@ -79,6 +98,29 @@ def unpack(packed):
     return codes, scale, bias
 
 
+@lru_cache(maxsize=1)
+def _resize_kernel():
+    return mx.fast.metal_kernel(
+        name="qwen_resize_ragged_q8", input_names=["cache", "plan"], output_names=["out"],
+        ensure_row_contiguous=True, source="""
+            uint word = thread_position_in_grid.x;
+            uint head = thread_position_in_grid.y;
+            uint row = thread_position_in_grid.z;
+            uint src = plan[2 * row], valid = plan[2 * row + 1];
+            size_t heads = cache_shape[1], stride = size_t(cache_shape[2]) * cache_shape[3];
+            size_t dst = (row * heads + head) * threads_per_grid.x + word;
+            out[dst] = word < valid ? cache[(src * heads + head) * stride + word] : 0u;
+        """)
+
+
+def resize_ragged(cache, plan, cap):
+    """Copy committed Q8 words and zero the unused tail in the same pass."""
+    rows, heads, width = plan.shape[0], cache.shape[1], cache.shape[3]
+    return _resize_kernel()(
+        inputs=[cache, plan], grid=(cap * width, heads, rows), threadgroup=(256, 1, 1),
+        output_shapes=[(rows, heads, cap, width)], output_dtypes=[mx.uint32])[0]
+
+
 def _parts(length):
     return 1 if length <= 128 else 4 if length <= 512 else 8 if length <= 2048 else 16 if length <= 8192 else 32
 
@@ -95,11 +137,13 @@ inline float q8_value(const device uint* packed, size_t base, uint d) {
 """
 
 
-@lru_cache(maxsize=1)
-def _attention_kernel():
+@lru_cache(maxsize=2)
+def _attention_kernel(fast_peak=False):
     return mx.fast.metal_kernel(
-        name="qwen_packed_q8_gqa", input_names=["query", "keys", "values", "positions", "slots"],
-        output_names=["result", "lse"], header=_DECODE, ensure_row_contiguous=False, source="""
+        name="qwen_packed_q8_gqa_fast_peak" if fast_peak else "qwen_packed_q8_gqa",
+        input_names=["query", "keys", "values", "positions", "slots"],
+        output_names=["result", "lse"], ensure_row_contiguous=False,
+        header=_DECODE + ("#define DI_Q8_FAST_PEAK 1\n" if fast_peak else ""), source="""
             uint row = threadgroup_position_in_grid.z, base = threadgroup_position_in_grid.y*QGROUP;
             uint part = threadgroup_position_in_grid.x, tid = thread_position_in_threadgroup.x;
             uint sg = tid >> 5, lane = tid & 31;
@@ -141,6 +185,17 @@ def _attention_kernel():
                     float dotp = 0;
                     for (uint j = 0; j < N; ++j) dotp += qr[g][j]*key[j];
                     float score = simd_sum(dotp)*rsqrt(float(DIM));
+#ifdef DI_Q8_FAST_PEAK
+                    // Both cases scale the smaller term by exp(smaller - larger).
+                    // Keep the accumulator rescale before the value update below.
+                    bool up = score > peak[g];
+                    float factor = fast::exp(-abs(score - peak[g]));
+                    float weight = up ? 1.0f : factor;
+                    float decay = up ? factor : 1.0f;
+                    for (uint j = 0; j < N; ++j) acc[g][j] *= decay;
+                    mass[g] *= decay;
+                    peak[g] = up ? score : peak[g];
+#else
                     float weight = 1.0f;
                     if (score > peak[g]) {
                         float decay = fast::exp(peak[g]-score);
@@ -150,6 +205,7 @@ def _attention_kernel():
                     } else {
                         weight = fast::exp(score-peak[g]);
                     }
+#endif
                     for (uint j = 0; j < N; ++j) acc[g][j] += weight*value[j];
                     mass[g] += weight;
                 }
@@ -178,8 +234,11 @@ def _attention_kernel():
         """)
 
 
-def attention(query, keys, values, positions, slots, length):
-    """Read live compressed physical rows; dequantize only into GPU registers."""
+def attention(query, keys, values, positions, slots, length, *, fast_peak=False):
+    """Attend to packed physical rows, dequantizing only in registers.
+
+    fast_peak opts into a predicated softmax update on the tested four-row shapes.
+    """
     rows, heads, _, dim = query.shape
     kv_heads = keys.shape[1]
     repeats = heads // kv_heads
@@ -187,7 +246,14 @@ def attention(query, keys, values, positions, slots, length):
     simds = 8 if dim == 128 else 4
     parts = _parts(length)
     dtype = mx.float32 if parts > 1 else query.dtype
-    result, lse = _attention_kernel()(
+    # Opt in only for measured single-token BF16/Q8 decode shapes.
+    use_fast_peak = bool(
+        fast_peak and rows == 4 and heads in (32, 64) and kv_heads == 4 and dim == 128
+        and query.shape[2] == 1 and query.dtype == mx.bfloat16 and 2048 <= length <= 32768
+        and keys.ndim == 4 and keys.shape == values.shape and keys.shape[-1] == dim // GROUP * WORDS
+        and keys.dtype == values.dtype == mx.uint32
+    )
+    result, lse = _attention_kernel(use_fast_peak)(
         inputs=[query, keys, values, positions, slots],
         template=[("DIM", dim), ("HEADS", heads), ("KV_HEADS", kv_heads),
                   ("PARTS", parts), ("QGROUP", qgroup), ("SIMDS", simds), ("OUT", dtype)],

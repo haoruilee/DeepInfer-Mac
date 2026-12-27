@@ -311,6 +311,9 @@ def test_round2_suite_dry_run_and_hetero_example(tmp_path):
         "r2-reg-subexpert-gap-256k",
         "r2-reg-victim-cache",
         "r2-reg-batch-invariance",
+        "r2-reg-radix-bands",
+        "r2-reg-indexer-queue",
+        "r2-reg-l20-block-first",
         "r2-reg-deepseek-exact-4mac",
         "r2-capture-l20-opt-in",
         "r2-dosapp-replay-128k-exact",
@@ -328,6 +331,24 @@ def test_round2_suite_dry_run_and_hetero_example(tmp_path):
     } <= ids
     by_id = {c["id"]: c for c in plan["cases"]}
     assert by_id["r2-capture-l20-opt-in"]["opt_in"] is True
+    assert by_id["r2-reg-l20-block-first"]["opt_in"] is True
+    assert by_id["r2-reg-radix-bands"]["commands"][0]["env"]["DEEPINFER_RADIX_BANDS"] == "1"
+    assert by_id["r2-reg-indexer-queue"]["commands"][0]["env"]["DEEPINFER_INDEXER_QUEUE"] == "1"
+    assert by_id["r2-reg-indexer-queue"]["commands"][0]["env"]["DEEPINFER_DENSE_MODE"] == "auto"
+    import ast
+    assert by_id["r2-reg-indexer-queue"]["commands"][0]["env"]["DEEPINFER_DOSA_MIN_KEYS"] == str(1 << 30)
+    assert "dm == ['queued']" in by_id["r2-reg-indexer-queue"]["commands"][0]["argv"][2]
+    ast.parse(by_id["r2-reg-indexer-queue"]["commands"][0]["argv"][2])
+    assert by_id["r2-reg-indexer-queue"]["meta"]["dense_mode"] == "auto"
+    assert by_id["r2-reg-l20-block-first"]["commands"][0]["env"]["DEEPINFER_L20_BLOCK_FIRST"] == "1"
+    assert by_id["r2-reg-l20-block-first"]["commands"][0]["env"]["DEEPINFER_DENSE_MODE"] == "auto"
+    assert "DEEPINFER_DENSE_MODE='auto'" in by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2]
+    assert "is_candidate_source=True" in by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2]
+    assert "candidate_blocks" in by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2]
+    ast.parse(by_id["r2-reg-l20-block-first"]["commands"][0]["argv"][2])
+    assert by_id["r2-reg-radix-bands"]["meta"]["approximate"] is False
+    assert by_id["r2-reg-indexer-queue"]["meta"]["approximate"] is False
+    assert by_id["r2-reg-l20-block-first"]["meta"]["approximate"] is False
     assert by_id["r2-reg-subexpert-gap-256k"]["meta"]["default_max_gap_bytes"] == 256 * 1024
     # Verify exact B/S env vars for DoSA++ arms and exact=0 labeling.
     assert by_id["r2-dosapp-e2e-262k-dosa_pp_12k"]["commands"][0]["env"]["DEEPINFER_DOSA_PP_B"] == "12288"
@@ -429,9 +450,41 @@ def test_measured_stage_repartition_offline_next_start():
     ]
     extracted = SC.extract_second_half_samples(recs, link_gbs_by_rank={0: 2.2, 1: 1.8})
     assert len(extracted) == 2 and extracted[0].window == "second_half"
-    assert extracted[0].remote_traffic_bytes > 0.0
+    assert extracted[0].activation_wire_bytes == 7.5e6
+    assert extracted[0].remote_traffic_bytes == 2.5e6
     plan2 = SC.plan_next_start_stages(extracted)
     assert plan2["apply_mode"] == "offline_next_start" and plan2["migrate_active_kv"] is False
+
+
+def test_next_start_uses_whole_decode_bytes_per_wave_step():
+    from deepinfer_mac import scaling as SC
+
+    # Two 10 ms layers per rank. Over 16 wave-steps rank 0 sends 96 MB
+    # of activations and reads 32 MB remotely. At 1 GB/s that adds 8 ms.
+    recs = [
+        {"rank": 0, "layers": "0-1", "steps": 4, "waves": 4, "stage_s": 0.020,
+         "activation_wire_bytes": 96e6, "store_breakdown": {"remote_bytes": 32e6}},
+        {"rank": 1, "layers": "2-3", "steps": 4, "waves": 4, "stage_s": 0.020},
+    ]
+    for count in (0, 16, 8, 4):  # rank JSON only, wave, two-wave cohorts, FlexGen
+        logs = {0: [{"s": 0.100}] * (count // 2) + [{"s": 0.020}] * (count // 2)}
+        samples = SC.extract_second_half_samples(recs, logs, link_gbs_by_rank={0: 1.0})
+        assert samples[0].sample_count == (count // 2 if count else 8)
+        assert samples[0].layer_compute_s == pytest.approx((0.01, 0.01))
+        plan = SC.plan_next_start_stages(samples)
+        assert plan["baseline_slowest_s"] == pytest.approx(0.028)
+        # Charging the full counters to half the steps would move one layer
+        # to rank 1 and raise the modeled bottleneck from 28 to 30 ms.
+        assert plan["spec"] == "0-1,2-3"
+
+
+def test_next_start_log_fallback_and_per_wave_traffic_override():
+    from deepinfer_mac import scaling as SC
+
+    rec = {"rank": 0, "layers": "0-0", "activation_bytes": 35, "store_breakdown": {"remote_bytes": 25}}
+    for summaries, logs in (([rec], {0: [{}] * 5}), ([dict(rec, steps=5, waves=1)], None)):
+        sample, = SC.extract_second_half_samples(summaries, logs, remote_traffic_bytes_by_rank={0: 3.5})
+        assert (sample.sample_count, sample.activation_wire_bytes, sample.remote_traffic_bytes) == (3, 7, 3.5)
 
 
 def test_worker_exits_with_controller_channel_open(tmp_path):

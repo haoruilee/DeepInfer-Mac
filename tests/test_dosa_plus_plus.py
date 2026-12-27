@@ -9,6 +9,8 @@ import pytest
 from deepinfer_mac.model.dosa_plus_plus import (
     FP8_E4M3_MAX,
     DoSAPPConfig,
+    _clear_ids_from_u32_bitset,
+    _exact_topk_unsorted_global_ids,
     dosa_pp_decode_step,
     dosa_pp_l20_dual_topk,
     dosa_pp_topk,
@@ -692,3 +694,73 @@ def test_decode_step_no_double_vote_counting():
 
     votes = state.get_dosa_pp_seed_votes(7)
     assert sum(int(v.shape[0]) for v in votes) == 4
+
+
+def test_unsorted_exact_topk_global_id_tie_breaking_and_l20_seed_overlap():
+    rng = np.random.default_rng(777)
+    # Row 0: no boundary ties; Row 1: ~40 equal boundary scores; Row 2: >256 equal (fallback!); Row 3: eff < K.
+    W, K = 512, 16
+    seed_ids = np.array([10, 20, 30, 50, 100, 120, 200, 300] + list(range(400, 456)), dtype=np.int32)
+    cand_pool = np.array([i for i in range(600) if i not in set(seed_ids.tolist())], dtype=np.int32)
+    cand_ids = np.sort(cand_pool[: W - seed_ids.size]).astype(np.int32)
+    col_ids = np.concatenate([seed_ids, cand_ids])
+
+    sc_np = rng.standard_normal((4, W)).astype(np.float32) * 0.5
+    # Row 0: distinct descending values (no ties at boundary).
+    sc_np[0] = np.linspace(-2.0, 2.0, W, dtype=np.float32)
+    # Row 1: 40 tied boundary scores scattered across BOTH seed and cand regions!
+    tie_cols = np.concatenate([np.arange(0, 12), np.arange(80, 108)])
+    sc_np[1, tie_cols] = 1.5
+    sc_np[1, 3] = 5.0
+    sc_np[1, 200] = 5.0
+    # Row 2: 320 identical scores (> _DOSA_PP_TIE_MAX_EQ=256) to hit exact single-row fallback!
+    sc_np[2, :320] = 1.0
+    sc_np[2, 320:] = -1.0
+    # Row 3: eff = 10 < K = 16.
+    lvis = np.array([W, W, W, 10], dtype=np.int32)
+    sc_bf = mx.array(sc_np, dtype=mx.bfloat16)
+    sc_bf_f32 = np.asarray(sc_bf.astype(mx.float32))
+
+    got = _exact_topk_unsorted_global_ids(
+        sc_bf, mx.array(lvis, dtype=mx.int32), [col_ids], [(0, 4)], K, radix_topk_sorted
+    )
+    for r in range(4):
+        eff = int(lvis[r])
+        g_eff = col_ids[:eff]
+        s_eff = sc_bf_f32[r, :eff]
+        order = np.lexsort((g_eff, -s_eff))
+        take = min(K, eff)
+        ref = np.full((K,), -1, dtype=np.int32)
+        ref[:take] = g_eff[order[:take]]
+        np.testing.assert_array_equal(got[r], ref)
+
+    # _clear_ids_from_u32_bitset clears multiple bits sharing the same uint32 word.
+    rw = np.full((2, 4), np.uint32(0xFFFFFFFF), dtype=np.uint32)
+    clr = np.array([0, 1, 5, 31, 32, 33, 127, 200, -1], dtype=np.int32)
+    _clear_ids_from_u32_bitset(rw, clr, scan_n=128)
+    for bit in (0, 1, 5, 31, 32, 33, 127):
+        assert ((rw[:, bit >> 5] >> np.uint32(bit & 31)) & np.uint32(1) == 0).all()
+    for bit in (2, 30, 34, 64, 126):
+        assert ((rw[:, bit >> 5] >> np.uint32(bit & 31)) & np.uint32(1) == 1).all()
+
+    # L20 dual-topk reports true seed_overlap_frac <= aligned seed_block_overlap_frac.
+    R, H, D, T, topk, cand_blocks, blk_sz = 4, 32, 128, 1200, 32, 64, 8
+    k_np = rng.standard_normal((T, D)).astype(np.float32) * 0.2
+    q_np = rng.standard_normal((R, H, D)).astype(np.float32) * 0.2
+    w_np = rng.uniform(0.2, 1.0, size=(R, H)).astype(np.float32)
+    keys = mx.array(k_np).astype(mx.bfloat16)
+    q = mx.array(q_np).astype(mx.bfloat16)
+    w = mx.array(w_np).astype(mx.bfloat16)
+    vis_l20 = mx.array([1101, 1133, 1165, 1197], dtype=mx.int32)
+    st = CompressorState(ratio=1, kv=mx.zeros((0, D), dtype=mx.bfloat16), index_k=mx.zeros((0, D), dtype=mx.bfloat16))
+    st.append_dosa_pp_seed_votes(24, np.arange(500, 900, 8, dtype=np.int32)[None, :], vis_end=1100)
+    cfg = DoSAPPConfig(enabled=True, dynamic_seed=True, target_b=128, c_max=256, seed_s=128, ma=64, mr=256)
+    prof: dict = {}
+    t_out, b_out = dosa_pp_l20_dual_topk(
+        q, w, vis_l20, keys, topk=topk, cand_topk_blocks=cand_blocks, block_size=blk_sz,
+        comp_state=st, layer_id=24, cfg=cfg, radix_fn=radix_topk_sorted, profile=prof,
+    )
+    mx.eval(t_out, b_out)
+    assert prof["seed_mode"] == "dynamic"
+    assert "seed_overlap_frac" in prof and "seed_block_overlap_frac" in prof
+    assert 0.0 <= prof["seed_overlap_frac"] <= prof["seed_block_overlap_frac"] + 1e-6

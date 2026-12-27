@@ -8,11 +8,18 @@ from deepinfer_mac.model import flash_indexer_mlx as flash
 from deepinfer_mac.model.model import topk_positions
 
 
+@pytest.fixture
+def pro(monkeypatch):
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal required")
+    for flag in ("M4_RADIX_SPLIT", "M4_PRO_SHORT_RADIX", "RADIX_SCAN4", "RADIX_BANDS"):
+        monkeypatch.delenv("DEEPINFER_" + flag, raising=False)
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})
+
+
 @pytest.mark.parametrize("rows,width", [(1, 32768), (4, 131073), (6, 196693), (8, 262272)])
-def test_short_radix_positions(monkeypatch, rows, width):
+def test_short_radix_positions(pro, monkeypatch, rows, width):
     monkeypatch.setenv("DEEPINFER_M4_PRO_SHORT_RADIX", "1")
-    monkeypatch.delenv("DEEPINFER_RADIX_SCAN4", raising=False)
-    monkeypatch.setattr(flash, "_on_m4_pro_gpu", lambda: True)
 
     # Strided input. Ties span partitions and the last two scores must survive.
     rng = np.random.default_rng(417)
@@ -35,18 +42,28 @@ def test_short_radix_positions(monkeypatch, rows, width):
     assert mx.all(result[:, 512:] == -1).item()
 
 
-def test_short_radix_dispatch(monkeypatch):
+@pytest.mark.parametrize("width", [32769, 131073, 262271])
+def test_negative_subnormals_before_invisible_tail(pro, monkeypatch, width):
+    monkeypatch.setenv("DEEPINFER_M4_PRO_SHORT_RADIX", "1")
+    limits = [width - 1, width - 9, width // 2 + 3, 513]
+    bits = np.full((len(limits), width), 0x8002, dtype=np.uint16)
+    for row, n in enumerate(limits):
+        bits[row, n - 510:n] = 0x8001  # closer to zero
+        bits[row, n:] = 0x7f80       # invisible +inf must lose
+    positions = flash.radix_topk_sorted(mx.array(bits).view(mx.bfloat16), mx.array(limits), 512)
+    expected = np.stack([np.r_[0, 1, n - 510:n] for n in limits])
+    np.testing.assert_array_equal(np.asarray(positions), expected)
+
+
+def test_short_radix_dispatch(pro, monkeypatch):
     calls = []
-    select = flash._short_radix_topk
+    select = flash._packed_radix_topk
 
     def record(*args):
         calls.append(args[0].shape)
         return select(*args)
 
-    monkeypatch.setattr(flash, "_short_radix_topk", record)
-    monkeypatch.setattr(flash, "_on_m4_pro_gpu", lambda: True)
-    monkeypatch.delenv("DEEPINFER_M4_PRO_SHORT_RADIX", raising=False)
-    monkeypatch.delenv("DEEPINFER_RADIX_SCAN4", raising=False)
+    monkeypatch.setattr(flash, "_packed_radix_topk", record)
 
     def run(rows=1, width=32768, k=512):
         scores = mx.zeros((rows, width), mx.bfloat16)
@@ -54,17 +71,22 @@ def test_short_radix_dispatch(monkeypatch):
         mx.eval(flash.radix_topk_sorted(scores, visible, k))
 
     run()
+    monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
+    run()
+    monkeypatch.delenv("DEEPINFER_M4_RADIX_SPLIT")
     monkeypatch.setenv("DEEPINFER_M4_PRO_SHORT_RADIX", "1")
     run(width=32767)
     run(width=262273)
-    run(rows=9)
+    run(rows=9, width=131072)
     run(k=511)
-    monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "1")
-    run()
+    for flag in ("DEEPINFER_RADIX_SCAN4", "DEEPINFER_RADIX_BANDS"):
+        monkeypatch.setenv(flag, "1")
+        run()
+        monkeypatch.delenv(flag)
     assert calls == []
 
-    monkeypatch.setenv("DEEPINFER_RADIX_SCAN4", "0")
     run()
-    monkeypatch.setattr(flash, "_on_m4_pro_gpu", lambda: False)
+    run(rows=8, width=262272)
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4"})
     run()
-    assert calls == [(1, 32768)]
+    assert calls == [(1, 32768), (8, 262272)]

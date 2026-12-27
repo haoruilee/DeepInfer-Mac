@@ -22,6 +22,9 @@ PYTHONPATH=. .venv/bin/python experiments/fourmac_round2.py --suite all --dry-ru
 | `regression` | `r2-reg-subexpert-gap-256k` | `test_subexpert.py` | `DEFAULT_MAX_GAP_BYTES = 256 KiB` 间隙丢弃缓冲与无损置换 `rel_err < 1e-4` |
 | `regression` | `r2-reg-victim-cache` | `qwen_victim_sort_replay.py --slots 202 1618 3236` | Issue #12 #14 精确淘汰缓存一致性（`exact_match=True`）与耗时 |
 | `regression` | `r2-reg-batch-invariance` | `routing_replay.py verify-invariance` | `#05` 槽位/行序/分组宽度/hit-first 置换验证 |
+| `regression` | `r2-reg-radix-bands` | `DEEPINFER_DOSA_PP=0 DEEPINFER_RADIX_BANDS=1`，`--mode tiled` | PR #22 精确分段 radix（M4 选择核 -29%..-41.5%，逐 ID 精确） |
+| `regression` | `r2-reg-indexer-queue` | `DEEPINFER_DOSA_PP=0 DEEPINFER_INDEXER_QUEUE=1`，`--mode default`（`auto`） | PR #15 精确分块队列（M4 峰值显存 -68%，注意需 `auto` 模式） |
+| `regression`（可选） | `r2-reg-l20-block-first` | `DEEPINFER_DOSA_PP=0 DEEPINFER_L20_BLOCK_FIRST=1` | `xieshubin2020` 精确 L20 block-first 双输出（`cand_topk_blocks >= topk+1` 精确；-81.6% vs block / -99.3% vs tiled）；优先用真实 L20 捕获，否则仅作 L2 代理 |
 | `regression` | `r2-reg-deepseek-exact-4mac` | `0-10,11-21,22-31,32-39`，`DEEPINFER_DOSA_PP=0`，`wave` | 四机 16×8×16 精确回归，对比 `ce9396d` Round-3 基线（12.85 tok/s） |
 | `regression`（可选） | `r2-capture-l20-opt-in` | `scripts/capture_indexer.py OUT.npz 8192` | 仅在缺失真实 L20 输入时手工执行；不修改 `flash_indexer_mlx.py` / `dosa_plus_plus.py` |
 | `dosa_pp` | `r2-dosapp-replay-{128k,262k}-*` | `DEEPINFER_DOSA_PP=0` vs `1`（`B=S=4096 / 8192 / 12288`） | 真实 Layer-2 捕获（`262144` / `524288`）：延迟、峰值 Metal、相对精确集合召回率 |
@@ -32,7 +35,26 @@ PYTHONPATH=. .venv/bin/python experiments/fourmac_round2.py --suite all --dry-ru
 
 > **口径约束**：`DEEPINFER_DOSA_PP=0` 为精确路径；`DEEPINFER_DOSA_PP=1` 为近似路径，**必须单独成表**，不得混入精确榜。本地单机 `--dry-run` 或回环测试不能替代物理 4-Mac Thunderbolt 链路验收。
 
-## 3. 典型命令
+### 芯片条件开关（仅在对应芯片上启用，默认关闭）
+
+| 芯片 | 环境变量 | 来源 | 说明 |
+|---|---|---|---|
+| Apple M4 Max | `DEEPINFER_M4_MAX_DENSE=1` | PR #26 | 稠密打分专核（非 M4 Max 严格回退） |
+| Apple M4 Pro | `DEEPINFER_M4_PRO_GATHER=1` | PR #27 | 候选 gather 专核（配套 `experiments/m4_pro_gather_ab.py`） |
+| Apple M1 Pro | `DEEPINFER_M1_PRO_PAIRS=1` | PR #24 | `auto` 模式下按偶对分批退役 tile（仅 `Apple M1 Pro`） |
+| Apple M5 | `DEEPINFER_M5_EXACT_TILES=1` / `DEEPINFER_M5_DENSE=1` | PR #20 / PR #16 | M5 MPP 精确分块 / 融合稠密打分 |
+| Apple M6 | `DEEPINFER_M6_MPP=1` | PR #25 | M6 MPP 复放路径（复用 PR #16/#20 内核） |
+
+## 3. 执行清单（预计 60–90 分钟）
+
+1. **T+0–5 min · 预检与计划固化**：确认四机网格与 swap，运行 `fourmac_round2.py --suite all --dry-run --out $OUT` 固化 `round2-plan.json` 与 PR #17 `inventory-latest.json`。
+2. **T+5–20 min · 本地精确回归与 Round-3 精确基线**：运行 `fourmac_round2.py --suite regression --execute-local`（含 `wire_session`、`scaling.py`、`subexpert 256 KiB`、victim cache、`#05` 置换、PR #22 `RADIX_BANDS=1`、PR #15 `INDEXER_QUEUE=1`）。
+3. **T+20–30 min · 可选 L20 捕获与精确双输出**：若无真实 L20 捕获，执行 `r2-capture-l20-opt-in`，再用 `DEEPINFER_L20_BLOCK_FIRST=1` 对真实 L20（或 proxy）验证双输出精确性与显存峰值。
+4. **T+30–45 min · 四机精确基线**：执行 `r2-reg-deepseek-exact-4mac`（`0-10,11-21,22-31,32-39`，`DEEPINFER_DOSA_PP=0`），与 `ce9396d` Round-3 基线对照。
+5. **T+45–75 min · DoSA++ 端到端 TTFT / 峰值矩阵 & 消融**：依次跑 `128K` / `262K` 的 `exact / 4K / 8K / 12K`（`r2-dosapp-e2e-*`）与 262K 消融（`static_seed / dyn_seed / adapt_mix / fp8_scan`）。
+6. **T+75–90 min · 长上下文 NIAH**：跑 `r2-niah-{exact,dosa_pp_4k,dosa_pp_8k}`（16K–128K），核对口令检索准确率。
+
+## 4. 典型命令
 
 ```bash
 # 1. 导出完整计划（写入 round2-plan.json，不触发 SSH / GPU）
@@ -56,10 +78,11 @@ PYTHONPATH=. .venv/bin/python scripts/capture_indexer.py \
   experiments/results/fourmac-round2/captures/l20-real-8192.npz 8192
 ```
 
-## 4. 验收记录要求
+## 5. HotOS 2027 产物与验收记录要求
 
-每组四机/单机实验固定权重、输入、种子、预算与顺序（至少 3 对交错运行或 6 轮组件交错），同时落盘：
-- 原始 JSONL / `summary.json` / `tokens_*.r*.npz`；
-- 精确路径的 `step0`、全长一致 ID 数与 `first_divergence`；
-- `DoSA++` 近似路径的 TTFT、峰值 Metal 节省、swap 增量与 NIAH 检索率；
-- 各节点实际缓存预算、芯片、内存与物理链路方向速率（PR #17 自动汇总，缺失项留空）。
+每组四机/单机实验固定权重、输入、种子、预算与顺序（至少 3 对交错运行或 6 轮组件交错），同时落盘以下用于论文 `[TBD: 4-Mac R2]` 填表的原始产物：
+- 原始 JSONL / `round2-plan.json` / `summary.json` / `tokens_*.r*.npz`；
+- 精确路径（`DEEPINFER_DOSA_PP=0`、`RADIX_BANDS=1`、`INDEXER_QUEUE=1`、`L20_BLOCK_FIRST=1`）的 `step0`、全长一致 ID 数、`first_divergence` 与峰值显存；
+- 真实 L20 捕获（`captures/l20-real-*.npz`）及双输出精确性校验；
+- `DoSA++` 近似路径（`4K / 8K / 12K` 与 4 组消融）的端到端 `ttft_s`、`peak_mlx_bytes`、swap 增量与 `niah/*.json` 口令检索率；
+- PR #17 异构四机各节点实际缓存预算、芯片、统一内存与物理链路方向速率（缺失项留空）。

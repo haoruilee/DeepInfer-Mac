@@ -68,7 +68,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.reps < 2 or args.reps % 2:
         parser.error("use an even number of pairs >= 2")
-    if not ix._on_m4_pro_gpu():
+    os.environ[FLAG] = "1"
+    if not ix._use_packed_radix(1):
         parser.error("select the Metal GPU on an M4 Pro")
     os.environ.update(DEEPINFER_RADIX_SCAN4="0", DEEPINFER_RADIX_BANDS="0",
                       DEEPINFER_DOSA_PP="0", DEEPINFER_SHORT_QUERY_FAST="1")

@@ -53,10 +53,32 @@ def test_q8_keep_holes_default_off_and_guards(monkeypatch):
     ws16.capacity, ws16.max_cap = 16, 256
     assert ws16._q8_keep_holes_ok(12, 0, 256) is False
 
-    # Rejects when dead hole bytes exceed 2 MiB.
-    ws_big = qwen.RollingKVState(a, 0, 8, kv_bits=8)
-    ws_big.capacity, ws_big.max_cap = 16, 256
-    assert ws_big._q8_keep_holes_ok(12, 0, 256) is False
+    # Preserve the single-layer bound even when the stage has ample space.
+    ws.max_cap = 928
+    assert not ws._q8_keep_holes_ok(12, 0, 928)
+
+
+@pytest.mark.parametrize("layers, cap, expected", [(8, 288, True), (48, 288, True), (48, 320, False)])
+def test_q8_keep_holes_stage_budget(monkeypatch, layers, cap, expected):
+    # Issue #35: 4 KV heads, 36 Q8 words, K + V. Initial length 255
+    # expands to 288, not 256. Four holes cost 60.75 MiB on 48 layers.
+    monkeypatch.setenv("DEEPINFER_Q8_KEEP_HOLES", "1")
+    ws = qwen.RollingKVState(_make_args(n_kv=4), 0, layers, kv_bits=8)
+    assert ws._expanded(256) == 288
+    ws.capacity, ws.max_cap = 16, cap
+    assert ws._q8_keep_holes_ok(12, 0, cap) is expected
+
+
+def test_q8_keep_holes_rebind_on_48_layers(monkeypatch):
+    monkeypatch.setenv("DEEPINFER_Q8_KEEP_HOLES", "1")
+    ws = qwen.RollingKVState(_make_args(n_kv=4), 0, 48, kv_bits=8)
+    ws._resize(16, 64, [])
+    ws.slots = list(range(16))
+    keep = [i for i in ws.slots if i not in {2, 5, 8, 11}]
+    ws.rebind(keep, [31] * 12)
+    assert ws.slots == keep
+    assert ws.retained_copy_bytes == 0
+    assert ws.nbytes() == 16 * 64 * 55_296
 
 
 def test_q8_keep_holes_zero_copy_poison_and_corruption_detection(monkeypatch):
@@ -82,6 +104,7 @@ def test_q8_keep_holes_zero_copy_poison_and_corruption_detection(monkeypatch):
     wb.rebind(seqs, [255] * 16)
     copied_b0 = wb.retained_copy_bytes
     ob1 = wb.rebind(keep, [255] * len(keep))
+    assert oa1 == ob1 == list(range(len(keep)))
     assert wb.retained_copy_bytes == copied_b0  # ZERO copy!
     assert len(qwen._contiguous_runs(sorted(wb.slots))) == 5
 
@@ -125,9 +148,17 @@ def test_q8_keep_holes_zero_copy_poison_and_corruption_detection(monkeypatch):
     wb2.rebind(seqs, [255] * 16)
     wb2.rebind(keep, [255] * len(keep))
     copied_pre_refill = wb2.retained_copy_bytes
-    wb2.rebind([*range(len(keep)), *refills], [255] * 16)
+    sources = [*range(len(keep)), *refills]
+    order_a = wa.rebind(sources, [255] * 16)
+    order_b = wb2.rebind(sources, [255] * 16)
     assert wb2.retained_copy_bytes == copied_pre_refill
     assert sorted(wb2.slots) == list(range(16))
+    # Refill can change physical order. Compare only committed words by request.
+    assert order_a != order_b
+    for cache in ("k_cache", "v_cache"):
+        left = getattr(wa, cache)[0][mx.array(np.argsort(order_a)), :, :255]
+        right = getattr(wb2, cache)[0][mx.array(np.argsort(order_b)), :, :255]
+        assert mx.array_equal(left, right).item()
 
 
 def test_q8_keep_holes_exhaustive_16_choose_4():
