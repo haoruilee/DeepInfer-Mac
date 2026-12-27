@@ -532,13 +532,20 @@ def _radix_topk_scan4_kernel():
     )
 
 
+def _masked_scores(scores: mx.array, valid: mx.array) -> mx.array:
+    # Metal BF16 where flushes subnormals even on the unmasked branch (#45).
+    # Keep the bits up to radix selection; 0xff80 is the BF16 -inf sentinel.
+    return mx.where(valid, scores.view(mx.uint16), mx.array(0xFF80, mx.uint16)).view(mx.bfloat16)
+
+
+def _winner_scores(scores: mx.array, ids: mx.array) -> mx.array:
+    return _masked_scores(mx.take_along_axis(scores, mx.maximum(ids, 0), axis=1), ids >= 0)
+
+
 def _merge_radix_winners(scores_bf16: mx.array, ids: mx.array, k: int, target_w: int) -> mx.array:
     # The slices and their IDs are ordered. This preserves the global tie break.
-    # A BF16 where can flush subnormals on Metal. Mask the bits instead, so
-    # the merge sees the same keys as the local passes (0xFF80 is BF16 -inf).
     rows, count = ids.shape
-    bits = mx.take_along_axis(scores_bf16.view(mx.uint16), mx.maximum(ids, 0), axis=1)
-    winners = mx.where(ids < 0, mx.array(0xFF80, mx.uint16), bits).view(mx.bfloat16)
+    winners = _winner_scores(scores_bf16, ids)
     selected = radix_topk_sorted(winners, mx.full((rows,), count, mx.int32), k, target_w)
     return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
 
@@ -3385,7 +3392,6 @@ def _dense_chunked_topk(
     ck = int(chunk_keys or os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", str(DENSE_CHUNK_KEYS)))
     ck = max(512, ck)
     k_eff = min(topk, T_s)
-    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
     use_block_scorer = (
         q.shape[1:] == (32, 128)
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
@@ -3405,9 +3411,9 @@ def _dense_chunked_topk(
             else:
                 sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
             if cand_mask_slice is not None:
-                sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+                sc_c = _masked_scores(sc_c, cand_mask_slice[:, t0:t1])
             loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
-            loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+            loc_sc = _winner_scores(sc_c, loc_idx)
             loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
             if run_ids is None:
                 run_ids, run_sc = loc_gid, loc_sc
@@ -3418,7 +3424,7 @@ def _dense_chunked_topk(
                 sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
                 safe_sel = mx.maximum(sel, 0)
                 run_ids = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, safe_sel, axis=1))
-                run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(cat_sc, safe_sel, axis=1))
+                run_sc = _masked_scores(mx.take_along_axis(cat_sc, safe_sel, axis=1), sel >= 0)
         assert run_ids is not None
         out = run_ids
         if k_eff < topk:
@@ -3438,9 +3444,9 @@ def _dense_chunked_topk(
         else:
             sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
         if cand_mask_slice is not None:
-            sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+            sc_c = _masked_scores(sc_c, cand_mask_slice[:, t0:t1])
         loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
-        loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+        loc_sc = _winner_scores(sc_c, loc_idx)
         loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
         cand_ids_list.append(loc_gid)
         cand_sc_list.append(loc_sc)
@@ -3733,8 +3739,7 @@ def _short_query_exact_topk(
     scorer = _m4_short_dense_scores if use_m4 else _dense_slc_scores
     scores = scorer(q, w, index_k[:t_eff])
     if cand_mask_slice is not None:
-        neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
-        scores = mx.where(cand_mask_slice[:, :t_eff], scores, neg_inf)
+        scores = _masked_scores(scores, cand_mask_slice[:, :t_eff])
     idx = radix_topk_sorted(scores, mx.minimum(vis, t_eff), topk, pad_to=topk)
     if profile is not None:
         profile.setdefault("dense_mode", []).append("short_m4_dense32" if use_m4 else "short_query_fast")
@@ -4164,7 +4169,6 @@ def _dense_l20_dual_chunked(
     ck = max(512, (raw_ck // cand_block_size) * cand_block_size)
     k_eff = min(topk, T_s)
     k_blk_eff = min(cand_topk_blocks, nb_total)
-    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
     use_block_scorer = (
         q.shape[1:] == (32, 128)
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
@@ -4189,7 +4193,7 @@ def _dense_l20_dual_chunked(
 
         # Stream 1: independent token Top-K
         loc_tok = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
-        loc_tok_sc = mx.where(loc_tok < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_tok, 0), axis=1))
+        loc_tok_sc = _winner_scores(sc_c, loc_tok)
         tok_ids_parts.append(mx.where(loc_tok < 0, -1, loc_tok + t0))
         tok_sc_parts.append(loc_tok_sc)
 
@@ -4205,7 +4209,7 @@ def _dense_l20_dual_chunked(
         b0 = t0 // cand_block_size
         vis_nb_c = mx.clip((vis + cand_block_size - 1) // cand_block_size - b0, 0, nb_c)
         loc_blk = radix_topk_sorted(blk_sc_c, vis_nb_c, min(k_blk_eff, nb_c))
-        loc_blk_sc = mx.where(loc_blk < 0, neg_inf, mx.take_along_axis(blk_sc_c, mx.maximum(loc_blk, 0), axis=1))
+        loc_blk_sc = _winner_scores(blk_sc_c, loc_blk)
         blk_ids_parts.append(mx.where(loc_blk < 0, -1, loc_blk + b0))
         blk_sc_parts.append(loc_blk_sc)
 
@@ -4480,8 +4484,7 @@ def _dense_slab(
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
     elif uses_candidates and cand_mask_slice is not None:
-        neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
-        scores = mx.where(cand_mask_slice[:, :T_s], scores, neg_inf)
+        scores = _masked_scores(scores, cand_mask_slice[:, :T_s])
 
     if prescreen_mode == "1" and not is_candidate_source and topk == 512 and T_s > 16896:
         if profile is not None:
@@ -4536,7 +4539,6 @@ def _paged_refine_overflow_rows(
     B = q_sub.shape[0]
     T_s = k_slab.shape[0]
     n_tiles = tile_counts_sub.shape[1]
-    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
     k_eff = min(topk, T_s)
 
     # Seed running exact winners from visible HOT keys.
@@ -4544,20 +4546,20 @@ def _paged_refine_overflow_rows(
     # HOT keys can never leak an invisible key ID into run_ids.
     hot_valid = (hot_keys >= 0)[None, :] & (hot_keys[None, :] < vis_sub[:, None])
     hot_ids_masked = mx.where(hot_valid, hot_keys[None, :], -1)
-    hot_masked_sc = mx.where(hot_valid, hot_scores_sub, neg_inf)
+    hot_masked_sc = _masked_scores(hot_scores_sub, hot_valid)
     hot_vis_n = mx.full((B,), hot_keys.shape[0], mx.int32)
     sel_h = radix_topk_sorted(hot_masked_sc, hot_vis_n, min(k_eff, hot_keys.shape[0]))
     safe_h = mx.maximum(sel_h, 0)
     run_ids = mx.where(sel_h < 0, -1, mx.take_along_axis(hot_ids_masked, safe_h, axis=1))
-    run_sc = mx.where((sel_h < 0) | (run_ids < 0), neg_inf, mx.take_along_axis(hot_masked_sc, safe_h, axis=1))
+    run_sc = _masked_scores(mx.take_along_axis(hot_masked_sc, safe_h, axis=1), run_ids >= 0)
 
     nb = (T_s + 7) // 8
-    blk_scores_acc: mx.array | None = None
+    blk_keys_acc: mx.array | None = None
     if is_candidate_source:
         empty_surv = mx.zeros((B, 1), dtype=mx.bfloat16)
         empty_ids = mx.full((B, 1), -1, dtype=mx.int32)
         zeros_b = mx.zeros((B,), dtype=mx.int32)
-        blk_scores_acc, _ = _l20_sparse_blockmax_mono_kernel()(
+        _, blk_keys_acc = _l20_sparse_blockmax_mono_kernel()(
             inputs=[hot_scores_sub, hot_keys, empty_surv, empty_ids, zeros_b, zeros_b, vis_sub, mx.array([nb], mx.int32)],
             grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
             output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
@@ -4605,15 +4607,15 @@ def _paged_refine_overflow_rows(
         cnt_p = ends_p[:, -1]
         valid_slot = mx.arange(pitch, dtype=mx.int32)[None, :] < cnt_p[:, None]
         p_ids = mx.where(valid_slot & (p_local_ids >= 0), p_local_ids + key_lo, -1)
-        p_sc = mx.where(p_ids >= 0, p_scores, neg_inf)
+        p_sc = _masked_scores(p_scores, p_ids >= 0)
 
-        if is_candidate_source and blk_scores_acc is not None:
-            blk_p, _ = _l20_sparse_blockmax_mono_kernel()(
+        if is_candidate_source and blk_keys_acc is not None:
+            _, blk_p = _l20_sparse_blockmax_mono_kernel()(
                 inputs=[empty_hot_sc, empty_hot_keys, p_sc, p_ids, cnt_p, zeros_ov, vis_sub, mx.array([nb], mx.int32)],
                 grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
                 output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
             )
-            blk_scores_acc = mx.maximum(blk_scores_acc, blk_p)
+            blk_keys_acc = mx.maximum(blk_keys_acc, blk_p)
 
         # Exact tie-breaking merge: sort concatenated disjoint IDs ascending before radix Top-K.
         cat_ids = mx.concatenate([run_ids, p_ids], axis=1)
@@ -4625,15 +4627,19 @@ def _paged_refine_overflow_rows(
         sel = radix_topk_sorted(sorted_sc, mx.full((B,), sorted_sc.shape[1], mx.int32), k_eff)
         safe_sel = mx.maximum(sel, 0)
         run_ids = mx.where(sel < 0, -1, mx.take_along_axis(sorted_ids, safe_sel, axis=1))
-        run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(sorted_sc, safe_sel, axis=1))
+        run_sc = _masked_scores(mx.take_along_axis(sorted_sc, safe_sel, axis=1), sel >= 0)
 
     if run_ids.shape[1] < topk:
         run_ids = mx.concatenate([run_ids, mx.full((B, topk - run_ids.shape[1]), -1, dtype=mx.int32)], axis=-1)
 
     cand_blocks = None
-    if is_candidate_source and blk_scores_acc is not None:
+    if is_candidate_source and blk_keys_acc is not None:
         vis_nb = mx.minimum(nb, mx.maximum(0, (vis_sub + 7) // 8))
-        cand_blocks = radix_topk_sorted(blk_scores_acc, vis_nb, min(cand_topk_blocks, nb))
+        # Compare monotone integers across pages: mx.maximum on BF16 also
+        # flushes subnormals. Invert bf16_to_monotone_key only once.
+        bits = mx.where(blk_keys_acc >= 0x8000, blk_keys_acc & 0x7fff, 0xffff - blk_keys_acc)
+        scores = bits.astype(mx.uint16).view(mx.bfloat16)
+        cand_blocks = radix_topk_sorted(scores, vis_nb, min(cand_topk_blocks, nb))
     return run_ids, cand_blocks, len(pages)
 
 
@@ -5574,8 +5580,7 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
         if rows == 1:
             dense = _dense_slc_scores(q, w, local_keys)
             idx = radix_topk_sorted(dense, vis, k, pad_to=k)
-            scores = mx.where(idx < 0, mx.array(-mx.inf, mx.bfloat16),
-                              mx.take_along_axis(dense, mx.maximum(idx, 0), axis=1))
+            scores = _winner_scores(dense, idx)
         else:
             idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
             scores = _compact_refine_kernel(False)(

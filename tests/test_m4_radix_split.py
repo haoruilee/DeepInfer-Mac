@@ -97,3 +97,30 @@ def test_split_dispatch(m4, monkeypatch):
     monkeypatch.delenv("DEEPINFER_RADIX_BANDS")
     monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})
     assert run() == [(normal, (9, 131072), 9)]
+
+
+def test_winner_scores_preserve_all_bf16_encodings():
+    # A mask, including the one before a shard exchange, is a bit copy.
+    bits = mx.arange(65536, dtype=mx.int32)[None, :].astype(mx.uint16)
+    ids = mx.arange(65535, -2, -1, dtype=mx.int32)[None, :]
+    got = ix._winner_scores(bits.view(mx.bfloat16), ids).view(mx.uint16)
+    np.testing.assert_array_equal(np.asarray(got[0]), np.r_[65535:-1:-1, 0xff80])
+
+
+def test_paged_overflow_preserves_subnormal_token_and_block_ranks():
+    # HOT keys have subnormal scores. Refine a distinct zero-scoring key on
+    # another page; the last block is forced independently of the token rank.
+    q = mx.zeros((1, 32, 128), mx.bfloat16)
+    w = mx.ones((1, 32), mx.bfloat16)
+    keys = mx.ones((8192, 128), mx.bfloat16)
+    keep = mx.zeros((1, 256), mx.uint32)
+    keep[0, 128] = 1
+    hot = mx.array([0, 8, 16, 24, 32])
+    scores = mx.array([[1, 2, 2, 0x8001, 0x8002]], mx.uint16).view(mx.bfloat16)
+    ids, blocks, pages = ix._paged_refine_overflow_rows(
+        q, w, mx.array([8192]), keys, keep, mx.array([[0, 1]]), scores, hot,
+        topk=2, is_candidate_source=True, cand_topk_blocks=3, page_budget=64,
+    )
+    assert pages == 1
+    assert ids.tolist() == [[8, 16]]
+    assert blocks.tolist() == [[1, 2, 1023]]
