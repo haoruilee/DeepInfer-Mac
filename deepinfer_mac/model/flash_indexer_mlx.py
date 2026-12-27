@@ -852,19 +852,20 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=2)
-def _m4_max_dense_kernel(single: bool = False):
-    """PR #26 (wangruiping): 4 queries per 32-key tile on M4 Max, one on base M4 short batches."""
+@lru_cache(maxsize=3)
+def _dense32_kernel(single: bool, packed_q: bool):
+    """PR #26 (wangruiping): share a 32-key tile. M2 Max can prepack the query fragments."""
+    name = "flash_m4_short_dense32" if single else "flash_m4_max_dense32"
     return mx.fast.metal_kernel(
-        name="flash_m4_short_dense32" if single else "flash_m4_max_dense32",
+        name="flash_m2_max_packed_q" if packed_q else name,
         input_names=["q", "w", "k", "visible"], output_names=["out"],
-        header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n",
+        header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n#define PACKED_Q {int(packed_q)}\n",
         source="""
             uint row = thread_position_in_grid.x / 32;
             uint sg = thread_position_in_threadgroup.x / 32;
             uint lane = thread_position_in_threadgroup.x % 32;
             uint col = threadgroup_position_in_grid.y * 32;
-            const device bfloat* qr = q + (size_t)row * 32 * 128;
+            const device auto* qr = q + (size_t)row * 32 * 128;
             const device bfloat* kt = k + (size_t)col * 128;
             threadgroup float dots[QUERY_GROUPS][32 * 32];
             simdgroup_float8x8 acc[4][4];
@@ -881,8 +882,13 @@ def _m4_max_dense_kernel(single: bool = False):
                     simdgroup_load(b[j], kt + j * 8 * 128 + d, 128, ulong2(0, 0), true);
                 #pragma clang loop unroll(full)
                 for (int h = 0; h < 4; ++h) {
+                    #if PACKED_Q
+                    simdgroup_float8x8 a;
+                    simdgroup_load(a, qr + (d / 8 * 4 + h) * 64, 8);
+                    #else
                     simdgroup_bfloat8x8 a;
                     simdgroup_load(a, qr + h * 8 * 128 + d, 128);
+                    #endif
                     #pragma clang loop unroll(full)
                     for (int j = 0; j < 4; ++j)
                         simdgroup_multiply_accumulate(acc[h][j], a, b[j], acc[h][j]);
@@ -897,6 +903,9 @@ def _m4_max_dense_kernel(single: bool = False):
             simdgroup_barrier(mem_flags::mem_threadgroup);
             // Match the two BF16 roundings and head order of the block scorer.
             float total = 0.0f;
+            #if PACKED_Q
+            #pragma clang loop unroll(full)
+            #endif
             for (int h = 0; h < 32; ++h) {
                 float x = float(bfloat(dots[sg][h * 32 + lane]));
                 total += float(bfloat(max(x, 0.0f) * float(w[row * 32 + h])));
@@ -907,18 +916,41 @@ def _m4_max_dense_kernel(single: bool = False):
     )
 
 
-def _m4_max_dense_scores(
-    q: mx.array, w: mx.array, keys: mx.array, visible: mx.array, *, single: bool = False,
+def _dense32_scores(
+    q: mx.array, w: mx.array, keys: mx.array, visible: mx.array, *, single: bool = False, packed_q: bool = False,
 ) -> mx.array:
     """Use one SIMD group (4 KiB scratch) for short batches, including odd row counts."""
     rows, n = len(q), len(keys)
     groups = 1 if single else 4
     assert rows % groups == 0 and n % 32 == 0
-    return _m4_max_dense_kernel(single)(
+    if packed_q:
+        # Each query is reused across n/32 tiles. Widen once and make each [8 heads, 8 features]
+        # fragment contiguous in the order consumed by the MMA loop. Keep the large key slab in BF16.
+        q = q.astype(mx.float32).reshape(rows, 4, 8, 16, 8).transpose(0, 3, 1, 2, 4).reshape(q.shape)
+        w = w.astype(mx.float32)
+    return _dense32_kernel(single, packed_q)(
         inputs=[q, w, keys, visible.astype(mx.int32)],
         grid=(rows * 32, n // 32, 1), threadgroup=(32 * groups, 1, 1),
         output_shapes=[(rows, n)], output_dtypes=[mx.bfloat16],
     )[0]
+
+
+def _m4_max_dense_scores(
+    q: mx.array, w: mx.array, keys: mx.array, visible: mx.array, *, single: bool = False,
+) -> mx.array:
+    return _dense32_scores(q, w, keys, visible, single=single)
+
+
+def _m2_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array) -> mx.array:
+    # Visibility trimming can leave a short final tile. Keep its original einsum shape and
+    # rounding instead of padding (and copying) the full key slab. Radix applies visibility.
+    n = len(keys)
+    if n % 32 == 0:
+        return _dense32_scores(q, w, keys, visible, packed_q=True)
+    split = n - n % SLC_KEY_TILE
+    prefix = _dense32_scores(q, w, keys[:split], visible, packed_q=True)
+    tail = _dense_slc_scores(q, w, keys[split:])
+    return mx.concatenate([prefix, tail], axis=1)
 
 
 @lru_cache(maxsize=1)
@@ -4481,6 +4513,19 @@ def _dense_slab(
         scores = _queued_dense_scores(q, w, k_slab)
         if profile is not None:
             profile.setdefault("dense_mode", []).append("queued")
+    elif (
+        dense_mode == "auto" and os.environ.get("DEEPINFER_M2_MAX_PACKED_Q") == "1"
+        and prescreen_mode == "0" and not (is_candidate_source or uses_candidates)
+        and topk == 512 and 16 <= R <= 256 and R % 4 == 0
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2]
+        and SLC_KEY_TILE <= T_s <= 262272 and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M2 Max"
+    ):
+        scores = _m2_max_dense_scores(q, w, k_slab, vis)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m2_max_packed_q")
     elif (
         # PR #26 (wangruiping): opt-in Apple M4 Max 4-query shared-tile dense scorer.
         dense_mode == "auto" and os.environ.get("DEEPINFER_M4_MAX_DENSE") == "1"
