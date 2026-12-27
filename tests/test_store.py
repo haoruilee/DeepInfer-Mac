@@ -2,7 +2,7 @@
 
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -384,6 +384,35 @@ def test_layer_sweep_below_capacity(tmp_path, policy):
         assert hit == 0.0
     elif policy == "cycle":
         assert hit > 0.5, hit
+
+
+@pytest.mark.parametrize("foreign_keys", [1, 8])
+def test_evictable_preserves_pins_and_shared_writers(store, foreign_keys):
+    """Sparse and dense global queues must respect this slab's physical slots."""
+    s, _, _ = store
+    slab = s.slabs["L00"]
+    with s.lock:
+        for e in range(16):
+            slab.lru["L00", e] = slab.free.pop()
+        entries = list(slab.lru.items())
+        slots = list(slab.lru.values())
+        slab.pins = [{slots[0]}, {slots[1]}]
+        slab.busy[slots[2]] = 2
+        protect = {slots[3]}
+        writing, failed, cancelled, done = (Future() for _ in range(4))
+        s.inflight.update({("L00", e): future for e, future in
+                           enumerate((writing, writing, failed, cancelled, done), start=4)})
+        s.inflight.update({("other", e): writing for e in range(foreign_keys)})
+        failed.set_exception(OSError("read error"))
+        cancelled.cancel()
+        done.set_result(None)
+
+        # A failed or cancelled fill can be evicted, but neither member of
+        # an in-progress coalesced read may be reused before completion.
+        assert list(s._evictable(slab, protect)) == entries[6:]
+        writing.set_result(None)
+        assert list(s._evictable(slab, protect)) == entries[4:]
+        assert slab.pins == [{slots[0]}, {slots[1]}] and protect == {slots[3]}
 
 
 def test_group_eviction_preserves_order_and_protection_tiers(big_store):

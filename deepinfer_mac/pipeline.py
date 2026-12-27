@@ -204,7 +204,9 @@ class Stage:
         if self.pack_backend == "metal":
             arr = hidden if isinstance(hidden, mx.array) else mx.array(hidden)
             return pack_activation_mlx(arr)
-        return pack_activation(hidden)
+        # CPU packing runs on the writer after dequeue. Mesh.send consumes
+        # all iovecs synchronously, so there is no need to copy their bytes.
+        return pack_activation(hidden, compact=False)
 
     def _unpack_hidden(self, shape, blocks):
         if self.pack_backend == "numpy":
@@ -283,6 +285,7 @@ class Stage:
                 if self.pack_backend != "metal" and items[0][0] in ("h", "fg_h", "cohort_h"):
                     items = self._pack_items(items)
                 self.mesh.send(dst, items)
+                del items  # release the scratch views before blocking on the next frame
         except BaseException as exc:  # noqa: BLE001
             self._err.append(exc)
             self.inq.put([("stop",)])
