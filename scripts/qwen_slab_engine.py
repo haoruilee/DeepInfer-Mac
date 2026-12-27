@@ -569,7 +569,24 @@ def _moe_mix_kernel(ordered=False, residual=False):
         """, header=f"#define REORDER {int(ordered)}\n#define RESIDUAL {int(residual)}\n#pragma clang fp contract(off)\n")
 
 
-_EXPERT_VOTES = """
+def _vector_plan(plan) -> bool:
+    # Like the grouped FFN flag, set before the first mx.compile trace.
+    return plan is not None and _qwen_env_flag("DEEPINFER_QWEN_VECTOR_PLAN")
+
+
+_EXPERT_VOTES = r"""
+// Plans are fresh, tightly packed 4-tuples. Only leaders own outputs and
+// unused entries are padded with the pair count. Keep all 4 indices static
+// for the accumulator arrays, but never read or write through a sentinel.
+#if VECTOR_PLAN
+#define FOR_PLAN_ENTRY(i, ids, limit) \
+    _Pragma("clang loop unroll(full)") \
+    for (uint i = 0; i < FANOUT; ++i) if (ids[i] < (limit))
+#else
+#define FOR_PLAN_ENTRY(i, ids, limit) \
+    for (uint i = 0; i < FANOUT && ids[i] < (limit); ++i)
+#endif
+
 inline ulong expert_votes(const device uint* slots, uint expert, uint lane, uint pairs) {
     uint low = lane < pairs ? slots[lane] : ~0u;
     ulong lo = uint(simd_vote::vote_t(simd_ballot(low == expert)));
@@ -633,20 +650,24 @@ def _q4_decode_plan(slots):
         output_shapes=[(pairs, 4)], output_dtypes=[mx.uint32])[0]
 
 
-@lru_cache(maxsize=2)
-def _shared_gate_up_kernel(planned=False):
+@lru_cache(maxsize=3)
+def _shared_gate_up_kernel(planned=False, vector=False):
     """One physical expert owns all its routed rows, in original pair order."""
     return mx.fast.metal_kernel(
-        name=f"qwen_shared_gate_up_q4_{int(planned)}",
+        name=f"qwen_shared_gate_up_q4_{int(planned)}" + ("_vec" if vector else ""),
         input_names=["x", "slots", "packed", "scales", "biases", "silu"] + (["plan"] if planned else []),
         output_names=["activated"],
-        header=f"#define PLANNED {int(planned)}\n" + _EXPERT_VOTES,
+        header=f"#define PLANNED {int(planned)}\n#define VECTOR_PLAN {int(vector)}\n" + _EXPERT_VOTES,
         source="""
             uint pair = threadgroup_position_in_grid.y;
             uint lane = thread_position_in_threadgroup.x & 31;
             uint expert = slots[pair];
             #if PLANNED
+            #if VECTOR_PLAN
+            const uint4 recorded = reinterpret_cast<const device uint4*>(plan)[pair];
+            #else
             const device uint* recorded = plan + pair * 4;
+            #endif
             if (recorded[0] >= ROWS * 8) return;
             constexpr uint FANOUT = 4;
             #else
@@ -667,7 +688,7 @@ def _shared_gate_up_kernel(planned=False):
                     bias[j] = float(biases[row * (DIM / 64) + d / 64]);
                 }
                 #if PLANNED
-                for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
+                FOR_PLAN_ENTRY(i, recorded, ROWS * 8) {
                     uint r = recorded[i] / 8;
                 #else
                 ulong remaining = mask;
@@ -694,7 +715,7 @@ def _shared_gate_up_kernel(planned=False):
                 }
             }
             #if PLANNED
-            for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
+            FOR_PLAN_ENTRY(i, recorded, ROWS * 8) {
                 uint dest = recorded[i];
             #else
             for (uint i = 0; i < FANOUT && mask; ++i) {
@@ -721,10 +742,11 @@ def _silu_table():
 def _shared_gate_up(x, slots, projection, plan=None):
     rows, dim = x.shape[0], x.shape[-1]
     hidden = projection[0].shape[1] // 2
-    return _shared_gate_up_kernel(plan is not None)(
+    vector = _vector_plan(plan)
+    return _shared_gate_up_kernel(plan is not None, vector)(
         inputs=[x, slots, *projection[:3], _silu_table()] + ([] if plan is None else [plan]),
         template=[("ROWS", rows), ("DIM", dim), ("HIDDEN", hidden)],
-        grid=(hidden * 16, rows * 8, 1), threadgroup=(64, 1, 1),
+        grid=(hidden * 16, rows * 8, 1), threadgroup=(128 if vector and hidden % 8 == 0 else 64, 1, 1),
         output_shapes=[(rows, 8, 1, hidden)], output_dtypes=[mx.bfloat16])[0]
 
 
@@ -789,21 +811,26 @@ def _single_down_mix(act, slots, weights, projection, tile=4, *, residual=None):
         output_shapes=[(rows, dim)], output_dtypes=[mx.bfloat16])[0]
 
 
-@lru_cache(maxsize=3)
-def _shared_down_kernel(weighted, planned=False):
+@lru_cache(maxsize=6)
+def _shared_down_kernel(weighted, planned=False, vector=False):
     """Load each selected Q4 down tile once for every row that selected it."""
     return mx.fast.metal_kernel(
-        name=f"qwen_shared_down_{int(weighted)}_{int(planned)}",
+        name=f"qwen_shared_down_{int(weighted)}_{int(planned)}" + ("_vec" if vector else ""),
         input_names=(["act", "slots"] + (["weights"] if weighted else [])
                      + ["packed", "scales", "biases"] + (["plan"] if planned else [])),
         output_names=["partial"],
-        header=f"#define WEIGHTED {int(weighted)}\n#define PLANNED {int(planned)}\n" + _EXPERT_VOTES,
+        header=(f"#define WEIGHTED {int(weighted)}\n#define PLANNED {int(planned)}\n"
+                f"#define VECTOR_PLAN {int(vector)}\n" + _EXPERT_VOTES),
         source="""
             uint pair = threadgroup_position_in_grid.y;
             uint lane = thread_position_in_threadgroup.x & 31;
             uint slot = slots[pair];
             #if PLANNED
+            #if VECTOR_PLAN
+            const uint4 recorded = reinterpret_cast<const device uint4*>(plan)[pair];
+            #else
             const device uint* recorded = plan + pair * 4;
+            #endif
             if (recorded[0] >= ROWS * 8) return;
             constexpr uint FANOUT = 4;
             #else
@@ -824,7 +851,7 @@ def _shared_down_kernel(weighted, planned=False):
                     bias[j] = float(biases[group]);
                 }
                 #if PLANNED
-                for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
+                FOR_PLAN_ENTRY(i, recorded, ROWS * 8) {
                     uint offset = (recorded[i] * HIDDEN + d) / 4;
                 #else
                 ulong remaining = mask;
@@ -846,7 +873,7 @@ def _shared_down_kernel(weighted, planned=False):
                 }
             }
             #if PLANNED
-            for (uint i = 0; i < FANOUT && recorded[i] < ROWS * 8; ++i) {
+            FOR_PLAN_ENTRY(i, recorded, ROWS * 8) {
                 uint dest = recorded[i];
             #else
             for (uint i = 0; i < FANOUT && mask; ++i) {
@@ -884,11 +911,15 @@ def _ordered_route_sum_kernel():
 def _down_mix(act, slots, weights, projection, tile=8, plan=None, *, ordered=False):
     rows, hidden = act.shape[0], act.shape[-1]
     dim = projection[0].shape[1]
-    partial = _shared_down_kernel(weights is not None, plan is not None)(
+    # Wide (four-column) down projections were faster on the original
+    # plan walk in the 32-row M5 Max comparison. Keep that path intact.
+    vector = rows <= 16 and tile == 8 and _vector_plan(plan)
+    threads = 128 if vector and dim % (4 * tile) == 0 else 64
+    partial = _shared_down_kernel(weights is not None, plan is not None, vector)(
         inputs=([act, slots] + ([] if weights is None else [weights])
                 + list(projection[:3]) + ([] if plan is None else [plan])),
         template=[("HIDDEN", hidden), ("DIM", dim), ("TILE", tile), ("ROWS", rows)],
-        grid=(dim // tile * 32, rows * 8, 1), threadgroup=(64, 1, 1),
+        grid=(dim // tile * 32, rows * 8, 1), threadgroup=(threads, 1, 1),
         output_shapes=[(rows, 8, dim)], output_dtypes=[mx.bfloat16 if weights is None else mx.float32])[0]
     if weights is None:
         return partial
