@@ -3,6 +3,7 @@
 import json
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -413,6 +414,46 @@ def test_evictable_preserves_pins_and_shared_writers(store, foreign_keys):
         writing.set_result(None)
         assert list(s._evictable(slab, protect)) == entries[4:]
         assert slab.pins == [{slots[0]}, {slots[1]}] and protect == {slots[3]}
+
+
+def test_optional_admission_skips_unneeded_future_probes():
+    class CountingFuture(Future):
+        probes = 0
+
+        def done(self):
+            self.probes += 1
+            return super().done()
+
+    # Four slots available after reserving three request windows. Six free
+    # slots keep the test on the allocation path, independent of eviction.
+    s = object.__new__(ExpertStore)
+    slab = SimpleNamespace(slots=16, request_limit=4, free=list(range(10, 16)),
+                           lru={("L00", i): i for i in range(10)}, busy={})
+    shared = CountingFuture()
+    s.inflight = {("L00", i): shared for i in range(2)}
+    assert list(s._take_slots(slab, 2, True, set(), "L00")) == [15, 14]
+    assert shared.probes == 0
+
+
+def test_optional_admission_counts_only_active_local_slots_at_the_boundary():
+    # Three pending slots, including two members of one coalesced read.
+    # A completed read, a busy lease and a foreign entry must not reduce
+    # the one remaining admission. Account for it before resuming the generator.
+    s = object.__new__(ExpertStore)
+    slab = SimpleNamespace(slots=16, request_limit=4, free=list(range(10, 16)),
+                           lru={("L00", i): i for i in range(10)}, busy={4: 1})
+    shared, done = Future(), Future()
+    done.set_result(None)
+    s.inflight = {("L00", 0): shared, ("L00", 1): shared, ("L00", 2): Future(),
+                  ("L00", 3): done, ("L00", 4): Future(), ("L01", 0): Future()}
+    slots = s._take_slots(slab, 2, True, set(), "L00")
+    slot = next(slots)
+    assert slot == 15
+    slab.lru["L00", 10] = slot
+    s.inflight["L00", 10] = Future()
+    assert next(slots, None) is None
+    shared.set_result(None)
+    assert list(s._take_slots(slab, 1, True, set(), "L00")) == [14]
 
 
 def test_group_eviction_preserves_order_and_protection_tiers(big_store):
