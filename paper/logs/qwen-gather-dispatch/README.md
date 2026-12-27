@@ -76,6 +76,26 @@ by 0.30 and 0.32–0.51 s a step, and the run is 11 % slower at 0.6 GiB and 6 an
 times less GPU energy. Before the clock falls the windowed run is the faster one: at 4 GiB its second and third steps
 take 1.54–1.59 and 1.59–1.70 s against 1.73 and 1.77–1.78 s as is.
 
+**The M4 at 256 rows, counted** (December 28, after review; [m4-256/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gather-dispatch-data/paper/logs/qwen-gather-dispatch/m4-256/tables.md)).
+`tools/window_count.py` wraps `_gather_window` and counts what it returns; with `WINDOW_COUNT_TIME=1` every gathered
+copy is evaluated on its own before its launch. Greedy, 24 steps, mean of steps 12–23; a decode step is 98,304
+(row, expert) pairs.
+
+| cache GiB | launches per step: as is / view / gathered | distinct slots gathered per step | weight GB gathered per step | s in the gathers per step | pairs added by repeating | s per step: option unset | on |
+|---|---|---|---|---|---|---|---|
+| 0.6 | 0 / 6.8 / 214.2 | 3,121 | 8.28 | 0.41 | 0 | 3.69, 3.83 | 3.93, 4.09 |
+| 4 | 0 / 3.3 / 217.6 | 3,162 | 8.39 | 0.42 | 0 | 2.10, 2.11 | 2.32, 2.37 |
+
+No pair is repeated in steps 1–23; 27 are, in two launches before the end of step 0 (the prefill of the 16 prompts
+and the first step). Almost every launch takes the gathered
+branch: a step copies 8.3–8.4 GB of expert weights (2,654,208 B a slot over the three projections) in about 215
+gathers, and that takes 0.41–0.42 s, 20 GB/s. The step is 0.10–0.40 s longer with the option at 0.6 GiB and
+0.21–0.27 s longer at 4 GiB. So on this Mac the weight copy costs as much as the whole slowdown or more, and the
+batched kernel is not slower than the per-pair launches it replaces: at 4 GiB it gives back 0.15–0.21 s of the
+0.42 s. The runs with the gathers evaluated alone are not slower than the other runs with the option (3.92–4.09
+against 3.93–4.09 s at 0.6 GiB, 2.24–2.25 against 2.32–2.37 s at 4 GiB). The eight runs without that timing give
+62.6–65.2 against 66.8–69.4 tok/s at 0.6 GiB and 108.0–110.4 against 121.6–121.7 at 4 GiB.
+
 **The M4 alone with its GPU clock held** (December 27, [m4-clock/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gather-dispatch-data/paper/logs/qwen-gather-dispatch/m4-clock/tables.md)). PR #39's
 log shows that a second process which wakes on a performance core every 20 µs keeps the M4's GPU from being
 down-clocked. Beside such a process, at 0.6 GiB (second half of 24 steps):
@@ -85,8 +105,8 @@ down-clocked. Beside such a process, at 0.6 GiB (second half of 24 steps):
 | nothing beside the engine (one run each) | 68.1 | 64.9 | 951 → 467 | 3.5 → 1.3 |
 | beside the waking process (4 runs as is, 3 on) | 72.7–79.7 | 71.9–80.4 | 1371–1404 → 1022–1070 | 4.6–5.3 → 1.6–2.1 |
 
-With the clock held the option is level with the engine as is, at a third of the GPU power. So what the M4 alone
-loses with the option is the clock policy of #39 and not the kernel.
+With the clock held the option is level with the engine as is, at a third of the GPU power: the weight copy
+counted above is then not a net loss.
 
 **Two Macs** (M4 rank 0, M1 rank 1, table 5; 14 steps, mean ± sd over n runs), committed file on both. `net` is stage
 time minus read wait. The option-on cells are one interleaved session; the as-is cells pool its three runs with the
@@ -116,6 +136,27 @@ PR #39's logs read 126.6 ± 8.4 (n = 5) and 186.8 ± 5.0 (n = 4) for the two as-
 agree on all 10 tokens. With the option the 17 M1 runs at 0.15, 0.3, 0.6, 2 and 4 GiB give one output, and the M4's runs at
 0.6, 2 and 4 GiB give one. The two Macs do not give each other's tokens in either mode (79–86 % equal), although each `gather_qmm` kernel gives the same bits on
 both for a fixed input (`checks/kernel_outputs.m1_vs_m4.json`): that difference comes from other operators.
+
+**Against the unmodified engine at the same budget** (table 4; the 24-step rows are `m4-256/`). The option's tokens
+are not the as-is tokens of the same `--cache-gb`: launches that went out per pair are batched, and the two kernels
+round differently.
+
+| | cache GiB | steps | tokens equal %, as is vs on | prompts with every token equal, of 16 | first step that differs |
+|---|---|---|---|---|---|
+| M1 | 0.3 | 10 | 82.50 | 10 | 1 |
+| M1 | 0.6 | 10 | 80.00 | 10 | 1 |
+| M1 | 2 | 10 | 88.12 | 12 | 1 |
+| M1 | 4 | 10 | 88.12 | 12 | 1 |
+| M4 | 0.6 | 10 | 73.75 | 8 | 0 |
+| M4 | 2 | 10 | 79.38 | 10 | 1 |
+| M4 | 4 | 10 | 79.38 | 10 | 1 |
+| M4 | 0.6 | 24 | 59.11 | 7 | 0 |
+| M4 | 4 | 24 | 63.02 | 6 | 1 |
+
+For scale, the unmodified engine against itself at another cache size: 80.00 % (9 prompts) between 0.3 and 0.6 GiB
+and 88.75 % (12) between 0.6 and 2 GiB on the M1; 83.12 % (12) between 0.6 and 4 GiB on the M4 at 10 steps and
+77.60 % (9) at 24. With the option every pair of cache sizes is 100 %. The first difference is at step 0 or 1 and a
+prompt that has diverged stays diverged, so the percentage falls with the length of the run.
 
 **DeepSeek** (no engine change here). `MoE._experts_into` gives a prefill group one
 sorted launch over `slab.proj(...)`, the whole slab, once it has 32 rows per expert. With 384 experts, top-6 and
