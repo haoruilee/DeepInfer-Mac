@@ -1788,7 +1788,7 @@ class QwenSlabModel:
                 self.layers[i].attn.k_norm,
             )
         # A streamed layer waits for Metal before it can pick expert rows; see deepinfer_mac/cpu_warm.py.
-        self.keep_warm = cpu_warm.from_env(self.root / "experts" / f"L{hi - 1:02d}.bin")
+        self.keep_warm = cpu_warm.from_env()
         for layer in self.layers.values():
             layer.keep_warm = self.keep_warm
 

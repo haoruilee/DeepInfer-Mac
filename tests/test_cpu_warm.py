@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from deepinfer_mac.cpu_warm import KeepWarm, from_env
+from experiments.keep_warm_variants import ReadWarm, SpinWarm
 
 
 class Slow:
@@ -32,14 +33,71 @@ def cpu_seconds(action):
     return time.process_time() - start, result
 
 
-def test_no_thread_until_first_use(expert_file):
-    warm = KeepWarm(expert_file)
+def test_no_thread_until_first_use():
+    warm = KeepWarm()
     assert not warm.alive()
     warm.close()
 
 
-def test_reads_only_while_the_caller_waits(expert_file):
-    warm = KeepWarm(expert_file)
+def test_ticks_only_while_the_caller_waits():
+    warm = KeepWarm()
+    try:
+        used, out = cpu_seconds(lambda: warm.array(Slow(0.3)))
+        assert out.tolist() == [0, 1, 2]
+        first = warm.ticks
+        assert first > 100  # woke again and again while the caller slept
+        assert used < 0.15  # and did no work in between
+        time.sleep(0.2)
+        assert warm.ticks <= first + 1  # parked between calls
+        warm.array(Slow(0.2))
+        assert warm.ticks > first + 100  # wakes again
+    finally:
+        warm.close()
+    assert not warm.alive()
+
+
+def test_parks_when_the_conversion_raises():
+    class Broken:
+        def __array__(self, dtype=None, copy=None):
+            raise RuntimeError("metal")
+
+    warm = KeepWarm()
+    try:
+        with pytest.raises(RuntimeError):
+            warm.array(Broken())
+        time.sleep(0.05)
+        seen = warm.ticks
+        time.sleep(0.2)
+        assert warm.ticks == seen
+    finally:
+        warm.close()
+
+
+def test_array_after_close_is_plain_numpy():
+    warm = KeepWarm()
+    warm.array(Slow(0.01))
+    warm.close()  # joins the helper, so nothing is in flight after this
+    seen = warm.ticks
+    assert warm.array(Slow(0.1)).tolist() == [0, 1, 2]
+    assert warm.ticks == seen
+    assert not warm.alive()
+
+
+def test_the_option_starts_the_sleeping_helper_and_nothing_else(monkeypatch):
+    monkeypatch.delenv("DEEPINFER_KEEP_WARM", raising=False)
+    assert from_env() is None
+    for off in ("0", "", "false", "read", "spin"):  # the diagnostic variants cannot be selected here
+        monkeypatch.setenv("DEEPINFER_KEEP_WARM", off)
+        assert from_env() is None
+    for on in ("1", "true", "tick"):
+        monkeypatch.setenv("DEEPINFER_KEEP_WARM", on)
+        warm = from_env()
+        assert type(warm) is KeepWarm
+        warm.close()
+
+
+def test_diagnostic_reader_reads_only_while_the_caller_waits(expert_file):
+    warm = ReadWarm(expert_file)
     try:
         out = warm.array(Slow(0.2))
         assert out.tolist() == [0, 1, 2]
@@ -52,80 +110,43 @@ def test_reads_only_while_the_caller_waits(expert_file):
         assert warm.reads > first + 10  # wakes again
     finally:
         warm.close()
-    assert not warm.alive()
+    assert not warm.alive() and warm.ticks == 0
 
 
-def test_spins_only_while_the_caller_waits():
-    warm = KeepWarm()
+def test_diagnostic_spinner_spins_only_while_the_caller_waits():
+    warm = SpinWarm()
     try:
         used, out = cpu_seconds(lambda: warm.array(Slow(0.3)))
         assert out.tolist() == [0, 1, 2]
         assert used > 0.15  # one core busy while the caller slept
         used, _ = cpu_seconds(lambda: time.sleep(0.2))
         assert used < 0.05  # parked between calls
-        assert warm.reads == 0
     finally:
         warm.close()
-    assert not warm.alive()
+    assert not warm.alive() and warm.ticks == 0
 
 
-def test_ticks_only_while_the_caller_waits():
-    warm = KeepWarm(tick=True)
-    try:
-        used, out = cpu_seconds(lambda: warm.array(Slow(0.3)))
-        assert out.tolist() == [0, 1, 2]
-        first = warm.ticks
-        assert first > 100  # woke again and again while the caller slept
-        assert used < 0.15  # and did no work in between
-        time.sleep(0.2)
-        assert warm.ticks <= first + 1  # parked between calls
-        assert warm.reads == 0
-    finally:
-        warm.close()
-    assert not warm.alive()
+def test_diagnostic_variants_replace_the_helper_of_a_model_built_afterwards(monkeypatch, expert_file):
+    """`install` wraps the model constructor; the engine itself never builds a reader or a spinner."""
+    import sys
+    import types
 
+    from experiments import keep_warm_variants
 
-def test_parks_when_the_conversion_raises(expert_file):
-    class Broken:
-        def __array__(self, dtype=None, copy=None):
-            raise RuntimeError("metal")
+    class Layer:
+        keep_warm = None
 
-    warm = KeepWarm(expert_file)
-    try:
-        with pytest.raises(RuntimeError):
-            warm.array(Broken())
-        time.sleep(0.05)
-        seen = warm.reads
-        time.sleep(0.2)
-        assert warm.reads == seen
-    finally:
-        warm.close()
+    class Model:
+        def __init__(self, helper):
+            self.root, self.layers, self.keep_warm = expert_file.parent.parent, {0: Layer(), 1: Layer()}, helper
 
-
-def test_array_after_close_is_plain_numpy(expert_file):
-    warm = KeepWarm(expert_file)
-    warm.array(Slow(0.01))
-    warm.close()  # joins the helper, so no read is in flight after this
-    seen = warm.reads
-    assert warm.array(Slow(0.1)).tolist() == [0, 1, 2]
-    assert warm.reads == seen
-    assert not warm.alive()
-
-
-def test_from_env_is_opt_in(monkeypatch, expert_file):
-    monkeypatch.delenv("DEEPINFER_KEEP_WARM", raising=False)
-    assert from_env(expert_file) is None
-    monkeypatch.setenv("DEEPINFER_KEEP_WARM", "0")
-    assert from_env(expert_file) is None
-    monkeypatch.setenv("DEEPINFER_KEEP_WARM", "1")
-    warm = from_env(expert_file)
-    assert isinstance(warm, KeepWarm) and warm.read_from == expert_file
-    warm.close()
-    monkeypatch.setenv("DEEPINFER_KEEP_WARM", "spin")
-    warm = from_env(expert_file)
-    assert isinstance(warm, KeepWarm) and warm.read_from is None
-    warm.close()
-    monkeypatch.setenv("DEEPINFER_KEEP_WARM", "tick")
-    warm = from_env(expert_file)
-    assert isinstance(warm, KeepWarm) and warm.tick and warm.read_from is None
-    warm.close()
+    (expert_file.parent.parent / "experts").mkdir(exist_ok=True)
+    (expert_file.parent.parent / "experts" / "L01.bin").write_bytes(bytes(1 << 16))
+    monkeypatch.setitem(sys.modules, "qwen_slab_engine", types.SimpleNamespace(QwenSlabModel=Model))
+    keep_warm_variants.install("read")
+    shipped = KeepWarm()
+    model = Model(shipped)
+    assert isinstance(model.keep_warm, ReadWarm) and model.keep_warm.read_from.name == "L01.bin"
+    assert all(layer.keep_warm is model.keep_warm for layer in model.layers.values())
+    assert shipped._closed  # the helper the option built is shut down, not left beside the variant
+    model.keep_warm.close()

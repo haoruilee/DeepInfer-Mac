@@ -8,40 +8,30 @@ expert cache hides this, because the read-ahead threads keep waking a performanc
 large enough to remove most reads exposes it, and decode stops improving with cache size.
 
 `KeepWarm.array` is `np.array` with a helper thread active for exactly as long as the caller is
-blocked. All the helper has to do is wake on a performance core more often than that:
-
-- `tick` sleeps 20 us at a time and does nothing else;
-- `read` reads 16 KiB blocks of a file with `F_NOCACHE`;
-- `spin` does throwaway arithmetic with the GIL released and costs up to one busy core.
+blocked. The helper sleeps 20 us at a time and does nothing else: no I/O and no arithmetic. All it
+has to do is wake on a performance core more often than the performance cores may sit idle.
 
 A helper on the efficiency cores does not hold the clock up, and neither does raising the compute
 thread's QoS class. `scripts/bench_cpu_idle_gap.py` measures the idle time a Mac tolerates, without
-a model.
+a model. The helpers that read from the SSD or spin instead of sleeping, which separated this cause
+from I/O, are in `experiments/keep_warm_variants.py`; the option cannot select them.
 
-Opt-in: `DEEPINFER_KEEP_WARM=tick`, `DEEPINFER_KEEP_WARM=1` (read) or `DEEPINFER_KEEP_WARM=spin`.
+Opt-in: `DEEPINFER_KEEP_WARM=1`.
 """
 
 from __future__ import annotations
 
-import fcntl
-import hashlib
-import mmap
 import os
 import threading
 import time
-from pathlib import Path
 
 import numpy as np
 
-READ_BYTES = 16 << 10
 TICK_SECONDS = 20e-6
 
 
 class KeepWarm:
-    def __init__(self, read_from: Path | None = None, tick: bool = False):
-        self.read_from = None if tick else read_from  # None: spin, or with `tick` only sleep and wake
-        self.tick = tick
-        self.reads = 0
+    def __init__(self):
         self.ticks = 0
         self._busy = threading.Event()
         self._thread: threading.Thread | None = None
@@ -69,37 +59,19 @@ class KeepWarm:
         if self._thread is not None:
             self._thread.join()
 
+    def _wake(self) -> None:
+        time.sleep(TICK_SECONDS)  # a timer wake on a performance core; no I/O, no arithmetic
+        self.ticks += 1
+
     def _run(self) -> None:
-        fd = None
-        if self.read_from is not None:
-            fd = os.open(self.read_from, os.O_RDONLY)
-            fcntl.fcntl(fd, fcntl.F_NOCACHE, 1)
-            last, buffer, offset = os.fstat(fd).st_size - READ_BYTES, mmap.mmap(-1, READ_BYTES), 0
-        try:
-            while True:
-                self._busy.wait()
-                while self._busy.is_set():
-                    if self._closed:
-                        return
-                    if self.tick:
-                        time.sleep(TICK_SECONDS)  # a timer wake on a performance core; no I/O, no arithmetic
-                        self.ticks += 1
-                        continue
-                    if fd is None:
-                        hashlib.pbkdf2_hmac("sha256", b"k", b"s", 400)  # about 0.1 ms, releases the GIL
-                        continue
-                    os.preadv(fd, [buffer], offset)  # releases the GIL
-                    self.reads += 1
-                    offset = offset + READ_BYTES if offset + READ_BYTES <= last else 0
-        finally:
-            if fd is not None:
-                os.close(fd)
+        while True:
+            self._busy.wait()
+            while self._busy.is_set():
+                if self._closed:
+                    return
+                self._wake()
 
 
-def from_env(read_from: Path) -> KeepWarm | None:
+def from_env() -> KeepWarm | None:
     mode = os.environ.get("DEEPINFER_KEEP_WARM", "").strip().lower()
-    if mode in ("1", "true", "yes", "on", "read"):
-        return KeepWarm(read_from)
-    if mode == "tick":
-        return KeepWarm(tick=True)
-    return KeepWarm() if mode == "spin" else None
+    return KeepWarm() if mode in ("1", "true", "yes", "on", "tick") else None

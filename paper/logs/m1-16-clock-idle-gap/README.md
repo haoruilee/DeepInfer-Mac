@@ -2,7 +2,7 @@
 
 MacBook Pro M1 (MacBookPro17,1), 16 GiB, macOS 15.6.1, MLX 0.33.0, commit `cfabcb3` plus the keep-warm
 patch, Qwen3-30B-A3B slab (48 layers × 128 experts), AC power and lid open in every run.
-December 25 to 27, 2026. One base M1; the model-free check and the engine A/B were also run on a base M4.
+December 25 to 28, 2026. One base M1; the model-free check and the engine A/B were also run on a base M4.
 DeepSeek-V4.1-Flash is measured on its real weights (section "DeepSeek-V4.1-Flash on the real weights").
 The tables (`tables.md`), the raw JSONL and the probes and scripts cited below are on the fork branch [`keep-warm-data`](https://github.com/kangtegong/DeepInfer-Mac/tree/keep-warm-data/paper/logs/m1-16-clock-idle-gap).
 
@@ -26,7 +26,7 @@ is no such rule. The clock follows how long the performance (P) cores are left i
    engine's read-ahead threads wake a P core during the waits. With read-ahead off the 4 GiB clock is
    1.46 GHz, although the compute thread then reads more experts on demand (82 per token against 53).
    Decode stopped improving between 4 and 9 GiB because the larger cache took those wakes away.
-4. **The remedy needs no I/O.** `DEEPINFER_KEEP_WARM=tick` runs the sleeping helper for exactly as long as
+4. **The remedy needs no I/O.** `DEEPINFER_KEEP_WARM=1` runs the sleeping helper for exactly as long as
    the compute thread is blocked on Metal. With sleeps of 20 µs it is as fast as the
    reader of `m1-16-keep-warm` and reads nothing: with the shipped driver decode goes from 7.59 to 12.12 tok/s
    at 9 GiB (+60%, reader 12.13) and from 7.31 to 7.80 at 4 GiB (+7%, reader 7.68), with identical token IDs.
@@ -241,14 +241,18 @@ streamed decode therefore also measures how often that policy wakes a P core.
 
 ## The option
 
-`DEEPINFER_KEEP_WARM=tick` is the sleeping helper. `DEEPINFER_KEEP_WARM=1` is the reader of
-`m1-16-keep-warm`. The shipped driver, four prompts × 64 tokens per command, each arm twice in mirrored
+`DEEPINFER_KEEP_WARM=1` starts the sleeping helper and nothing else. The reading helper of `m1-16-keep-warm` and
+the spinning one are diagnostic variants in `experiments/keep_warm_variants.py`, which installs one into the driver
+it runs; no value of the option selects them (changed on December 28 after review: until then `tick` named the
+sleeping helper and `1` the reader, which is how the runs below were launched; `tick` is still accepted, and in the
+tables below `tick` is the sleeping helper and `read` the reading one). The shipped driver, four prompts × 64 tokens per command, each arm twice in mirrored
 order, launched over ssh (`engine/final`):
 
     python experiments/qwen_ssd_decode_ab.py "$SLAB" --cache 9
-    DEEPINFER_KEEP_WARM=tick python experiments/qwen_ssd_decode_ab.py "$SLAB" --cache 9
+    DEEPINFER_KEEP_WARM=1 python experiments/qwen_ssd_decode_ab.py "$SLAB" --cache 9
+    python experiments/keep_warm_variants.py read experiments/qwen_ssd_decode_ab.py "$SLAB" --cache 9   # diagnostic
 
-| cache GiB | decode tok/s: unset | `DEEPINFER_KEEP_WARM=tick` | `DEEPINFER_KEEP_WARM=1` | requests per arm |
+| cache GiB | decode tok/s: unset | the option (sleeping helper) | reading helper (diagnostic) | requests per arm |
 |---:|---:|---:|---:|---:|
 | 4 | 7.31 | 7.80 (+7%) | 7.68 (+5%) | 8 |
 | 9 | 7.59 | 12.12 (+60%) | 12.13 (+60%) | 8 |
@@ -272,7 +276,7 @@ sleeps of 50, 20 and 5 µs wake every 78, 32 and 10 µs.
 | tick, sleeps of 50 µs (wakes every 78 µs) | 8 | 11.75 (10.30–13.07) | +51% |
 | tick, sleeps of 20 µs (every 32 µs) | 8 | 11.99 (10.47–13.20) | +54% |
 | tick, sleeps of 5 µs (every 10 µs) | 8 | 12.03 (10.38–13.21) | +54% |
-| `DEEPINFER_KEEP_WARM=1`, 16 KiB reads (every 57 µs) | 8 | 11.95 (10.43–13.24) | +53% |
+| reading helper (diagnostic), 16 KiB reads (every 57 µs) | 8 | 11.95 (10.43–13.24) | +53% |
 
 distinct output token sequences per prompt: {'code': 1, 'explain': 1, 'story': 1, 'zh': 1}
 
@@ -283,7 +287,7 @@ first tick-5 command.
 
 The first session with the shipped driver, when the helper still slept 50 µs (`engine/repro`):
 
-| cache GiB | decode tok/s: unset | `DEEPINFER_KEEP_WARM=tick` | `DEEPINFER_KEEP_WARM=1` | requests per arm |
+| cache GiB | decode tok/s: unset | the option (sleeping helper) | reading helper (diagnostic) | requests per arm |
 |---:|---:|---:|---:|---:|
 | 4 | 7.17 | 7.97 (+11%) | 7.99 (+11%) | 8 |
 | 9 | 6.97 | 11.78 (+69%) | 12.60 (+81%) | 8 |
@@ -292,26 +296,45 @@ distinct output token sequences per prompt: {'code': 1, 'explain': 1, 'story': 1
 
 ### What the helper costs in power
 
-Two passes in mirrored order at a 9 GiB cache (unset, `tick`, `read`, then `read`, `tick`, unset), 300 s per
-arm after a fill round of the six prompts, 256 tokens per request, board power from the PMU's one-minute
-means (`power/`). macOS media analysis and Spotlight indexing ran on this Mac throughout: 0.6 to 1.0 cores at
-the arm boundaries of pass 1, and 1.6 cores between the `tick` and unset arms of pass 2.
+`DEEPINFER_KEEP_WARM=1` against unset, December 28 (`power-1228/`). One fresh process per arm at a 9 GiB cache: a
+fill round of the six prompts, then 300 s timed, 256 tokens per request, board power from the PMU's one-minute
+means. Two passes in the two orders (unset then the option, the option then unset), with 180 s of rest before
+every arm.
+
+| | decode tok/s, pass 1 / 2 | board W, pass 1 / 2 | J per token, pass 1 / 2 | both passes: decode tok/s | board W | J per token |
+|---|---|---|---|---:|---:|---:|
+| unset | 7.46 / 7.52 | 6.8 / 6.5 | 0.95 / 0.89 | 7.49 | 6.65 | 0.92 |
+| `DEEPINFER_KEEP_WARM=1` | 12.51 / 12.42 | 10.8 / 10.9 | 0.91 / 0.93 | 12.47 (+66%) | 10.84 (+63%) | 0.92 (0%) |
+
+The conditions of the four arms, in the order they ran:
+
+| pass | arm | timed s | tokens | board W in the 180 s before | chassis °C, start → end | thermal state | compute thread GHz | macOS media analysis, % of one core |
+|---|---|---:|---:|---|---|---|---:|---:|
+| 1 | unset | 321 | 2,304 | 2.8, 2.8 | 25.9 → 26.5 | Nominal | 1.27 | 92 |
+| 1 | the option | 303 | 3,584 | 2.9, 2.7 | 26.6 → 28.0 | Nominal | 3.09 | 85 |
+| 2 | the option | 305 | 3,584 | 2.9, 2.8 | 27.9 → 29.1 | Nominal | 3.09 | 83 |
+| 2 | unset | 317 | 2,304 | 2.8, 2.8 | 28.6 → 28.6 | Nominal | 1.27 | 80 |
+
+70 requests, one token sequence per prompt across the four arms, and swap did not grow. The helper draws 4.2 W
+more at the board and decodes 66% faster, so a token costs the same energy, 0.92 J with and without it: the
+option is the lower one in pass 1 (0.91 against 0.95) and the higher one in pass 2 (0.93 against 0.89). The timed
+phase ends with the request in flight, which is why its length differs between arms. The process is busy on 0.37
+cores with the helper against 0.62 without it: at 3.1 GHz the same work takes fewer CPU-seconds than at 1.27 GHz.
+macOS media analysis ran throughout, at 0.8 to 0.9 of a core in every arm.
+
+An earlier run with the reading helper as a third arm (December 27, `power/`): unset, `tick`, `read`, then
+`read`, `tick`, unset, without rests between the arms, and with macOS media analysis and Spotlight at 0.6 to
+1.0 cores at the arm boundaries of pass 1 and 1.6 cores between the `tick` and unset arms of pass 2.
 
 | helper | decode tok/s, pass 1 / 2 | board W, pass 1 / 2 | J per token, pass 1 / 2 | both passes: decode tok/s | board W | J per token |
 |---|---|---|---|---:|---:|---:|
 | unset | 7.45 / 8.24 | 6.4 / 8.6 | 0.89 / 1.08 | 7.84 | 7.5 | 0.99 |
-| `DEEPINFER_KEEP_WARM=tick` | 12.57 / 12.09 | 10.9 / 12.5 | 0.91 / 1.09 | 12.33 (+57%) | 11.7 | 1.00 (+1%) |
-| `DEEPINFER_KEEP_WARM=1` (reads) | 12.51 / 12.52 | 13.7 / 12.8 | 1.16 / 1.08 | 12.51 (+60%) | 13.2 | 1.12 (+13%) |
+| the option (sleeping helper) | 12.57 / 12.09 | 10.9 / 12.5 | 0.91 / 1.09 | 12.33 (+57%) | 11.7 | 1.00 (+1%) |
+| reading helper (diagnostic) | 12.51 / 12.52 | 13.7 / 12.8 | 1.16 / 1.08 | 12.51 (+60%) | 13.2 | 1.12 (+13%) |
 
-111 requests, one token sequence per prompt across every arm and pass; the idle board drew 2.8 and 2.9 W before the
-passes; swap did not grow.
-
-The sleeping helper draws 4.2 W more board power than no helper and decodes 57% faster, so a token costs the
-same energy: 0.91 against 0.89 J in pass 1 and 1.09 against 1.08 J in pass 2. The reading helper reaches the
-same speed for 1.5 W more. The process is busy on 0.37 cores with `tick` against 0.63 without it: at 3.0–3.1 GHz
-the same work takes fewer CPU-seconds than at 1.25–1.28 GHz. An earlier pair of runs with the reading helper alone
-gave 7% more energy per token at 9 GiB and 11% more at 4 GiB (`m1-16gb-keep-warm-power-e7f636a` and
-`-4gib-`).
+111 requests, one token sequence per prompt across every arm and pass. The reading helper reaches the same speed
+for 1.5 W more than the sleeping one. An earlier pair of runs with the reading helper alone gave 7% more energy
+per token at 9 GiB and 11% more at 4 GiB (`m1-16gb-keep-warm-power-e7f636a` and `-4gib-`).
 
 ### The engine on a base M4
 
@@ -319,7 +342,7 @@ The M4 of the model-free check above (MacBook Pro, 4P+6E, 24 GB, macOS 15.7.9, A
 the keyboard, 2.1 to 2.2 GB of swap in use and not growing. The shipped driver, the two commands of "The option"
 and the reader, each arm twice in mirrored order (`engine/m4`):
 
-| cache GiB | decode tok/s: unset | `DEEPINFER_KEEP_WARM=tick` | `DEEPINFER_KEEP_WARM=1` | requests per arm |
+| cache GiB | decode tok/s: unset | the option (sleeping helper) | reading helper (diagnostic) | requests per arm |
 |---:|---:|---:|---:|---:|
 | 4 | 7.19 | 7.76 (+8%) | 7.81 (+9%) | 8 |
 | 9 | 17.39 | 17.63 (+1%) | 17.73 (+2%) | 8 |
@@ -332,9 +355,9 @@ after a fill round of the six prompts, two passes in mirrored order (`engine/m4-
 | cache GiB | helper | requests | decode tok/s, pass 1 / 2 | compute thread on P cores, GHz, pass 1 / 2 | its CPU per token, ms | process busy cores | P-cluster W |
 |---:|---|---:|---|---|---:|---:|---:|
 | 9 | unset | 16 | 17.94 / 18.07 | 3.86 / 3.86 | 18.1 | 0.38 | 2.0 |
-| 9 | `DEEPINFER_KEEP_WARM=tick` | 16 | 18.39 / 18.47 (+2%) | 3.96 / 3.97 | 18.0 | 0.44 | 2.9 |
+| 9 | the option (sleeping helper) | 16 | 18.39 / 18.47 (+2%) | 3.96 / 3.97 | 18.0 | 0.44 | 2.9 |
 | 4 | unset | 11 | 6.30 / 6.62 | 3.48 / 3.35 | 30.7 | 0.26 | 1.2 |
-| 4 | `DEEPINFER_KEEP_WARM=tick` | 12 | 7.70 / 7.54 (+18%) | 4.03 / 4.01 | 25.9 | 0.28 | 2.4 |
+| 4 | the option (sleeping helper) | 12 | 7.70 / 7.54 (+18%) | 4.03 / 4.01 | 25.9 | 0.28 | 2.4 |
 
 One token sequence per prompt at each cache size; the compute thread spent none of its CPU time on E cores.
 
@@ -373,7 +396,7 @@ of the M4.
 December 27 ([deepseek/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/keep-warm-data/paper/logs/m1-16-clock-idle-gap/deepseek/tables.md)). Layers 0–2 of the converted checkpoint on
 this M1, engine at `cfabcb3` and not changed: `ds_layers.py` builds the layers as `scripts/real_check.py`
 does and routes the model module's `np.array`, the one host sync per layer, through
-`KeepWarm(tick=True).array` of this PR. Batch-1 decode of one fixed text after a 22-token prompt, several
+`KeepWarm().array` of this PR. Batch-1 decode of one fixed text after a 22-token prompt, several
 passes in a row, two runs per row in mirrored order.
 
 | what decode reads from the SSD | helper | ms per token | compute thread, CPU ms per token on P / E cores | GHz on P cores | median wait for Metal, ms |
@@ -531,6 +554,8 @@ On the data branch, not in this PR:
                        (its four `kw_power ... exit 1` lines at 03:27 are a wrong import path, rerun from 03:29)
     engine/m4-clock/   kw_power.py on the base M4, 60 s per arm, unset / tick at 9 and 4 GiB, two passes; SoC traces
     power/             kw_power.py, 300 s per arm, unset / tick / read at 9 GiB, two passes; telemetry, tables, tools
+    power-1228/        kw_power.py, 300 s per arm, unset / the option at 9 GiB, both orders, 180 s of rest before
+                       every arm; telemetry, 15-second samples of the other processes, tables, tools
     microburst/        microburst_cpu_gpu.py, three processes
     deepseek/          DeepSeek-V4.1-Flash, real weights: decode on layers 0–2 (M1) and 0–9 (M4) with and without the helper;
                        ds_layers.py, the chain scripts, SoC traces, tables.py and its output tables.md
