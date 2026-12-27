@@ -641,8 +641,11 @@ class RollingBatch:
             default_limit = min(self.streamed_prefill_limit, max(512, 32 * full_width))
         elif width == 1 and not mixed and backend.kv_bits == 8:
             # A lone prompt has no decode row to keep responsive, and every
-            # streamed chunk is one more sweep over the expert weights.
-            default_limit = self.streamed_prefill_limit
+            # streamed chunk is one more sweep over the expert weights. A
+            # request that arrives meanwhile waits for the chunk in flight, so
+            # the choice stays within the 2,048 tokens that were measured,
+            # however far --compact-rows raises the wave limit.
+            default_limit = min(2048, self.streamed_prefill_limit)
         else:
             default_limit = 256
         limit = backend.prefill_chunk or default_limit

@@ -21,7 +21,7 @@ All rows copy the 16 numbers correctly. Zero swap growth through 16.9K tokens; a
 
 ## This branch with no flag
 
-`RollingBatch.prefill_streamed` now uses the wide-wave limit (2,048) when one prompt is pending, nothing is decoding and the KV is Q8. Runs alternated in one session at 8.3K tokens: no flag, `--prefill-chunk 256`, `--prefill-chunk 256`, no flag. The no-flag rows match the explicit 2,048 row above (25.2 GB read, 6.45 GiB peak).
+`RollingBatch.prefill_streamed` now cuts 2,048-token chunks when one prompt is pending, nothing is decoding and the KV is Q8. The choice is `min(2048, streamed_prefill_limit)`: `--compact-rows` raises that limit to 32 × rows for wide waves (16,384 at 512 rows), and the lone-prompt chunk does not follow it. An explicit `--prefill-chunk` is used as given. Runs alternated in one session at 8.3K tokens: no flag, `--prefill-chunk 256`, `--prefill-chunk 256`, no flag. The no-flag rows match the explicit 2,048 row above (25.2 GB read, 6.45 GiB peak).
 
 | prompt tokens | `--prefill-chunk` | first token s | SSD read in prefill GB | prefill peak MLX GiB | decode tok/s | swap growth MB | copy correct |
 |---:|---|---:|---:|---:|---:|---:|---|
@@ -74,5 +74,5 @@ On the fork branch [`q8-prefill-chunk-data`](https://github.com/kangtegong/DeepI
 - One machine and one task.
 - The explicit rows ran once each; the no-flag comparison ran twice per arm.
 - Only Q8 is changed. BF16 through the server's worker is measured above at one prompt length and left as it is.
-- A request that arrives while a lone prompt is prefilling waits for the chunk in flight, and a 2,048-token chunk takes longer than a 256-token one: on average 43 s against 7.5 s at 34.8K tokens (first-token time divided by the number of chunks).
+- A request that arrives while a lone prompt is prefilling waits for the chunk in flight, and a 2,048-token chunk takes longer than a 256-token one: on average 43 s against 7.5 s at 34.8K tokens (first-token time divided by the number of chunks). The automatic choice stays at the 2,048 tokens measured here for that reason.
 - macOS's `mediaanalysisd` was running in the background during all of these runs, using about 0.9 of a core at background priority.
