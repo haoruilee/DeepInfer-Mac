@@ -189,3 +189,64 @@ def test_paged_q8_shared_document_and_http_service(tmp_path):
 
     asyncio.run(serve_once())
 
+
+@pytest.mark.parametrize("dim,repeats,simds,borrowed,positions", [
+    (128, 8, 4, 0, [0, 1, 3, 4, 6, 7, 8, 15, 62, 63, 64, 65, 134, 255]),
+    (128, 8, 8, 0, [3, 7, 8, 9, 15, 16, 17, 63, 64, 255, 256, 1027]),
+    (128, 8, 4, 2, [128, 129, 133, 191, 192, 8192]),
+    (128, 4, 8, 1, [64, 70, 137, 192, 1094]),
+    (128, 2, 4, 0, [0, 257, 323]),
+    (128, 5, 4, 1, [68, 127, 511]),
+    (64, 8, 4, 0, [0, 70, 263]),
+])
+def test_paired_q8_reads(monkeypatch, dim, repeats, simds, borrowed, positions):
+    """Check raw partials and LSE as well as the rounded final output."""
+    from deepinfer_mac import paged_attention as pa
+
+    mx.random.seed(809)
+    rows, kv = len(positions), 2
+    private = max(positions) // PAGE + 1 - borrowed
+    ids = np.random.default_rng(809).permutation(rows * private).reshape(rows, private)
+    prefix = None
+    if borrowed:
+        shared = np.tile(-2 - np.arange(borrowed)[::-1], (rows, 1))
+        ids = np.concatenate([shared, ids], axis=1)
+        # The true stride includes the unused suffix of this head.
+        prefix = quantize_pair(*(rand(1, kv, borrowed * PAGE + 11, dim) for _ in range(2)))
+    table = mx.array(ids, mx.int32)
+    q = rand(rows, repeats * kv, 1, dim)
+    k, v = (rand(rows, kv, 1, dim) for _ in range(2))
+    pool = quantize_pair(*(rand(1, kv, rows * private * PAGE, dim) for _ in range(2)))
+    pool = [mx.contiguous(x[0].transpose(1, 0, 2)) for x in pool]
+    calls = []
+
+    def observe(factory):
+        def get(use_prefix):
+            def run(**kwargs):
+                result = factory(use_prefix)(**kwargs)
+                calls.append((factory.__name__, *result))
+                return result
+            return run
+        return get
+
+    for name in ("_paged_q8_attention", "_paired_q8_attention"):
+        monkeypatch.setattr(pa, name, observe(getattr(pa, name)))
+
+    def decode():
+        cursor = PageCursor(positions, table, simds_override=simds)
+        out = cursor.attend(q, k, v, mx.array(pool[0]), mx.array(pool[1]), prefix)
+        mx.eval(out)
+        return out
+
+    monkeypatch.delenv("DEEPINFER_Q8_PAIR_READS", raising=False)
+    expected = decode()
+    monkeypatch.setenv("DEEPINFER_Q8_PAIR_READS", "1")
+    actual = decode()
+    assert [c[0] for c in calls] == [
+        "_paged_q8_attention", "_paired_q8_attention" if dim == 128 else "_paged_q8_attention",
+    ]
+    for ref, got in zip((*calls[0][1:], expected), (*calls[1][1:], actual)):
+        assert ref.shape == got.shape and ref.dtype == got.dtype
+        bits = mx.uint32 if ref.dtype == mx.float32 else mx.uint16
+        assert mx.array_equal(ref.view(bits), got.view(bits)).item()
+

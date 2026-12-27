@@ -311,6 +311,13 @@ references as `peak_shared_pages` and full prefix pages read in place
 as `peak_borrowed_pages`. See the
 [30B shared-document replays](paper/logs/night18/#batched-suffixes-of-a-warmed-document).
 
+Set `DEEPINFER_Q8_PAIR_READS=1` to try paired reads in the 128-channel
+paged Q8 decode kernel. This is off by default. It keeps the same packed
+format, token order and partition merge. The ragged and shared cascade
+kernels are unchanged. To compare synchronized single-layer calls on
+synthetic pages, run `PYTHONPATH=. python experiments/qwen_paged_q8_pairs_ab.py`.
+Add `--prefix-pages 96` to include a borrowed prefix.
+
 For Qwen3 deployments that routinely exceed its
 [32,768-token native context](https://huggingface.co/Qwen/Qwen3-30B-A3B#processing-long-texts),
 set the converted slab's `config.json` to use static YaRN. The tested

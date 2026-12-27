@@ -36,14 +36,14 @@ def _quant_4bit(rows: int, cols: int, seed: int) -> tuple[mx.array, mx.array, mx
     return q, s, b
 
 
-def _make_synthetic_qwen_checkpoint(tmp_path: Path, is_moe: bool, n_layers: int = 7) -> Path:
+def _make_synthetic_qwen_checkpoint(
+    tmp_path: Path, is_moe: bool, n_layers: int = 7, *,
+    n_heads: int = 4, n_kv_heads: int = 2, head_dim: int = 32,
+) -> Path:
     raw = tmp_path / ("raw_moe" if is_moe else "raw_dense")
     raw.mkdir(parents=True, exist_ok=True)
-    dim = 128
+    dim = n_heads * head_dim
     inter = 64 if is_moe else 192
-    n_heads = 4
-    n_kv_heads = 2
-    head_dim = 32
     vocab = 256
     n_experts = 16 if is_moe else None
     top_k = 4 if is_moe else None
