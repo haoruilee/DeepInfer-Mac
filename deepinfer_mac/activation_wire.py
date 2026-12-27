@@ -43,6 +43,46 @@ _C_SOURCE = r"""
 #include <dispatch/dispatch.h>
 #endif
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#define DI_WIRE_NEON
+#include <arm_neon.h>
+#include <string.h>
+
+// Eight values share one 24-bit code. Each escape mask describes which
+// exponent bytes to gather, and where to put them back on decode.
+typedef struct {
+    uint8x8_t gather, scatter;
+} di_escape_lanes;
+
+static const di_escape_lanes* di_escape_table(void) {
+    static di_escape_lanes table[256];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (unsigned mask = 0; mask < 256; ++mask) {
+            uint8_t gather[8] = {0}, scatter[8];
+            const unsigned start = 8 - __builtin_popcount(mask);
+            unsigned n = 0;
+            for (unsigned j = 0; j < 8; ++j) {
+                scatter[j] = 0xff;
+                if (mask & (1u << j)) {
+                    gather[n] = (uint8_t)j;
+                    scatter[j] = (uint8_t)(start + n);
+                    ++n;
+                }
+            }
+            table[mask] = (di_escape_lanes){vld1_u8(gather), vld1_u8(scatter)};
+        }
+    });
+    return table;
+}
+
+// d is the saturated 3-bit delta. Bit j is set for an escape at lane j.
+static inline unsigned di_escape_mask(uint8x8_t d) {
+    const uint8x8_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
+    return vaddv_u8(vand_u8(vceq_u8(d, vdup_n_u8(7)), bits));
+}
+#endif
+
 size_t di_pack_bf16_chunk(const uint16_t* restrict src, size_t n, uint8_t* restrict dst) {
     uint32_t hist[256] = {0};
     for (size_t i = 0; i < n; i += 32) {
@@ -66,6 +106,27 @@ size_t di_pack_bf16_chunk(const uint16_t* restrict src, size_t n, uint8_t* restr
     size_t n_esc = 0;
 
     const size_t groups = n / 8;
+#ifdef DI_WIRE_NEON
+    const di_escape_lanes* table = di_escape_table();
+    for (size_t g = 0; g < groups; ++g) {
+        uint16x8_t x = vld1q_u16(src + g * 8);
+        uint8x8_t e = vshrn_n_u16(x, 7);
+        uint8x8_t d = vmin_u8(vsub_u8(e, vdup_n_u8(base)), vdup_n_u8(7));
+        vst1_u8(mant_out + g * 8, vbsl_u8(vdup_n_u8(128), vshrn_n_u16(x, 8), vmovn_u16(x)));
+
+        // Pack consecutive 3-bit digits into 6-bit pairs, then 12-bit halves.
+        uint16x4_t pairs = vpaddl_u8(vmul_u8(d, (uint8x8_t){1, 8, 1, 8, 1, 8, 1, 8}));
+        uint32x2_t halves = vpaddl_u16(vmul_u16(pairs, (uint16x4_t){1, 64, 1, 64}));
+        uint32_t code = vget_lane_u32(halves, 0) | (vget_lane_u32(halves, 1) << 12);
+        memcpy(bits_out + 3 * g, &code, 3);
+
+        // The caller reserves n escape bytes. At most 8*g are in use, so
+        // an 8-byte store fits even when only a prefix will go on the wire.
+        unsigned mask = di_escape_mask(d);
+        vst1_u8(esc_out + n_esc, vtbl1_u8(e, table[mask].gather));
+        n_esc += __builtin_popcount(mask);
+    }
+#else
     for (size_t g = 0; g < groups; ++g) {
         const uint16_t* restrict v = src + g * 8;
         uint8_t* restrict m = mant_out + g * 8;
@@ -87,6 +148,7 @@ size_t di_pack_bf16_chunk(const uint16_t* restrict src, size_t n, uint8_t* restr
         bp[1] = (uint8_t)((d[2] >> 2) | (d[3] << 1) | (d[4] << 4) | (d[5] << 7));
         bp[2] = (uint8_t)((d[5] >> 1) | (d[6] << 2) | (d[7] << 5));
     }
+#endif
     return 1 + n + groups * 3 + n_esc;
 }
 
@@ -124,6 +186,34 @@ void di_unpack_bf16_chunk(const uint8_t* restrict block, size_t n, uint16_t* res
     size_t esc_idx = 0;
 
     const size_t groups = n / 8;
+#ifdef DI_WIRE_NEON
+    const di_escape_lanes* table = di_escape_table();
+    for (size_t g = 0; g < groups; ++g) {
+        // Duplicate overlapping byte pairs and shift the corresponding
+        // 3-bit fields to the bottom of their lanes. Only read three bytes.
+        uint32_t code = 0;
+        memcpy(&code, bits_in + g * 3, 3);
+        const uint8x16_t pairs = {0, 1, 0, 1, 0, 1, 1, 2, 1, 2, 1, 2, 2, 3, 2, 3};
+        const int16x8_t shifts = {0, -3, -6, -1, -4, -7, -2, -5};
+        uint8x16_t bytes = vqtbl1q_u8(vreinterpretq_u8_u32(vdupq_n_u32(code)), pairs);
+        uint8x8_t d = vand_u8(vmovn_u16(vshlq_u16(vreinterpretq_u16_u8(bytes), shifts)), vdup_n_u8(7));
+
+        unsigned mask = di_escape_mask(d);
+        esc_idx += __builtin_popcount(mask);
+        // End the load at the last consumed escape. For the first group
+        // the preceding bytes belong to the same block (n >= 8). An index
+        // of 0xff leaves non-escape lanes untouched, even in the final group.
+        // With no escapes, use the local mantissas as a don't-care window.
+        // This avoids repeatedly loading across the same page boundary.
+        const uint8_t* mant = mant_in + 8 * g;
+        uint8x8_t window = vld1_u8(mask ? esc_in + esc_idx - 8 : mant);
+        uint8x8_t e = vtbx1_u8(vadd_u8(d, vdup_n_u8(base)), window, table[mask].scatter);
+        uint8x8_t m = vld1_u8(mant);
+        // Apple Silicon is little-endian: the exponent spans bytes 0 and 1.
+        uint8x8x2_t words = {{vsli_n_u8(m, e, 7), vsri_n_u8(m, e, 1)}};
+        vst2_u8((uint8_t*)(dst + g * 8), words);
+    }
+#else
     for (size_t g = 0; g < groups; ++g) {
         const uint8_t* restrict bp = bits_in + g * 3;
         const uint8_t a = bp[0], b = bp[1], c = bp[2];
@@ -145,6 +235,7 @@ void di_unpack_bf16_chunk(const uint8_t* restrict block, size_t n, uint16_t* res
             out[j] = (uint16_t)((mj & 0x7Fu) | ((mj & 0x80u) << 8) | ((uint16_t)e << 7));
         }
     }
+#endif
 }
 
 void di_unpack_bf16_batch(
