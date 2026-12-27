@@ -52,11 +52,12 @@ def test_packed_query_keeps_the_original_unaligned_tail(n):
                                   np.asarray(ix.radix_topk_sorted(ref, visible, 512)))
 
 
-def test_packed_query_aligned_remainder_at_topk_boundary():
-    # Adapt the #31 short-row cancellation case to our minimum supported batch.
+@pytest.mark.parametrize("n", [16385, 16512, 131073])
+def test_packed_query_remainder_at_topk_boundary(n):
+    # #31 cancellation at our minimum batch size, including the one-key tail in review_index_1228_zh.
     if not mx.metal.is_available() or mx.device_info().get("device_name") != "Apple M2 Max":
         pytest.skip("M2 Max only")
-    rows, n = 16, ix.SLC_KEY_TILE + 128
+    rows = 16
     q, w, keys = (np.zeros(shape, np.float32) for shape in ((rows, 32, 128), (rows, 32), (n, 128)))
     q[:, 0] = w[:, 0] = keys[:511, 0] = 1
     keys[511, 0] = 2**-27
