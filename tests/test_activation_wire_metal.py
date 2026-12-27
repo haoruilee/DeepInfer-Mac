@@ -109,3 +109,24 @@ def test_wire_session_all_bf16_patterns_and_benchmark_helper():
         other = "bf16"
         with pytest.raises(ValueError, match="mid-frame switch"):
             sess.decode_frame(shape, other, values)
+
+
+def test_cpu_stage_sends_only_used_prefixes_of_one_scratch_buffer():
+    from deepinfer_mac.activation_wire import _CHUNK, _native_lib
+    from deepinfer_mac.pipeline import Stage
+
+    tx = Stage.__new__(Stage)
+    tx.pack_backend = "cpu"
+    # A complete chunk and an eight-value tail with one escape.
+    values = np.full(_CHUNK + 8, 124 << 7, dtype=np.uint16)
+    values[-1] = 0x7FC1
+    sent = tx._pack_hidden(values)
+    compact = pack_activation(values)
+    assert len(sent) == len(compact) == 2
+    assert sent[-1].nbytes == 1 + 8 + 3 + 1
+    if _native_lib() is not None:
+        assert sent[0].base is not None and sent[0].base is sent[1].base
+    for view, owned in zip(sent, compact, strict=True):
+        assert view.flags.c_contiguous and owned.flags.owndata
+        np.testing.assert_array_equal(view, owned)
+    np.testing.assert_array_equal(unpack_activation(values.shape, sent), values)

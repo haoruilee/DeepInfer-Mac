@@ -107,7 +107,7 @@ def test_forced_last_block_and_ordered_ids(monkeypatch, ties):
 
 @pytest.mark.parametrize("case,code", [
     ("rejected_q", 1), ("rejected_k", 4), ("offset_q", 2), ("offset_k", 8),
-    ("both_offsets", 10), ("short_tail", None),
+    ("both_offsets", 10), ("short_tail", None), ("one_key_tail", None), ("rows127", None),
 ])
 def test_real_fallback(monkeypatch, case, code):
     """Compare both L20 outputs and the gathered score bits with the ordinary path."""
@@ -116,12 +116,13 @@ def test_real_fallback(monkeypatch, case, code):
     for name in ("M5_CANDIDATES", "L20_BLOCK_FIRST", "L20_DUAL_CHUNKED", "M5_DENSE"):
         monkeypatch.setenv("DEEPINFER_" + name, "0")
     monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
-    n = 131072 + (8 if case == "short_tail" else 0)
+    rows = 127 if case == "rows127" else 128
+    n = 131072 + {"short_tail": 8, "one_key_tail": 1}.get(case, 0)
     rng = np.random.default_rng(230)
-    q = mx.array(rng.integers(-1, 2, (128, 32, 128), dtype=np.int8)).astype(mx.bfloat16)
+    q = mx.array(rng.integers(-1, 2, (rows, 32, 128), dtype=np.int8)).astype(mx.bfloat16)
     k = mx.array(rng.integers(-1, 2, (n, 128), dtype=np.int8)).astype(mx.bfloat16)
-    w = mx.array(rng.standard_normal((128, 32), dtype=np.float32)).astype(mx.bfloat16)
-    vis = mx.arange(n - 127, n + 1, dtype=mx.int32)
+    w = mx.array(rng.standard_normal((rows, 32), dtype=np.float32)).astype(mx.bfloat16)
+    vis = mx.arange(n - rows + 1, n + 1, dtype=mx.int32)
     if case == "rejected_q":
         q[-1, -1, -1] = 2.0**-12
     if case == "rejected_k":
@@ -156,7 +157,7 @@ def test_real_fallback(monkeypatch, case, code):
         ok, clean_q, clean_k = m5.checked_inputs(q, k)
         assert not ok
         for original, clean, flag in ((q, clean_q, 2), (k, clean_k, 8)):
-            assert (original is clean) == (not code & flag)
+            assert (original is clean) == (not (code & flag))
             assert np.asarray(clean.view(mx.uint16)).ctypes.data % 16 == 0
     else:
         assert not ix._m5_candidate_shape(q, w, k, vis)
