@@ -419,7 +419,9 @@ Trial by trial, with the option against without (faster in n of 12 trials, mean 
     converted checkpoint (layer 2 is the first index layer), this PR's engine files, the repository's
     Markdown as the prompt, fed in 4,096-token chunks as `deepinfer_mac.engine.LLM` feeds it. `ds_index.py`
     wraps `run_flash_indexer` from outside the engine, times every call and hashes the key indices it
-    returns; the engine scores each chunk in 16 blocks of 256 queries.
+    returns; the engine scores each chunk in 16 blocks of 256 queries. Layer 1's Engram
+    table is stubbed with zeros, as `scripts/decode_speed.py` stubs it (its 101 GB were not on this Mac), so
+    the hidden states are not the full model's; every comparison is the same run with and without the option.
 
     | prompt, tokens (keys at the end) | `DEEPINFER_DENSE_MODE`, expert cache | scorer the engine reached, launches | layer-2 index stage, s: as is | with the option | change | prefill, s: as is → option | experts read, GB | indices and logits |
     |---|---|---|---|---|---|---|---:|---|
