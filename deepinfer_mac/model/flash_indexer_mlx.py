@@ -922,11 +922,9 @@ def _m5_candidate_shape(q, w, k, visible):
     )
 
 
-def _m5_l20(q, w, vis, keys):
+def _m5_l20_certified(q, w, vis, keys):
     from . import _m5_candidates as m5
 
-    if not m5.exact_inputs(q, keys):
-        return None
     vis = vis.astype(mx.int32)
     maxima = m5.maxima(q, w, keys, vis, _METAL_HEADER)
     limits = mx.clip((vis + 7) // 8, 0, len(keys) // 8)
@@ -1013,7 +1011,8 @@ def _gathered_scores(q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, vi
     if R == len(q) and NB == 2048 and blocks.dtype == mx.int32 and _m5_candidate_shape(q, w, k, visible):
         from . import _m5_candidates as m5
 
-        if m5.exact_inputs(q, k):
+        certified, q, k = m5.checked_inputs(q, k)
+        if certified:
             return m5.gather(q, w, k, blocks, visible.astype(mx.int32))
     four_blocks = (
         os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1"
@@ -4349,11 +4348,13 @@ def _dense_slab(
         and topk == 512 and cand_topk_blocks == 2048 and cand_block_size == 8
         and T_s >= 131072 and _m5_candidate_shape(q, w, k_slab, vis)
     ):
-        result = _m5_l20(q, w, vis, k_slab)
-        if result is not None:
+        from . import _m5_candidates as m5
+
+        certified, q, k_slab = m5.checked_inputs(q, k_slab)
+        if certified:
             if profile is not None:
                 profile.setdefault("dense_mode", []).append("m5_l20")
-            return result
+            return _m5_l20_certified(q, w, vis, k_slab)
 
     # PR #20 M5-only exact tiles (strictly gated on M5 + DEEPINFER_M5_EXACT_TILES=1).
     if (

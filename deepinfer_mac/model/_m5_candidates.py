@@ -15,10 +15,16 @@ from . import _m5_exact_tiles as tiles
 @lru_cache(maxsize=1)
 def _certificate():
     return mx.fast.metal_kernel(
-        name="m5_exact_dot_inputs", input_names=["x"], output_names=["good"],
+        name="m5_exact_dot_inputs", input_names=["x"], output_names=["status"],
         source="""
             uint lane = thread_index_in_simdgroup;
             uint row = thread_position_in_grid.x / 32;
+            // An offset slice can be row-contiguous without being vector-aligned.
+            // The fallback also uses uint4 loads. Check before any vector access.
+            if (reinterpret_cast<ulong>(x) & 15ul) {
+                if (!lane) status[row] = 2;
+                return;
+            }
             ushort4 bits = as_type<ushort4>(
                 reinterpret_cast<device const bfloat4*>(x)[row * 32 + lane]) & ushort4(0x7fff);
             uint peak = max(max(bits.x, bits.y), max(bits.z, bits.w));
@@ -29,7 +35,7 @@ def _certificate():
             bool whole = all(units == floor(units)) && all((bits == 0) | (units >= 1.0f));
             bool exact = simd_all(whole) && exponent <= 30;
             float l1 = simd_sum((units.x + units.y) + (units.z + units.w));
-            if (!lane) good[row] = exact && l1 <= 32768.0f;
+            if (!lane) status[row] = (exact && l1 <= 32768.0f) ? 0 : 1;
         """,
     )
 
@@ -38,18 +44,35 @@ def _check(x):
     rows = x.size // 128
     return _certificate()(
         inputs=[x], grid=(32 * rows, 1, 1), threadgroup=(128, 1, 1),
-        output_shapes=[(rows,)], output_dtypes=[mx.bool_],
+        output_shapes=[(rows,)], output_dtypes=[mx.uint8],
     )[0]
 
 
-def exact_inputs(q, keys):
+def rejection_code(q, keys):
     """Each vector is a power of two times integers with max < 512 and L1 <= 32768.
 
     Every partial dot therefore has integer magnitude < 2**24 before rescaling.
     This is a sufficient condition only. Pay one host check per eligible slab
     and keep the usual scorer if even one vector fails.
     """
-    return (mx.all(_check(q)) & mx.all(_check(keys))).item()
+    # Each 2-bit field is 0 (pass), 1 (numerics) or 2 (misaligned).
+    return mx.max(_check(q)) | (mx.max(_check(keys)) << 2)
+
+
+def _host_status(q, keys):
+    return rejection_code(q, keys).item()
+
+
+def checked_inputs(q, keys):
+    """Return the route and safe buffers for both the dense and gathered paths."""
+    status = _host_status(q, keys)
+    # mx.contiguous can preserve an offset view. Only materialize the affected
+    # buffer on rejection, and do not retry the fast path after that copy.
+    if status & 2:
+        q = mx.array(q)
+    if status & 8:
+        keys = mx.array(keys)
+    return status == 0, q, keys
 
 
 _SKIP = """

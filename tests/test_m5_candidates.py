@@ -31,7 +31,8 @@ def test_opt_in_and_shape(monkeypatch):
     device["device_name"] = "Apple M5 Pro"
     assert not ix._m5_candidate_shape(q, w, k, vis)
     device["device_name"] = "Apple M5"
-    monkeypatch.setattr(ix, "_m5_l20", lambda *a: ("fast", "blocks"))
+    monkeypatch.setattr(m5, "checked_inputs", lambda q, k: (True, q, k))
+    monkeypatch.setattr(ix, "_m5_l20_certified", lambda *a: ("fast", "blocks"))
     monkeypatch.setattr(ix, "_dense_slc_scores", lambda *a, **kw: None)
     monkeypatch.setattr(ix, "_dense_block_scores", lambda *a: None)
     monkeypatch.setattr(ix, "select_candidate_block_ids", lambda *a: None)
@@ -54,13 +55,13 @@ def test_exact_inputs_rejects_unrestricted_bf16():
         pytest.skip("Metal required")
     q = mx.ones((1, 32, 128), mx.bfloat16)
     k = mx.zeros((4, 128), mx.bfloat16)
-    assert m5.exact_inputs(q, k)
+    assert m5._host_status(q, k) == 0
     for invalid in [2.0**-12, 2.0**40, float("inf"), float("nan")]:
         x = np.ones((4, 128), np.float32)
         x[-1, -1] = invalid
         bad = mx.array(x).astype(mx.bfloat16)
-        assert not m5.exact_inputs(q, bad)
-        assert ix._m5_l20(q, None, None, bad) is None
+        assert m5._host_status(q, bad) == 4
+        assert not m5.checked_inputs(q, bad)[0]
 
 
 @pytest.mark.parametrize("ties", [True, False])
@@ -102,3 +103,65 @@ def test_forced_last_block_and_ordered_ids(monkeypatch, ties):
     np.testing.assert_array_equal(np.asarray(actual.view(mx.uint16)), np.asarray(expected.view(mx.uint16)))
     winners = np.arange(512) if ties else np.arange(n - 8192, n - 4096, 8)
     np.testing.assert_array_equal(np.asarray(got[0][-1]), winners)
+
+
+@pytest.mark.parametrize("case,code", [
+    ("rejected_q", 1), ("rejected_k", 4), ("offset_q", 2), ("offset_k", 8),
+    ("both_offsets", 10), ("short_tail", None),
+])
+def test_real_fallback(monkeypatch, case, code):
+    """Compare both L20 outputs and the gathered score bits with the ordinary path."""
+    if not ix._on_m5_gpu() or mx.device_info()["device_name"] != "Apple M5":
+        pytest.skip("base M5 required")
+    for name in ("M5_CANDIDATES", "L20_BLOCK_FIRST", "L20_DUAL_CHUNKED", "M5_DENSE"):
+        monkeypatch.setenv("DEEPINFER_" + name, "0")
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    n = 131072 + (8 if case == "short_tail" else 0)
+    rng = np.random.default_rng(230)
+    q = mx.array(rng.integers(-1, 2, (128, 32, 128), dtype=np.int8)).astype(mx.bfloat16)
+    k = mx.array(rng.integers(-1, 2, (n, 128), dtype=np.int8)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((128, 32), dtype=np.float32)).astype(mx.bfloat16)
+    vis = mx.arange(n - 127, n + 1, dtype=mx.int32)
+    if case == "rejected_q":
+        q[-1, -1, -1] = 2.0**-12
+    if case == "rejected_k":
+        k[-1, -1] = 2.0**-12
+    mx.eval(q, w, k, vis)
+
+    def run(queries, keys):
+        profile = {}
+        ids, blocks = ix._dense_slab(queries, w, vis, keys, 512, True, 2048, 8, False, None, profile)
+        assert profile["dense_mode"] == ["tiled"]
+        scores = ix._gathered_scores(queries, w, keys, blocks, vis)
+        mx.eval(ids, blocks, scores)
+        return ids, blocks, scores.view(mx.uint16)
+
+    reference = run(q, k)
+
+    def offset(x):
+        buf = mx.concatenate([mx.zeros((1,), mx.bfloat16), x.reshape(-1)])
+        mx.eval(buf)
+        result = buf[1:].reshape(x.shape)
+        assert np.asarray(result.view(mx.uint16)).ctypes.data % 16 == 2
+        return result
+
+    if case in ("offset_q", "both_offsets"):
+        q = offset(q)
+    if case in ("offset_k", "both_offsets"):
+        k = offset(k)
+    monkeypatch.setenv("DEEPINFER_M5_CANDIDATES", "1")
+    if code is not None:
+        assert ix._m5_candidate_shape(q, w, k, vis)
+        assert m5._host_status(q, k) == code
+        ok, clean_q, clean_k = m5.checked_inputs(q, k)
+        assert not ok
+        for original, clean, flag in ((q, clean_q, 2), (k, clean_k, 8)):
+            assert (original is clean) == (not code & flag)
+            assert np.asarray(clean.view(mx.uint16)).ctypes.data % 16 == 0
+    else:
+        assert not ix._m5_candidate_shape(q, w, k, vis)
+        monkeypatch.setattr(m5, "checked_inputs", lambda *args: pytest.fail("ineligible shape"))
+    monkeypatch.setattr(m5, "maxima", lambda *args: pytest.fail("unexpected MPP maxima"))
+    monkeypatch.setattr(m5, "gather", lambda *args: pytest.fail("unexpected MPP gather"))
+    for got, expected in zip(run(q, k), reference):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
