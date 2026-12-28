@@ -1,4 +1,4 @@
-"""M2 Max query packing for the shared 32-key indexer tile."""
+"""M2 and M2 Max query packing for the shared 32-key indexer tile."""
 
 from types import SimpleNamespace
 
@@ -55,8 +55,8 @@ def test_packed_query_keeps_the_original_unaligned_tail(n):
 @pytest.mark.parametrize("n", [16385, 16512, 131073])
 def test_packed_query_remainder_at_topk_boundary(n):
     # #31 cancellation at our minimum batch size, including the one-key tail in review_index_1228_zh.
-    if not mx.metal.is_available() or mx.device_info().get("device_name") != "Apple M2 Max":
-        pytest.skip("M2 Max only")
+    if not mx.metal.is_available() or mx.device_info().get("device_name") not in ("Apple M2", "Apple M2 Max"):
+        pytest.skip("M2 or M2 Max only")
     rows = 16
     q, w, keys = (np.zeros(shape, np.float32) for shape in ((rows, 32, 128), (rows, 32), (n, 128)))
     q[:, 0] = w[:, 0] = keys[:511, 0] = 1
@@ -70,12 +70,16 @@ def test_packed_query_remainder_at_topk_boundary(n):
     assert mx.array_equal(ix.radix_topk_sorted(got, visible, 512), ix.radix_topk_sorted(ref, visible, 512)).item()
 
 
-def test_packed_query_is_opt_in_and_respects_other_paths(monkeypatch):
-    for key in ("DEEPINFER_M2_MAX_PACKED_Q", "DEEPINFER_M4_MAX_DENSE", "DEEPINFER_INDEXER_QUEUE",
+@pytest.mark.parametrize("chip,mode,other", [
+    ("Apple M2 Max", "m2_max_packed_q", "m2_packed_q"),
+    ("Apple M2", "m2_packed_q", "m2_max_packed_q"),
+])
+def test_packed_query_is_opt_in_and_respects_other_paths(monkeypatch, chip, mode, other):
+    for key in ("DEEPINFER_M2_PACKED_Q", "DEEPINFER_M2_MAX_PACKED_Q", "DEEPINFER_M4_MAX_DENSE", "DEEPINFER_INDEXER_QUEUE",
                 "DEEPINFER_DENSE_MODE", "DEEPINFER_BLOCK_PRESCREEN", "DEEPINFER_M5_DENSE",
                 "DEEPINFER_M5_EXACT_TILES", "DEEPINFER_M6_MPP", "DEEPINFER_L20_BLOCK_FIRST"):
         monkeypatch.delenv(key, raising=False)
-    info = {"device_name": "Apple M2 Max", "max_recommended_working_set_size": 32 << 30}
+    info = {"device_name": chip, "max_recommended_working_set_size": 32 << 30}
     monkeypatch.setattr(mx, "device_info", lambda: info)
     monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
     monkeypatch.setattr(mx.metal, "is_available", lambda: True)
@@ -93,10 +97,14 @@ def test_packed_query_is_opt_in_and_respects_other_paths(monkeypatch):
         return profile["dense_mode"][0]
 
     assert dispatch() == "tiled"
-    monkeypatch.setenv("DEEPINFER_M2_MAX_PACKED_Q", "1")
-    assert dispatch(rows=16, n=16384) == dispatch(n=262272) == "m2_max_packed_q"
+    monkeypatch.setenv("DEEPINFER_" + other.upper(), "1")
+    assert dispatch() == "tiled"
+    monkeypatch.delenv("DEEPINFER_" + other.upper())
+    monkeypatch.setenv("DEEPINFER_" + mode.upper(), "1")
+    assert dispatch(rows=20) == (mode if chip == "Apple M2 Max" else "tiled")
+    assert dispatch(rows=16, n=16384) == dispatch(n=262272) == mode
     assert dispatch(rows=12) == dispatch(rows=255) == dispatch(rows=260) == "tiled"
-    assert dispatch(rows=16, n=196693) == "m2_max_packed_q"
+    assert dispatch(rows=16, n=196693) == mode
     assert dispatch(n=16352) == dispatch(n=262304) == "tiled"
     assert dispatch(source=True) == dispatch(uses=True) == "tiled"
     assert dispatch(topk=256) == dispatch(dtype=mx.float16) == "tiled"
@@ -108,7 +116,7 @@ def test_packed_query_is_opt_in_and_respects_other_paths(monkeypatch):
     monkeypatch.delenv("DEEPINFER_BLOCK_PRESCREEN")
     info["device_name"] = "Apple M2 Pro"
     assert dispatch() == "tiled"
-    info["device_name"] = "Apple M2 Max"
+    info["device_name"] = chip
     info["max_recommended_working_set_size"] = 1
     assert dispatch() == "block"
     info["max_recommended_working_set_size"] = 32 << 30
