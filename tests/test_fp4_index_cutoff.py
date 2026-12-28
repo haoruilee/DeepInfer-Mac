@@ -1,8 +1,11 @@
 """Compare the packed selector with local stock IDs on FP4 cancellations."""
+from pathlib import Path
+import runpy
+
 import mlx.core as mx
 import pytest
 
-from experiments.fp4_index_cutoff import probe
+probe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "experiments" / "fp4_index_cutoff.py"))["probe"]
 
 
 @pytest.mark.parametrize("rows,n,slot", [(1, 65537, 65536), (2, 65537, 65536), (2, 131200, 131071)])
