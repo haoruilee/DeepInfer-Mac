@@ -1,8 +1,9 @@
-"""Base M4 and M2 Max: paired selector and full indexer replays, no checkpoint required.
+"""M4, M2 Max and M5 Pro: paired selector and full indexer replays, no checkpoint required.
 
 From the repo root: python experiments/m4_radix_split_ab.py --pairs 20
 The full replay isolates short dense scoring (M4: 2–8 rows, M2 Max: 1–8)
-and its interaction with packed selection. Selector timings share the same BF16 scores.
+and its interaction with packed selection. M5 Pro keeps the stock scorer.
+Selector timings share the same BF16 scores.
 Run in a fresh process with PYTHONPATH=. or an editable install.
 """
 
@@ -21,17 +22,21 @@ import numpy as np
 from deepinfer_mac.model import flash_indexer_mlx as ix
 from unpack_frontier_captures import DEFAULT, unpack
 
+CHIPS = {"Apple M4": "M4", "Apple M2 Max": "M2_MAX", "Apple M5 Pro": "M5_PRO"}
+SHORT_DENSE_MIN_ROWS = {"Apple M4": 2, "Apple M2 Max": 1}
+
 
 def switches(device, mode):
-    chip = "M2_MAX" if device == "Apple M2 Max" else "M4"
+    chip = CHIPS[device]
     os.environ[f"DEEPINFER_{chip}_RADIX_SPLIT"] = "1" if mode in ("split", "combined") else "0"
-    os.environ[f"DEEPINFER_{chip}_SHORT_DENSE"] = "1" if mode in ("short_dense", "combined") else "0"
+    if device in SHORT_DENSE_MIN_ROWS:
+        os.environ[f"DEEPINFER_{chip}_SHORT_DENSE"] = "1" if mode in ("short_dense", "combined") else "0"
 
 
 def measure(fn, truth, pairs, **meta):
     modes = ("stock", "split")
-    first = 1 if meta["device"] == "Apple M2 Max" else 2
-    if meta["part"] == "indexer" and first <= meta["rows"] <= 8:
+    first = SHORT_DENSE_MIN_ROWS.get(meta["device"])
+    if meta["part"] == "indexer" and first is not None and first <= meta["rows"] <= 8:
         modes += ("short_dense", "combined")
     times = {m: [] for m in modes}
     peaks = dict.fromkeys(modes, 0)
@@ -83,14 +88,17 @@ def replay(path, rows, pairs, *, trim=False):
 
 
 if __name__ == "__main__":
+    device = mx.device_info().get("device_name")
+    m5_pro = device == "Apple M5 Pro"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=20)
-    parser.add_argument("--rows", type=int, nargs="+", choices=range(1, 33), default=[1, 8, 9, 16, 32])
+    parser.add_argument("--rows", type=int, nargs="+", choices=range(1, 17 if m5_pro else 33),
+                        default=[1, 2, 4, 8, 9, 16] if m5_pro else [1, 8, 9, 16, 32])
     args = parser.parse_args()
     if args.pairs <= 0 or args.pairs % 2:
         parser.error("use a positive even number of pairs for AB/BA")
-    if mx.device_info().get("device_name") not in ("Apple M4", "Apple M2 Max") or mx.default_device() != mx.gpu:
-        parser.error("the opt-in paths require base M4 or M2 Max Metal")
+    if device not in CHIPS or mx.default_device() != mx.gpu:
+        parser.error("the opt-in paths require base M4, M2 Max or M5 Pro Metal")
     if any(k.startswith("DEEPINFER_") for k in os.environ):
         parser.error("unset DEEPINFER_* overrides before comparing")
     mx.set_cache_limit(96 << 20)

@@ -764,10 +764,9 @@ class Attention:
 
     def _index_block(self, q, w, visible, index_k, T, sh: Shared, b0: int, b1: int):
         a = self.a
-        # bf16 roundings at the same points as the reference's torch ops, so near-ties in the
-        # top-k resolve the same way. q and k are fp4 values with power-of-two scales: bf16 holds
-        # them exactly and their products sum exactly in the fp32 accumulator, so a bf16 matmul
-        # (one rounding at the end) equals the reference's fp32 einsum + cast, at 2.4x the speed
+        # Round to BF16 at the same boundaries as the reference. The indexer's scaled
+        # FP4 operands fit in BF16, but products from different scale groups can still
+        # lose low bits during FP32 reduction (see experiments/fp4_index_cutoff.py).
         bf = mx.bfloat16
         score = mx.einsum("lhd,td->lht", q.astype(bf), index_k)
         score = index_head_sum(score, w).astype(mx.float32)  # [rows, T]
