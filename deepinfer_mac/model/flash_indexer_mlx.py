@@ -3562,6 +3562,7 @@ def _dense_chunked_topk(
     cand_mask_slice: mx.array | None = None,
     online_merge: bool = False,
     profile=None,
+    *, shard_scores: list[mx.array] | None = None,
 ) -> mx.array:
     """Exact chunked dense scoring + local Top-K fusion (#01).
 
@@ -3570,6 +3571,7 @@ def _dense_chunked_topk(
     `(score, -global_position)` tie-breaking while slashing intermediate
     score-buffer peak memory from `O(R * T)` to `O(R * chunk_keys + R * num_chunks * K)`
     (or `O(R * (chunk_keys + K))` with `online_merge=True`).
+    Shards keep only the min(K, T) scores sent on the wire, before ID padding.
     """
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -3612,6 +3614,10 @@ def _dense_chunked_topk(
                 run_ids = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, safe_sel, axis=1))
                 run_sc = _masked_scores(mx.take_along_axis(cat_sc, safe_sel, axis=1), sel >= 0)
         assert run_ids is not None
+        if shard_scores is not None:
+            # The last merge already gathered the selected BF16 scores.
+            assert run_sc is not None
+            shard_scores.append(run_sc)
         out = run_ids
         if k_eff < topk:
             out = mx.concatenate([out, mx.full((R, topk - k_eff), -1, dtype=mx.int32)], axis=-1)
@@ -3639,11 +3645,15 @@ def _dense_chunked_topk(
 
     if len(cand_ids_list) == 1:
         out = cand_ids_list[0]
+        if shard_scores is not None:
+            shard_scores.append(cand_sc_list[0])
     else:
         cat_ids = mx.concatenate(cand_ids_list, axis=1)
         cat_sc = mx.concatenate(cand_sc_list, axis=1)
         sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
         out = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, mx.maximum(sel, 0), axis=1))
+        if shard_scores is not None:
+            shard_scores.append(_winner_scores(cat_sc, sel))
     if out.shape[1] < topk:
         out = mx.concatenate([out, mx.full((R, topk - out.shape[1]), -1, dtype=mx.int32)], axis=-1)
     if profile is not None:
@@ -4499,6 +4509,7 @@ def _queued_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
 
 def _m4_row_topk(
     q: mx.array, w: mx.array, vis: mx.array, keys: mx.array, source: bool, *, profile=None,
+    shard_scores: list[mx.array] | None = None,
 ) -> tuple[mx.array, mx.array | None]:
     """Keep at most two row groups in flight. Reduce both outputs before recycling scores."""
     # A 32-row tile of 262272 BF16 scores per row takes just over 16 MiB.
@@ -4523,11 +4534,16 @@ def _m4_row_topk(
             scores = mx.concatenate([scores, tail[rows]], axis=1)
         ids = radix_topk_sorted(scores, v, 512)
         group = (ids, select_candidate_block_ids(scores, v, 2048, 8)) if source else (ids,)
+        if shard_scores is not None:
+            # Evaluate the gather with its group so only the winners survive the queue.
+            group += (_winner_scores(scores, ids),)
         if part + 1 < count:
             mx.async_eval(*group)
         groups.append(group)
         del scores
 
+    if shard_scores is not None:
+        shard_scores.append(groups[0][-1] if count == 1 else mx.concatenate([g[-1] for g in groups], axis=0))
     if len(groups) == 1:
         return groups[0][0], groups[0][1] if source else None
     tokens = mx.concatenate([group[0] for group in groups], axis=0)
@@ -4586,6 +4602,7 @@ def _dense_slab(
             cand_mask_slice=mask_slice,
             online_merge=(dense_mode == "chunked_online"),
             profile=profile,
+            shard_scores=shard_scores,
         )
         return idx, None
 
@@ -4685,7 +4702,8 @@ def _dense_slab(
     ):
         if profile is not None:
             profile.setdefault("dense_mode", []).append("m4_row_topk")
-        return _m4_row_topk(q, w, vis, k_slab, is_candidate_source, profile=profile)
+        return _m4_row_topk(q, w, vis, k_slab, is_candidate_source, profile=profile,
+                            shard_scores=shard_scores)
 
     # PR #25: opt-in base Apple M6 MPP dispatch (reuses PR #16 scorer & PR #20 exact tiles).
     if (
@@ -4706,10 +4724,8 @@ def _dense_slab(
             from ._m5_exact_tiles import run as exact_tiles
             return exact_tiles(q, w, vis.astype(mx.int32), k_slab, radix_topk_sorted, _METAL_HEADER), None
         scores = _mpp_dense_scores(q, w, k_slab)
-        return radix_topk_sorted(scores, vis, topk, pad_to=topk), None
-
     # Legacy/L20/small-slab exact dense paths (kept intact as reference & fallback).
-    if dense_mode == "block" or (dense_mode == "auto" and high_pressure):
+    elif dense_mode == "block" or (dense_mode == "auto" and high_pressure):
         scores = _dense_block_scores(q, w, k_slab, vis)
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block")
