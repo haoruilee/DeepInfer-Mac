@@ -17,7 +17,9 @@ def main():
     parser.add_argument("--shard-kv", action="store_true", help="stripe compressed KV pages across ranks")
     parser.add_argument("--packed-kv", action="store_true", help="store and transmit compressed KV in its original FP4 codes")
     parser.add_argument("--index-axis", choices=("auto", "key", "query"),
-                        help="auto selects Query vs Key split from cost model; key/query force one axis")
+                        help="By default split queries at eight or more rows per rank, otherwise split keys. "
+                             "Use auto for the cost model, key for key-only or query for query splits "
+                             "whenever there is at least one row per rank.")
     parser.add_argument("--cache-gb", type=float)
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("prompt", help="identical raw prompt on every rank")
