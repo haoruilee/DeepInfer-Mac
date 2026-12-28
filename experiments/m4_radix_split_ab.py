@@ -1,8 +1,8 @@
-"""M4, M2 Max and M5 Pro: paired selector and full indexer replays, no checkpoint required.
+"""Base M1, M4, M2 Max and M5 Pro: paired selector and full indexer replays, no checkpoint required.
 
 From the repo root: python experiments/m4_radix_split_ab.py --pairs 20
 The full replay isolates short dense scoring (M4: 2–8 rows, M2 Max: 1–8)
-and its interaction with packed selection. M5 Pro keeps the stock scorer.
+and its interaction with packed selection. M1 and M5 Pro keep the stock scorer.
 Selector timings share the same BF16 scores.
 Run in a fresh process with PYTHONPATH=. or an editable install.
 """
@@ -22,7 +22,7 @@ import numpy as np
 from deepinfer_mac.model import flash_indexer_mlx as ix
 from unpack_frontier_captures import DEFAULT, unpack
 
-CHIPS = {"Apple M4": "M4", "Apple M2 Max": "M2_MAX", "Apple M5 Pro": "M5_PRO"}
+CHIPS = {"Apple M1": "M1", "Apple M4": "M4", "Apple M2 Max": "M2_MAX", "Apple M5 Pro": "M5_PRO"}
 SHORT_DENSE_MIN_ROWS = {"Apple M4": 2, "Apple M2 Max": 1}
 
 
@@ -98,7 +98,7 @@ if __name__ == "__main__":
     if args.pairs <= 0 or args.pairs % 2:
         parser.error("use a positive even number of pairs for AB/BA")
     if device not in CHIPS or mx.default_device() != mx.gpu:
-        parser.error("the opt-in paths require base M4, M2 Max or M5 Pro Metal")
+        parser.error("the opt-in paths require base M1, base M4, M2 Max or M5 Pro Metal")
     if any(k.startswith("DEEPINFER_") for k in os.environ):
         parser.error("unset DEEPINFER_* overrides before comparing")
     mx.set_cache_limit(96 << 20)
