@@ -1,9 +1,12 @@
 """Parity and conservative dispatch for the base-M5 candidate consumer."""
 
+from unittest.mock import patch
+
 import mlx.core as mx
 import numpy as np
 import pytest
 
+from deepinfer_mac.model import _m5_candidates as m5
 from deepinfer_mac.model import flash_indexer_mlx as ix
 
 
@@ -112,3 +115,64 @@ def test_opt_in_and_fallbacks(monkeypatch):
     monkeypatch.setenv(FLAG, "1")
     monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M5 Pro"})
     assert not selected()
+
+
+def _check_ordered_ids(rows, n):
+    """Make the last physical key win over tied keys in nonconsecutive blocks."""
+    q = mx.ones((rows, 32, 128), mx.bfloat16)
+    w = mx.ones((rows, 32), mx.bfloat16)
+    k = mx.zeros((n, 128), mx.bfloat16)
+    k[-1] = 1
+    visible = mx.full((rows,), n, mx.int32)
+    visible[1] = n - 1  # Hide the winner without changing the physical extent.
+    blocks = np.tile(np.arange(1, 4096, 2, dtype=np.int32), (rows, 1))
+    last = (n - 1) // 8
+    blocks[:, -1] = last
+    blocks[2, 63] = last
+    blocks[2, 64:] = -1  # 63 complete blocks, the last block, then padding.
+
+    # Derive global IDs directly. The high-scoring last key displaces the
+    # 512th tied key, but appears last in the position-ordered output.
+    first = (blocks[0, :64, None] * 8 + np.arange(8, dtype=np.int32)).ravel()
+    expected = np.tile(first, (rows, 1))
+    expected[:, -1] = n - 1
+    expected[1] = first
+    expected[2, 504:] = -1
+    tail = np.arange(last * 8, n, dtype=np.int32)
+    expected[2, 504:504 + len(tail)] = tail
+
+    got = ix.score_candidate_blocks_topk(q, w, k, mx.array(blocks), visible, 512)
+    assert got.dtype == mx.int32
+    np.testing.assert_array_equal(np.asarray(got), expected)
+
+
+@pytest.mark.parametrize("rows", [127, 128])
+def test_m5_candidate_row_boundary(monkeypatch, rows):
+    _require_metal()
+    native_m5 = mx.device_info()["device_name"] == "Apple M5"
+    _enable(monkeypatch)
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    # Exercise #38 on a real base M5 only. Other Metal devices still check
+    # the 127-row fused path and the 128-row generic fallback.
+    monkeypatch.setenv("DEEPINFER_M5_CANDIDATES", "1" if native_m5 else "0")
+    with (
+        patch.object(ix, "_m5_candidate_topk_kernel", wraps=ix._m5_candidate_topk_kernel) as fused,
+        patch.object(m5, "gather", wraps=m5.gather) as mpp,
+    ):
+        _check_ordered_ids(rows, 32768)
+    assert fused.called == (rows == 127)
+    assert mpp.called == (rows == 128 and native_m5)
+
+
+@pytest.mark.parametrize("tail", range(1, 8))
+@pytest.mark.parametrize("device,rows", [("Apple M5", 127), ("Apple M4", 8)])
+def test_partial_candidate_block(monkeypatch, device, rows, tail):
+    _require_metal()
+    _enable(monkeypatch)
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": device})
+    monkeypatch.setenv("DEEPINFER_M4_GATHER", "1")
+    monkeypatch.setenv("DEEPINFER_M5_CANDIDATES", "1")
+    monkeypatch.setattr(ix, "_m5_candidate_topk_kernel", lambda: pytest.fail("fused partial block"))
+    with patch.object(ix, "_gather_four_blocks_kernel", wraps=ix._gather_four_blocks_kernel) as four:
+        _check_ordered_ids(rows, 32768 + tail)
+    assert four.called == (device == "Apple M4")  # Keep #44's short gather.
