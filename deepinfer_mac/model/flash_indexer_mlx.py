@@ -905,6 +905,105 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
+@lru_cache(maxsize=1)
+def _m4_pro_max8_kernel():
+    """Reduce 32 keys to four BF16 maxima, without the L20 forced last block."""
+    return mx.fast.metal_kernel(
+        name="flash_m4_pro_max8", input_names=["qt", "w", "k", "visible"], output_names=["out"],
+        header=_METAL_HEADER,
+        source="""
+            uint r = threadgroup_position_in_grid.x, start = threadgroup_position_in_grid.y * 32;
+            uint lane = thread_index_in_simdgroup;
+            device bfloat* dst = out + (size_t)r * ((k_shape[0] / 32) * 4) + start / 8;
+            if (start < 512 || int(start) >= visible[r]) {
+                if (lane < 4) dst[lane] = as_type<bfloat>(ushort(0xff80));
+                return;
+            }
+
+            // K @ Q^T. Only Q is transposed, once per slab, so both operands have unit inner stride.
+            simdgroup_float8x8 acc[4][4];
+            #pragma clang loop unroll(full)
+            for (int h = 0; h < 4; ++h) {
+                #pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j) acc[h][j] = simdgroup_float8x8(0.0f);
+            }
+            #pragma clang loop unroll_count(4)
+            for (int d = 0; d < 128; d += 8) {
+                simdgroup_bfloat8x8 keys[4];
+                #pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j)
+                    simdgroup_load(keys[j], k + (size_t)(start + j * 8) * 128 + d, 128);
+                simdgroup_bfloat8x8 heads[4];
+                #pragma clang loop unroll(full)
+                for (int h = 0; h < 4; ++h)
+                    simdgroup_load(heads[h], qt + (size_t)(r * 128 + d) * 32 + h * 8, 32);
+                #pragma clang loop unroll(full)
+                for (int h = 0; h < 4; ++h) {
+                    #pragma clang loop unroll(full)
+                    for (int j = 0; j < 4; ++j)
+                        simdgroup_multiply_accumulate(acc[h][j], keys[j], heads[h], acc[h][j]);
+                }
+            }
+            threadgroup float tile[32 * 32];
+            #pragma clang loop unroll(full)
+            for (int h = 0; h < 4; ++h) {
+                #pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j)
+                    simdgroup_store(acc[h][j], tile + h * 256 + j * 8, 32, ulong2(0), true);
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            float sum = 0.0f;
+            for (int h = 0; h < 32; ++h) {
+                float dot = float(bfloat(tile[h * 32 + lane]));
+                sum += float(bfloat(max(dot, 0.0f) * float(w[r * 32 + h])));
+            }
+            ushort code = int(start + lane) < visible[r]
+                ? bf16_to_monotone_key(as_type<ushort>(bfloat(sum))) : ushort(0x007f);
+            #pragma clang loop unroll(full)
+            for (ushort step = 1; step < 8; step *= 2)
+                code = max(code, simd_shuffle_xor(code, step));
+            if ((lane & 7u) == 0) {
+                ushort bits = (code & 0x8000) ? (code ^ 0x8000) : ushort(~code);
+                dst[lane >> 3] = as_type<bfloat>(bits);
+            }
+        """,
+    )
+
+
+def _m4_pro_max8_topk(q: mx.array, w: mx.array, vis: mx.array, keys: mx.array) -> mx.array:
+    """Screen complete SLC tiles and keep MLX's dot-product order on the final tile."""
+    rows = len(q)
+    n = len(keys) // SLC_KEY_TILE * SLC_KEY_TILE
+    vis = vis.astype(mx.int32)
+    if not n:
+        return radix_topk_sorted(_dense_slc_scores(q, w, keys), vis, 512)
+    nb = n // 8
+    # A row-contiguous view can start at +2 B. mx.array can reuse that buffer
+    # for a temporary. Gather whole rows into fresh storage before vector loads.
+    q = mx.take(q, mx.arange(rows), axis=0)
+    full = mx.take(keys, mx.arange(n), axis=0)
+    maxima = _m4_pro_max8_kernel()(
+        inputs=[mx.contiguous(q.transpose(0, 2, 1)), w, full, vis],
+        grid=(rows * 32, nb // 4, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(rows, nb)], output_dtypes=[mx.bfloat16],
+    )[0]
+    # A dropped block has 512 distinct keys ahead of it, including ties by lower ID.
+    # Preserve the first 512 keys for short visibility and padding, as in #20.
+    winners = radix_topk_sorted(maxima, mx.full((rows,), nb, mx.int32), 512)
+    prefix = mx.broadcast_to(mx.arange(64, dtype=mx.int32)[None, :], (rows, 64))
+    blocks = mx.concatenate([prefix, winners], axis=1)
+    scores = _gathered_scores(q, w, full, blocks, vis)
+    if n < len(keys):
+        # Like #31, preserve even a 32-aligned remainder at its original width. A
+        # different reduction can decide rank 512. Never screen or rescore it.
+        tail = _dense_slc_scores(q, w, keys[n:])
+        valid = mx.arange(n, len(keys), dtype=mx.int32)[None, :] < vis[:, None]
+        scores = mx.concatenate([scores, _masked_scores(tail, valid)], axis=1)
+        ids = mx.arange(nb, (len(keys) + 7) // 8, dtype=mx.int32)
+        blocks = mx.concatenate([blocks, mx.broadcast_to(ids[None, :], (rows, len(ids)))], axis=1)
+    return _candidate_topk_from_scores(scores, blocks, 512)
+
+
 @lru_cache(maxsize=4)
 def _dense32_kernel(single: bool, packed_q: bool):
     """PR #26 (wangruiping): share a 32-key tile. M2 Max can prepack the query fragments."""
@@ -1239,11 +1338,12 @@ def score_candidate_blocks_topk(
 
 
 def _candidate_topk_from_scores(sc_local, blocks, topk):
-    R, NB = blocks.shape
-    vis_local = mx.full((R,), NB * 8, dtype=mx.int32)
+    # The last candidate block may have fewer than eight scores.
+    rows, width = sc_local.shape
+    vis_local = mx.full((rows,), width, dtype=mx.int32)
     local_idx = radix_topk_sorted(sc_local, vis_local, topk, pad_to=topk)
     return _candidate_positions()(
-        inputs=[blocks, local_idx], grid=(R * topk, 1, 1), threadgroup=(256, 1, 1),
+        inputs=[blocks, local_idx], grid=(rows * topk, 1, 1), threadgroup=(256, 1, 1),
         output_shapes=[local_idx.shape], output_dtypes=[mx.int32])[0]
 
 
@@ -4665,6 +4765,22 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block_prescreen_recompute")
         return block_prescreen_recompute_topk(q, w, vis, k_slab, topk), None
+
+    # Ordinary dense slabs only. Preserve the memory fallback, queue and explicit scoring modes.
+    if (
+        os.environ.get("DEEPINFER_M4_PRO_MAX8") == "1"
+        and dense_mode == "auto" and prescreen_mode == "0" and not high_pressure
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
+        and not (is_candidate_source or uses_candidates) and topk == 512
+        and R in (16, 256) and 131072 <= T_s <= 262272
+        and q.shape == (R, 32, 128) and w.shape == (R, 32) and k_slab.shape == (T_s, 128)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M4 Pro"
+    ):
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m4_pro_max8")
+        return _m4_pro_max8_topk(q, w, vis, k_slab), None
 
     # Opt-in base M4. Keep explicit modes, candidate consumers and pressure fallbacks intact.
     if (

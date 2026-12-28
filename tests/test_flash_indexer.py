@@ -1801,3 +1801,165 @@ def test_block_wide_reduce_recompute_is_bit_identical(monkeypatch):
         assert mx.array_equal(off, dense).item() and mx.array_equal(on, dense).item()
         monkeypatch.setattr(flash, "_score_max32_blocks_kernel", real_max)
         monkeypatch.setattr(flash, "_refine_prescreen_32_kernel", real_refine)
+
+
+def test_m4_pro_max8_ties_visible_tail_and_padding():
+    """Keep earlier ties, preserve the prefix and include the final partial tile."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal required")
+    rows, n = 16, flash.SLC_KEY_TILE + 21
+    rng = np.random.default_rng(41)
+    q = mx.array(rng.standard_normal((rows, 32, 128)), mx.bfloat16)
+    w = mx.array(rng.standard_normal((rows, 32)), mx.bfloat16)
+    keys = mx.array(rng.standard_normal((n, 128)), mx.bfloat16)
+    vis = mx.array([0, 1, 7, 8, 31, 511, 512, 513, 543, 544, 4096, n - 22, n - 21, n - 20, n - 1, n])
+    for length in (n - 21, n):
+        k = keys[:length]
+        v = mx.minimum(vis, length)
+        scores = flash._dense_slc_scores(q, w, k)
+        expected = radix_topk_sorted(scores, v, 512)
+        got = flash._m4_pro_max8_topk(q, w, v, k)
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+
+    # One winner in each of 960 tied blocks and a strictly better final key.
+    # The last admissible tie changes as the partial tail becomes visible.
+    matrix = np.zeros((n, 128), np.float32)
+    matrix[512:8192:8, 0] = 1
+    matrix[-1, 0] = 2
+    q = mx.ones((rows, 32, 128), mx.bfloat16)
+    w = mx.ones((rows, 32), mx.bfloat16)
+    got = np.asarray(flash._m4_pro_max8_topk(q, w, vis, mx.array(matrix, mx.bfloat16)))
+    np.testing.assert_array_equal(got[-2], np.arange(512, 512 + 512 * 8, 8))
+    np.testing.assert_array_equal(got[-1], np.r_[np.arange(512, 512 + 511 * 8, 8), n - 1])
+    np.testing.assert_array_equal(got[0], -np.ones(512))
+    np.testing.assert_array_equal(got[5], np.r_[np.arange(511), -1])
+    np.testing.assert_array_equal(got[6], np.arange(512))
+
+
+def test_m4_pro_max8_small_tile_cancellation():
+    """PR #29 review. The gathered scorer and the fused screen can agree on the wrong last ID."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal required")
+    rows, n = 16, 131073
+    query = np.zeros((rows, 32, 128), np.float32)
+    weight = np.zeros((rows, 32), np.float32)
+    keys = np.zeros((n, 128), np.float32)
+    query[:, 0, :] = weight[:, 0] = 1
+    keys[:511, 0] = 1
+    keys[511, 0] = 2**-27
+    keys[-1, [0, 64, 65]] = [1, -1, 2**-26]
+    q, w, k = (mx.array(x, mx.bfloat16) for x in (query, weight, keys))
+    v = mx.full((rows,), n, mx.int32)
+    expected = radix_topk_sorted(flash._dense_slc_scores(q, w, k), v, 512)
+    got = flash._m4_pro_max8_topk(q, w, v, k)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+
+
+def test_m4_pro_max8_dispatch(monkeypatch):
+    from types import SimpleNamespace
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    device = {"device_name": "Apple M4 Pro", "max_recommended_working_set_size": 1 << 36}
+    monkeypatch.setattr(mx, "device_info", lambda: device)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    for key in ("M4_PRO_MAX8", "DENSE_MODE", "BLOCK_PRESCREEN", "INDEXER_QUEUE", "L20_BLOCK_FIRST"):
+        monkeypatch.delenv("DEEPINFER_" + key, raising=False)
+    monkeypatch.setattr(flash, "_m4_pro_max8_topk", lambda *args: True)
+    monkeypatch.setattr(flash, "_dense_slc_scores", lambda *args, **kw: None)
+    monkeypatch.setattr(flash, "_dense_block_scores", lambda *args: None)
+    monkeypatch.setattr(flash, "_queued_dense_scores", lambda *args: None)
+    monkeypatch.setattr(flash, "radix_topk_sorted", lambda *args, **kw: None)
+    monkeypatch.setattr(flash, "select_candidate_block_ids", lambda *args: None)
+    monkeypatch.setattr(flash, "block_prescreen_recompute_topk", lambda *args: None)
+
+    def routed(rows=256, n=131072, topk=512, source=False, uses=False, dtype=mx.bfloat16):
+        q = SimpleNamespace(shape=(rows, 32, 128), dtype=dtype)
+        w = SimpleNamespace(shape=(rows, 32), dtype=dtype)
+        keys = SimpleNamespace(shape=(n, 128), dtype=dtype)
+        return flash._dense_slab(q, w, None, keys, topk, source, 2048, 8, uses, None)[0]
+
+    assert not routed()
+    monkeypatch.setenv("DEEPINFER_M4_PRO_MAX8", "1")
+    assert routed() and routed(rows=16, n=196693) and routed(n=262272)
+    assert not routed(n=131071) and not routed(n=262273) and not routed(rows=64)
+    assert not routed(topk=256) and not routed(source=True) and not routed(uses=True)
+    assert not routed(dtype=mx.float32)
+    for key, value in (("DENSE_MODE", "tiled"), ("INDEXER_QUEUE", "1"), ("BLOCK_PRESCREEN", "recompute")):
+        monkeypatch.setenv("DEEPINFER_" + key, value)
+        assert not routed()
+        monkeypatch.delenv("DEEPINFER_" + key)
+    device["max_recommended_working_set_size"] = 1
+    assert not routed()
+    device["device_name"] = "Apple M4 Max"
+    assert not routed(rows=16)
+
+
+@pytest.mark.parametrize("which", ["q", "k", "qk"])
+def test_m4_pro_max8_offset_views(which, monkeypatch):
+    """A row-contiguous view may start two bytes into a vector."""
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu or mx.device_info()["device_name"] != "Apple M4 Pro":
+        pytest.skip("M4 Pro GPU required")
+
+    def address(x):
+        return np.asarray(x.view(mx.uint16)).ctypes.data
+
+    def offset(x):
+        buf = mx.concatenate([mx.zeros((1,), x.dtype), x.reshape(-1)])
+        mx.eval(buf)
+        view = buf[1:].reshape(x.shape)
+        assert address(view) % 16 == 2
+        return view
+
+    gather = ix._gathered_scores
+
+    def checked_gather(q, w, k, blocks, vis):
+        assert address(q) % 16 == address(k) % 16 == 0
+        return gather(q, w, k, blocks, vis)
+
+    monkeypatch.setattr(ix, "_gathered_scores", checked_gather)
+    rows, n = 16, 131073
+    rng = np.random.default_rng(29)
+    q, w, k = (mx.array(rng.integers(-3, 4, shape, dtype=np.int8), mx.bfloat16)
+               for shape in [(rows, 32, 128), (rows, 32), (n, 128)])
+    vis = mx.arange(n - rows + 1, n + 1, dtype=mx.int32)
+    expected = radix_topk_sorted(ix._dense_slc_scores(q, w, k), vis, 512)
+    mx.eval(expected)
+    got = ix._m4_pro_max8_topk(offset(q) if "q" in which else q, w, vis, offset(k) if "k" in which else k)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+
+
+@pytest.mark.parametrize("rows", [16, 256])
+@pytest.mark.parametrize("slot", [131071, 131072])
+def test_m4_pro_max8_fp4_cutoff(rows, slot):
+    """#61 cancellation at the last full block and the one-key remainder."""
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu or mx.device_info()["device_name"] != "Apple M4 Pro":
+        pytest.skip("M4 Pro GPU required")
+    n = 131073
+    q = mx.zeros((rows, 32, 128), mx.bfloat16)
+    w = mx.zeros((rows, 32), mx.bfloat16)
+    keys = mx.zeros((n, 128), mx.bfloat16)
+    q[:, :, 0] = q[:, :, 32] = q[:, :, 64] = 1
+    w[:, 0] = 1
+    keys[:, 96] = 1
+    keys[:511, 0] = 1
+    keys[511, 0] = 2**-27
+    keys[slot, 0], keys[slot, 32], keys[slot, 64] = 1, -1, 2**-26
+    q4, k4 = fp4_act_quant(q), fp4_act_quant(keys)
+    for x, y in ((q, q4), (keys, k4)):
+        assert mx.array_equal(x.view(mx.uint16), y.view(mx.uint16)).item()
+    vis = mx.full((rows,), n, mx.int32)
+    scores = ix._dense_slc_scores(q4, w, k4, eval_pairs=True)
+    expected = radix_topk_sorted(scores, vis, 512)
+    mx.eval(expected)
+    got = ix._m4_pro_max8_topk(q4, w, vis, k4)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
