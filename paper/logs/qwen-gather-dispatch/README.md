@@ -24,14 +24,25 @@ single-group streamed prefill; streamed groups in general and wide resident deco
 already takes its window, every streamed group hands MLX a launch it batches: the group's slot span as a view when that
 satisfies the rule, otherwise its distinct slots gathered into a compact array; a group with under 16 pairs or under
 four pairs per slot repeats its pairs and keeps one copy of each result. Resident decode of that width takes the layer's
-window as resident prefill does. Narrower waves are untouched.
+window as resident prefill does. A resident layer whose slots are interleaved with other layers' has no run to expose
+(`prefill_slots` is `None`); with the option its slots are bound in slot order and gathered into a compact array for a
+wide wave, as for a scattered streamed group. Narrower waves are untouched.
 
 The batched kernel gives a (row, slot) pair the same bits whatever else is in the launch: repeated, alone, or with only
 its own slot (`no_model_checks.py` on both Macs, and `tests/test_qwen_gather_window.py`). So with the option the result of
 a wide wave does not depend on the cache size. In the 7-layer test model the logits at three cache sizes are
 bit-identical with the option and equal those the smallest cache gives as is; as is they differ between cache sizes.
 
-`pytest -q` with DeepSeek's reference code and tokenizer (CONTRIBUTING.md): 503 passed, 1 failed with the option unset and with it exported,
+Nor does it depend on where the experts sit in the slab (December 28, after the second review). With the 112 experts of
+the test model loaded expert-major into a 0.5 GiB cache, so that no layer has a contiguous run, the resident path at
+`bc31fe9` still launched 70-row decode over all 112 slots: against a contiguous resident model, and against the stream
+on the same layout, 0 / 2 / 1 token IDs and 0 / 13,565 / 13,805 logit elements differed over three steps. With the
+compact binding the three are bit-identical (`test_resident_layers_interleaved_in_the_slab_give_the_contiguous_bits`),
+and so are three other interleaved layouts on six prompt shapes (`checks/resident_layouts.py`). Without the option `main` (`f22774e`) has the same
+dependency in resident prefill of 64 rows or more, which windows a contiguous layer only: 17 prompts of 4 tokens give
+1 different token ID and 10,584 different logit elements on the expert-major layout.
+
+`pytest -q` with DeepSeek's reference code and tokenizer (CONTRIBUTING.md): 504 passed, 1 failed with the option unset and with it exported,
 `tests/test_parity.py` 6 passed. The one failure, `test_batch.py::test_prefill_equal_prompts_and_flexgen_schedule`, fails the same way on
 unmodified `cfabcb3` on this M4 (#16 lists it among its four on `b0653c3`).
 
@@ -77,23 +88,23 @@ times less GPU energy. Before the clock falls the windowed run is the faster one
 take 1.54–1.59 and 1.59–1.70 s against 1.73 and 1.77–1.78 s as is.
 
 **The M4 at 256 rows, counted** (December 28, after review; [m4-256/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gather-dispatch-data/paper/logs/qwen-gather-dispatch/m4-256/tables.md)).
-`tools/window_count.py` wraps `_gather_window` and counts what it returns; with `WINDOW_COUNT_TIME=1` every gathered
-copy is evaluated on its own before its launch. Greedy, 24 steps, mean of steps 12–23; a decode step is 98,304
+`tools/window_count.py` wraps `_gather_window` and counts what it returns. Greedy, 24 steps, mean of steps 12–23; a decode step is 98,304
 (row, expert) pairs.
 
-| cache GiB | launches per step: as is / view / gathered | distinct slots gathered per step | weight GB gathered per step | s in the gathers per step | pairs added by repeating | s per step: option unset | on |
-|---|---|---|---|---|---|---|---|
-| 0.6 | 0 / 6.8 / 214.2 | 3,121 | 8.28 | 0.41 | 0 | 3.69, 3.83 | 3.93, 4.09 |
-| 4 | 0 / 3.3 / 217.6 | 3,162 | 8.39 | 0.42 | 0 | 2.10, 2.11 | 2.32, 2.37 |
+| cache GiB | launches per step: as is / view / gathered | distinct slots gathered per step | weight GB gathered per step | pairs added by repeating | s per step: option unset | on |
+|---|---|---|---|---|---|---|
+| 0.6 | 0 / 6.8 / 214.2 | 3,121 | 8.28 | 0 | 3.69, 3.83 | 3.93, 4.09 |
+| 4 | 0 / 3.3 / 217.6 | 3,162 | 8.39 | 0 | 2.10, 2.11 | 2.32, 2.37 |
 
 No pair is repeated in steps 1–23; 27 are, in two launches before the end of step 0 (the prefill of the 16 prompts
 and the first step). Almost every launch takes the gathered
 branch: a step copies 8.3–8.4 GB of expert weights (2,654,208 B a slot over the three projections) in about 215
-gathers, and that takes 0.41–0.42 s, 20 GB/s. The step is 0.10–0.40 s longer with the option at 0.6 GiB and
-0.21–0.27 s longer at 4 GiB. So on this Mac the weight copy costs as much as the whole slowdown or more, and the
-batched kernel is not slower than the per-pair launches it replaces: at 4 GiB it gives back 0.15–0.21 s of the
-0.42 s. The runs with the gathers evaluated alone are not slower than the other runs with the option (3.92–4.09
-against 3.93–4.09 s at 0.6 GiB, 2.24–2.25 against 2.32–2.37 s at 4 GiB). The eight runs without that timing give
+gathers. The step is 0.10–0.40 s longer with the option at 0.6 GiB and 0.21–0.27 s longer at 4 GiB. These runs do not
+split that time between the copy and the kernel. Four of them (`WINDOW_COUNT_TIME=1`) evaluated every gathered copy
+before its launch and waited 0.41–0.42 s a step in those `mx.eval` calls, but such a call also waits for whatever the
+GPU had queued before it, so that is not the time of the copy and it does not give the speed of the batched kernel.
+The kernel alone is the first paragraph of this section, where every input is evaluated before the timed call.
+The eight runs without those calls give
 62.6–65.2 against 66.8–69.4 tok/s at 0.6 GiB and 108.0–110.4 against 121.6–121.7 at 4 GiB.
 
 **The M4 alone with its GPU clock held** (December 27, [m4-clock/tables.md](https://github.com/kangtegong/DeepInfer-Mac/blob/gather-dispatch-data/paper/logs/qwen-gather-dispatch/m4-clock/tables.md)). PR #39's

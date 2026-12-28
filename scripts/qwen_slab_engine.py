@@ -1286,6 +1286,11 @@ def _projection_window(projections, lo, hi):
     return tuple(None if p is None else (*(x[lo:hi] for x in p[:3]), p[3]) for p in projections)
 
 
+def _projection_take(projections, take):
+    """The slots `take`, gathered into compact arrays (a copy of those slots' weights)."""
+    return tuple(None if p is None else (*(x[take] for x in p[:3]), p[3]) for p in projections)
+
+
 def _wide_wave(rows, top_k, n_experts):
     """Waves the gather window applies to: the resident prefill width, with enough pairs for MLX to batch
     one launch over the layer's own experts (what the resident path gives it)."""
@@ -1311,8 +1316,7 @@ def _gather_window(projections, pair_slots):
         return _projection_window(projections, lo, hi), (pair_slots - lo).astype(np.uint32), 1
     uniq, inverse = np.unique(pair_slots, return_inverse=True)
     repeat = max(-(-16 // b), -(-4 * int(uniq.size) // b))
-    take = mx.array(uniq.astype(np.uint32))
-    gathered = tuple(None if p is None else (*(x[take] for x in p[:3]), p[3]) for p in projections)
+    gathered = _projection_take(projections, mx.array(uniq.astype(np.uint32)))
     inverse = inverse.astype(np.uint32)
     return gathered, (inverse if repeat == 1 else np.repeat(inverse, repeat)), repeat
 
@@ -1440,6 +1444,7 @@ class QwenSlabLayer:
         self.gather_window = os.environ.get("DEEPINFER_QWEN_GATHER_WINDOW", "").strip().lower() in ("1", "on", "true", "yes")
         self.routing_counts = np.zeros(a.n_experts, dtype=np.int64) if a.is_moe else None
         self.prefill_slots = None
+        self.compact_slots = None
         self.forecast = _ActivationForecast()
         self.forecast_scales = {}
 
@@ -1482,6 +1487,13 @@ class QwenSlabLayer:
                 # choose a GEMM. Expose its contiguous run, not all layers.
                 projections = _projection_window(projections, lo, hi)
                 return local, projections
+        if wide and self.compact_slots is not None:
+            bound, local, take = self.compact_slots
+            if slots is bound:
+                # The layer's slots are interleaved with other layers', so there is no run to expose.
+                # Gather them, as _gather_window does for a scattered streamed group: the launch then
+                # covers the layer's own experts and MLX picks the kernel a contiguous layer gets.
+                return local, _projection_take(projections, take)
         return slots, projections
 
     def issue_readahead(self, ids: list[int] | None) -> None:
@@ -1857,6 +1869,12 @@ class QwenSlabModel:
             lo, hi = min(physical), max(physical) + 1
             layer.prefill_slots = ((table[i], mx.array([slot - lo for slot in physical], dtype=mx.uint32), lo, hi)
                                    if hi - lo == len(physical) else None)
+            layer.compact_slots = None
+            if layer.prefill_slots is None and layer.gather_window:
+                # No contiguous run to bind: bind the layer's slots in slot order instead.
+                rank = {slot: j for j, slot in enumerate(sorted(physical))}
+                layer.compact_slots = (table[i], mx.array([rank[slot] for slot in physical], dtype=mx.uint32),
+                                       mx.array(sorted(physical), dtype=mx.uint32))
         return table
 
     def close(self) -> None:

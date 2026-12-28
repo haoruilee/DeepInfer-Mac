@@ -160,6 +160,43 @@ def test_wide_wave_gives_the_same_bits_at_every_cache_size_with_the_window_on(tm
     assert same(on_small, off_small)                                  # and they are the bits the small cache already gives
 
 
+def test_resident_layers_interleaved_in_the_slab_give_the_contiguous_bits(tmp_path, monkeypatch):
+    """Experts loaded expert-major leave no layer a contiguous run of slots. The resident path must not then
+    launch a wide wave over the whole slab: it gets the bits of a contiguous resident model and of the stream."""
+    monkeypatch.setenv("DEEPINFER_QWEN_GATHER_WINDOW", "1")
+    root = tmp_path / "slab"
+    convert_checkpoint(_make_synthetic_qwen_checkpoint(tmp_path / "ckpt", is_moe=True), root)
+    rng = np.random.default_rng(7)
+    prompts = [rng.integers(3, 256, 3).tolist() for _ in range(70)]   # 70-row decode waves
+
+    def run(model, resident):
+        return [(ids, np.array(lg)) for ids, lg in q.slab_greedy_batch_steps(model, prompts, 3, resident=resident)]
+
+    fragmented = q.QwenSlabModel(root, cache_gb=0.5)
+    try:
+        for e in range(16):
+            for layer in fragmented.layers.values():
+                fragmented.store.get_slots(layer.key, [e])
+        resident = run(fragmented, True)
+        assert fragmented.store.slabs["L00"].slots == 112
+        assert all(layer.prefill_slots is None for layer in fragmented.layers.values())    # every layer is interleaved
+        assert all(layer.compact_slots[2].tolist() == sorted(fragmented.store.slabs["L00"].lru[layer.key, e] for e in range(16))
+                   for layer in fragmented.layers.values())                                 # bound in slot order instead
+        streamed = run(fragmented, False)
+    finally:
+        fragmented.close()
+    fresh = q.QwenSlabModel(root, cache_gb=0.5)
+    try:
+        contiguous = run(fresh, True)
+        assert all(layer.prefill_slots is not None and layer.compact_slots is None for layer in fresh.layers.values())
+    finally:
+        fresh.close()
+    for other in (streamed, resident):
+        for (ids, logits), (ref_ids, ref_logits) in zip(other, contiguous):
+            assert ids == ref_ids
+            assert np.array_equal(logits, ref_logits)
+
+
 def test_window_is_off_by_default(tmp_path, monkeypatch):
     off, windowed = _waves(tmp_path, monkeypatch, "")
     assert not windowed
