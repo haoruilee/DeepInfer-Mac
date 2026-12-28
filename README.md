@@ -328,6 +328,17 @@ measures 1.12× faster four-row decode through four layers. BF16 remains
 the default for precision-sensitive decoding; Q8 trades precision for capacity,
 while prompt construction and stored prompt pages retain BF16.
 
+For experiments using `_extend_resident(..., q8_mode="direct_read")`,
+`DEEPINFER_Q8_JOIN=1` writes packed history and the current BF16 chunk
+directly into the two SDPA inputs. This opt-in path handles up to 16
+nonempty Q8 slabs and leaves decode unchanged. To compare it with the
+default on synthetic paged history, run
+`PYTHONPATH=. python experiments/qwen_q8_join_ab.py`. The timing covers
+one warm attention layer, excluding cache construction. Add `--factorial`
+to compare both assembly paths under both masks. The
+[slab-count sweep](paper/logs/qwen_q8_join.md) separates first-use
+and hot K/V assembly from full attention.
+
 For queued compact requests with all experts resident, use
 `--resident-compact-rows 8`, `16`, or `32`. With Qwen3-30B-A3B, `--cache-gb 16`
 fits the expert slab. The scheduler combines short fresh prompts when
@@ -530,11 +541,13 @@ Regenerate all figures from the published experiment records with `python script
 | `--packed-kv` | off, DeepSeek | Preserve original FP4 compressed KV codes; unpack only selected rows. |
 | `--paged-attention` | off, Qwen resident | Share full KV pages and grow private tails on demand. Requires resident greedy MoE. |
 | `--kv-bits 8` | 16 (BF16), Qwen MoE | Affine Q8 live contiguous decode cache with fused packed attention; choose this for memory-constrained greedy serving. |
+| `DEEPINFER_Q8_FAST_PEAK=1` | off, Qwen | Opt in before model construction to a predicated softmax update for contiguous Q8 decode on base M4. Applies to four BF16 query rows, 32 or 64 heads, four KV heads, head dim 128 and a batch maximum of 2,048–32,768 tokens. [Synthetic A/B](experiments/qwen_q8_fast_peak_ab.py). |
 | `--resident-compact-rows` / `--compact-rows` | 4 / 16, Qwen | Resident wave up to 32, streamed wave up to 512. |
 | `--skip-miss 0.08` | off | Skip an uncached expert carrying < 8% of a token's routing weight. Earlier, non-interleaved measurement: +19% decode speed; top-1 agreement 91.2% → 88.8%. |
 | `--skip-miss 0.12` | off | +29% decode speed, agreement 88.8%, NLL +13%. |
 | `--prefill-topk 4` | off | Route prompt tokens outside the last 140 to their top-4 experts (lossy; helps only short-to-medium prompts). |
 | `DEEPINFER_CACHE_POLICY` | `cycle` | Expert replacement rule. `cycle` replaces the expert whose next use is expected latest (decode visits layers in a fixed cycle); `lru` is the previous rule. Matched decode on an M3 Air: +6% at 4.5 GiB, +36% at 3.0 GiB, where LRU's hit rate collapses to 6%. |
+| `DEEPINFER_KEEP_WARM=1` | off | Qwen streamed layers. While the compute thread waits for Metal, a helper thread sleeps 20 µs at a time and does nothing else (no I/O, no arithmetic). On an M1 with 16 GiB, macOS runs the short CPU stretch between two Metal waits at 1.2 GHz once the performance cores have been idle for 0.2 ms, which a large expert cache exposes by removing the read-ahead wakes. The helper holds 3.1 GHz: decode 7.59 → 12.12 tok/s at 9 GiB and 7.31 → 7.80 at 4 GiB, identical IDs. Measured on one machine; `scripts/bench_cpu_idle_gap.py` checks another Mac without a model in 45 s. See the [M1 16 GiB log](paper/logs/m1-16-clock-idle-gap/). |
 | `--spec-k K` | 3 | DeepSeek: read K predicted next-layer experts after demand reads. Qwen with `--spec` or `--draft-model`: maximum proposal width (try 48 for SSD copying or 8 with a small neural draft). `0` disables the respective feature. |
 | `--lookahead K` | off | Eagerly read predicted next-layer experts alongside demand reads. This ablation mode issues optional reads alongside demand. |
 | `--moe-topk N` | 6 | Experts per token for every token (lossy). |

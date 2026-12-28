@@ -5,15 +5,35 @@ by a BF16 scale/bias pair. Quantization writes the final representation
 for both K and V together. The attention kernel reuses each dequantized
 vector across the query heads of its GQA group.
 """
+import os
 from functools import lru_cache
 
 import mlx.core as mx
 
-from .paged_attention import _merge_parts
-
 
 GROUP = 32
 WORDS = 9
+
+
+@lru_cache(maxsize=1)
+def _merge_parts():
+    """One SIMD group per 32 output channels; no expanded weighted tensor."""
+    return mx.fast.metal_kernel(
+        name="qwen_merge_parts",
+        input_names=["partial", "lse"],
+        output_names=["result"],
+        source="""
+            uint row = threadgroup_position_in_grid.y;
+            uint d = thread_position_in_threadgroup.x;
+            uint lane = d & 31;
+            float z = lane < PARTS ? lse[row*PARTS+lane] : -INFINITY;
+            float weight = exp(z - simd_max(z));
+            weight /= simd_sum(weight);
+            float acc = 0;
+            for (uint i = 0; i < PARTS; ++i)
+                acc += simd_shuffle(weight, ushort(i)) * partial[(row*PARTS+i)*DIM+d];
+            result[row*DIM+d] = OUT(acc);
+        """)
 
 
 @lru_cache(maxsize=1)
@@ -79,6 +99,29 @@ def unpack(packed):
     return codes, scale, bias
 
 
+@lru_cache(maxsize=1)
+def _resize_kernel():
+    return mx.fast.metal_kernel(
+        name="qwen_resize_ragged_q8", input_names=["cache", "plan"], output_names=["out"],
+        ensure_row_contiguous=True, source="""
+            uint word = thread_position_in_grid.x;
+            uint head = thread_position_in_grid.y;
+            uint row = thread_position_in_grid.z;
+            uint src = plan[2 * row], valid = plan[2 * row + 1];
+            size_t heads = cache_shape[1], stride = size_t(cache_shape[2]) * cache_shape[3];
+            size_t dst = (row * heads + head) * threads_per_grid.x + word;
+            out[dst] = word < valid ? cache[(src * heads + head) * stride + word] : 0u;
+        """)
+
+
+def resize_ragged(cache, plan, cap):
+    """Copy committed Q8 words and zero the unused tail in the same pass."""
+    rows, heads, width = plan.shape[0], cache.shape[1], cache.shape[3]
+    return _resize_kernel()(
+        inputs=[cache, plan], grid=(cap * width, heads, rows), threadgroup=(256, 1, 1),
+        output_shapes=[(rows, heads, cap, width)], output_dtypes=[mx.uint32])[0]
+
+
 def _parts(length):
     return 1 if length <= 128 else 4 if length <= 512 else 8 if length <= 2048 else 16 if length <= 8192 else 32
 
@@ -95,11 +138,13 @@ inline float q8_value(const device uint* packed, size_t base, uint d) {
 """
 
 
-@lru_cache(maxsize=1)
-def _attention_kernel():
+@lru_cache(maxsize=2)
+def _attention_kernel(fast_peak=False):
     return mx.fast.metal_kernel(
-        name="qwen_packed_q8_gqa", input_names=["query", "keys", "values", "positions", "slots"],
-        output_names=["result", "lse"], header=_DECODE, ensure_row_contiguous=False, source="""
+        name="qwen_packed_q8_gqa_fast_peak" if fast_peak else "qwen_packed_q8_gqa",
+        input_names=["query", "keys", "values", "positions", "slots"],
+        output_names=["result", "lse"], ensure_row_contiguous=False,
+        header=_DECODE + ("#define DI_Q8_FAST_PEAK 1\n" if fast_peak else ""), source="""
             uint row = threadgroup_position_in_grid.z, base = threadgroup_position_in_grid.y*QGROUP;
             uint part = threadgroup_position_in_grid.x, tid = thread_position_in_threadgroup.x;
             uint sg = tid >> 5, lane = tid & 31;
@@ -141,6 +186,17 @@ def _attention_kernel():
                     float dotp = 0;
                     for (uint j = 0; j < N; ++j) dotp += qr[g][j]*key[j];
                     float score = simd_sum(dotp)*rsqrt(float(DIM));
+#ifdef DI_Q8_FAST_PEAK
+                    // Both cases scale the smaller term by exp(smaller - larger).
+                    // Keep the accumulator rescale before the value update below.
+                    bool up = score > peak[g];
+                    float factor = fast::exp(-abs(score - peak[g]));
+                    float weight = up ? 1.0f : factor;
+                    float decay = up ? factor : 1.0f;
+                    for (uint j = 0; j < N; ++j) acc[g][j] *= decay;
+                    mass[g] *= decay;
+                    peak[g] = up ? score : peak[g];
+#else
                     float weight = 1.0f;
                     if (score > peak[g]) {
                         float decay = fast::exp(peak[g]-score);
@@ -150,6 +206,7 @@ def _attention_kernel():
                     } else {
                         weight = fast::exp(score-peak[g]);
                     }
+#endif
                     for (uint j = 0; j < N; ++j) acc[g][j] += weight*value[j];
                     mass[g] += weight;
                 }
@@ -178,8 +235,11 @@ def _attention_kernel():
         """)
 
 
-def attention(query, keys, values, positions, slots, length):
-    """Read live compressed physical rows; dequantize only into GPU registers."""
+def attention(query, keys, values, positions, slots, length, *, fast_peak=False):
+    """Attend to packed physical rows, dequantizing only in registers.
+
+    fast_peak opts into a predicated softmax update on the tested four-row shapes.
+    """
     rows, heads, _, dim = query.shape
     kv_heads = keys.shape[1]
     repeats = heads // kv_heads
@@ -187,7 +247,14 @@ def attention(query, keys, values, positions, slots, length):
     simds = 8 if dim == 128 else 4
     parts = _parts(length)
     dtype = mx.float32 if parts > 1 else query.dtype
-    result, lse = _attention_kernel()(
+    # Opt in only for measured single-token BF16/Q8 decode shapes.
+    use_fast_peak = bool(
+        fast_peak and rows == 4 and heads in (32, 64) and kv_heads == 4 and dim == 128
+        and query.shape[2] == 1 and query.dtype == mx.bfloat16 and 2048 <= length <= 32768
+        and keys.ndim == 4 and keys.shape == values.shape and keys.shape[-1] == dim // GROUP * WORDS
+        and keys.dtype == values.dtype == mx.uint32
+    )
+    result, lse = _attention_kernel(use_fast_peak)(
         inputs=[query, keys, values, positions, slots],
         template=[("DIM", dim), ("HEADS", heads), ("KV_HEADS", kv_heads),
                   ("PARTS", parts), ("QGROUP", qgroup), ("SIMDS", simds), ("OUT", dtype)],
@@ -562,6 +629,79 @@ def dequantize_q8_pair_bf16(pk: mx.array, pv: mx.array, dim: int) -> tuple[mx.ar
     )
 
 
+# One buffer per slab, plus the BF16 tail, offsets and output. With the
+# default 4K slabs this covers 64K of history without a long argument list.
+_MAX_JOIN_SLABS = 16
+
+
+def _can_join_q8(q, k_cur, v_cur, slabs):
+    if len(slabs) > _MAX_JOIN_SLABS or not (q.dtype == k_cur.dtype == v_cur.dtype == mx.bfloat16):
+        return False
+    _, _, length, dim = q.shape
+    kv_heads = k_cur.shape[1]
+    if not length or not (k_cur.shape == v_cur.shape == (1, kv_heads, length, dim)):
+        return False
+    return all(
+        k.dtype == v.dtype == mx.uint32
+        and k.shape == v.shape == (1, kv_heads, k.shape[2], dim // GROUP * WORDS)
+        for k, v in slabs
+    )
+
+
+@lru_cache(maxsize=_MAX_JOIN_SLABS)
+def _q8_join_kernel(count):
+    """Write one complete K or V tensor. Slab lengths are runtime values."""
+    names = [f"slab{i}" for i in range(count)]
+    return mx.fast.metal_kernel(
+        name=f"qwen_q8_join_{count}",
+        input_names=[*names, "tail", "offsets"], output_names=["out"],
+        ensure_row_contiguous=True,
+        source="""
+            const device uint* slabs[] = {""" + ", ".join(names) + """};
+            uint x = thread_position_in_grid.x;
+            uint head = thread_position_in_grid.y;
+            uint slab = thread_position_in_grid.z;
+            uint start = offsets[slab], len = offsets[slab+1] - start;
+            if (x >= len * (DIM/4)) return;
+            size_t dst = (size_t(head) * offsets[COUNT+1] + start) * DIM + x * 4;
+            size_t src = size_t(head) * len * (DIM/4) + x;
+            if (slab == COUNT) {
+                for (uint j = 0; j < 4; ++j) out[dst+j] = tail[src*4+j];
+                return;
+            }
+            // Eight lanes share one affine scale and bias for 32 channels.
+            const device uint* group = slabs[slab] + (src / 8) * 9;
+            uint params = group[8];
+            float4 codes = float4(as_type<uchar4>(group[src % 8]));
+            float4 val = fma(codes, q8_scale(params), q8_bias(params));
+            for (uint j = 0; j < 4; ++j) out[dst+j] = bfloat(val[j]);
+        """,
+        header=_DECODE,
+    )
+
+
+def _join_q8_prefill(slabs, k_cur, v_cur):
+    """Unpack slabs directly into the final SDPA inputs, including the unquantized tail."""
+    _, heads, length, dim = k_cur.shape
+    sizes = [k.shape[2] for k, _ in slabs] + [length]
+    offsets = [0]
+    for size in sizes:
+        offsets.append(offsets[-1] + size)
+    total = offsets[-1]
+    bounds = mx.array(offsets, mx.uint32)
+    kernel = _q8_join_kernel(len(slabs))
+
+    def join(index, tail):
+        return kernel(
+            inputs=[*(pair[index] for pair in slabs), tail, bounds],
+            template=[("DIM", dim), ("COUNT", len(slabs))],
+            grid=(max(sizes) * (dim // 4), heads, len(sizes)), threadgroup=(128, 1, 1),
+            output_shapes=[(1, heads, total, dim)], output_dtypes=[mx.bfloat16],
+        )[0]
+
+    return join(0, k_cur), join(1, v_cur)
+
+
 def direct_read_q8_prefill(
     q: mx.array,
     k_cur: mx.array,
@@ -578,6 +718,8 @@ def direct_read_q8_prefill(
     hardware-MMA `scaled_dot_product_attention`, which is 2.3–5.1× faster than scalar
     Metal online softmax on Apple M4 while keeping #02's 1.00× paged Q8 write amp.
     `backend="scalar_metal"` selects the direct register-dequant Metal kernel directly.
+    With DEEPINFER_Q8_JOIN=1, eligible BF16 inputs use two direct writes
+    instead of allocating a second copy of the dequantized history.
     Empty slabs are skipped in both modes.
     """
     batch, heads, lq, dim = q.shape
@@ -591,6 +733,11 @@ def direct_read_q8_prefill(
         return mx.fast.scaled_dot_product_attention(q, k_cur, v_cur, scale=dim**-0.5, mask=mask)
 
     if backend == "fused_deq_sdpa":
+        if os.environ.get("DEEPINFER_Q8_JOIN") == "1" and _can_join_q8(q, k_cur, v_cur, non_empty):
+            all_k, all_v = _join_q8_prefill(non_empty, k_cur, v_cur)
+            # MLX aligns the causal triangle to the right edge of the KV sequence.
+            return mx.fast.scaled_dot_product_attention(
+                q, all_k, all_v, scale=dim**-0.5, mask="causal" if lq > 1 else None)
         d_ks, d_vs = [], []
         lh = 0
         for hk, hv in non_empty:
