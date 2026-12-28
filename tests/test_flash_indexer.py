@@ -1578,6 +1578,231 @@ def test_l20_block_first_dispatch_gates(monkeypatch):
     assert not enabled()
 
 
+def test_block_wide_reduce_scores_are_bit_identical():
+    """DEEPINFER_BLOCK_WIDE_REDUCE=1: head terms rounded on all 32 lanes, and the block scorer returns the same bits."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(1226)
+    rows = 5
+    q = mx.array(rng.standard_normal((rows, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((rows, 32), dtype=np.float32)).astype(mx.bfloat16)   # negative weights too
+    for keys in (4096, 4096 + 3):   # a multiple of 8, and a tail block
+        k_np = rng.standard_normal((keys, 128), dtype=np.float32) * 4
+        k_np[100:140] = k_np[7]     # equal keys
+        k_np[200] = 0
+        k = mx.array(k_np).astype(mx.bfloat16)
+        visible = mx.array([keys, keys - 1, 9, 0, keys // 2 + 5], mx.int32)
+        blocks, groups, aligned = (keys + 7) // 8, ((keys + 7) // 8 + 31) // 32, keys % 8 == 0
+
+        def dense(wide):
+            return flash._score_blocks_kernel(dense=True, aligned=aligned, wide=wide)(
+                inputs=[q, w, k, visible], grid=(groups * rows * 128, 1, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :keys]
+
+        assert mx.array_equal(dense(True).view(mx.uint16), dense(False).view(mx.uint16)).item()
+
+        # Gathered candidate blocks, with missing (-1), repeated and out-of-range ids.
+        ids = rng.integers(-1, blocks + 2, (rows, 70)).astype(np.int32)
+        ids[:, 3] = ids[:, 4]
+        cand = mx.array(ids)
+
+        def gathered(wide):
+            width = ((cand.shape[1] + 31) // 32) * 128
+            return flash._score_blocks_kernel(aligned=aligned, wide=wide)(
+                inputs=[q, w, k, cand, visible], grid=(width, rows, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, cand.shape[1] * 8)], output_dtypes=[mx.bfloat16])[0]
+
+        assert mx.array_equal(gathered(True).view(mx.uint16), gathered(False).view(mx.uint16)).item()
+
+
+def test_block_wide_reduce_dispatch(monkeypatch):
+    """The opt-in reaches the three users of the block scorer, and nothing changes without it."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    monkeypatch.delenv("DEEPINFER_M4_PRO_GATHER", raising=False)
+    monkeypatch.delenv("DEEPINFER_M5_DENSE", raising=False)
+    built = []
+    real = flash._score_blocks_kernel
+    monkeypatch.setattr(flash, "_score_blocks_kernel", lambda **kw: built.append(kw) or real(**kw))
+    rng = np.random.default_rng(7)
+    keys = 32768
+    q = mx.array(rng.standard_normal((2, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((2, 32), dtype=np.float32)).astype(mx.bfloat16)
+    k = mx.array(rng.standard_normal((keys, 128), dtype=np.float32)).astype(mx.bfloat16)
+    visible = mx.array([keys, keys - 5], mx.int32)
+    cand = mx.array(rng.integers(0, keys // 8, (2, 64)).astype(np.int32))
+
+    def run():
+        built.clear()
+        out = [flash._dense_block_scores(q, w, k, visible),          # pressure fallback, DEEPINFER_DENSE_MODE=block
+               flash._gathered_scores(q, w, k, cand, visible),       # candidate blocks
+               flash._dense_slc_scores(q[:1], w[:1], k)]             # one query over a long context
+        mx.eval(out)
+        return [kw.get("wide", False) for kw in built], [o.view(mx.uint16) for o in out]
+
+    monkeypatch.delenv("DEEPINFER_BLOCK_WIDE_REDUCE", raising=False)
+    wide_off, ref = run()
+    assert wide_off == [False, False, False]
+    monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", "0")
+    assert run()[0] == [False, False, False]
+    monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", "1")
+    wide_on, got = run()
+    assert wide_on == [True, True, True]
+    assert all(mx.array_equal(a, b).item() for a, b in zip(got, ref))
+
+
+def test_simd_unroll_is_bit_identical_and_off_by_default(monkeypatch):
+    """DEEPINFER_SIMD_UNROLL=1: the two kernels that loop over 16 SIMD-group accumulators return the same bits."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal is required for these kernels")
+    rng = np.random.default_rng(1226)
+    rows, n = 16, 32768
+
+    def bf(*shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w, k = bf(rows, 32, 128), bf(rows, 32), bf(n, 128)
+    vis = mx.array([0, 1, 7, 8, 9, 511, 512, 513, 16383, 16384, 16385, n - 9, n - 8, n - 7, n - 1, n], dtype=mx.int32)
+    ids = np.empty((rows, 2048), dtype=np.int32)
+    for row in ids:
+        row[:] = np.sort(rng.choice(n // 8, 2048, replace=False))
+    ids[4, 3:] = -1
+    cand = mx.array(ids)
+    built = {"l20": [], "four": []}
+    real_l20, real_four = flash._l20_block_scores_kernel, flash._gather_four_blocks_kernel
+    monkeypatch.setattr(flash, "_l20_block_scores_kernel", lambda unroll=False: built["l20"].append(unroll) or real_l20(unroll))
+    monkeypatch.setattr(flash, "_gather_four_blocks_kernel",
+                        lambda partial=False, unroll=False: built["four"].append(unroll) or real_four(partial, unroll))
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})   # PR #27's kernel on any chip
+    monkeypatch.setenv("DEEPINFER_M4_PRO_GATHER", "1")
+
+    def run():
+        for calls in built.values():
+            calls.clear()
+        tokens, blocks = flash._l20_block_first(q, w, vis, k)
+        scores = flash._gathered_scores(q, w, k, cand, vis)
+        mx.eval(tokens, blocks, scores)
+        return dict(built), (tokens, blocks, scores.view(mx.uint16))
+
+    monkeypatch.delenv("DEEPINFER_SIMD_UNROLL", raising=False)
+    off, ref = run()
+    assert off == {"l20": [False], "four": [False, False]}   # block-first scores its candidates with the same kernel
+    monkeypatch.setenv("DEEPINFER_SIMD_UNROLL", "0")
+    assert run()[0] == off
+    monkeypatch.setenv("DEEPINFER_SIMD_UNROLL", "1")
+    on, got = run()
+    assert on == {"l20": [True], "four": [True, True]}
+    assert all(mx.array_equal(a, b).item() for a, b in zip(got, ref))
+    # Without the option the kernels are built from the source as it was: the marker expands to nothing.
+    assert flash._UNROLL4[0] == "#define UNROLL4\n" and "unroll(full)" in flash._UNROLL4[1]
+
+
+@pytest.mark.parametrize("tail", range(1, 8))
+def test_four_block_tail_dispatch_composes_with_unroll_and_wide_reduce(monkeypatch, tail):
+    """A final block of 1-7 keys through `_gathered_scores`, under every setting of the two options.
+
+    The four-block scorer takes #44's partial kernel with or without the unroll pragma and never the 32-lane
+    reduction; the general scorer takes the 32-lane reduction and never the pragma. Each of the eight settings
+    returns the score bits and the ordered Top-512 of the default path with no option set.
+    """
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal is required for these kernels")
+    rng = np.random.default_rng(1228 + tail)
+    rows, n = 8, 24576 + tail
+    last = (n - 1) // 8
+
+    def bf(*shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q, w, keys = bf(rows, 32, 128), bf(rows, 32), bf(n, 128)
+    w[-1] = 0  # every visible score of the last row ties
+    blocks = np.broadcast_to(np.arange(2048, dtype=np.int32), (rows, 2048)).copy()
+    blocks[1:, -1] = last  # the partial block closes a group of four ...
+    blocks[0, tail % 4] = last  # ... or sits in any of its four slots, followed by padding
+    blocks[0, tail % 4 + 1:] = -1
+    visible = np.full(rows, n, dtype=np.int32)
+    visible[1:] -= np.arange(rows - 1)  # some rows also hide part of the tail
+    args = q, w, keys, mx.array(blocks), mx.array(visible)
+    names = ("DEEPINFER_M4_GATHER", "DEEPINFER_SIMD_UNROLL", "DEEPINFER_BLOCK_WIDE_REDUCE")
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4"})
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    scores, top = flash._gathered_scores(*args), flash.score_candidate_blocks_topk(*args, 512)
+    mx.eval(scores, top)
+    ref_scores, ref_top = np.array(scores.view(mx.uint16)), np.array(top)
+    assert (ref_scores[:, -8:][:, :tail] != 0xFF80).any() and (ref_scores[1:, -8:][:, tail:] == 0xFF80).all()
+
+    built = []
+    four, general = flash._gather_four_blocks_kernel, flash._score_blocks_kernel
+    monkeypatch.setattr(flash, "_gather_four_blocks_kernel",
+                        lambda partial=False, unroll=False: built.append(("four", partial, unroll)) or four(partial, unroll))
+    monkeypatch.setattr(flash, "_score_blocks_kernel",
+                        lambda dense=False, aligned=False, wide=False: built.append(("general", aligned, wide)) or general(dense, aligned, wide))
+    for gather in (False, True):
+        for unroll in (False, True):
+            for wide in (False, True):
+                for name, on in zip(names, (gather, unroll, wide)):
+                    monkeypatch.setenv(name, "1" if on else "0")
+                built.clear()
+                scores, top = flash._gathered_scores(*args), flash.score_candidate_blocks_topk(*args, 512)
+                mx.eval(scores, top)
+                assert set(built) == {("four", True, unroll) if gather else ("general", False, wide)}
+                np.testing.assert_array_equal(np.array(scores.view(mx.uint16)), ref_scores)
+                np.testing.assert_array_equal(np.array(top), ref_top)
+
+
+def test_block_wide_reduce_recompute_is_bit_identical(monkeypatch):
+    """DEEPINFER_BLOCK_WIDE_REDUCE=1 in PR #20's `recompute`: its two kernels round on all 32 lanes and return the same bits."""
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    rng = np.random.default_rng(1227)
+    rows = 6
+    q = mx.array(rng.standard_normal((rows, 32, 128), dtype=np.float32)).astype(mx.bfloat16)
+    w = mx.array(rng.standard_normal((rows, 32), dtype=np.float32)).astype(mx.bfloat16)   # negative weights too
+    for keys in (17024, 17003):   # more than 16,896: a multiple of 32, and a tail tile
+        k_np = rng.standard_normal((keys, 128), dtype=np.float32) * 4
+        k_np[600:640] = k_np[100:140]       # equal keys in other blocks
+        k_np[10000:10040] = k_np[100:140]
+        k = mx.array(k_np).astype(mx.bfloat16)
+        visible = mx.array([keys, keys - 5, 513, 512, 31, 0], mx.int32)
+        nb, aligned = (keys + 31) // 32, keys % 8 == 0
+
+        def maxima(wide):
+            return flash._score_max32_blocks_kernel(aligned=aligned, wide=wide)(
+                inputs=[q, w, k, visible], grid=((nb + 31) // 32 * rows * 128, 1, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, nb)], output_dtypes=[mx.bfloat16])[0]
+
+        ref = maxima(False)
+        assert mx.array_equal(maxima(True).view(mx.uint16), ref.view(mx.uint16)).item()
+        ids = flash.radix_topk_sorted(ref, mx.full((rows,), nb, mx.int32), 512)
+
+        def refined(wide):
+            return flash._refine_prescreen_32_kernel(aligned=aligned, wide=wide)(
+                inputs=[q, w, k, visible, ids], grid=(528 * 128, rows, 1), threadgroup=(128, 1, 1),
+                output_shapes=[(rows, 16896)], output_dtypes=[mx.bfloat16])[0]
+
+        assert mx.array_equal(refined(True).view(mx.uint16), refined(False).view(mx.uint16)).item()
+
+        # The whole path: the option reaches both kernels, and the Top-512 is the dense one either way.
+        built = []
+        real_max, real_refine = flash._score_max32_blocks_kernel, flash._refine_prescreen_32_kernel
+        monkeypatch.setattr(flash, "_score_max32_blocks_kernel", lambda **kw: built.append(kw.get("wide", False)) or real_max(**kw))
+        monkeypatch.setattr(flash, "_refine_prescreen_32_kernel", lambda **kw: built.append(kw.get("wide", False)) or real_refine(**kw))
+        dense = flash.radix_topk_sorted(flash._dense_slc_scores(q, w, k), visible, 512, pad_to=512)
+        monkeypatch.delenv("DEEPINFER_BLOCK_WIDE_REDUCE", raising=False)
+        off = flash.block_prescreen_recompute_topk(q, w, visible, k, 512)
+        monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", "1")
+        on = flash.block_prescreen_recompute_topk(q, w, visible, k, 512)
+        assert built == [False, False, True, True]
+        assert mx.array_equal(off, dense).item() and mx.array_equal(on, dense).item()
+        monkeypatch.setattr(flash, "_score_max32_blocks_kernel", real_max)
+        monkeypatch.setattr(flash, "_refine_prescreen_32_kernel", real_refine)
+
+
 def test_m4_pro_max8_ties_visible_tail_and_padding():
     """Keep earlier ties, preserve the prefix and include the final partial tile."""
     from deepinfer_mac.model import flash_indexer_mlx as flash
@@ -1673,3 +1898,68 @@ def test_m4_pro_max8_dispatch(monkeypatch):
     assert not routed()
     device["device_name"] = "Apple M4 Max"
     assert not routed(rows=16)
+
+
+@pytest.mark.parametrize("which", ["q", "k", "qk"])
+def test_m4_pro_max8_offset_views(which, monkeypatch):
+    """A row-contiguous view may start two bytes into a vector."""
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu or mx.device_info()["device_name"] != "Apple M4 Pro":
+        pytest.skip("M4 Pro GPU required")
+
+    def address(x):
+        return np.asarray(x.view(mx.uint16)).ctypes.data
+
+    def offset(x):
+        buf = mx.concatenate([mx.zeros((1,), x.dtype), x.reshape(-1)])
+        mx.eval(buf)
+        view = buf[1:].reshape(x.shape)
+        assert address(view) % 16 == 2
+        return view
+
+    gather = ix._gathered_scores
+
+    def checked_gather(q, w, k, blocks, vis):
+        assert address(q) % 16 == address(k) % 16 == 0
+        return gather(q, w, k, blocks, vis)
+
+    monkeypatch.setattr(ix, "_gathered_scores", checked_gather)
+    rows, n = 16, 131073
+    rng = np.random.default_rng(29)
+    q, w, k = (mx.array(rng.integers(-3, 4, shape, dtype=np.int8), mx.bfloat16)
+               for shape in [(rows, 32, 128), (rows, 32), (n, 128)])
+    vis = mx.arange(n - rows + 1, n + 1, dtype=mx.int32)
+    expected = radix_topk_sorted(ix._dense_slc_scores(q, w, k), vis, 512)
+    mx.eval(expected)
+    got = ix._m4_pro_max8_topk(offset(q) if "q" in which else q, w, vis, offset(k) if "k" in which else k)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+
+
+@pytest.mark.parametrize("rows", [16, 256])
+@pytest.mark.parametrize("slot", [131071, 131072])
+def test_m4_pro_max8_fp4_cutoff(rows, slot):
+    """#61 cancellation at the last full block and the one-key remainder."""
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu or mx.device_info()["device_name"] != "Apple M4 Pro":
+        pytest.skip("M4 Pro GPU required")
+    n = 131073
+    q = mx.zeros((rows, 32, 128), mx.bfloat16)
+    w = mx.zeros((rows, 32), mx.bfloat16)
+    keys = mx.zeros((n, 128), mx.bfloat16)
+    q[:, :, 0] = q[:, :, 32] = q[:, :, 64] = 1
+    w[:, 0] = 1
+    keys[:, 96] = 1
+    keys[:511, 0] = 1
+    keys[511, 0] = 2**-27
+    keys[slot, 0], keys[slot, 32], keys[slot, 64] = 1, -1, 2**-26
+    q4, k4 = fp4_act_quant(q), fp4_act_quant(keys)
+    for x, y in ((q, q4), (keys, k4)):
+        assert mx.array_equal(x.view(mx.uint16), y.view(mx.uint16)).item()
+    vis = mx.full((rows,), n, mx.int32)
+    scores = ix._dense_slc_scores(q4, w, k4, eval_pairs=True)
+    expected = radix_topk_sorted(scores, vis, 512)
+    mx.eval(expected)
+    got = ix._m4_pro_max8_topk(q4, w, vis, k4)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))

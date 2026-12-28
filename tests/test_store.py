@@ -3,6 +3,7 @@
 import json
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -415,6 +416,46 @@ def test_evictable_preserves_pins_and_shared_writers(store, foreign_keys):
         assert slab.pins == [{slots[0]}, {slots[1]}] and protect == {slots[3]}
 
 
+def test_optional_admission_skips_unneeded_future_probes():
+    class CountingFuture(Future):
+        probes = 0
+
+        def done(self):
+            self.probes += 1
+            return super().done()
+
+    # Four slots available after reserving three request windows. Six free
+    # slots keep the test on the allocation path, independent of eviction.
+    s = object.__new__(ExpertStore)
+    slab = SimpleNamespace(slots=16, request_limit=4, free=list(range(10, 16)),
+                           lru={("L00", i): i for i in range(10)}, busy={})
+    shared = CountingFuture()
+    s.inflight = {("L00", i): shared for i in range(2)}
+    assert list(s._take_slots(slab, 2, True, set(), "L00")) == [15, 14]
+    assert shared.probes == 0
+
+
+def test_optional_admission_counts_only_active_local_slots_at_the_boundary():
+    # Three pending slots, including two members of one coalesced read.
+    # A completed read, a busy lease and a foreign entry must not reduce
+    # the one remaining admission. Account for it before resuming the generator.
+    s = object.__new__(ExpertStore)
+    slab = SimpleNamespace(slots=16, request_limit=4, free=list(range(10, 16)),
+                           lru={("L00", i): i for i in range(10)}, busy={4: 1})
+    shared, done = Future(), Future()
+    done.set_result(None)
+    s.inflight = {("L00", 0): shared, ("L00", 1): shared, ("L00", 2): Future(),
+                  ("L00", 3): done, ("L00", 4): Future(), ("L01", 0): Future()}
+    slots = s._take_slots(slab, 2, True, set(), "L00")
+    slot = next(slots)
+    assert slot == 15
+    slab.lru["L00", 10] = slot
+    s.inflight["L00", 10] = Future()
+    assert next(slots, None) is None
+    shared.set_result(None)
+    assert list(s._take_slots(slab, 1, True, set(), "L00")) == [14]
+
+
 def test_group_eviction_preserves_order_and_protection_tiers(big_store):
     """At equal rates cycle ties follow LRU, with anchors ahead of reservations for eviction."""
     s, data, lay = big_store
@@ -596,6 +637,23 @@ def test_wait_time_saving_cost_eviction_and_hysteresis_anchors(big_store):
         assert len(s._anchors["L00"] - before_anchors) == 1
     finally:
         s.remote_client = None
+
+
+def test_cycle_victims_limit_and_equal_cutoff(store):
+    """A later high score must remove the newest member of a tie, not the oldest."""
+    s, _, _ = store
+    # Single layer: all candidates have the same distance. Slot and expert
+    # numbers must not break ties, even after the initial heap fills.
+    ids = [10, 9, 12, 4, 8, 1, 2]
+    rates = [0.5, 0.5, 0.125, 0.5, 0.25, 0.25, 0.125]
+    candidates = [(("L00", e), 60 - e) for e in ids]
+    for (k, _), p in zip(candidates, rates):
+        s._rate[k] = (p, s._sweep)
+    expected = [12, 2, 8, 1, 10, 9, 4]
+    for limit in (0, 1, 2, 3, 5, 7, 8):
+        chosen = s._cycle_victims(candidates, limit)
+        assert chosen == [(("L00", e), 60 - e) for e in expected[:limit]]
+    assert s._cycle_victims([], 3) == []
 
 
 def test_cycle_and_cost_victims_cache_matches_naive_exact(tmp_path):
