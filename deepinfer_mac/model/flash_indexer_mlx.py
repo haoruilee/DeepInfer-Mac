@@ -4531,6 +4531,20 @@ def _m4_row_topk(
     return tokens, blocks
 
 
+def _m2_packed_mode(rows: int) -> str | None:
+    # Keep the base M2 opt-in limited to the two replayed query widths.
+    base = rows in (16, 256) and os.environ.get("DEEPINFER_M2_PACKED_Q") == "1"
+    max_chip = os.environ.get("DEEPINFER_M2_MAX_PACKED_Q") == "1"
+    if not (base or max_chip) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        return None
+    chip = mx.device_info().get("device_name")
+    if base and chip == "Apple M2":
+        return "m2_packed_q"
+    if max_chip and chip == "Apple M2 Max":
+        return "m2_max_packed_q"
+    return None
+
+
 def _dense_slab(
     q: mx.array,
     w: mx.array,
@@ -4727,18 +4741,17 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("queued")
     elif (
-        dense_mode == "auto" and os.environ.get("DEEPINFER_M2_MAX_PACKED_Q") == "1"
+        dense_mode == "auto"
         and prescreen_mode == "0" and not (is_candidate_source or uses_candidates)
         and topk == 512 and 16 <= R <= 256 and R % 4 == 0
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2]
         and SLC_KEY_TILE <= T_s <= 262272 and k_slab.shape[1:] == (128,)
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
-        and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M2 Max"
+        and (packed_mode := _m2_packed_mode(R)) is not None
     ):
         scores = _m2_max_dense_scores(q, w, k_slab, vis)
         if profile is not None:
-            profile.setdefault("dense_mode", []).append("m2_max_packed_q")
+            profile.setdefault("dense_mode", []).append(packed_mode)
     elif (
         # PR #26 (wangruiping): opt-in Apple M4 Max 4-query shared-tile dense scorer.
         dense_mode == "auto" and os.environ.get("DEEPINFER_M4_MAX_DENSE") == "1"

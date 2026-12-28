@@ -21,6 +21,7 @@ MODES = {
     "chunked": {"DEEPINFER_DOSA_MIN_KEYS": str(1 << 30), "DEEPINFER_DENSE_MODE": "chunked"},
     "chunked_online": {"DEEPINFER_DOSA_MIN_KEYS": str(1 << 30), "DEEPINFER_DENSE_MODE": "chunked_online"},
     "default": {"DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto"},
+    "m2_packed_q": {"DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto", "DEEPINFER_M2_PACKED_Q": "1"},
     "m2_max_packed_q": {"DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto", "DEEPINFER_M2_MAX_PACKED_Q": "1"},
     "legacy": {"DEEPINFER_DENSE_MODE": "tiled", "DEEPINFER_DOSA_POLICY": "legacy"},
     "early": {"DEEPINFER_DOSA_MIN_KEYS": "65536", "DEEPINFER_DENSE_MODE": "auto", "DEEPINFER_DOSA_POLICY": "auto"},
@@ -30,6 +31,7 @@ MODES = {
     "block_recompute": {"DEEPINFER_DOSA_MIN_KEYS": str(1 << 30), "DEEPINFER_DENSE_MODE": "tiled", "DEEPINFER_BLOCK_PRESCREEN": "recompute"},
 }
 _MANAGED_ENV = (
+    "DEEPINFER_M2_PACKED_Q",
     "DEEPINFER_M2_MAX_PACKED_Q",
     "DEEPINFER_DOSA_MIN_KEYS",
     "DEEPINFER_DENSE_MODE",
