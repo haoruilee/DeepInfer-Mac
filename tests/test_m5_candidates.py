@@ -1,4 +1,4 @@
-"""Base M5 dual-output and compact gather regression tests."""
+"""Apple M5 / M5 Pro dual-output and compact gather regression tests."""
 
 import mlx.core as mx
 import numpy as np
@@ -6,6 +6,8 @@ import pytest
 
 from deepinfer_mac.model import _m5_candidates as m5
 from deepinfer_mac.model import flash_indexer_mlx as ix
+
+_M5_CANDIDATE_DEVICES = ("Apple M5", "Apple M5 Pro")
 
 
 def test_opt_in_and_shape(monkeypatch):
@@ -29,6 +31,10 @@ def test_opt_in_and_shape(monkeypatch):
     assert not ix._m5_candidate_shape(q[:16], w[:16], k, vis[:16])
     assert not ix._m5_candidate_shape(q, w.astype(mx.float32), k, vis)
     device["device_name"] = "Apple M5 Pro"
+    assert ix._m5_candidate_shape(q, w, k, vis)
+    device["device_name"] = "Apple M5 Max"
+    assert not ix._m5_candidate_shape(q, w, k, vis)
+    device["device_name"] = "Apple M4"
     assert not ix._m5_candidate_shape(q, w, k, vis)
     device["device_name"] = "Apple M5"
     monkeypatch.setattr(m5, "checked_inputs", lambda q, k: (True, q, k))
@@ -66,8 +72,8 @@ def test_exact_inputs_rejects_unrestricted_bf16():
 
 @pytest.mark.parametrize("ties", [True, False])
 def test_forced_last_block_and_ordered_ids(monkeypatch, ties):
-    if not ix._on_m5_gpu() or mx.device_info()["device_name"] != "Apple M5":
-        pytest.skip("base M5 required")
+    if not ix._on_m5_gpu() or mx.device_info()["device_name"] not in _M5_CANDIDATE_DEVICES:
+        pytest.skip("Apple M5 or M5 Pro required")
     n = 131072 + 32  # 32-key tail on the final 64-key MPP tile
     rng = np.random.default_rng(725)
     lengths = [0, 1, 7, 8, 9, 511, 512, 513, 16384, 16385, n - 33, n - 32, n - 1]
@@ -111,8 +117,8 @@ def test_forced_last_block_and_ordered_ids(monkeypatch, ties):
 ])
 def test_real_fallback(monkeypatch, case, code):
     """Compare both L20 outputs and the gathered score bits with the ordinary path."""
-    if not ix._on_m5_gpu() or mx.device_info()["device_name"] != "Apple M5":
-        pytest.skip("base M5 required")
+    if not ix._on_m5_gpu() or mx.device_info()["device_name"] not in _M5_CANDIDATE_DEVICES:
+        pytest.skip("Apple M5 or M5 Pro required")
     for name in ("M5_CANDIDATES", "L20_BLOCK_FIRST", "L20_DUAL_CHUNKED", "M5_DENSE"):
         monkeypatch.setenv("DEEPINFER_" + name, "0")
     monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
@@ -166,3 +172,34 @@ def test_real_fallback(monkeypatch, case, code):
     monkeypatch.setattr(m5, "gather", lambda *args: pytest.fail("unexpected MPP gather"))
     for got, expected in zip(run(q, k), reference):
         np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+
+
+def test_gather_aliased_scratch_parity():
+    """Verify the 8 KiB aliased MPP gather matches the reference scorer bit-for-bit."""
+    if not ix._on_m5_gpu() or mx.device_info()["device_name"] not in _M5_CANDIDATE_DEVICES:
+        pytest.skip("Apple M5 or M5 Pro required")
+    rng = np.random.default_rng(1228)
+    rows, n, nb = 16, 4096, 512
+    limit = n // 8
+    q = mx.array(rng.integers(-4, 5, (rows, 32, 128), dtype=np.int8)).astype(mx.bfloat16)
+    k = mx.array(rng.integers(-4, 5, (n, 128), dtype=np.int8)).astype(mx.bfloat16) / mx.array(8.0, mx.bfloat16)
+    w = mx.array(rng.standard_normal((rows, 32), dtype=np.float32)).astype(mx.bfloat16)
+    blocks_np = rng.integers(0, limit, (rows, nb), dtype=np.int32)
+    # Exercise out-of-range and negative sentinel block IDs alongside valid blocks.
+    blocks_np[0, -4:] = [-1, limit, limit + 5, 0]
+    blocks_np[1, :4] = [-1, -1, -1, -1]
+    blocks = mx.array(blocks_np, mx.int32)
+    vis = mx.array([0, 1, 7, 8, 9, 15, 16, 31, 32, 511, 512, n - 9, n - 5, n - 1, n, n], mx.int32)
+    mx.eval(q, k, w, blocks, vis)
+
+    assert m5._host_status(q, k) == 0
+    got = m5.gather(q, w, k, blocks, vis)
+    ref = ix._score_blocks_kernel(aligned=True, wide=False)(
+        inputs=[q, w, k, blocks, vis],
+        grid=(((nb + 31) // 32) * 128, rows, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(rows, nb * 8)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+    mx.eval(got, ref)
+    np.testing.assert_array_equal(np.asarray(got.view(mx.uint16)), np.asarray(ref.view(mx.uint16)))

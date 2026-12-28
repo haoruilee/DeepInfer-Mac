@@ -1,4 +1,4 @@
-"""Opt-in base M5 scorer for Layer 20 and its four candidate consumers.
+"""Opt-in Apple M5 / M5 Pro scorer for Layer 20 and its four candidate consumers.
 
 Reuse the 64-key MPP tiles from PRs #16/#20. Matrix products on MPP and
 simdgroup matrices can differ for arbitrary BF16 inputs, so first check a
@@ -126,13 +126,18 @@ def maxima(q, w, keys, visible, header):
 
 @lru_cache(maxsize=1)
 def _gather_kernel():
-    """Stage four 8-key blocks in 8 KiB for one 32-head x 32-key MPP product."""
+    """Stage four 8-key blocks in 8 KiB for one 32-head x 32-key MPP product.
+
+    Reuse the 8 KiB staging buffer for the 4 KiB float dot-product tile after
+    `op.run` finishes reading `kg`, keeping threadgroup memory at 8 KiB (vs 12 KiB)
+    so twice as many 32-thread threadgroups fit concurrently per Apple GPU core.
+    """
     source = """
         uint lane = thread_position_in_threadgroup.x;
         uint row = threadgroup_position_in_grid.y;
         uint start = row * blocks_shape[1] + threadgroup_position_in_grid.x * 4;
         uint limit = k_shape[0] / 8;
-        threadgroup bfloat kg[32 * 128];
+        alignas(16) threadgroup bfloat kg[32 * 128];
         #pragma clang loop unroll(full)
         for (uint i = 0; i < 4; ++i) {
             uint idx = uint(blocks[start + i]);
@@ -153,7 +158,8 @@ def _gather_kernel():
         matmul2d<desc, execution_simdgroup> op;
         auto acc = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
         op.run(a, b, acc);
-        threadgroup float dots[1024];
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup float* dots = reinterpret_cast<threadgroup float*>(kg);
         using Tile = extents<int, 32, 32>;
         tensor<threadgroup float, Tile, tensor_inline> tile(dots, Tile());
         acc.store(tile);
