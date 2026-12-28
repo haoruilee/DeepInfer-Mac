@@ -850,7 +850,13 @@ class ExpertStore:
                     best_item = item
             return [best_item]
 
-        def enu(item):
+        # Score and select in one pass. Earlier candidates win equal scores,
+        # so use decreasing tie breakers and replace only above the cutoff.
+        best = []
+        cutoff = float("-inf")
+        order = 0
+        replace = heapq.heapreplace
+        for item in candidates:
             k = item[0]
             term = term_get(k)
             if term is None:
@@ -864,9 +870,19 @@ class ExpertStore:
                         p = 1e-4
                     term = n * (1.0 - p) / p
                     term_cache[k] = term
-            return dist_map[k[0]] + term
-
-        return heapq.nlargest(limit, candidates, key=enu)
+            score = dist_map[k[0]] + term
+            if score > cutoff:
+                if len(best) < limit:
+                    best.append((score, order, item))
+                    if len(best) == limit:
+                        heapq.heapify(best)
+                        cutoff = best[0][0]
+                else:
+                    replace(best, (score, order, item))
+                    cutoff = best[0][0]
+                order -= 1
+        best.sort(reverse=True)
+        return [item for _, _, item in best]
 
     def _victim_partition(self, slab: Slab, candidates, key: str | None):
         """Oldest candidate of the incoming layer once it holds its share of the slab, else the

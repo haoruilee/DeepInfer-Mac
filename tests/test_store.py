@@ -639,6 +639,23 @@ def test_wait_time_saving_cost_eviction_and_hysteresis_anchors(big_store):
         s.remote_client = None
 
 
+def test_cycle_victims_limit_and_equal_cutoff(store):
+    """A later high score must remove the newest member of a tie, not the oldest."""
+    s, _, _ = store
+    # Single layer: all candidates have the same distance. Slot and expert
+    # numbers must not break ties, even after the initial heap fills.
+    ids = [10, 9, 12, 4, 8, 1, 2]
+    rates = [0.5, 0.5, 0.125, 0.5, 0.25, 0.25, 0.125]
+    candidates = [(("L00", e), 60 - e) for e in ids]
+    for (k, _), p in zip(candidates, rates):
+        s._rate[k] = (p, s._sweep)
+    expected = [12, 2, 8, 1, 10, 9, 4]
+    for limit in (0, 1, 2, 3, 5, 7, 8):
+        chosen = s._cycle_victims(candidates, limit)
+        assert chosen == [(("L00", e), 60 - e) for e in expected[:limit]]
+    assert s._cycle_victims([], 3) == []
+
+
 def test_cycle_and_cost_victims_cache_matches_naive_exact(tmp_path):
     """Issue #12 comment #14: cached per-sweep `_cycle_victims` and `_cost_victims` must match
     naive full-sort references identically across ties, anchors, touches, and commits."""
