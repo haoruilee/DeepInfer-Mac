@@ -1078,7 +1078,7 @@ def _m5_candidate_shape(q, w, k, visible):
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k.shape[1:] == (128,)
         and q.dtype == w.dtype == k.dtype == mx.bfloat16 and visible.shape == (len(q),)
         and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M5"
+        and mx.device_info().get("device_name") in ("Apple M5", "Apple M5 Pro")
     )
 
 
