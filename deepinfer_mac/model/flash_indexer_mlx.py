@@ -1069,6 +1069,33 @@ def _l20_block_scores_kernel(unroll: bool = False):
     )
 
 
+def _m5_candidate_shape(q, w, k, visible):
+    return (
+        os.environ.get("DEEPINFER_M5_CANDIDATES") == "1"
+        and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto"
+        and 128 <= len(q) <= 256 and 32768 <= len(k) <= 524288 and len(k) % 32 == 0
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k.shape[1:] == (128,)
+        and q.dtype == w.dtype == k.dtype == mx.bfloat16 and visible.shape == (len(q),)
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M5"
+    )
+
+
+def _m5_l20_certified(q, w, vis, keys):
+    from . import _m5_candidates as m5
+
+    vis = vis.astype(mx.int32)
+    maxima = m5.maxima(q, w, keys, vis, _METAL_HEADER)
+    limits = mx.clip((vis + 7) // 8, 0, len(keys) // 8)
+    blocks = radix_topk_sorted(maxima, limits, 2048)
+    # xieshubin2020 (#12): each outranking block contributes at least one better
+    # token, except the forced last block. Re-select 512 + 1 by score: blocks
+    # above are in position order. Pad with invalid IDs for four-block gathers.
+    refine = radix_topk_sorted(maxima, limits, 513, pad_to=516)
+    scores = m5.gather(q, w, keys, refine, vis)
+    return _candidate_topk_from_scores(scores, refine, 512), blocks
+
+
 def _l20_block_first(
     q: mx.array, w: mx.array, vis: mx.array, keys: mx.array,
     topk: int = 512, cand_topk_blocks: int = 2048,
@@ -1146,8 +1173,14 @@ def _gather_four_blocks_kernel(partial: bool = False, unroll: bool = False):
 
 
 def _gathered_scores(q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array) -> mx.array:
-    """Opt in to four-block scoring for M4 decode batches or M4 Pro prefill (#27)."""
+    """Opt in to M5 candidate scoring or four-block M4/M4 Pro gather."""
     R, NB = blocks.shape
+    if R == len(q) and NB == 2048 and blocks.dtype == mx.int32 and _m5_candidate_shape(q, w, k, visible):
+        from . import _m5_candidates as m5
+
+        certified, q, k = m5.checked_inputs(q, k)
+        if certified:
+            return m5.gather(q, w, k, blocks, visible.astype(mx.int32))
     short = 1 <= R <= 8 and len(k) > 20480 and os.environ.get("DEEPINFER_M4_GATHER") == "1"
     prefill = (16 <= R <= 256 and len(k) >= 16384 and len(k) % 8 == 0
                and os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1")
@@ -1201,6 +1234,11 @@ def score_candidate_blocks_topk(
     if NB == 0:
         return mx.full((R, topk), -1, dtype=mx.int32)
     sc_local = _gathered_scores(q, w, k, blocks, visible)
+    return _candidate_topk_from_scores(sc_local, blocks, topk)
+
+
+def _candidate_topk_from_scores(sc_local, blocks, topk):
+    R, NB = blocks.shape
     vis_local = mx.full((R,), NB * 8, dtype=mx.int32)
     local_idx = radix_topk_sorted(sc_local, vis_local, topk, pad_to=topk)
     return _candidate_positions()(
@@ -4578,6 +4616,19 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("l20_block_first")
         return _l20_block_first(q, w, vis, k_slab, topk=topk, cand_topk_blocks=cand_topk_blocks)
+
+    if (
+        is_candidate_source and not uses_candidates and not high_pressure
+        and topk == 512 and cand_topk_blocks == 2048 and cand_block_size == 8
+        and T_s >= 131072 and _m5_candidate_shape(q, w, k_slab, vis)
+    ):
+        from . import _m5_candidates as m5
+
+        certified, q, k_slab = m5.checked_inputs(q, k_slab)
+        if certified:
+            if profile is not None:
+                profile.setdefault("dense_mode", []).append("m5_l20")
+            return _m5_l20_certified(q, w, vis, k_slab)
 
     # PR #20 M5-only exact tiles (strictly gated on M5 + DEEPINFER_M5_EXACT_TILES=1).
     if (
