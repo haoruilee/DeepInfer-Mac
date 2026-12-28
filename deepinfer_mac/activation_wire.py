@@ -48,29 +48,19 @@ _C_SOURCE = r"""
 #include <arm_neon.h>
 #include <string.h>
 
-// Eight values share one 24-bit code. Each escape mask describes which
-// exponent bytes to gather, and where to put them back on decode.
-typedef struct {
-    uint8x8_t gather, scatter;
-} di_escape_lanes;
-
-static const di_escape_lanes* di_escape_table(void) {
-    static di_escape_lanes table[256];
+// One byte of lane indices per source value. The decoder computes its
+// inverse permutation directly; only the encoder needs a lookup table.
+static const uint8x8_t* di_escape_table(void) {
+    static uint8x8_t table[256];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         for (unsigned mask = 0; mask < 256; ++mask) {
-            uint8_t gather[8] = {0}, scatter[8];
-            const unsigned start = 8 - __builtin_popcount(mask);
+            uint8_t gather[8] = {0};
             unsigned n = 0;
             for (unsigned j = 0; j < 8; ++j) {
-                scatter[j] = 0x80;  // out of range even after adding a window offset
-                if (mask & (1u << j)) {
-                    gather[n] = (uint8_t)j;
-                    scatter[j] = (uint8_t)(start + n);
-                    ++n;
-                }
+                if (mask & (1u << j)) gather[n++] = (uint8_t)j;
             }
-            table[mask] = (di_escape_lanes){vld1_u8(gather), vld1_u8(scatter)};
+            table[mask] = vld1_u8(gather);
         }
     });
     return table;
@@ -111,8 +101,9 @@ static inline void di_pack32(uint8_t* dst, uint8x16_t a, uint8x16_t b) {
 
 // Each group has room for eight escapes. Only the first count bytes
 // are retained, so the next group can overwrite the unused suffix.
-static inline size_t di_gather8(uint8_t* dst, uint8x8_t e, const di_escape_lanes* table, uint8_t mask, uint8_t count) {
-    vst1_u8(dst, vtbl1_u8(e, table[mask].gather));
+static inline size_t di_gather8(uint8_t* dst, uint8x16_t e, const uint8x8_t* table,
+                                uint8_t mask, uint8_t count, uint8_t offset) {
+    vst1_u8(dst, vqtbl1_u8(e, vadd_u8(table[mask], vdup_n_u8(offset))));
     return count;
 }
 
@@ -129,21 +120,49 @@ static inline uint8x16_t di_unpack16(uint8x16_t bits, uint8_t offset) {
 }
 
 static inline size_t di_merge16(uint16_t* dst, const uint8_t* mant, const uint8_t* esc,
-                                const di_escape_lanes* table, uint8x16_t e,
-                                uint8_t lo, uint8_t hi, unsigned lower, unsigned upper) {
-    unsigned count = lower + upper;
-    // Load up to the last consumed escape. The leading bytes are still
-    // inside the block, even for the first group (at least 32 mantissas).
-    uint8x16_t window = vld1q_u8(count ? esc + count - 16 : mant);
-    // Both 8-lane scatter maps are right-aligned. The low half ends
-    // immediately before the upper half's escapes in this 16-byte window.
-    uint8x8_t a = vadd_u8(table[lo].scatter, vdup_n_u8(8 - upper));
-    uint8x8_t b = vadd_u8(table[hi].scatter, vdup_n_u8(8));
-    e = vqtbx1q_u8(e, window, vcombine_u8(a, b));
+                                uint8x16_t delta, uint8_t base, int sparse) {
+    uint8x16_t flags = vceqq_u8(delta, vdupq_n_u8(7));
+    unsigned count = -vaddvq_s8(vreinterpretq_s8_u8(flags));  // each match is -1
+    uint8x16_t e = vaddq_u8(delta, vdupq_n_u8(base));
+    // End every load at the last consumed byte. Leading bytes, including
+    // esc[-1] with zero escapes, are inside the same block and masked out.
+    if (sparse && count <= 1) {
+        e = vbslq_u8(flags, vld1q_dup_u8(esc + count - 1), e);
+    } else {
+        // An escape's inclusive suffix sum is its negative rank from
+        // the right. Adding 16 maps it into the window; index 16 tells
+        // TBX to retain base + delta for every non-escape.
+        uint8x16_t suffix = flags;
+        uint8x16_t zero = vdupq_n_u8(0);
+        suffix = vaddq_u8(suffix, vextq_u8(suffix, zero, 1));
+        suffix = vaddq_u8(suffix, vextq_u8(suffix, zero, 2));
+        suffix = vaddq_u8(suffix, vextq_u8(suffix, zero, 4));
+        suffix = vaddq_u8(suffix, vextq_u8(suffix, zero, 8));
+        uint8x16_t indices = vaddq_u8(vdupq_n_u8(16), vandq_u8(flags, suffix));
+        e = vqtbx1q_u8(e, vld1q_u8(esc + count - 16), indices);
+    }
     uint8x16_t m = vld1q_u8(mant);
     uint8x16x2_t words = {{vsliq_n_u8(m, e, 7), vsriq_n_u8(m, e, 1)}};
     vst2q_u8((uint8_t*)dst, words);
     return count;
+}
+
+static inline size_t di_unpack_groups(const uint8_t* restrict block, size_t n, uint16_t* restrict dst,
+                                      size_t g, size_t stop, size_t esc_idx, int sparse) {
+    const uint8_t base = block[0];
+    const uint8_t* mant_in = block + 1;
+    const uint8_t* bits_in = mant_in + n;
+    const uint8_t* esc_in = bits_in + (n / 8) * 3;
+    for (; g < stop; g += 4) {
+        // The four preceding bytes are from the same block, so this
+        // remains in bounds even if the last digit has no escape.
+        uint8x16_t bits = vld1q_u8(bits_in + 3 * g - 4);
+        uint8x16_t a = di_unpack16(bits, 4);
+        uint8x16_t b = di_unpack16(bits, 10);
+        esc_idx += di_merge16(dst + 8 * g, mant_in + 8 * g, esc_in + esc_idx, a, base, sparse);
+        esc_idx += di_merge16(dst + 8 * g + 16, mant_in + 8 * g + 16, esc_in + esc_idx, b, base, sparse);
+    }
+    return esc_idx;
 }
 #endif
 
@@ -172,7 +191,7 @@ size_t di_pack_bf16_chunk(const uint16_t* restrict src, size_t n, uint8_t* restr
     const size_t groups = n / 8;
     size_t g = 0;
 #ifdef DI_WIRE_NEON
-    const di_escape_lanes* table = di_escape_table();
+    const uint8x8_t* table = di_escape_table();
     for (; g + 4 <= groups; g += 4) {
         uint8x16_t e0 = di_split16(src + 8 * g, mant_out + 8 * g);
         uint8x16_t e1 = di_split16(src + 8 * g + 16, mant_out + 8 * g + 16);
@@ -180,11 +199,24 @@ size_t di_pack_bf16_chunk(const uint16_t* restrict src, size_t n, uint8_t* restr
         uint8x16_t d1 = vminq_u8(vsubq_u8(e1, vdupq_n_u8(base)), vdupq_n_u8(7));
         di_pack32(bits_out + 3 * g, d0, d1);
         uint8x8_t masks = di_escape_masks(d0, d1);
+        // Clear the first set bit twice to detect at most two escapes.
+        // Bit 31 keeps CTZ defined and both reads in bounds if a lane
+        // is absent. Advance only over actual escapes, in source order.
+        uint32_t pending = vget_lane_u32(vreinterpret_u32_u8(masks), 0);
+        uint32_t tail = pending & (pending - 1u);
+        if ((tail & (tail - 1u)) == 0) {
+            unsigned a = __builtin_ctz(pending | 0x80000000u);
+            unsigned b = __builtin_ctz(tail | 0x80000000u);
+            esc_out[n_esc] = (uint8_t)(src[8 * g + a] >> 7);
+            esc_out[n_esc + 1] = (uint8_t)(src[8 * g + b] >> 7);
+            n_esc += (pending != 0) + (tail != 0);
+            continue;
+        }
         uint8x8_t counts = vcnt_u8(masks);
-        n_esc += di_gather8(esc_out + n_esc, vget_low_u8(e0), table, masks[0], counts[0]);
-        n_esc += di_gather8(esc_out + n_esc, vget_high_u8(e0), table, masks[1], counts[1]);
-        n_esc += di_gather8(esc_out + n_esc, vget_low_u8(e1), table, masks[2], counts[2]);
-        n_esc += di_gather8(esc_out + n_esc, vget_high_u8(e1), table, masks[3], counts[3]);
+        n_esc += di_gather8(esc_out + n_esc, e0, table, masks[0], counts[0], 0);
+        n_esc += di_gather8(esc_out + n_esc, e0, table, masks[1], counts[1], 8);
+        n_esc += di_gather8(esc_out + n_esc, e1, table, masks[2], counts[2], 0);
+        n_esc += di_gather8(esc_out + n_esc, e1, table, masks[3], counts[3], 8);
     }
 #endif
     for (; g < groups; ++g) {
@@ -246,20 +278,14 @@ void di_unpack_bf16_chunk(const uint8_t* restrict block, size_t n, uint16_t* res
     const size_t groups = n / 8;
     size_t g = 0;
 #ifdef DI_WIRE_NEON
-    const di_escape_lanes* table = di_escape_table();
-    for (; g + 4 <= groups; g += 4) {
-        // The four preceding bytes are from the same block, so this
-        // remains in bounds even if the last digit has no escape.
-        uint8x16_t bits = vld1q_u8(bits_in + 3 * g - 4);
-        uint8x16_t a = di_unpack16(bits, 4);
-        uint8x16_t b = di_unpack16(bits, 10);
-        uint8x8_t masks = di_escape_masks(a, b);
-        uint8x8_t counts = vcnt_u8(masks);
-        esc_idx += di_merge16(dst + 8 * g, mant_in + 8 * g, esc_in + esc_idx, table,
-                              vaddq_u8(a, vdupq_n_u8(base)), masks[0], masks[1], counts[0], counts[1]);
-        esc_idx += di_merge16(dst + 8 * g + 16, mant_in + 8 * g + 16, esc_in + esc_idx, table,
-                              vaddq_u8(b, vdupq_n_u8(base)), masks[2], masks[3], counts[2], counts[3]);
-    }
+    // Sample density while decoding the first 2,048 values. With at
+    // most one escape per 32 values on average, single-byte broadcasts
+    // usually suffice. Otherwise use the branchless path throughout.
+    const size_t end = groups & ~(size_t)3;
+    const size_t probe = end < 256 ? end : 256;
+    esc_idx = di_unpack_groups(block, n, dst, 0, probe, 0, 0);
+    esc_idx = di_unpack_groups(block, n, dst, probe, end, esc_idx, esc_idx <= probe / 4);
+    g = end;
 #endif
     for (; g < groups; ++g) {
         const uint8_t* restrict bp = bits_in + g * 3;

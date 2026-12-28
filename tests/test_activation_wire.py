@@ -59,6 +59,36 @@ def test_activation_wire_escape_window_and_partial_vector():
         np.testing.assert_array_equal(unpack_activation(x.shape, expected), x)
 
 
+def test_activation_wire_all_16_lane_escape_windows():
+    from deepinfer_mac.activation_wire import pack_activation_numpy
+
+    # One row per mask. Histogram sampling takes lane 0 of every even
+    # mask, so 124 always stays in range and 240..255 always escape.
+    masks = np.arange(1 << 16, dtype=np.uint16)[:, None]
+    lanes = np.arange(16, dtype=np.uint16)
+    exp = np.where((masks >> lanes) & 1, 240 + lanes, 124).astype(np.uint16)
+    values = (exp << 7) | lanes | ((masks & 1) << 15)
+    expected = pack_activation_numpy(values)
+    assert sum(b.nbytes for b in expected) == 4 + 11 * values.size // 8 + values.size // 2
+    for block, ref in zip(pack_activation(values), expected, strict=True):
+        np.testing.assert_array_equal(block, ref)
+    np.testing.assert_array_equal(unpack_activation(values.shape, expected), values)
+
+
+def test_activation_wire_sparse_prefix_does_not_limit_later_escapes():
+    from deepinfer_mac.activation_wire import _MIN_VALUES, pack_activation_numpy
+
+    # A long clean prefix selects sparse decoding. The last two 32-value
+    # tiles contain two real escapes (including bit 31), then a full window.
+    values = np.full(_MIN_VALUES, 124 << 7, dtype=np.uint16)
+    values[-64] = 0xFF80
+    values[-33] = 0x7FC1
+    values[-16:] = np.arange(240, 256, dtype=np.uint16) << 7
+    expected = pack_activation_numpy(values)
+    np.testing.assert_array_equal(pack_activation(values)[0], expected[0])
+    np.testing.assert_array_equal(unpack_activation(values.shape, expected), values)
+
+
 def test_activation_wire_keeps_small_or_incompressible_arrays_raw():
     assert pack_activation(np.zeros(4, dtype=np.uint16)) is None
     assert pack_activation(np.arange(1 << 16, dtype=np.uint16)) is None
