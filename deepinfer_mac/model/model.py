@@ -743,7 +743,18 @@ class Attention:
 
             mesh = self.index_mesh
             sh.collective = True
-            if L >= 8 * mesh.world and os.environ.get("DEEPINFER_INDEX_SHARD_AXIS") != "key":
+            axis = os.environ.get("DEEPINFER_INDEX_SHARD_AXIS")
+            if L < mesh.world:
+                # Even a forced query split must handle single-token decode.
+                axis = "key"
+            elif axis == "auto":
+                from .flash_indexer_mlx import select_distributed_index_axis
+
+                axis, _ = select_distributed_index_axis(L, visible, T, mesh.world, a.index_topk)
+            elif axis not in ("key", "query"):
+                # Preserve the static policy (and avoid a host read) by default.
+                axis = "query" if L >= 8 * mesh.world else "key"
+            if axis == "query":
                 return distributed_query_topk(self, q, w, visible, index_k, mesh)
             lo, hi = index_span(mesh, T)
             return distributed_index_topk(self, q, w, visible, index_k[lo:hi], lo, mesh)
