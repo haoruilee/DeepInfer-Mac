@@ -586,6 +586,15 @@ def _packed_radix_topk(scores: mx.array, visible: mx.array, k: int) -> mx.array:
     )[0]
 
 
+def _packed_radix_enabled() -> bool:
+    m4 = os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
+    m2 = os.environ.get("DEEPINFER_M2_MAX_RADIX_SPLIT") == "1"
+    if not (m4 or m2) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        return False
+    chip = mx.device_info().get("device_name")
+    return (m4 and chip == "Apple M4") or (m2 and chip == "Apple M2 Max")
+
+
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
     """Exact sorted ascending Top-K indices matching `topk_positions` + `sort` + `-1` invalid padding."""
     R, T = scores_bf16.shape
@@ -598,10 +607,8 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     if (
         not (scan4 or bands) and 1 <= R <= 32 and k_eff == 512
         and (32768 if R <= 8 else 131072) <= T <= 262272
-        and os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
         and scores_bf16.dtype == mx.bfloat16
-        and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M4"
+        and _packed_radix_enabled()
     ):
         idx = _packed_radix_topk(scores_bf16, visible.astype(mx.int32), k_eff)
     elif R <= 8 and T >= 32768 and k_eff <= 512:
@@ -852,12 +859,14 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _dense32_kernel(single: bool, packed_q: bool):
     """PR #26 (wangruiping): share a 32-key tile. M2 Max can prepack the query fragments."""
     name = "flash_m4_short_dense32" if single else "flash_m4_max_dense32"
+    if packed_q:
+        name = "flash_m2_max_short_packed_q" if single else "flash_m2_max_packed_q"
     return mx.fast.metal_kernel(
-        name="flash_m2_max_packed_q" if packed_q else name,
+        name=name,
         input_names=["q", "w", "k", "visible"], output_names=["out"],
         header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n#define PACKED_Q {int(packed_q)}\n",
         source="""
@@ -3750,14 +3759,29 @@ def _choose_physical_slab_rows(logical_rows: int) -> int:
     return min(logical_rows, 256)
 
 
-def _m4_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
-    """Fuse only full SLC slabs. Even a 32-aligned small tail can round differently in MLX."""
-    n = len(keys) // SLC_KEY_TILE * SLC_KEY_TILE
+def _short_dense32_scores(q: mx.array, w: mx.array, keys: mx.array, *, packed_q: bool) -> mx.array:
+    # _dense_slc_scores uses the block kernel for one long row. Its remainder needs that
+    # same accumulation order. For 2–8 rows retain MLX's exact SLC remainder, even if aligned.
+    tile = 32 if len(q) == 1 else SLC_KEY_TILE
+    n = len(keys) // tile * tile
     assert n > 0
-    scores = _m4_max_dense_scores(q, w, keys[:n], mx.full((len(q),), n, mx.int32), single=True)
+    vis = mx.full((len(q),), n, mx.int32)
+    scores = _dense32_scores(q, w, keys[:n], vis, single=True, packed_q=packed_q)
     if n == len(keys):
         return scores
-    return mx.concatenate([scores, _dense_slc_scores(q, w, keys[n:])], axis=1)
+    if len(q) == 1:
+        tail = _dense_block_scores(q, w, keys[n:], mx.full((1,), len(keys) - n, mx.int32))
+    else:
+        tail = _dense_slc_scores(q, w, keys[n:])
+    return mx.concatenate([scores, tail], axis=1)
+
+
+def _m4_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    return _short_dense32_scores(q, w, keys, packed_q=False)
+
+
+def _m2_max_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    return _short_dense32_scores(q, w, keys, packed_q=True)
 
 
 def _short_query_exact_topk(
@@ -3787,22 +3811,27 @@ def _short_query_exact_topk(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("short_direct")
         return idx
-    use_m4 = (
-        os.environ.get("DEEPINFER_M4_SHORT_DENSE") == "1"
-        and cand_mask_slice is None and topk == 512 and 2 <= R <= 8
+    use_m4 = os.environ.get("DEEPINFER_M4_SHORT_DENSE") == "1" and 2 <= R <= 8
+    use_m2 = os.environ.get("DEEPINFER_M2_MAX_SHORT_DENSE") == "1" and 1 <= R <= 8
+    scorer, mode = _dense_slc_scores, "short_query_fast"
+    if (
+        (use_m4 or use_m2) and cand_mask_slice is None and topk == 512
         and 4 * SLC_KEY_TILE <= t_eff <= 262272
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and index_k.shape[1:] == (128,)
         and q.dtype == w.dtype == index_k.dtype == mx.bfloat16
         and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M4"
-    )
-    scorer = _m4_short_dense_scores if use_m4 else _dense_slc_scores
+    ):
+        chip = mx.device_info().get("device_name")
+        if use_m4 and chip == "Apple M4":
+            scorer, mode = _m4_short_dense_scores, "short_m4_dense32"
+        elif use_m2 and chip == "Apple M2 Max" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
+            scorer, mode = _m2_max_short_dense_scores, "short_m2_max_packed_q"
     scores = scorer(q, w, index_k[:t_eff])
     if cand_mask_slice is not None:
         scores = _masked_scores(scores, cand_mask_slice[:, :t_eff])
     idx = radix_topk_sorted(scores, mx.minimum(vis, t_eff), topk, pad_to=topk)
     if profile is not None:
-        profile.setdefault("dense_mode", []).append("short_m4_dense32" if use_m4 else "short_query_fast")
+        profile.setdefault("dense_mode", []).append(mode)
     return idx
 
 

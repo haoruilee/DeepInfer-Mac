@@ -1,8 +1,8 @@
-"""Base M4: paired selector and full indexer replays, no checkpoint required.
+"""Base M4 and M2 Max: paired selector and full indexer replays, no checkpoint required.
 
 From the repo root: python experiments/m4_radix_split_ab.py --pairs 20
-For 2–8 rows the full replay also isolates PR #31 and its interaction with
-packed selection. Selector timings always start with the same BF16 scores.
+The full replay isolates short dense scoring (M4: 2–8 rows, M2 Max: 1–8)
+and its interaction with packed selection. Selector timings share the same BF16 scores.
 Run in a fresh process with PYTHONPATH=. or an editable install.
 """
 
@@ -22,16 +22,22 @@ from deepinfer_mac.model import flash_indexer_mlx as ix
 from unpack_frontier_captures import DEFAULT, unpack
 
 
+def switches(device, mode):
+    chip = "M2_MAX" if device == "Apple M2 Max" else "M4"
+    os.environ[f"DEEPINFER_{chip}_RADIX_SPLIT"] = "1" if mode in ("split", "combined") else "0"
+    os.environ[f"DEEPINFER_{chip}_SHORT_DENSE"] = "1" if mode in ("short_dense", "combined") else "0"
+
+
 def measure(fn, truth, pairs, **meta):
     modes = ("stock", "split")
-    if meta["part"] == "indexer" and 2 <= meta["rows"] <= 8:
+    first = 1 if meta["device"] == "Apple M2 Max" else 2
+    if meta["part"] == "indexer" and first <= meta["rows"] <= 8:
         modes += ("short_dense", "combined")
     times = {m: [] for m in modes}
     peaks = dict.fromkeys(modes, 0)
     for i in range(-4, pairs):
         for mode in modes if i % 2 == 0 else modes[::-1]:
-            os.environ["DEEPINFER_M4_RADIX_SPLIT"] = "1" if mode in ("split", "combined") else "0"
-            os.environ["DEEPINFER_M4_SHORT_DENSE"] = "1" if mode in ("short_dense", "combined") else "0"
+            switches(meta["device"], mode)
             before = mx.get_active_memory()
             mx.reset_peak_memory()
             start = perf_counter_ns()
@@ -63,10 +69,13 @@ def replay(path, rows, pairs, *, trim=False):
     meta = dict(capture=path.name, rows=rows, keys=len(keys), mlx=mx.__version__,
                 device=mx.device_info()["device_name"])
     # Each replay constructs its reference scores with both opt-ins off.
-    os.environ["DEEPINFER_M4_SHORT_DENSE"] = "0"
-    os.environ["DEEPINFER_M4_RADIX_SPLIT"] = "0"
+    switches(meta["device"], "stock")
     scores = ix._dense_slc_scores(q, w, keys)
     mx.eval(scores)
+    # Compare with both the stock tiled path and the published ordered IDs, outside timing.
+    baseline = np.asarray(ix.radix_topk_sorted(scores, vis, 512))
+    np.testing.assert_array_equal(baseline, truth)
+    del baseline
     measure(lambda x=scores: ix.radix_topk_sorted(x, vis, 512), truth, pairs, part="select", **meta)
     del scores
     measure(lambda: ix.run_flash_indexer(attn, q, w, vis, keys, len(keys), None), truth, pairs,
@@ -80,8 +89,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.pairs <= 0 or args.pairs % 2:
         parser.error("use a positive even number of pairs for AB/BA")
-    if mx.device_info().get("device_name") != "Apple M4" or mx.default_device() != mx.gpu:
-        parser.error("the opt-in path requires base M4 Metal")
+    if mx.device_info().get("device_name") not in ("Apple M4", "Apple M2 Max") or mx.default_device() != mx.gpu:
+        parser.error("the opt-in paths require base M4 or M2 Max Metal")
     if any(k.startswith("DEEPINFER_") for k in os.environ):
         parser.error("unset DEEPINFER_* overrides before comparing")
     mx.set_cache_limit(96 << 20)
