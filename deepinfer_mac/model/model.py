@@ -1249,7 +1249,11 @@ class Block:
 def _hc_mixes_c(x, fn, sc, base, eps):
     xf = x.reshape(x.shape[0], -1).astype(mx.float32)
     rs = mx.rsqrt(mx.square(xf).mean(-1, keepdims=True) + eps)
-    return ops._hc_split_sinkhorn((xf @ fn.T) * rs, sc, base, 4, 20, 1e-6)
+    # MLX 0.33 on Metal can use wide FP32 GEMV for 2-12 rows. Its reduction
+    # differs from the batched GEMM. Lead with the 24 mix rows in that range
+    # so a short prompt and the same prompt in a batch use the same path.
+    mix = (fn @ xf.T).T if 1 < xf.shape[0] <= 12 else xf @ fn.T
+    return ops._hc_split_sinkhorn(mix * rs, sc, base, 4, 20, 1e-6)
 
 
 @mx.compile
