@@ -551,11 +551,15 @@ class ExpertStore:
             if optional and free < 3 * slab.request_limit + limit:
                 # Every new read may stay in flight. Leave two pin windows and
                 # one demand window even at cold start. Recheck at the boundary.
-                pending = sum(not f.done() for k, f in self.inflight.items()
-                              if k in slab.lru and slab.lru[k] not in slab.busy)
-                limit = min(limit, slab.slots - 3 * slab.request_limit - pending)
-                if limit <= 0:
-                    return
+                capacity = slab.slots - 3 * slab.request_limit
+                # The global table bounds the pending writers on this slab.
+                # Count them exactly only if they could reduce admission.
+                if len(self.inflight) + limit > capacity:
+                    pending = sum(not f.done() for k, f in self.inflight.items()
+                                  if k in slab.lru and slab.lru[k] not in slab.busy)
+                    limit = min(limit, capacity - pending)
+                    if limit <= 0:
+                        return
             # With enough free space, neither admission nor replacement
             # needs a walk over the existing records.
             if not free or (optional and free < slab.request_limit + limit):
