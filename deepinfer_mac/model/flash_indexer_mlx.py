@@ -3562,6 +3562,7 @@ def _dense_chunked_topk(
     cand_mask_slice: mx.array | None = None,
     online_merge: bool = False,
     profile=None,
+    *, shard_scores: list[mx.array] | None = None,
 ) -> mx.array:
     """Exact chunked dense scoring + local Top-K fusion (#01).
 
@@ -3570,6 +3571,7 @@ def _dense_chunked_topk(
     `(score, -global_position)` tie-breaking while slashing intermediate
     score-buffer peak memory from `O(R * T)` to `O(R * chunk_keys + R * num_chunks * K)`
     (or `O(R * (chunk_keys + K))` with `online_merge=True`).
+    Shards keep only the min(K, T) scores sent on the wire, before ID padding.
     """
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -3612,6 +3614,10 @@ def _dense_chunked_topk(
                 run_ids = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, safe_sel, axis=1))
                 run_sc = _masked_scores(mx.take_along_axis(cat_sc, safe_sel, axis=1), sel >= 0)
         assert run_ids is not None
+        if shard_scores is not None:
+            # The last merge already gathered the selected BF16 scores.
+            assert run_sc is not None
+            shard_scores.append(run_sc)
         out = run_ids
         if k_eff < topk:
             out = mx.concatenate([out, mx.full((R, topk - k_eff), -1, dtype=mx.int32)], axis=-1)
@@ -3639,11 +3645,15 @@ def _dense_chunked_topk(
 
     if len(cand_ids_list) == 1:
         out = cand_ids_list[0]
+        if shard_scores is not None:
+            shard_scores.append(cand_sc_list[0])
     else:
         cat_ids = mx.concatenate(cand_ids_list, axis=1)
         cat_sc = mx.concatenate(cand_sc_list, axis=1)
         sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
         out = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, mx.maximum(sel, 0), axis=1))
+        if shard_scores is not None:
+            shard_scores.append(_winner_scores(cat_sc, sel))
     if out.shape[1] < topk:
         out = mx.concatenate([out, mx.full((R, topk - out.shape[1]), -1, dtype=mx.int32)], axis=-1)
     if profile is not None:
@@ -3909,6 +3919,7 @@ def _short_query_exact_topk(
     topk: int,
     cand_mask_slice: mx.array | None = None,
     profile=None,
+    *, shard_scores: list[mx.array] | None = None,
 ) -> mx.array:
     """Fast exact selection for small decode batches (R <= 8) trimmed to effective visible length (#24)."""
     import numpy as np
@@ -3920,7 +3931,8 @@ def _short_query_exact_topk(
     t_eff = min(T_alloc, max(0, int(np.asarray(vis).max())))
     if t_eff == 0:
         return mx.full((R, topk), -1, dtype=mx.int32)
-    if t_eff <= topk and cand_mask_slice is None:
+    # A rank that keeps every key still needs scores to compete with other ranks.
+    if t_eff <= topk and cand_mask_slice is None and shard_scores is None:
         pos = mx.arange(t_eff, dtype=mx.int32)[None, :]
         idx = mx.where(pos < vis[:, None], pos, -1)
         if t_eff < topk:
@@ -3947,6 +3959,8 @@ def _short_query_exact_topk(
     if cand_mask_slice is not None:
         scores = _masked_scores(scores, cand_mask_slice[:, :t_eff])
     idx = radix_topk_sorted(scores, mx.minimum(vis, t_eff), topk, pad_to=topk)
+    if shard_scores is not None:
+        shard_scores.append(_winner_scores(scores, idx))
     if profile is not None:
         profile.setdefault("dense_mode", []).append(mode)
     return idx
@@ -4495,6 +4509,7 @@ def _queued_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
 
 def _m4_row_topk(
     q: mx.array, w: mx.array, vis: mx.array, keys: mx.array, source: bool, *, profile=None,
+    shard_scores: list[mx.array] | None = None,
 ) -> tuple[mx.array, mx.array | None]:
     """Keep at most two row groups in flight. Reduce both outputs before recycling scores."""
     # A 32-row tile of 262272 BF16 scores per row takes just over 16 MiB.
@@ -4519,11 +4534,16 @@ def _m4_row_topk(
             scores = mx.concatenate([scores, tail[rows]], axis=1)
         ids = radix_topk_sorted(scores, v, 512)
         group = (ids, select_candidate_block_ids(scores, v, 2048, 8)) if source else (ids,)
+        if shard_scores is not None:
+            # Evaluate the gather with its group so only the winners survive the queue.
+            group += (_winner_scores(scores, ids),)
         if part + 1 < count:
             mx.async_eval(*group)
         groups.append(group)
         del scores
 
+    if shard_scores is not None:
+        shard_scores.append(groups[0][-1] if count == 1 else mx.concatenate([g[-1] for g in groups], axis=0))
     if len(groups) == 1:
         return groups[0][0], groups[0][1] if source else None
     tokens = mx.concatenate([group[0] for group in groups], axis=0)
@@ -4543,6 +4563,7 @@ def _dense_slab(
     uses_candidates: bool,
     cand_mask_slice: mx.array | None,
     profile=None,
+    *, shard_scores: list[mx.array] | None = None,
 ) -> tuple[mx.array, mx.array | None]:
     R = q.shape[0]
     T_s = k_slab.shape[0]
@@ -4581,6 +4602,7 @@ def _dense_slab(
             cand_mask_slice=mask_slice,
             online_merge=(dense_mode == "chunked_online"),
             profile=profile,
+            shard_scores=shard_scores,
         )
         return idx, None
 
@@ -4680,7 +4702,8 @@ def _dense_slab(
     ):
         if profile is not None:
             profile.setdefault("dense_mode", []).append("m4_row_topk")
-        return _m4_row_topk(q, w, vis, k_slab, is_candidate_source, profile=profile)
+        return _m4_row_topk(q, w, vis, k_slab, is_candidate_source, profile=profile,
+                            shard_scores=shard_scores)
 
     # PR #25: opt-in base Apple M6 MPP dispatch (reuses PR #16 scorer & PR #20 exact tiles).
     if (
@@ -4701,10 +4724,8 @@ def _dense_slab(
             from ._m5_exact_tiles import run as exact_tiles
             return exact_tiles(q, w, vis.astype(mx.int32), k_slab, radix_topk_sorted, _METAL_HEADER), None
         scores = _mpp_dense_scores(q, w, k_slab)
-        return radix_topk_sorted(scores, vis, topk, pad_to=topk), None
-
     # Legacy/L20/small-slab exact dense paths (kept intact as reference & fallback).
-    if dense_mode == "block" or (dense_mode == "auto" and high_pressure):
+    elif dense_mode == "block" or (dense_mode == "auto" and high_pressure):
         scores = _dense_block_scores(q, w, k_slab, vis)
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block")
@@ -4778,6 +4799,8 @@ def _dense_slab(
         idx = block_prescreen_topk_from_scores(scores, vis, topk)
     else:
         idx = radix_topk_sorted(scores, vis, topk, pad_to=topk)
+    if shard_scores is not None:
+        shard_scores.append(_winner_scores(scores, idx))
     return idx, cand_blocks
 
 
@@ -5545,8 +5568,13 @@ def run_flash_indexer(
     T: int,
     sh,
     *, profile=None, comp_state=None, workspace: CandidateWorkspace | None = None,
+    _shard_scores: list[mx.array] | None = None,
 ) -> mx.array:
-    """Drop-in exact replacement for Attention._indexer's block scoring loop."""
+    """Drop-in exact replacement for Attention._indexer's block scoring loop.
+
+    Key sharding optionally collects just the winning BF16 scores per slab.
+    A second dot product can round differently and flip the cross-rank cutoff.
+    """
     a = attn.a
     L = q.shape[0]
     topk = a.index_topk
@@ -5606,7 +5634,8 @@ def run_flash_indexer(
         and 1 <= L <= 8
         and os.environ.get("DEEPINFER_SHORT_QUERY_FAST", "1") != "0"
     ):
-        return _short_query_exact_topk(q_bf, w_bf, vis32, index_k[:T], topk, profile=profile)
+        return _short_query_exact_topk(q_bf, w_bf, vis32, index_k[:T], topk, profile=profile,
+                                       shard_scores=_shard_scores)
 
     # Fast path 1: `uses_candidates` (Layers 24, 28, 32, 36) with compact candidate_blocks from Layer 20!
     cand_blocks_in = getattr(sh, "candidate_blocks", None)
@@ -5719,6 +5748,7 @@ def run_flash_indexer(
                     attn.uses_candidates,
                     cand_slice,
                     profile=profile,
+                    shard_scores=_shard_scores,
                 )
 
             if attn.is_candidate_source and cb is not None:
@@ -5728,6 +5758,12 @@ def run_flash_indexer(
                     )
                 cand_blks_list.append(cb)
                 mx.eval(idx, cb)
+            elif _shard_scores is not None:
+                # Slabs without a dense score matrix (e.g. DoSA) keep the old
+                # rescore path. Finish the gather before releasing this slab.
+                if len(_shard_scores) == len(outs):
+                    _shard_scores.append(_rescore_shard(q_bf[b0:b1], w_bf[b0:b1], index_k, idx, vis_slab))
+                mx.eval(idx, _shard_scores[-1])
             else:
                 mx.eval(idx)
             outs.append(idx)
@@ -5839,6 +5875,14 @@ def _merge_decode_shards(shards, k):
     return mx.array(result)
 
 
+def _rescore_shard(q, w, keys, idx, vis):
+    rows, k = idx.shape
+    return _compact_refine_kernel(False)(
+        inputs=[q, w, keys, idx, mx.full((rows,), k, mx.int32), mx.zeros((rows,), mx.int32), vis],
+        grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
+
+
 def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     """Exact key-sharded Top-K for independent 32x128 index layers.
 
@@ -5868,12 +5912,13 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
             idx = radix_topk_sorted(dense, vis, k, pad_to=k)
             scores = _winner_scores(dense, idx)
         else:
-            idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
-            scores = _compact_refine_kernel(False)(
-                inputs=[q, w, local_keys, idx, mx.full((rows,), k, mx.int32),
-                        mx.zeros((rows,), mx.int32), vis],
-                grid=(((k + 255) // 256) * 128, rows, 1), threadgroup=(128, 1, 1),
-                output_shapes=[(rows, k)], output_dtypes=[mx.bfloat16])[0]
+            parts = []
+            idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None,
+                                    _shard_scores=parts)
+            if parts:
+                scores = parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=0)
+            else:
+                scores = _rescore_shard(q, w, local_keys, idx, vis)
         ids = (idx[:, :width] + 1).astype(dtype)
         bits = scores[:, :width].view(mx.uint16)
         mx.eval(ids, bits)
