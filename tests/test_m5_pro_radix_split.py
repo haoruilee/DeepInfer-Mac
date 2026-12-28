@@ -1,4 +1,4 @@
-"""M5 Pro may opt in to the packed selector without changing its dot products."""
+"""M2 Pro and M5 Pro may opt in to packed selection while keeping stock scores."""
 
 import mlx.core as mx
 import pytest
@@ -6,19 +6,22 @@ import pytest
 from deepinfer_mac.model import flash_indexer_mlx as ix
 
 
-@pytest.fixture
-def m5_pro(monkeypatch):
+@pytest.fixture(params=["M2", "M5"])
+def pro(request, monkeypatch):
     if not mx.metal.is_available() or mx.default_device() != mx.gpu:
         pytest.skip("Metal required")
     for flag in ("M4_RADIX_SPLIT", "M2_MAX_RADIX_SPLIT", "M5_PRO_RADIX_SPLIT",
+                 "M2_PRO_RADIX_SPLIT",
                  "RADIX_BANDS", "RADIX_SCAN4", "M5_DENSE"):
         monkeypatch.delenv("DEEPINFER_" + flag, raising=False)
-    info = {"device_name": "Apple M5 Pro"}
+    info = {"device_name": f"Apple {request.param} Pro"}
     monkeypatch.setattr(mx, "device_info", lambda: info)
-    return info
+    return info, f"DEEPINFER_{request.param}_PRO_RADIX_SPLIT"
 
 
-def test_m5_pro_dispatch(m5_pro, monkeypatch):
+def test_pro_dispatch(pro, monkeypatch):
+    info, switch = pro
+    device = info["device_name"]
     calls = []
     packed = ix._packed_radix_topk
 
@@ -32,7 +35,7 @@ def test_m5_pro_dispatch(m5_pro, monkeypatch):
 
     monkeypatch.setattr(ix, "_packed_radix_topk", record)
     run(1, 131072)
-    monkeypatch.setenv("DEEPINFER_M5_PRO_RADIX_SPLIT", "1")
+    monkeypatch.setenv(switch, "1")
     run(1, 131072)
     run(16, 262272)
     run(1, 131071)
@@ -43,16 +46,20 @@ def test_m5_pro_dispatch(m5_pro, monkeypatch):
         monkeypatch.setenv(flag, "1")
         run(16, 131072)
         monkeypatch.delenv(flag)
-    for chip in ("Apple M5", "Apple M5 Max", "Apple M4", "Apple M2 Max"):
-        m5_pro["device_name"] = chip
+    for chip in ("Apple M5", "Apple M5 Max", "Apple M4", "Apple M2 Max",
+                 "Apple M2", "Apple M2 Pro", "Apple M5 Pro"):
+        if chip == device:
+            continue
+        info["device_name"] = chip
         run(9, 131072)
     assert calls == [(1, 131072), (16, 262272)]
-    m5_pro["device_name"] = "Apple M5 Pro"
+    info["device_name"] = device
     monkeypatch.setattr(mx, "default_device", lambda: mx.cpu)
     assert not ix._packed_radix_enabled(9, 131072)
 
 
-def test_m5_pro_keeps_local_scorer_at_cutoff(m5_pro, monkeypatch):
+def test_pro_keeps_local_scorer_at_cutoff(pro, monkeypatch):
+    _, switch = pro
     # PR #59: changing the scorer can move even a key in the last FULL
     # slab across the cutoff. The stock winner depends on the actual GPU.
     n = 131200
@@ -64,7 +71,7 @@ def test_m5_pro_keeps_local_scorer_at_cutoff(m5_pro, monkeypatch):
     keys[131071, 66] = 2**-26
     vis = mx.array([n, 511], mx.int32)
     expected = ix.radix_topk_sorted(ix._dense_slc_scores(q, w, keys), vis, 512)
-    monkeypatch.setenv("DEEPINFER_M5_PRO_RADIX_SPLIT", "1")
+    monkeypatch.setenv(switch, "1")
     profile = {}
     got = ix._short_query_exact_topk(q, w, vis, keys, 512, profile=profile)
     assert profile["dense_mode"] == ["short_query_fast"]
