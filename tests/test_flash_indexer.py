@@ -316,6 +316,47 @@ def test_yoco_skipped_source_preserves_cache_and_logits(tmp_path, monkeypatch):
     llm.close()
 
 
+def test_base_m2_dense_tile_evaluation(monkeypatch):
+    from deepinfer_mac.model import flash_indexer_mlx as flash
+
+    # Scale down the key tile so the threshold cases fit on small devices.
+    kt = 128
+    monkeypatch.setattr(flash, "SLC_KEY_TILE", kt)
+    monkeypatch.setenv("DEEPINFER_M2_DENSE_TILE_EVAL", "1")
+
+    def unexpected_device_lookup():
+        pytest.fail("the tiled scorer should take its group depth from the caller")
+
+    monkeypatch.setattr(mx, "device_info", unexpected_device_lookup)
+    rng = np.random.default_rng(42)
+
+    def sample(shape):
+        return mx.array(rng.standard_normal(shape, dtype=np.float32)).astype(mx.bfloat16)
+
+    q = sample((flash.SLAB_QUERIES, 32, 128))
+    w = sample((flash.SLAB_QUERIES, 32))
+    keys = sample((8 * kt + 1, 128))
+    evaluate = mx.eval
+    evaluated = []
+
+    def record(*tiles):
+        evaluated.append(tuple(tile.shape for tile in tiles))
+        evaluate(*tiles)
+
+    monkeypatch.setattr(mx, "eval", record)
+    for width, count in [(8 * kt, 7), (8 * kt + 1, 8)]:
+        evaluated.clear()
+        expected = flash._dense_slc_scores(q, w, keys[:width], kt, eval_group=0)
+        control = flash._dense_slc_scores(q, w, keys[:width], kt)
+        evaluate(expected, control)
+        assert not evaluated
+        actual = flash._dense_slc_scores(q, w, keys[:width], kt, eval_group=1)
+        assert evaluated == [((len(q), kt),)] * count
+        expected_bits = np.asarray(expected.view(mx.uint16))
+        np.testing.assert_array_equal(np.asarray(control.view(mx.uint16)), expected_bits)
+        np.testing.assert_array_equal(np.asarray(actual.view(mx.uint16)), expected_bits)
+
+
 def test_long_slab_dispatch_preserves_topk(monkeypatch):
     monkeypatch.setenv("DEEPINFER_DOSA_MIN_KEYS", "131072")
     a = _tiny_indexer_args()
@@ -1439,7 +1480,7 @@ def test_queued_dense_dispatch_precedence(monkeypatch):
 
 @pytest.mark.parametrize("keys, syncs", [(256, 0), (257, 1), (512, 1), (513, 2)])
 def test_dense_tile_pairs_preserve_scores_and_leave_last_group_lazy(keys, syncs):
-    """PR #24: eval_pairs retires even pairs before last tile with identical BF16 output."""
+    """PR #24: Group depth two retires pairs before last tile with identical BF16 output."""
     from deepinfer_mac.model import flash_indexer_mlx as flash
 
     rng = np.random.default_rng(242)
@@ -1447,43 +1488,86 @@ def test_dense_tile_pairs_preserve_scores_and_leave_last_group_lazy(keys, syncs)
     w = mx.array(rng.standard_normal((8, 32), dtype=np.float32)).astype(mx.bfloat16)
     k = mx.array(rng.standard_normal((keys, 128), dtype=np.float32)).astype(mx.bfloat16)
     profile = {"host_syncs": 3}
-    expected = flash._dense_slc_scores(q, w, k, kt=128, profile=profile)
+    expected = flash._dense_slc_scores(q, w, k, kt=128, profile=profile, eval_group=0)
     assert profile["host_syncs"] == 3
-    paired = flash._dense_slc_scores(q, w, k, kt=128, profile=profile, eval_pairs=True)
+    paired = flash._dense_slc_scores(q, w, k, kt=128, profile=profile, eval_group=2)
     assert profile["host_syncs"] == 3 + syncs
     assert mx.array_equal(paired, expected).item()
 
 
-def test_m1_pro_pair_dispatch(monkeypatch):
-    """PR #24: DEEPINFER_M1_PRO_PAIRS=1 is opt-in and strictly gated to Apple M1 Pro."""
+def test_dense_tile_group_dispatch(monkeypatch):
     from deepinfer_mac.model import flash_indexer_mlx as flash
 
     monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
     monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", "0")
     monkeypatch.delenv("DEEPINFER_M1_PRO_PAIRS", raising=False)
+    monkeypatch.delenv("DEEPINFER_M2_DENSE_TILE_EVAL", raising=False)
     monkeypatch.delenv("DEEPINFER_INDEXER_QUEUE", raising=False)
     monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
     monkeypatch.setattr(mx.metal, "is_available", lambda: True)
-    device = {"device_name": "Apple M1 Pro", "max_recommended_working_set_size": 1 << 36}
+    device = {"device_name": "Apple M2", "max_recommended_working_set_size": 1 << 36}
     monkeypatch.setattr(mx, "device_info", lambda: device)
     monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
-    monkeypatch.setattr(flash, "_dense_slc_scores", lambda q, w, keys, *, profile, eval_pairs=False: eval_pairs)
+    monkeypatch.setattr(flash, "_dense_slc_scores", lambda q, w, k, *, profile, eval_group: eval_group)
+    monkeypatch.setattr(flash, "_queued_dense_scores", lambda q, w, k: "queued")
     monkeypatch.setattr(flash, "radix_topk_sorted", lambda scores, *args, **kwargs: scores)
-    q = mx.zeros((256, 32, 128), mx.bfloat16)
-    w = mx.zeros((256, 32), mx.bfloat16)
+    monkeypatch.setattr(flash, "select_candidate_block_ids", lambda scores, *args: None)
+    monkeypatch.setattr(flash, "block_prescreen_topk_from_scores", lambda scores, *args: scores)
 
-    def paired(count=131072, candidates=False):
-        keys = mx.zeros((count, 128), mx.bfloat16)
-        result, _ = flash._dense_slab(q, w, None, keys, 512, False, 0, 8, candidates, None)
-        return result
+    def run(count=131200, *, rows=256, heads=32, width=128, dtype=mx.bfloat16,
+            cand_source=False, uses_candidates=False, topk=512):
+        q = mx.zeros((rows, heads, width), dtype)
+        w = mx.zeros((rows, heads), dtype)
+        keys = mx.zeros((count, width), dtype)
+        profile = {}
+        result, _ = flash._dense_slab(
+            q, w, None, keys, topk, cand_source, 0, 8, uses_candidates, None, profile=profile,
+        )
+        return result, profile["dense_mode"]
 
-    assert not paired()
+    tiled = (0, ["tiled"])
+    one_tile = (1, ["m2_single_tiles"])
+    assert run() == tiled
+    monkeypatch.setenv("DEEPINFER_M2_DENSE_TILE_EVAL", "1")
+    assert run() == one_tile
+    assert run(131072) == one_tile
+    assert run(262272) == one_tile
+    assert run(131071) == tiled
+    assert run(262273) == tiled
+    assert run(rows=16) == tiled
+    assert run(rows=255) == tiled
+    assert run(heads=16) == tiled
+    assert run(width=64) == tiled
+    assert run(dtype=mx.float32) == tiled
+    assert run(topk=256) == tiled
+    assert run(cand_source=True) == tiled
+    assert run(uses_candidates=True) == tiled
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "tiled")
+    assert run() == tiled
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", "1")
+    assert run() == (0, ["tiled", "block_prescreen_gather"])
+    monkeypatch.setenv("DEEPINFER_BLOCK_PRESCREEN", "0")
+    monkeypatch.setenv("DEEPINFER_INDEXER_QUEUE", "1")
+    assert run() == ("queued", ["queued"])
+    monkeypatch.delenv("DEEPINFER_INDEXER_QUEUE")
+    monkeypatch.setattr(mx.metal, "is_available", lambda: False)
+    assert run() == tiled
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mx, "default_device", lambda: mx.cpu)
+    assert run() == tiled
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    for device_name in ("Apple M2 Pro", "Apple M2 Max", "Apple M1 Pro"):
+        device["device_name"] = device_name
+        assert run() == tiled
+
     monkeypatch.setenv("DEEPINFER_M1_PRO_PAIRS", "1")
-    assert paired()
-    assert not paired(131071)
-    assert not paired(candidates=True)
+    assert run() == (2, ["m1_pro_pairs"])
+    assert run(131071) == tiled
+    assert run(262273) == (2, ["m1_pro_pairs"])
+    assert run(uses_candidates=True) == tiled
     device["device_name"] = "Apple M1 Max"
-    assert not paired()
+    assert run() == tiled
 
 
 @pytest.mark.parametrize("ties", [False, True])

@@ -3515,7 +3515,7 @@ def _m6_use_tiles(rows: int, keys: int) -> bool:
 
 
 def _dense_slc_scores(
-    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None, eval_pairs: bool = False,
+    q: mx.array, w: mx.array, k_slab: mx.array, kt: int = SLC_KEY_TILE, *, profile=None, eval_group: int = 0,
 ) -> mx.array:
     """Exact BF16 scores `[R, T_slab]` computed in SLC-sized key slabs without `[R, 32, T]` DRAM spill."""
     T_s = k_slab.shape[0]
@@ -3544,9 +3544,9 @@ def _dense_slc_scores(
     for t0 in range(0, T_s, kt):
         t1 = min(T_s, t0 + kt)
         parts.append(index_head_sum(mx.einsum("lhd,td->lht", q, k_slab[t0:t1]), w))
-        # PR #24: retire pairs before queuing more BF16 products; leave final 1-2 tiles lazy.
-        if eval_pairs and len(parts) % 2 == 0 and t1 < T_s:
-            mx.eval(parts[-2], parts[-1])
+        # Retire each group before queuing more BF16 products; leave the final group lazy.
+        if eval_group and len(parts) % eval_group == 0 and t1 < T_s:
+            mx.eval(*parts[-eval_group:])
             if profile is not None:
                 profile["host_syncs"] = profile.get("host_syncs", 0) + 1
     return mx.concatenate(parts, axis=-1)
@@ -4753,19 +4753,25 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("m4_max_dense32")
     else:
-        # PR #24: opt-in pair-wise tile evaluation for Apple M1 Pro long dense slabs.
-        eval_pairs = (
-            dense_mode == "auto" and os.environ.get("DEEPINFER_M1_PRO_PAIRS") == "1"
+        eval_group, score_mode = 0, "tiled"
+        m1_pairs = os.environ.get("DEEPINFER_M1_PRO_PAIRS") == "1"
+        m2_tiles = os.environ.get("DEEPINFER_M2_DENSE_TILE_EVAL") == "1"
+        if (
+            (m1_pairs or m2_tiles) and dense_mode == "auto"
             and not is_candidate_source and not uses_candidates and topk == 512
-            and T_s >= 8 * SLC_KEY_TILE and q.shape == (256, 32, 128)
+            and T_s >= 8 * SLC_KEY_TILE and q.shape == (SLAB_QUERIES, 32, 128)
             and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
             and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
             and mx.metal.is_available() and mx.default_device() == mx.gpu
-            and mx.device_info().get("device_name") == "Apple M1 Pro"
-        )
-        scores = _dense_slc_scores(q, w, k_slab, profile=profile, eval_pairs=eval_pairs)
+        ):
+            device_name = mx.device_info().get("device_name")
+            if m1_pairs and device_name == "Apple M1 Pro":
+                eval_group, score_mode = 2, "m1_pro_pairs"
+            elif m2_tiles and device_name == "Apple M2" and prescreen_mode == "0" and T_s <= 262272:
+                eval_group, score_mode = 1, "m2_single_tiles"
+        scores = _dense_slc_scores(q, w, k_slab, profile=profile, eval_group=eval_group)
         if profile is not None:
-            profile.setdefault("dense_mode", []).append("m1_pro_pairs" if eval_pairs else "tiled")
+            profile.setdefault("dense_mode", []).append(score_mode)
     cand_blocks = None
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
