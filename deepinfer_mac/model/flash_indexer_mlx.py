@@ -586,13 +586,17 @@ def _packed_radix_topk(scores: mx.array, visible: mx.array, k: int) -> mx.array:
     )[0]
 
 
-def _packed_radix_enabled() -> bool:
+def _packed_radix_enabled(rows: int, keys: int) -> bool:
     m4 = os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
     m2 = os.environ.get("DEEPINFER_M2_MAX_RADIX_SPLIT") == "1"
-    if not (m4 or m2) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
+    # PR #59 exercised only long slabs up to 16 queries on M5 Pro. Keep
+    # score generation independent: changing the dot order can change the 512th winner.
+    m5_pro = rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1"
+    if not (m4 or m2 or m5_pro) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
         return False
     chip = mx.device_info().get("device_name")
-    return (m4 and chip == "Apple M4") or (m2 and chip == "Apple M2 Max")
+    return ((m4 and chip == "Apple M4") or (m2 and chip == "Apple M2 Max")
+            or (m5_pro and chip == "Apple M5 Pro"))
 
 
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
@@ -608,7 +612,7 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
         not (scan4 or bands) and 1 <= R <= 32 and k_eff == 512
         and (32768 if R <= 8 else 131072) <= T <= 262272
         and scores_bf16.dtype == mx.bfloat16
-        and _packed_radix_enabled()
+        and _packed_radix_enabled(R, T)
     ):
         idx = _packed_radix_topk(scores_bf16, visible.astype(mx.int32), k_eff)
     elif R <= 8 and T >= 32768 and k_eff <= 512:
