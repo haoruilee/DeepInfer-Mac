@@ -512,7 +512,7 @@ def test_streamed_qwen_lookup_serves_with_a_small_expert_cache(tokenized_slab):
     asyncio.run(run())
 
 
-def test_lone_streamed_q8_prompt_prefills_in_one_wide_chunk(tokenized_slab, monkeypatch):
+def test_isolated_streamed_q8_prompt_prefills_in_one_wide_chunk(tokenized_slab, monkeypatch):
     backend = Backend(tokenized_slab, 262144 / 2**30, 0, None, kv_bits=8)
     chat = Chat(messages=[dict(role="user", content="29 " * 300)], max_tokens=3)
     prompt = len(backend.encode(chat)[1])
@@ -535,7 +535,30 @@ def test_lone_streamed_q8_prompt_prefills_in_one_wide_chunk(tokenized_slab, monk
         backend.model.close()
 
 
-def test_lone_streamed_q8_chunk_stays_at_2048_with_wide_compact_rows(tokenized_slab, monkeypatch):
+def test_isolated_streamed_q8_chunk_stays_at_2048(tokenized_slab, monkeypatch):
+    backend = Backend(tokenized_slab, 262144 / 2**30, 0, None, kv_bits=8)
+    chat = Chat(messages=[dict(role="user", content="29 " * 2300)], max_tokens=2)
+    prompt = len(backend.encode(chat)[1])
+    assert 2048 < prompt <= 4096
+    chunks, stage = [], qwen.prefill_stage_batch
+
+    def record(model, h, lengths, **kwargs):
+        chunks.append(list(lengths))
+        return stage(model, h, lengths, **kwargs)
+
+    monkeypatch.setattr(qwen, "prefill_stage_batch", record)
+    try:
+        list(backend.batch([chat]))
+        assert chunks == [[2048], [prompt - 2048]]
+        # Two requests in one call are not isolated: each keeps the shared worker's chunks.
+        chunks.clear()
+        list(backend.batch([chat, chat]))
+        assert chunks and max(sum(lengths) for lengths in chunks) <= 256
+    finally:
+        backend.model.close()
+
+
+def test_shared_worker_keeps_256_token_chunks_for_a_lone_streamed_q8_prompt(tokenized_slab, monkeypatch):
     chat = dict(messages=[dict(role="user", content="29 " * 2300)], max_tokens=2)
     chunks, stage = [], qwen.prefill_stage_batch
 
@@ -558,8 +581,10 @@ def test_lone_streamed_q8_chunk_stays_at_2048_with_wide_compact_rows(tokenized_s
 
     prompt, seen = asyncio.run(served())
     assert 2048 < prompt <= 4096
-    assert seen == [[2048], [prompt - 2048]]
-    # An explicit --prefill-chunk is used as given, above the cap as well.
+    # The server cannot know that no request will arrive behind this one.
+    assert seen == [[256]] * (prompt // 256) + ([[prompt % 256]] if prompt % 256 else [])
+    # An explicit --prefill-chunk is used as given: the throughput choice on a shared server.
+    assert asyncio.run(served(prefill_chunk=2048)) == (prompt, [[2048], [prompt - 2048]])
     assert asyncio.run(served(prefill_chunk=4096)) == (prompt, [[prompt]])
 
 

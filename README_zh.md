@@ -386,7 +386,7 @@ DeepSeek 实验记录每个 4,096-token 有界重放块的 Metal 峰值，最终
 | 参数 | 默认 | 作用 |
 | :--- | :--- | :--- |
 | `--cache-gb` | DeepSeek 自动；Qwen 服务 4 GiB | 专家 slab 的严格预算。DeepSeek 自动值为 min(空闲内存 − 稠密权重 − 4 GiB, 总内存 − 稠密权重 − 9 GiB)，最低为零；不是进程 RSS 上限。 |
-| `--prefill-chunk N` | DeepSeek 单请求 4,096；驻留 Qwen 单请求 256（宽波次自适应）；流式 Qwen 单独请求且使用 `--kv-bits 8` 时 2,048 | 增大预填充块可减少重复权重读取，也会增加临时内存。见[16K DeepSeek 与 mHC 对照](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt)；16 GiB M1 上流式 Q8 提示的数据见[预填充块日志](paper/logs/m1-16-q8-prefill-chunk/)。 |
+| `--prefill-chunk N` | DeepSeek 单请求 4,096；驻留 Qwen 单请求 256（宽波次自适应）；经 `Backend.generate` 的单个独立流式 Qwen 请求且使用 `--kv-bits 8` 时 2,048（HTTP 服务保持 256） | 增大预填充块可减少重复权重读取，也会增加临时内存。见[16K DeepSeek 与 mHC 对照](paper/logs/night18/#prefill-width-on-a-16k-deepseek-prompt)；16 GiB M1 上流式 Q8 提示的数据见[预填充块日志](paper/logs/m1-16-q8-prefill-chunk/)：8.3K token 提示用 2,048 块时首 token 提前 26%，而共享服务中期间到达的请求首 token 需等 28.9 s（原为 7.2 s）。 |
 | `--packed-kv` | 关闭，DeepSeek | 保留原始 FP4 压缩 KV 编码，仅解包选中行。 |
 | `--paged-attention` | 关闭，驻留 Qwen | 共享完整 KV 页、按需扩展私有尾部；要求驻留贪心 MoE。 |
 | `--kv-bits 8` | 16（BF16），Qwen MoE | 连续解码 KV 采用仿射 Q8 编码、融合注意力直接读取，适合 KV 容量受限的贪心服务。 |
