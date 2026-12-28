@@ -1,5 +1,6 @@
 """The keep-warm helper is active only while its caller is blocked inside `KeepWarm.array`."""
 
+import threading
 import time
 
 import numpy as np
@@ -80,6 +81,41 @@ def test_array_after_close_is_plain_numpy():
     seen = warm.ticks
     assert warm.array(Slow(0.1)).tolist() == [0, 1, 2]
     assert warm.ticks == seen
+    assert not warm.alive()
+
+
+def test_close_during_conversion_does_not_lose_shutdown_wakeup(monkeypatch):
+    warm = KeepWarm()
+    waking = threading.Event()
+    converting = threading.Event()
+    finish = threading.Event()
+
+    def wake():
+        waking.set()
+        assert finish.wait(2)
+
+    class Blocked:
+        def __array__(self, dtype=None, copy=None):
+            assert converting.wait(2)
+            return np.arange(3)
+
+    monkeypatch.setattr(warm, "_wake", wake)
+    caller = threading.Thread(target=warm.array, args=(Blocked(),))
+    caller.start()
+    assert waking.wait(2)
+    join = warm._thread.join
+
+    def join_after_conversion():
+        # close has signalled shutdown. Force array's finally to run before
+        # the helper finishes its current tick and checks the park condition.
+        converting.set()
+        caller.join(2)
+        finish.set()
+        join(1)
+
+    monkeypatch.setattr(warm._thread, "join", join_after_conversion)
+    warm.close()
+    assert not caller.is_alive()
     assert not warm.alive()
 
 
