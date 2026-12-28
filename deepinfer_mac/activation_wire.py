@@ -43,6 +43,110 @@ _C_SOURCE = r"""
 #include <dispatch/dispatch.h>
 #endif
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#define DI_WIRE_NEON
+#include <arm_neon.h>
+#include <string.h>
+
+// Eight values share one 24-bit code. Each escape mask describes which
+// exponent bytes to gather, and where to put them back on decode.
+typedef struct {
+    uint8x8_t gather, scatter;
+} di_escape_lanes;
+
+static const di_escape_lanes* di_escape_table(void) {
+    static di_escape_lanes table[256];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (unsigned mask = 0; mask < 256; ++mask) {
+            uint8_t gather[8] = {0}, scatter[8];
+            const unsigned start = 8 - __builtin_popcount(mask);
+            unsigned n = 0;
+            for (unsigned j = 0; j < 8; ++j) {
+                scatter[j] = 0x80;  // out of range even after adding a window offset
+                if (mask & (1u << j)) {
+                    gather[n] = (uint8_t)j;
+                    scatter[j] = (uint8_t)(start + n);
+                    ++n;
+                }
+            }
+            table[mask] = (di_escape_lanes){vld1_u8(gather), vld1_u8(scatter)};
+        }
+    });
+    return table;
+}
+
+// Combine the eight escape flags of each group into a byte so that
+// one vector population count supplies all four escape lengths.
+static inline uint8x8_t di_escape_masks(uint8x16_t a, uint8x16_t b) {
+    const uint8x16_t bits = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    uint8x16_t lo = vandq_u8(vceqq_u8(a, vdupq_n_u8(7)), bits);
+    uint8x16_t hi = vandq_u8(vceqq_u8(b, vdupq_n_u8(7)), bits);
+    uint8x16_t mask = vpaddq_u8(lo, hi);
+    mask = vpaddq_u8(mask, mask);
+    mask = vpaddq_u8(mask, mask);
+    return vget_low_u8(mask);
+}
+
+// Apple Silicon is little-endian. The exponent straddles the two
+// input bytes, and the output keeps only the high byte's sign bit.
+static inline uint8x16_t di_split16(const uint16_t* src, uint8_t* mant) {
+    uint8x16x2_t x = vld2q_u8((const uint8_t*)src);
+    vst1q_u8(mant, vbslq_u8(vdupq_n_u8(128), x.val[1], x.val[0]));
+    return vsriq_n_u8(vshlq_n_u8(x.val[1], 1), x.val[0], 7);
+}
+
+// Eight digits per 24-bit word, four words at a time. Merge pairs
+// without a vector-to-scalar move, then discard each fourth byte.
+static inline void di_pack32(uint8_t* dst, uint8x16_t a, uint8x16_t b) {
+    const uint8x16_t weights = {1, 8, 1, 8, 1, 8, 1, 8, 1, 8, 1, 8, 1, 8, 1, 8};
+    uint8x16_t bytes = vpaddq_u8(vmulq_u8(a, weights), vmulq_u8(b, weights));
+    uint16x8_t x = vreinterpretq_u16_u8(bytes);
+    uint32x4_t y = vreinterpretq_u32_u16(vsliq_n_u16(x, vshrq_n_u16(x, 8), 6));
+    uint32x4_t words = vsliq_n_u32(y, vshrq_n_u32(y, 16), 12);
+    const uint8x16_t idx = {0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0};
+    uint8x16_t packed = vqtbl1q_u8(vreinterpretq_u8_u32(words), idx);
+    memcpy(dst, &packed, 12);
+}
+
+// Each group has room for eight escapes. Only the first count bytes
+// are retained, so the next group can overwrite the unused suffix.
+static inline size_t di_gather8(uint8_t* dst, uint8x8_t e, const di_escape_lanes* table, uint8_t mask, uint8_t count) {
+    vst1_u8(dst, vtbl1_u8(e, table[mask].gather));
+    return count;
+}
+
+// Duplicate overlapping byte pairs for each digit and shift its three
+// bits down. TBL supplies zero for index 16 of the final high byte.
+static inline uint8x16_t di_unpack16(uint8x16_t bits, uint8_t offset) {
+    const uint8x16_t pairs = {0, 1, 0, 1, 0, 1, 1, 2, 1, 2, 1, 2, 2, 3, 2, 3};
+    const int16x8_t shifts = {0, -3, -6, -1, -4, -7, -2, -5};
+    uint8x16_t a = vqtbl1q_u8(bits, vaddq_u8(pairs, vdupq_n_u8(offset)));
+    uint8x16_t b = vqtbl1q_u8(bits, vaddq_u8(pairs, vdupq_n_u8(offset + 3)));
+    a = vreinterpretq_u8_u16(vshlq_u16(vreinterpretq_u16_u8(a), shifts));
+    b = vreinterpretq_u8_u16(vshlq_u16(vreinterpretq_u16_u8(b), shifts));
+    return vandq_u8(vuzp1q_u8(a, b), vdupq_n_u8(7));
+}
+
+static inline size_t di_merge16(uint16_t* dst, const uint8_t* mant, const uint8_t* esc,
+                                const di_escape_lanes* table, uint8x16_t e,
+                                uint8_t lo, uint8_t hi, unsigned lower, unsigned upper) {
+    unsigned count = lower + upper;
+    // Load up to the last consumed escape. The leading bytes are still
+    // inside the block, even for the first group (at least 32 mantissas).
+    uint8x16_t window = vld1q_u8(count ? esc + count - 16 : mant);
+    // Both 8-lane scatter maps are right-aligned. The low half ends
+    // immediately before the upper half's escapes in this 16-byte window.
+    uint8x8_t a = vadd_u8(table[lo].scatter, vdup_n_u8(8 - upper));
+    uint8x8_t b = vadd_u8(table[hi].scatter, vdup_n_u8(8));
+    e = vqtbx1q_u8(e, window, vcombine_u8(a, b));
+    uint8x16_t m = vld1q_u8(mant);
+    uint8x16x2_t words = {{vsliq_n_u8(m, e, 7), vsriq_n_u8(m, e, 1)}};
+    vst2q_u8((uint8_t*)dst, words);
+    return count;
+}
+#endif
+
 size_t di_pack_bf16_chunk(const uint16_t* restrict src, size_t n, uint8_t* restrict dst) {
     uint32_t hist[256] = {0};
     for (size_t i = 0; i < n; i += 32) {
@@ -66,7 +170,24 @@ size_t di_pack_bf16_chunk(const uint16_t* restrict src, size_t n, uint8_t* restr
     size_t n_esc = 0;
 
     const size_t groups = n / 8;
-    for (size_t g = 0; g < groups; ++g) {
+    size_t g = 0;
+#ifdef DI_WIRE_NEON
+    const di_escape_lanes* table = di_escape_table();
+    for (; g + 4 <= groups; g += 4) {
+        uint8x16_t e0 = di_split16(src + 8 * g, mant_out + 8 * g);
+        uint8x16_t e1 = di_split16(src + 8 * g + 16, mant_out + 8 * g + 16);
+        uint8x16_t d0 = vminq_u8(vsubq_u8(e0, vdupq_n_u8(base)), vdupq_n_u8(7));
+        uint8x16_t d1 = vminq_u8(vsubq_u8(e1, vdupq_n_u8(base)), vdupq_n_u8(7));
+        di_pack32(bits_out + 3 * g, d0, d1);
+        uint8x8_t masks = di_escape_masks(d0, d1);
+        uint8x8_t counts = vcnt_u8(masks);
+        n_esc += di_gather8(esc_out + n_esc, vget_low_u8(e0), table, masks[0], counts[0]);
+        n_esc += di_gather8(esc_out + n_esc, vget_high_u8(e0), table, masks[1], counts[1]);
+        n_esc += di_gather8(esc_out + n_esc, vget_low_u8(e1), table, masks[2], counts[2]);
+        n_esc += di_gather8(esc_out + n_esc, vget_high_u8(e1), table, masks[3], counts[3]);
+    }
+#endif
+    for (; g < groups; ++g) {
         const uint16_t* restrict v = src + g * 8;
         uint8_t* restrict m = mant_out + g * 8;
         uint8_t d[8];
@@ -94,8 +215,7 @@ void di_pack_bf16_batch(
     const uint16_t* restrict src,
     size_t total_n,
     size_t chunk_size,
-    uint8_t* restrict scratch,
-    size_t scratch_stride,
+    const uintptr_t* restrict block_ptrs,
     size_t* restrict out_sizes
 ) {
     const size_t n_chunks = (total_n + chunk_size - 1) / chunk_size;
@@ -104,7 +224,7 @@ void di_pack_bf16_batch(
         dispatch_apply(n_chunks, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t c) {
             size_t off = c * chunk_size;
             size_t n = (off + chunk_size <= total_n) ? chunk_size : (total_n - off);
-            out_sizes[c] = di_pack_bf16_chunk(src + off, n, scratch + c * scratch_stride);
+            out_sizes[c] = di_pack_bf16_chunk(src + off, n, (uint8_t*)block_ptrs[c]);
         });
         return;
     }
@@ -112,7 +232,7 @@ void di_pack_bf16_batch(
     for (size_t c = 0; c < n_chunks; ++c) {
         size_t off = c * chunk_size;
         size_t n = (off + chunk_size <= total_n) ? chunk_size : (total_n - off);
-        out_sizes[c] = di_pack_bf16_chunk(src + off, n, scratch + c * scratch_stride);
+        out_sizes[c] = di_pack_bf16_chunk(src + off, n, (uint8_t*)block_ptrs[c]);
     }
 }
 
@@ -124,7 +244,24 @@ void di_unpack_bf16_chunk(const uint8_t* restrict block, size_t n, uint16_t* res
     size_t esc_idx = 0;
 
     const size_t groups = n / 8;
-    for (size_t g = 0; g < groups; ++g) {
+    size_t g = 0;
+#ifdef DI_WIRE_NEON
+    const di_escape_lanes* table = di_escape_table();
+    for (; g + 4 <= groups; g += 4) {
+        // The four preceding bytes are from the same block, so this
+        // remains in bounds even if the last digit has no escape.
+        uint8x16_t bits = vld1q_u8(bits_in + 3 * g - 4);
+        uint8x16_t a = di_unpack16(bits, 4);
+        uint8x16_t b = di_unpack16(bits, 10);
+        uint8x8_t masks = di_escape_masks(a, b);
+        uint8x8_t counts = vcnt_u8(masks);
+        esc_idx += di_merge16(dst + 8 * g, mant_in + 8 * g, esc_in + esc_idx, table,
+                              vaddq_u8(a, vdupq_n_u8(base)), masks[0], masks[1], counts[0], counts[1]);
+        esc_idx += di_merge16(dst + 8 * g + 16, mant_in + 8 * g + 16, esc_in + esc_idx, table,
+                              vaddq_u8(b, vdupq_n_u8(base)), masks[2], masks[3], counts[2], counts[3]);
+    }
+#endif
+    for (; g < groups; ++g) {
         const uint8_t* restrict bp = bits_in + g * 3;
         const uint8_t a = bp[0], b = bp[1], c = bp[2];
         uint8_t d[8];
@@ -231,7 +368,7 @@ def _native_lib():
         lib.di_pack_bf16_chunk.restype = ctypes.c_size_t
         lib.di_pack_bf16_batch.argtypes = [
             ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
-            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p,
         ]
         lib.di_pack_bf16_batch.restype = None
         lib.di_unpack_bf16_chunk.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
@@ -302,8 +439,12 @@ def unpack_activation_numpy(shape, blocks) -> np.ndarray:
     return out
 
 
-def pack_activation(values: np.ndarray):
-    """Store sign/mantissa in one byte and exponent in 3 bits, with exact escapes."""
+def pack_activation(values: np.ndarray, *, compact: bool = True):
+    """Pack BF16 values into independent blocks, or scratch views for immediate scatter/gather.
+
+    With compact=False even one live block pins the full native scratch allocation.
+    Use views only while sending a frame, never to queue or cache the encoded data.
+    """
     if values.dtype != np.uint16 or values.size < _MIN_VALUES or values.size % 8:
         return None
     lib = _native_lib()
@@ -312,16 +453,26 @@ def pack_activation(values: np.ndarray):
     flat = np.ascontiguousarray(values, dtype=np.uint16).reshape(-1)
     total_n = flat.size
     n_chunks = (total_n + _CHUNK - 1) // _CHUNK
-    stride = 1 + 2 * _CHUNK + (_CHUNK // 8) * 3
-    scratch = np.empty((n_chunks, stride), dtype=np.uint8)
+    # Worst case: 8 sign/mantissa bytes + 3 delta bytes + 8 escapes per group.
+    stride = 1 + 19 * (_CHUNK // 8)
+    if compact:
+        blocks = [np.empty(1 + 19 * (min(total_n - start, _CHUNK) // 8), dtype=np.uint8)
+                  for start in range(0, total_n, _CHUNK)]
+        ptrs = np.array([b.ctypes.data for b in blocks], dtype=np.uintp)
+    else:
+        scratch = np.empty((n_chunks, stride), dtype=np.uint8)
+        ptrs = scratch.ctypes.data + np.arange(n_chunks, dtype=np.uintp) * stride
     sizes = np.empty(n_chunks, dtype=np.uintp)
-    lib.di_pack_bf16_batch(
-        flat.ctypes.data, total_n, _CHUNK, scratch.ctypes.data, stride, sizes.ctypes.data
-    )
-    total_bytes = int(sizes.sum())
-    if total_bytes >= values.nbytes:
+    lib.di_pack_bf16_batch(flat.ctypes.data, total_n, _CHUNK, ptrs.ctypes.data, sizes.ctypes.data)
+    if int(sizes.sum()) >= values.nbytes:
         return None
-    return [scratch[c, : int(sizes[c])].copy() for c in range(n_chunks)]
+    if not compact:
+        return [scratch[c, : int(sizes[c])] for c in range(n_chunks)]
+    # GCD has joined and these arrays have no views. Shrink each allocation
+    # to its encoded length instead of copying a whole frame out of scratch.
+    for i, size in enumerate(sizes):
+        blocks[i].resize(int(size))
+    return blocks
 
 
 def unpack_activation(shape, blocks) -> np.ndarray:

@@ -1,0 +1,1 @@
+{"case": "story", "slots": 404, "forecast": true, "exact": true, "snapshots": 5211, "median_inflight": 2, "max_inflight": 44, "median_ns": [110625, 71666], "total_ns": [800646776, 595951075], "faster": 4652}

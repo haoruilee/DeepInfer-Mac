@@ -104,20 +104,54 @@ inline int ordered_slot(uint flag, uint tid, threadgroup uint* counts,
 
 
 @lru_cache(maxsize=None)
-def _radix_topk_kernel(banded: bool = False):
+def _radix_topk_kernel(banded: bool = False, stage: str = ""):
     """Exact BF16 monotone radix Top-K.
 
     `banded=True` (PR #22, opt-in `DEEPINFER_RADIX_BANDS=1`) uses 2-bank high-byte
     histograms, 4 contiguous per-SIMD-group bands, and 128-key tile max skipping
     (up to 512 full tiles/group) while preserving exact `(bf16_score, -pos)` order.
+    For bounded partitions we carry each winner in one uint: its exact
+    monotone key and 16-bit position within the slice. The final scan knows
+    which slice owns slot j (j // K), even when the last slice is short.
     """
+    name = "flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16"
+    prefix = f"constexpr bool banded = {str(banded).lower()};\n"
+    if stage:
+        name += "_" + stage
+        prefix += f"#define RADIX_{stage.upper()} 1\n"
     src = """
         uint r = threadgroup_position_in_grid.x;
         uint tid = thread_position_in_threadgroup.x; // 0..127
         uint sg = tid >> 5;                          // 0..3
-        int T = scores_shape[1];
-        int vis = min(T, max(0, (int)visible[r]));
         int K = K_param[0];
+        int T = scores_shape[1];
+
+        #if defined(RADIX_PACK)
+        int parts = K_param[1], width = K_param[2];
+        int start = int(r % parts) * width;
+        auto row = scores + size_t(r / parts) * T + start;
+        T = min(width, T - start);
+        int vis = clamp((int)visible[r / parts], 0, scores_shape[1]) - start;
+        vis = clamp(vis, 0, T);
+        auto key_at = [&](int j) { return bf16_to_monotone_key(as_type<ushort>(row[j])); };
+        auto emit = [&](size_t slot, int j, ushort key) {
+            out[slot] = (uint(key) << 16) | uint(j);
+        };
+        #elif defined(RADIX_MERGE)
+        int vis = T, width = K_param[2];
+        auto row = scores + size_t(r) * T;
+        auto key_at = [&](int j) { return ushort(row[j] >> 16); };
+        auto emit = [&](size_t slot, int j, ushort key) {
+            out[slot] = key > 0x007F ? (j / K) * width + int(row[j] & 65535u) : -1;
+        };
+        #else
+        int vis = min(T, max(0, (int)visible[r]));
+        auto row = scores + size_t(r) * T;
+        auto key_at = [&](int j) { return bf16_to_monotone_key(as_type<ushort>(row[j])); };
+        auto emit = [&](size_t slot, int j, ushort key) {
+            out[slot] = key > 0x007F ? j : -1;
+        };
+        #endif
 
         // Two counters per high byte reduce contention on concentrated
         // scores. The low pass needs just one and reuses the spare storage.
@@ -126,20 +160,9 @@ def _radix_topk_kernel(banded: bool = False):
         threadgroup uint sc[3];
         threadgroup uint sg_counts[4];
 
-        if (T <= 0) {
-            for (int i = (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
-            return;
-        }
-        auto row = scores + (size_t)r * T;
         if (T <= K) {
-            for (int i = (int)tid; i < K; i += 128) {
-                int val = -1;
-                if (i < vis) {
-                    ushort b = as_type<ushort>(row[i]);
-                    if ((b & 0x7FFF) <= 0x7F80 && b != 0xFF80) val = i;
-                }
-                out[(size_t)r * K + i] = val;
-            }
+            for (int i = (int)tid; i < K; i += 128)
+                emit((size_t)r * K + i, i, i < vis ? key_at(i) : 0x007F);
             return;
         }
 
@@ -163,17 +186,17 @@ def _radix_topk_kernel(banded: bool = False):
         int stride = banded ? 32 : 128;
         auto counts = (threadgroup atomic_uint*)&whist[sg][lane & (banks - 1)];
         for (int j = lo + offset * 4; j < end4; j += stride * 4) {
-            ushort k0 = bf16_to_monotone_key(as_type<ushort>(row[j]));
-            ushort k1 = bf16_to_monotone_key(as_type<ushort>(row[j + 1]));
-            ushort k2 = bf16_to_monotone_key(as_type<ushort>(row[j + 2]));
-            ushort k3 = bf16_to_monotone_key(as_type<ushort>(row[j + 3]));
+            ushort k0 = key_at(j);
+            ushort k1 = key_at(j + 1);
+            ushort k2 = key_at(j + 2);
+            ushort k3 = key_at(j + 3);
             atomic_fetch_add_explicit(counts + (k0 >> 8) * banks, 1u, memory_order_relaxed);
             atomic_fetch_add_explicit(counts + (k1 >> 8) * banks, 1u, memory_order_relaxed);
             atomic_fetch_add_explicit(counts + (k2 >> 8) * banks, 1u, memory_order_relaxed);
             atomic_fetch_add_explicit(counts + (k3 >> 8) * banks, 1u, memory_order_relaxed);
         }
         for (int j = max(lo, end4) + offset; j < end; j += stride) {
-            ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
+            ushort key = key_at(j);
             atomic_fetch_add_explicit(counts + (key >> 8) * banks, 1u, memory_order_relaxed);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -224,7 +247,7 @@ def _radix_topk_kernel(banded: bool = False):
             int j = base + (int)lane * 4;
             ushort peak = 0;
             for (int u = 0; u < 4; ++u) {
-                ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
+                ushort key = key_at(j + u);
                 peak = max(peak, key);
                 if ((uint)(key >> 8) == hi_star)
                     atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
@@ -234,14 +257,14 @@ def _radix_topk_kernel(banded: bool = False):
         }
         for (int j = full + offset * 4; j < end4; j += stride * 4) {
             for (int u = 0; u < 4; u++) {
-                ushort key = bf16_to_monotone_key(as_type<ushort>(row[j + u]));
+                ushort key = key_at(j + u);
                 if ((uint)(key >> 8) == hi_star) {
                     atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
                 }
             }
         }
         for (int j = max(lo, end4) + offset; j < end; j += stride) {
-            ushort key = bf16_to_monotone_key(as_type<ushort>(row[j]));
+            ushort key = key_at(j);
             if ((uint)(key >> 8) == hi_star) {
                 atomic_fetch_add_explicit((threadgroup atomic_uint*)&whist[sg][key & 0xFF], 1u, memory_order_relaxed);
             }
@@ -289,7 +312,7 @@ def _radix_topk_kernel(banded: bool = False):
                 if (tile < full && peaks[(tile - lo) >> 7] < key_star) continue;
                 for (int base = tile; base < min(end, tile + 128); base += 32) {
                     int j = base + (int)lane;
-                    ushort key = j < end ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+                    ushort key = j < end ? key_at(j) : neg_inf_key;
                     uint flag = key > key_star ? 1u : key == key_star ? 65536u : 0u;
                     if (!simd_any(flag != 0u)) continue;
                     uint prior = simd_prefix_exclusive_sum(flag);
@@ -297,7 +320,7 @@ def _radix_topk_kernel(banded: bool = False):
                     uint rank = prior >> 16;
                     if (flag == 1u || (flag && rank < ties)) {
                         uint dest = written + (prior & 65535u) + min(ties, rank);
-                        out[(size_t)r * K + dest] = j;
+                        emit((size_t)r * K + dest, j, key);
                     }
                     uint take = min(ties, total >> 16);
                     written += (total & 65535u) + take;
@@ -312,23 +335,23 @@ def _radix_topk_kernel(banded: bool = False):
         uint written = 0, ties = sc[1];
         for (int base = 0; base < scan_limit; base += 128) {
             int j = base + (int)tid;
-            ushort key = j < vis ? bf16_to_monotone_key(as_type<ushort>(row[j])) : neg_inf_key;
+            ushort key = j < vis ? key_at(j) : neg_inf_key;
             uint flag = j >= scan_limit ? 0u : key > key_star ? 1u : key == key_star ? 65536u : 0u;
             int dest = ordered_slot(flag, tid, sg_counts, written, ties);
             if (dest >= 0 && dest < K)
-                out[(size_t)r * K + dest] = key > neg_inf_key ? j : -1;
+                emit((size_t)r * K + dest, j, key);
             if (written >= (uint)K) break;
         }
         if (written < (uint)K) {
-            for (int i = written + (int)tid; i < K; i += 128) out[(size_t)r * K + i] = -1;
+            for (int i = written + (int)tid; i < K; i += 128) emit((size_t)r * K + i, 0, neg_inf_key);
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_radix_topk_bf16_banded" if banded else "flash_radix_topk_bf16",
+        name=name,
         input_names=["scores", "visible", "K_param"],
         output_names=["out"],
         header=_METAL_HEADER,
-        source="constexpr bool banded = " + ("true" if banded else "false") + ";\n" + src,
+        source=prefix + src,
     )
 
 
@@ -521,6 +544,62 @@ def _radix_topk_scan4_kernel():
     )
 
 
+def _masked_scores(scores: mx.array, valid: mx.array) -> mx.array:
+    # Metal BF16 where flushes subnormals even on the unmasked branch (#45).
+    # Keep the bits up to radix selection; 0xff80 is the BF16 -inf sentinel.
+    return mx.where(valid, scores.view(mx.uint16), mx.array(0xFF80, mx.uint16)).view(mx.bfloat16)
+
+
+def _winner_scores(scores: mx.array, ids: mx.array) -> mx.array:
+    return _masked_scores(mx.take_along_axis(scores, mx.maximum(ids, 0), axis=1), ids >= 0)
+
+
+def _merge_radix_winners(scores_bf16: mx.array, ids: mx.array, k: int, target_w: int) -> mx.array:
+    # The slices and their IDs are ordered. This preserves the global tie break.
+    rows, count = ids.shape
+    winners = _winner_scores(scores_bf16, ids)
+    selected = radix_topk_sorted(winners, mx.full((rows,), count, mx.int32), k, target_w)
+    return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
+
+
+def _packed_radix_topk(scores: mx.array, visible: mx.array, k: int) -> mx.array:
+    """Two Metal passes, four bytes per survivor, no padded matrix or random score gather.
+
+    Uses the contiguous partitions of #45 and two-stage selection of #28.
+    Each global winner is among its own slice's first K in score/position order.
+    Source-ordered emission and exactly K slots per slice preserve global ties.
+    """
+    rows, n = scores.shape
+    parts = min(16, (n + 8191) // 8192) if rows <= 8 else 8
+    width = (n + parts - 1) // parts
+    assert k <= width <= 65536
+    params = mx.array([k, parts, width], mx.int32)
+    packed = _radix_topk_kernel(True, "pack")(
+        inputs=[scores, visible, params],
+        grid=(rows * parts * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, parts * k)], output_dtypes=[mx.uint32],
+    )[0]
+    return _radix_topk_kernel(True, "merge")(
+        inputs=[packed, visible, params],
+        grid=(rows * 128, 1, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(rows, k)], output_dtypes=[mx.int32],
+    )[0]
+
+
+def _packed_radix_enabled(rows: int, keys: int) -> bool:
+    m4 = os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
+    m4_pro = rows <= 8 and os.environ.get("DEEPINFER_M4_PRO_SHORT_RADIX") == "1"
+    m2 = os.environ.get("DEEPINFER_M2_MAX_RADIX_SPLIT") == "1"
+    # PR #59 exercised only long slabs up to 16 queries on M5 Pro. Keep
+    # score generation independent: changing the dot order can change the 512th winner.
+    m5_pro = rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1"
+    if not (m4 or m4_pro or m2 or m5_pro) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        return False
+    chip = mx.device_info().get("device_name")
+    return ((m4 and chip == "Apple M4") or (m4_pro and chip == "Apple M4 Pro")
+            or (m2 and chip == "Apple M2 Max") or (m5_pro and chip == "Apple M5 Pro"))
+
+
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
     """Exact sorted ascending Top-K indices matching `topk_positions` + `sort` + `-1` invalid padding."""
     R, T = scores_bf16.shape
@@ -528,7 +607,16 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     k_eff = min(k, T)
     if k_eff <= 0:
         return mx.full((R, target_w), -1, dtype=mx.int32)
-    if R <= 8 and T >= 32768 and k_eff <= 512:
+    scan4 = os.environ.get("DEEPINFER_RADIX_SCAN4") == "1"
+    bands = os.environ.get("DEEPINFER_RADIX_BANDS") == "1"
+    if (
+        not (scan4 or bands) and 1 <= R <= 32 and k_eff == 512
+        and (32768 if R <= 8 else 131072) <= T <= 262272
+        and scores_bf16.dtype == mx.bfloat16
+        and _packed_radix_enabled(R, T)
+    ):
+        idx = _packed_radix_topk(scores_bf16, visible.astype(mx.int32), k_eff)
+    elif R <= 8 and T >= 32768 and k_eff <= 512:
         # Small decode batches (R <= 8) otherwise serialize histogram passes
         # on only 1..8 threadgroups. Partition along the key axis so every
         # global winner survives its contiguous slice in global ID order.
@@ -540,24 +628,18 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
         local = radix_topk_sorted(padded.reshape(R * parts, width), limits.reshape(-1), k_eff)
         local = local.reshape(R, parts, k_eff)
         ids = mx.where(local < 0, -1, local + offsets[None, :, None]).reshape(R, -1)
-        winners = mx.take_along_axis(scores_bf16, mx.maximum(ids, 0), axis=1)
-        winners = mx.where(ids < 0, mx.array(-mx.inf, mx.bfloat16), winners)
-        selected = radix_topk_sorted(winners, mx.full((R,), parts * k_eff, mx.int32), k_eff, target_w)
-        return mx.where(selected < 0, -1, mx.take_along_axis(ids, mx.maximum(selected, 0), axis=1))
-    # Explicit scan4 request takes precedence even if DEEPINFER_RADIX_BANDS=1 is also set.
-    if os.environ.get("DEEPINFER_RADIX_SCAN4") == "1":
-        kern = _radix_topk_scan4_kernel()
+        return _merge_radix_winners(scores_bf16, ids, k_eff, target_w)
+
     else:
-        banded = (R >= 16 and 16384 <= T <= 524288 and k_eff <= 512
-                  and os.environ.get("DEEPINFER_RADIX_BANDS") == "1")
-        kern = _radix_topk_kernel(banded)
-    idx = kern(
-        inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
-        grid=(R * 128, 1, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(R, k_eff)],
-        output_dtypes=[mx.int32],
-    )[0]
+        banded = bands and R >= 16 and 16384 <= T <= 524288 and k_eff <= 512
+        kern = _radix_topk_scan4_kernel() if scan4 else _radix_topk_kernel(banded)
+        idx = kern(
+            inputs=[scores_bf16, visible.astype(mx.int32), mx.array([k_eff], dtype=mx.int32)],
+            grid=(R * 128, 1, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(R, k_eff)],
+            output_dtypes=[mx.int32],
+        )[0]
     if k_eff < target_w:
         idx = mx.concatenate([idx, mx.full((R, target_w - k_eff), -1, dtype=mx.int32)], axis=-1)
     return idx
@@ -649,8 +731,30 @@ def blocks_to_bool_mask(block_ids: mx.array, T: int, block: int = 8) -> mx.array
 # ------------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=4)
-def _score_blocks_kernel(dense=False, aligned=False):
+def _wide_reduce() -> bool:
+    """Opt-in DEEPINFER_BLOCK_WIDE_REDUCE=1: `_score_blocks_kernel` and the two kernels of PR #20's `recompute`
+    compute the BF16-rounded head terms of a key block on all 32 lanes of their SIMD group instead of 8, then add
+    them in the same order. Same operations, same bits. On a base M1 that stage is a third of the block scorer,
+    which gets 17% faster (paper/logs/m1-16-index-pressure).
+    """
+    return os.environ.get("DEEPINFER_BLOCK_WIDE_REDUCE") == "1"
+
+
+def _simd_unroll() -> bool:
+    """Opt-in DEEPINFER_SIMD_UNROLL=1: the L20 block-maxima kernel and PR #27's four-block scorer mark their loops over
+    the 4x4 array of SIMD-group accumulators `#pragma clang loop unroll(full)`, as `_m4_max_dense_kernel` does.
+    Same operations in the same order, same bits. Unmarked, both kernels run about 20 times slower on a base M1
+    (paper/logs/m1-16-index-pressure).
+    """
+    return os.environ.get("DEEPINFER_SIMD_UNROLL") == "1"
+
+
+# `UNROLL4` stands before every loop of four in those two kernels: nothing by default, the pragma with the option.
+_UNROLL4 = ("#define UNROLL4\n", '#define UNROLL4 _Pragma("clang loop unroll(full)")\n')
+
+
+@lru_cache(maxsize=8)
+def _score_blocks_kernel(dense=False, aligned=False, wide=False):
     src = """
         #if DENSE
         uint blk_group = threadgroup_position_in_grid.x / q_shape[0];
@@ -746,6 +850,20 @@ def _score_blocks_kernel(dense=False, aligned=False):
             simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
             simdgroup_barrier(mem_flags::mem_threadgroup);
 
+            #if WIDE
+            // Lane = key + 8 * head group: each lane rounds 8 of the block's 256 head terms, in place.
+            {
+                uint key8 = lane & 7u;
+                uint h0 = (lane >> 3) * 8u;
+                for (uint j = 0; j < 8; j++) {
+                    uint idx = (h0 + j) * 8u + key8;
+                    float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][idx]));
+                    dots_sh[sg][idx] = static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h0 + j]));
+                }
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            #endif
+
             if (lane < 8) {
                 int key_pos = k_base + (int)lane;
                 if (key_pos >= vis || key_pos >= T) {
@@ -753,8 +871,12 @@ def _score_blocks_kernel(dense=False, aligned=False):
                 } else {
                     float sum_acc = 0.0f;
                     for (int h = 0; h < 32; h++) {
+                        #if WIDE
+                        sum_acc += dots_sh[sg][h * 8 + lane];
+                        #else
                         float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
                         sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                        #endif
                     }
                     out_ptr[lane] = static_cast<bfloat>(sum_acc);
                 }
@@ -763,10 +885,11 @@ def _score_blocks_kernel(dense=False, aligned=False):
         }
     """
     return mx.fast.metal_kernel(
-        name=f"flash_score_{'dense' if dense else 'blocks'}_{int(aligned)}",
+        name=f"flash_score_{'dense' if dense else 'blocks'}_{int(aligned)}{'_wide' if wide else ''}",
         input_names=["q", "w", "k"] + ([] if dense else ["blocks"]) + ["visible"],
         output_names=["out"],
-        header=f"#define DENSE {int(dense)}\n#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        header=f"#define DENSE {int(dense)}\n#define ALIGNED {int(aligned)}\n#define WIDE {int(wide)}\n"
+               + _METAL_HEADER,
         source=src,
     )
 
@@ -776,27 +899,30 @@ def _dense_block_scores(q, w, keys, visible):
     n = len(keys)
     blocks = (n + 7) // 8
     groups = (blocks + 31) // 32
-    return _score_blocks_kernel(dense=True, aligned=n % 8 == 0)(
+    return _score_blocks_kernel(dense=True, aligned=n % 8 == 0, wide=_wide_reduce())(
         inputs=[q, w, keys, visible.astype(mx.int32)],
         grid=(groups * len(q) * 128, 1, 1), threadgroup=(128, 1, 1),
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=1)
-def _m4_max_dense_kernel():
-    """PR #26 (wangruiping): 4 queries share a 32-key tile on Apple M4 Max; BF16 head order preserved."""
+@lru_cache(maxsize=4)
+def _dense32_kernel(single: bool, packed_q: bool):
+    """PR #26 (wangruiping): share a 32-key tile. M2 Max can prepack the query fragments."""
+    name = "flash_m4_short_dense32" if single else "flash_m4_max_dense32"
+    if packed_q:
+        name = "flash_m2_max_short_packed_q" if single else "flash_m2_max_packed_q"
     return mx.fast.metal_kernel(
-        name="flash_m4_max_dense32",
+        name=name,
         input_names=["q", "w", "k", "visible"], output_names=["out"],
-        header=_METAL_HEADER,
+        header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n#define PACKED_Q {int(packed_q)}\n",
         source="""
             uint row = thread_position_in_grid.x / 32;
             uint sg = thread_position_in_threadgroup.x / 32;
             uint lane = thread_position_in_threadgroup.x % 32;
             uint col = threadgroup_position_in_grid.y * 32;
-            const device bfloat* qr = q + (size_t)row * 32 * 128;
+            const device auto* qr = q + (size_t)row * 32 * 128;
             const device bfloat* kt = k + (size_t)col * 128;
-            threadgroup float dots[4][32 * 32];
+            threadgroup float dots[QUERY_GROUPS][32 * 32];
             simdgroup_float8x8 acc[4][4];
             #pragma clang loop unroll(full)
             for (int h = 0; h < 4; ++h) {
@@ -811,8 +937,13 @@ def _m4_max_dense_kernel():
                     simdgroup_load(b[j], kt + j * 8 * 128 + d, 128, ulong2(0, 0), true);
                 #pragma clang loop unroll(full)
                 for (int h = 0; h < 4; ++h) {
+                    #if PACKED_Q
+                    simdgroup_float8x8 a;
+                    simdgroup_load(a, qr + (d / 8 * 4 + h) * 64, 8);
+                    #else
                     simdgroup_bfloat8x8 a;
                     simdgroup_load(a, qr + h * 8 * 128 + d, 128);
+                    #endif
                     #pragma clang loop unroll(full)
                     for (int j = 0; j < 4; ++j)
                         simdgroup_multiply_accumulate(acc[h][j], a, b[j], acc[h][j]);
@@ -827,6 +958,9 @@ def _m4_max_dense_kernel():
             simdgroup_barrier(mem_flags::mem_threadgroup);
             // Match the two BF16 roundings and head order of the block scorer.
             float total = 0.0f;
+            #if PACKED_Q
+            #pragma clang loop unroll(full)
+            #endif
             for (int h = 0; h < 32; ++h) {
                 float x = float(bfloat(dots[sg][h * 32 + lane]));
                 total += float(bfloat(max(x, 0.0f) * float(w[row * 32 + h])));
@@ -837,19 +971,45 @@ def _m4_max_dense_kernel():
     )
 
 
-def _m4_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array) -> mx.array:
-    """PR #26: full-tile dense scorer where four queries share each 32-key tile."""
+def _dense32_scores(
+    q: mx.array, w: mx.array, keys: mx.array, visible: mx.array, *, single: bool = False, packed_q: bool = False,
+) -> mx.array:
+    """Use one SIMD group (4 KiB scratch) for short batches, including odd row counts."""
     rows, n = len(q), len(keys)
-    assert rows % 4 == 0 and n % 32 == 0
-    return _m4_max_dense_kernel()(
+    groups = 1 if single else 4
+    assert rows % groups == 0 and n % 32 == 0
+    if packed_q:
+        # Each query is reused across n/32 tiles. Widen once and make each [8 heads, 8 features]
+        # fragment contiguous in the order consumed by the MMA loop. Keep the large key slab in BF16.
+        q = q.astype(mx.float32).reshape(rows, 4, 8, 16, 8).transpose(0, 3, 1, 2, 4).reshape(q.shape)
+        w = w.astype(mx.float32)
+    return _dense32_kernel(single, packed_q)(
         inputs=[q, w, keys, visible.astype(mx.int32)],
-        grid=(rows * 32, n // 32, 1), threadgroup=(128, 1, 1),
+        grid=(rows * 32, n // 32, 1), threadgroup=(32 * groups, 1, 1),
         output_shapes=[(rows, n)], output_dtypes=[mx.bfloat16],
     )[0]
 
 
-@lru_cache(maxsize=1)
-def _l20_block_scores_kernel():
+def _m4_max_dense_scores(
+    q: mx.array, w: mx.array, keys: mx.array, visible: mx.array, *, single: bool = False,
+) -> mx.array:
+    return _dense32_scores(q, w, keys, visible, single=single)
+
+
+def _m2_max_dense_scores(q: mx.array, w: mx.array, keys: mx.array, visible: mx.array) -> mx.array:
+    # Visibility trimming can leave a short final tile. Keep its original einsum shape and
+    # rounding instead of padding (and copying) the full key slab. Radix applies visibility.
+    n = len(keys)
+    if n % 32 == 0:
+        return _dense32_scores(q, w, keys, visible, packed_q=True)
+    split = n - n % SLC_KEY_TILE
+    prefix = _dense32_scores(q, w, keys[:split], visible, packed_q=True)
+    tail = _dense_slc_scores(q, w, keys[split:])
+    return mx.concatenate([prefix, tail], axis=1)
+
+
+@lru_cache(maxsize=2)
+def _l20_block_scores_kernel(unroll: bool = False):
     """xieshubin2020 (Issue #12): 4 SIMD groups share a 32-key tile, storing only 8-key maxima."""
     src = """
         uint lane = thread_index_in_simdgroup;
@@ -866,22 +1026,22 @@ def _l20_block_scores_kernel():
         }
 
         simdgroup_float8x8 acc[4][4];
-        for (uint i = 0; i < 4; ++i)
-            for (uint j = 0; j < 4; ++j)
+        UNROLL4 for (uint i = 0; i < 4; ++i)
+            UNROLL4 for (uint j = 0; j < 4; ++j)
                 acc[i][j] = simdgroup_float8x8(0.0f);
         for (uint d = 0; d < 128; d += 8) {
             simdgroup_bfloat8x8 ks[4];
-            for (uint j = 0; j < 4; ++j)
+            UNROLL4 for (uint j = 0; j < 4; ++j)
                 simdgroup_load(ks[j], keys + (size_t)(start + j * 8) * 128 + d, 128, ulong2(0), true);
-            for (uint i = 0; i < 4; ++i) {
+            UNROLL4 for (uint i = 0; i < 4; ++i) {
                 simdgroup_bfloat8x8 qs;
                 simdgroup_load(qs, q + (size_t)(r * 32 + i * 8) * 128 + d, 128);
-                for (uint j = 0; j < 4; ++j)
+                UNROLL4 for (uint j = 0; j < 4; ++j)
                     simdgroup_multiply_accumulate(acc[i][j], qs, ks[j], acc[i][j]);
             }
         }
-        for (uint i = 0; i < 4; ++i)
-            for (uint j = 0; j < 4; ++j)
+        UNROLL4 for (uint i = 0; i < 4; ++i)
+            UNROLL4 for (uint j = 0; j < 4; ++j)
                 simdgroup_store(acc[i][j], dots[sg] + i * 256 + j * 8, 32);
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -905,9 +1065,36 @@ def _l20_block_scores_kernel():
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_l20_block_scores", input_names=["q", "w", "keys", "visible"],
-        output_names=["out"], header=_METAL_HEADER, source=src,
+        name="flash_l20_block_scores" + "_unrolled" * unroll, input_names=["q", "w", "keys", "visible"],
+        output_names=["out"], header=_UNROLL4[unroll] + _METAL_HEADER, source=src,
     )
+
+
+def _m5_candidate_shape(q, w, k, visible):
+    return (
+        os.environ.get("DEEPINFER_M5_CANDIDATES") == "1"
+        and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto"
+        and 128 <= len(q) <= 256 and 32768 <= len(k) <= 524288 and len(k) % 32 == 0
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k.shape[1:] == (128,)
+        and q.dtype == w.dtype == k.dtype == mx.bfloat16 and visible.shape == (len(q),)
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M5"
+    )
+
+
+def _m5_l20_certified(q, w, vis, keys):
+    from . import _m5_candidates as m5
+
+    vis = vis.astype(mx.int32)
+    maxima = m5.maxima(q, w, keys, vis, _METAL_HEADER)
+    limits = mx.clip((vis + 7) // 8, 0, len(keys) // 8)
+    blocks = radix_topk_sorted(maxima, limits, 2048)
+    # xieshubin2020 (#12): each outranking block contributes at least one better
+    # token, except the forced last block. Re-select 512 + 1 by score: blocks
+    # above are in position order. Pad with invalid IDs for four-block gathers.
+    refine = radix_topk_sorted(maxima, limits, 513, pad_to=516)
+    scores = m5.gather(q, w, keys, refine, vis)
+    return _candidate_topk_from_scores(scores, refine, 512), blocks
 
 
 def _l20_block_first(
@@ -921,7 +1108,7 @@ def _l20_block_first(
     """
     rows, nb = len(q), len(keys) // 8
     vis = vis.astype(mx.int32)
-    maxima = _l20_block_scores_kernel()(
+    maxima = _l20_block_scores_kernel(_simd_unroll())(
         inputs=[q, w, keys, vis], grid=(((rows + 3) // 4) * 128, nb // 4, 1), threadgroup=(128, 1, 1),
         output_shapes=[(rows, nb)], output_dtypes=[mx.bfloat16],
     )[0]
@@ -929,73 +1116,88 @@ def _l20_block_first(
     return score_candidate_blocks_topk(q, w, keys, blocks, vis, topk), blocks
 
 
-@lru_cache(maxsize=1)
-def _gather_four_blocks_kernel():
+@lru_cache(maxsize=4)
+def _gather_four_blocks_kernel(partial: bool = False, unroll: bool = False):
     """PR #27 (Neutize): score four independent 8-key blocks with one SIMD group and 4 KiB scratch."""
     return mx.fast.metal_kernel(
-        name="flash_gather_four_blocks",
+        name="flash_gather_four_blocks" + "_tail" * partial + "_unrolled" * unroll,
         input_names=["q", "w", "k", "blocks", "visible"],
         output_names=["out"],
-        header=_METAL_HEADER,
+        header=f"#define PARTIAL {int(partial)}\n" + _UNROLL4[unroll] + _METAL_HEADER,
         source="""
             uint r = threadgroup_position_in_grid.y;
             uint lane = thread_position_in_threadgroup.x;
             uint base = r * blocks_shape[1] + threadgroup_position_in_grid.x * 4;
-            uint nblocks = k_shape[0] / 8;
+            uint nkeys = k_shape[0];
+            uint nblocks = (nkeys + (PARTIAL ? 7 : 0)) / 8;
             uint ids[4];
-            for (int j = 0; j < 4; j++) ids[j] = uint(blocks[base + j]);
+            UNROLL4 for (int j = 0; j < 4; j++) ids[j] = uint(blocks[base + j]);
 
             const device bfloat* query = q + (size_t)r * 32 * 128;
             simdgroup_float8x8 dots[4][4];
-            for (int h = 0; h < 4; h++)
-                for (int j = 0; j < 4; j++) dots[h][j] = simdgroup_float8x8(0.0f);
+            UNROLL4 for (int h = 0; h < 4; h++)
+                UNROLL4 for (int j = 0; j < 4; j++) dots[h][j] = simdgroup_float8x8(0.0f);
             for (int d = 0; d < 128; d += 8) {
                 simdgroup_bfloat8x8 heads[4], keys;
-                for (int h = 0; h < 4; h++)
+                UNROLL4 for (int h = 0; h < 4; h++)
                     simdgroup_load(heads[h], query + h * 8 * 128 + d, 128);
-                for (int j = 0; j < 4; j++) {
+                UNROLL4 for (int j = 0; j < 4; j++) {
                     uint block = ids[j] < nblocks ? ids[j] : 0;
-                    simdgroup_load(keys, k + (size_t)block * 8 * 128 + d, 128, ulong2(0, 0), true);
-                    for (int h = 0; h < 4; h++)
+                    // Read the final eight whole rows, even when only 1..7 of them belong to this block.
+                    uint first = PARTIAL ? min(block * 8, nkeys - 8) : block * 8;
+                    simdgroup_load(keys, k + (size_t)first * 128 + d, 128, ulong2(0, 0), true);
+                    UNROLL4 for (int h = 0; h < 4; h++)
                         simdgroup_multiply_accumulate(dots[h][j], heads[h], keys, dots[h][j]);
                 }
             }
 
             threadgroup float tile[32 * 32];
-            for (int h = 0; h < 4; h++)
-                for (int j = 0; j < 4; j++)
+            UNROLL4 for (int h = 0; h < 4; h++)
+                UNROLL4 for (int j = 0; j < 4; j++)
                     simdgroup_store(dots[h][j], tile + h * 8 * 32 + j * 8, 32);
             simdgroup_barrier(mem_flags::mem_threadgroup);
             uint block = ids[lane / 8];
+            uint pos = block * 8 + lane % 8;
+            // Undo the left shift only for real keys. Even masked lanes must read inside the tile.
+            uint col = lane;
+            if (PARTIAL && block + 1 == nblocks && pos < nkeys)
+                col += nblocks * 8 - nkeys;
             float sum = 0.0f;
             for (int h = 0; h < 32; h++) {
-                float dot = float(bfloat(tile[h * 32 + lane]));
+                float dot = float(bfloat(tile[h * 32 + col]));
                 sum += float(bfloat(max(dot, 0.0f) * float(w[r * 32 + h])));
             }
-            bool valid = block < nblocks && int(block * 8 + lane % 8) < visible[r];
+            bool valid = block < nblocks && (!PARTIAL || pos < nkeys) && int(pos) < visible[r];
             out[base * 8 + lane] = valid ? bfloat(sum) : as_type<bfloat>((ushort)0xFF80);
         """,
     )
 
 
 def _gathered_scores(q: mx.array, w: mx.array, k: mx.array, blocks: mx.array, visible: mx.array) -> mx.array:
-    """PR #27: opt-in M4 Pro 4-block gathered scorer; falls back to general `_score_blocks_kernel`."""
+    """Opt in to M5 candidate scoring or four-block M4/M4 Pro gather."""
     R, NB = blocks.shape
+    if R == len(q) and NB == 2048 and blocks.dtype == mx.int32 and _m5_candidate_shape(q, w, k, visible):
+        from . import _m5_candidates as m5
+
+        certified, q, k = m5.checked_inputs(q, k)
+        if certified:
+            return m5.gather(q, w, k, blocks, visible.astype(mx.int32))
+    short = 1 <= R <= 8 and len(k) > 20480 and os.environ.get("DEEPINFER_M4_GATHER") == "1"
+    prefill = (16 <= R <= 256 and len(k) >= 16384 and len(k) % 8 == 0
+               and os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1")
     four_blocks = (
-        os.environ.get("DEEPINFER_M4_PRO_GATHER") == "1"
-        and 16 <= R <= 256 and NB == 2048
-        and 16384 <= len(k) <= 262272 and len(k) % 8 == 0
+        (short or prefill) and NB == 2048 and len(k) <= 262272
         and q.shape == (R, 32, 128) and w.shape == (R, 32) and k.shape[1:] == (128,)
         and q.dtype == w.dtype == k.dtype == mx.bfloat16
         and blocks.dtype == mx.int32 and visible.shape == (R,)
         and mx.metal.is_available() and mx.default_device() == mx.gpu
-        and mx.device_info().get("device_name") == "Apple M4 Pro"
+        and mx.device_info().get("device_name") == ("Apple M4" if short else "Apple M4 Pro")
     )
     if four_blocks:
-        kernel = _gather_four_blocks_kernel()
+        kernel = _gather_four_blocks_kernel(partial=len(k) % 8 != 0, unroll=_simd_unroll())
         width, threads = NB * 8, 32
     else:
-        kernel = _score_blocks_kernel(aligned=len(k) % 8 == 0)
+        kernel = _score_blocks_kernel(aligned=len(k) % 8 == 0, wide=_wide_reduce())
         width, threads = ((NB + 31) // 32) * 128, 128
     return kernel(
         inputs=[q, w, k, blocks, visible.astype(mx.int32)],
@@ -1033,6 +1235,11 @@ def score_candidate_blocks_topk(
     if NB == 0:
         return mx.full((R, topk), -1, dtype=mx.int32)
     sc_local = _gathered_scores(q, w, k, blocks, visible)
+    return _candidate_topk_from_scores(sc_local, blocks, topk)
+
+
+def _candidate_topk_from_scores(sc_local, blocks, topk):
+    R, NB = blocks.shape
     vis_local = mx.full((R,), NB * 8, dtype=mx.int32)
     local_idx = radix_topk_sorted(sc_local, vis_local, topk, pad_to=topk)
     return _candidate_positions()(
@@ -2737,8 +2944,8 @@ def _remap_prescreen_32_kernel():
     )
 
 
-@lru_cache(maxsize=2)
-def _score_max32_blocks_kernel(aligned=False):
+@lru_cache(maxsize=4)
+def _score_max32_blocks_kernel(aligned=False, wide=False):
     """Chip-agnostic PR #20 scorer: `simdgroup_bfloat8x8` -> 32-key block maxima ONLY (no `[R, T]` write!)."""
     src = """
         uint blk_group = threadgroup_position_in_grid.x / q_shape[0]; // 32 32-key blocks? No: 8 groups * 4 sgs = 32 32-key blocks (1024 keys)!
@@ -2827,11 +3034,27 @@ def _score_max32_blocks_kernel(aligned=False):
                 simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
                 simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
                 simdgroup_barrier(mem_flags::mem_threadgroup);
+                #if WIDE
+                {   // as in `_score_blocks_kernel`: each lane rounds 8 of the tile's 256 head terms, in place
+                    uint key8 = lane & 7u;
+                    uint h0 = (lane >> 3) * 8u;
+                    for (uint j = 0; j < 8; j++) {
+                        uint idx = (h0 + j) * 8u + key8;
+                        float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][idx]));
+                        dots_sh[sg][idx] = static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h0 + j]));
+                    }
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                #endif
                 if (lane < 8 && (k_base + (int)lane) < vis) {
                     float sum_acc = 0.0f;
                     for (int h = 0; h < 32; h++) {
+                        #if WIDE
+                        sum_acc += dots_sh[sg][h * 8 + lane];
+                        #else
                         float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
                         sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                        #endif
                     }
                     ushort mk = bf16_to_monotone_key(as_type<ushort>(static_cast<bfloat>(sum_acc)));
                     if (mk > best_mk) best_mk = mk;
@@ -2846,16 +3069,16 @@ def _score_max32_blocks_kernel(aligned=False):
         }
     """
     return mx.fast.metal_kernel(
-        name=f"flash_score_max32_{int(aligned)}",
+        name=f"flash_score_max32_{int(aligned)}{'_wide' if wide else ''}",
         input_names=["q", "w", "k", "visible"],
         output_names=["maxima"],
-        header=f"#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        header=f"#define ALIGNED {int(aligned)}\n#define WIDE {int(wide)}\n" + _METAL_HEADER,
         source=src,
     )
 
 
-@lru_cache(maxsize=2)
-def _refine_prescreen_32_kernel(aligned=False):
+@lru_cache(maxsize=4)
+def _refine_prescreen_32_kernel(aligned=False, wide=False):
     """Recompute exact BF16 scores for reserved [0..511] + up to 512 selected 32-key blocks ([R, 16896])."""
     src = """
         uint b = threadgroup_position_in_grid.x; // 0..527 (32-key block slot)
@@ -2937,6 +3160,18 @@ def _refine_prescreen_32_kernel(aligned=False):
         simdgroup_store(acc2, dots_sh[sg] + 16 * 8, 8);
         simdgroup_store(acc3, dots_sh[sg] + 24 * 8, 8);
         simdgroup_barrier(mem_flags::mem_threadgroup);
+        #if WIDE
+        {
+            uint key8 = lane & 7u;
+            uint h0 = (lane >> 3) * 8u;
+            for (uint j = 0; j < 8; j++) {
+                uint idx = (h0 + j) * 8u + key8;
+                float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][idx]));
+                dots_sh[sg][idx] = static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h0 + j]));
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        #endif
         if (lane < 8) {
             int pos = k_base + (int)lane;
             if (pos >= vis) {
@@ -2944,18 +3179,22 @@ def _refine_prescreen_32_kernel(aligned=False):
             } else {
                 float sum_acc = 0.0f;
                 for (int h = 0; h < 32; h++) {
+                    #if WIDE
+                    sum_acc += dots_sh[sg][h * 8 + lane];
+                    #else
                     float d_bf = static_cast<float>(static_cast<bfloat>(dots_sh[sg][h * 8 + lane]));
                     sum_acc += static_cast<float>(static_cast<bfloat>(max(d_bf, 0.0f) * w_sh[h]));
+                    #endif
                 }
                 small[out_base + sg * 8 + lane] = static_cast<bfloat>(sum_acc);
             }
         }
     """
     return mx.fast.metal_kernel(
-        name=f"flash_refine_prescreen32_{int(aligned)}",
+        name=f"flash_refine_prescreen32_{int(aligned)}{'_wide' if wide else ''}",
         input_names=["q", "w", "k", "visible", "ids"],
         output_names=["small"],
-        header=f"#define ALIGNED {int(aligned)}\n" + _METAL_HEADER,
+        header=f"#define ALIGNED {int(aligned)}\n#define WIDE {int(wide)}\n" + _METAL_HEADER,
         source=src,
     )
 
@@ -3010,7 +3249,8 @@ def block_prescreen_recompute_topk(
     groups = (nb + 31) // 32
     vis32 = vis.astype(mx.int32)
     aligned = (T % 8 == 0)
-    maxima = _score_max32_blocks_kernel(aligned=aligned)(
+    wide = _wide_reduce()
+    maxima = _score_max32_blocks_kernel(aligned=aligned, wide=wide)(
         inputs=[q, w, k_slab, vis32],
         grid=(groups * R * 128, 1, 1),
         threadgroup=(128, 1, 1),
@@ -3018,7 +3258,7 @@ def block_prescreen_recompute_topk(
         output_dtypes=[mx.bfloat16],
     )[0]
     ids = radix_topk_sorted(maxima, mx.full((R,), nb, mx.int32), 512)
-    small = _refine_prescreen_32_kernel(aligned=aligned)(
+    small = _refine_prescreen_32_kernel(aligned=aligned, wide=wide)(
         inputs=[q, w, k_slab, vis32, ids],
         grid=(528 * 128, R, 1),
         threadgroup=(128, 1, 1),
@@ -3294,7 +3534,7 @@ def _dense_slc_scores(
         # Accumulate the 32 heads in place instead of spilling a [32,T] tensor.
         nb = (T_s + 7) // 8
         blocks = mx.arange(nb, dtype=mx.int32)[None, :]
-        return _score_blocks_kernel(aligned=T_s % 8 == 0)(
+        return _score_blocks_kernel(aligned=T_s % 8 == 0, wide=_wide_reduce())(
             inputs=[q, w, k_slab, blocks, mx.array([T_s], mx.int32)],
             grid=(((nb + 31) // 32) * 128, 1, 1), threadgroup=(128, 1, 1),
             output_shapes=[(1, nb * 8)], output_dtypes=[mx.bfloat16])[0][:, :T_s]
@@ -3338,7 +3578,6 @@ def _dense_chunked_topk(
     ck = int(chunk_keys or os.environ.get("DEEPINFER_DENSE_CHUNK_KEYS", str(DENSE_CHUNK_KEYS)))
     ck = max(512, ck)
     k_eff = min(topk, T_s)
-    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
     use_block_scorer = (
         q.shape[1:] == (32, 128)
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
@@ -3358,9 +3597,9 @@ def _dense_chunked_topk(
             else:
                 sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
             if cand_mask_slice is not None:
-                sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+                sc_c = _masked_scores(sc_c, cand_mask_slice[:, t0:t1])
             loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
-            loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+            loc_sc = _winner_scores(sc_c, loc_idx)
             loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
             if run_ids is None:
                 run_ids, run_sc = loc_gid, loc_sc
@@ -3371,7 +3610,7 @@ def _dense_chunked_topk(
                 sel = radix_topk_sorted(cat_sc, mx.full((R,), cat_sc.shape[1], mx.int32), k_eff)
                 safe_sel = mx.maximum(sel, 0)
                 run_ids = mx.where(sel < 0, -1, mx.take_along_axis(cat_ids, safe_sel, axis=1))
-                run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(cat_sc, safe_sel, axis=1))
+                run_sc = _masked_scores(mx.take_along_axis(cat_sc, safe_sel, axis=1), sel >= 0)
         assert run_ids is not None
         out = run_ids
         if k_eff < topk:
@@ -3391,9 +3630,9 @@ def _dense_chunked_topk(
         else:
             sc_c = _dense_slc_scores(q, w, k_slab[t0:t1], kt=min(ck, SLC_KEY_TILE))
         if cand_mask_slice is not None:
-            sc_c = mx.where(cand_mask_slice[:, t0:t1], sc_c, neg_inf)
+            sc_c = _masked_scores(sc_c, cand_mask_slice[:, t0:t1])
         loc_idx = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
-        loc_sc = mx.where(loc_idx < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_idx, 0), axis=1))
+        loc_sc = _winner_scores(sc_c, loc_idx)
         loc_gid = mx.where(loc_idx < 0, -1, loc_idx + t0)
         cand_ids_list.append(loc_gid)
         cand_sc_list.append(loc_sc)
@@ -3637,6 +3876,31 @@ def _choose_physical_slab_rows(logical_rows: int) -> int:
     return min(logical_rows, 256)
 
 
+def _short_dense32_scores(q: mx.array, w: mx.array, keys: mx.array, *, packed_q: bool) -> mx.array:
+    # _dense_slc_scores uses the block kernel for one long row. Its remainder needs that
+    # same accumulation order. For 2–8 rows retain MLX's exact SLC remainder, even if aligned.
+    tile = 32 if len(q) == 1 else SLC_KEY_TILE
+    n = len(keys) // tile * tile
+    assert n > 0
+    vis = mx.full((len(q),), n, mx.int32)
+    scores = _dense32_scores(q, w, keys[:n], vis, single=True, packed_q=packed_q)
+    if n == len(keys):
+        return scores
+    if len(q) == 1:
+        tail = _dense_block_scores(q, w, keys[n:], mx.full((1,), len(keys) - n, mx.int32))
+    else:
+        tail = _dense_slc_scores(q, w, keys[n:])
+    return mx.concatenate([scores, tail], axis=1)
+
+
+def _m4_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    return _short_dense32_scores(q, w, keys, packed_q=False)
+
+
+def _m2_max_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    return _short_dense32_scores(q, w, keys, packed_q=True)
+
+
 def _short_query_exact_topk(
     q: mx.array,
     w: mx.array,
@@ -3664,28 +3928,38 @@ def _short_query_exact_topk(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("short_direct")
         return idx
-    # Short decode bypasses the prefill dispatcher. Reuse its fused scorer only
-    # over the measured range, after trimming away unused cache capacity.
-    use_mpp = (
-        os.environ.get("DEEPINFER_M5_SHORT_MPP") == "1"
-        and 1 <= R <= 8 and 32768 <= t_eff <= 262272
-        and cand_mask_slice is None
-        and q.shape[1:] == (32, 128) and w.shape == (R, 32) and index_k.shape[1:] == (128,)
+    use_m4 = os.environ.get("DEEPINFER_M4_SHORT_DENSE") == "1" and 2 <= R <= 8
+    use_m2 = os.environ.get("DEEPINFER_M2_MAX_SHORT_DENSE") == "1" and 1 <= R <= 8
+    use_m5 = os.environ.get("DEEPINFER_M5_SHORT_MPP") == "1" and 4 <= R <= 8
+    scorer, mode = _dense_slc_scores, "short_query_fast"
+    if (
+        (use_m4 or use_m2 or use_m5) and cand_mask_slice is None and topk == 512
+        and 4 * SLC_KEY_TILE <= t_eff <= 262272
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and index_k.shape[1:] == (128,)
         and q.dtype == w.dtype == index_k.dtype == mx.bfloat16
-        and _on_m5_gpu() and mx.device_info().get("device_name") == "Apple M5"
-    )
-    if use_mpp:
-        scores = _mpp_dense_scores(q, w, index_k[:t_eff])
-        if profile is not None:
-            profile["m5_short_mpp_rows"] = profile.get("m5_short_mpp_rows", 0) + R
-    else:
-        scores = _dense_slc_scores(q, w, index_k[:t_eff])
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+    ):
+        chip = mx.device_info().get("device_name")
+        if use_m4 and chip == "Apple M4":
+            scorer, mode = _m4_short_dense_scores, "short_m4_dense32"
+        elif use_m2 and chip == "Apple M2 Max" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
+            scorer, mode = _m2_max_short_dense_scores, "short_m2_max_packed_q"
+        elif use_m5 and chip == "Apple M5" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
+            from . import _m5_candidates as m5
+
+            # A changed dot reduction can flip the last ID even on FP4 inputs.
+            # Certify the whole visible span, including the final partial slab.
+            certified, q, index_k = m5.checked_inputs(q, index_k[:t_eff])
+            if certified:
+                scorer, mode = _mpp_dense_scores, "short_m5_mpp"
+                if profile is not None:
+                    profile["m5_short_mpp_rows"] = profile.get("m5_short_mpp_rows", 0) + R
+    scores = scorer(q, w, index_k[:t_eff])
     if cand_mask_slice is not None:
-        neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
-        scores = mx.where(cand_mask_slice[:, :t_eff], scores, neg_inf)
+        scores = _masked_scores(scores, cand_mask_slice[:, :t_eff])
     idx = radix_topk_sorted(scores, mx.minimum(vis, t_eff), topk, pad_to=topk)
     if profile is not None:
-        profile.setdefault("dense_mode", []).append("short_query_fast")
+        profile.setdefault("dense_mode", []).append(mode)
     return idx
 
 
@@ -4112,7 +4386,6 @@ def _dense_l20_dual_chunked(
     ck = max(512, (raw_ck // cand_block_size) * cand_block_size)
     k_eff = min(topk, T_s)
     k_blk_eff = min(cand_topk_blocks, nb_total)
-    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
     use_block_scorer = (
         q.shape[1:] == (32, 128)
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
@@ -4137,7 +4410,7 @@ def _dense_l20_dual_chunked(
 
         # Stream 1: independent token Top-K
         loc_tok = radix_topk_sorted(sc_c, vis_c, min(k_eff, width))
-        loc_tok_sc = mx.where(loc_tok < 0, neg_inf, mx.take_along_axis(sc_c, mx.maximum(loc_tok, 0), axis=1))
+        loc_tok_sc = _winner_scores(sc_c, loc_tok)
         tok_ids_parts.append(mx.where(loc_tok < 0, -1, loc_tok + t0))
         tok_sc_parts.append(loc_tok_sc)
 
@@ -4153,7 +4426,7 @@ def _dense_l20_dual_chunked(
         b0 = t0 // cand_block_size
         vis_nb_c = mx.clip((vis + cand_block_size - 1) // cand_block_size - b0, 0, nb_c)
         loc_blk = radix_topk_sorted(blk_sc_c, vis_nb_c, min(k_blk_eff, nb_c))
-        loc_blk_sc = mx.where(loc_blk < 0, neg_inf, mx.take_along_axis(blk_sc_c, mx.maximum(loc_blk, 0), axis=1))
+        loc_blk_sc = _winner_scores(blk_sc_c, loc_blk)
         blk_ids_parts.append(mx.where(loc_blk < 0, -1, loc_blk + b0))
         blk_sc_parts.append(loc_blk_sc)
 
@@ -4229,6 +4502,44 @@ def _queued_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
         reduced.append(score)
         start = end
     return mx.concatenate(reduced, axis=0)
+
+
+def _m4_row_topk(
+    q: mx.array, w: mx.array, vis: mx.array, keys: mx.array, source: bool, *, profile=None,
+) -> tuple[mx.array, mx.array | None]:
+    """Keep at most two row groups in flight. Reduce both outputs before recycling scores."""
+    # A 32-row tile of 262272 BF16 scores per row takes just over 16 MiB.
+    # Avoid extra launches when the whole slab already fits in that budget.
+    count = 1 if len(q) * len(keys) <= 32 * 262272 else (len(q) + 31) // 32
+    # Preserve the default MLX matmul shape for the entire final SLC slab.
+    # Even padding a single remaining key can change BF16 cancellation at the cutoff.
+    n = len(keys) // SLC_KEY_TILE * SLC_KEY_TILE
+    tail = _dense_slc_scores(q, w, keys[n:]) if n < len(keys) else None
+    groups = []
+    for part in range(count):
+        if len(groups) >= 2:
+            mx.eval(*groups[-2])
+            if profile is not None:
+                profile["host_syncs"] = profile.get("host_syncs", 0) + 1
+        # Balance rows so a short final group cannot trigger the small-batch
+        # radix path. Each query retains its full visible key range.
+        rows = slice(part * len(q) // count, (part + 1) * len(q) // count)
+        v = vis[rows]
+        scores = _m4_max_dense_scores(q[rows], w[rows], keys[:n], v, single=len(v) % 4 != 0)
+        if tail is not None:
+            scores = mx.concatenate([scores, tail[rows]], axis=1)
+        ids = radix_topk_sorted(scores, v, 512)
+        group = (ids, select_candidate_block_ids(scores, v, 2048, 8)) if source else (ids,)
+        if part + 1 < count:
+            mx.async_eval(*group)
+        groups.append(group)
+        del scores
+
+    if len(groups) == 1:
+        return groups[0][0], groups[0][1] if source else None
+    tokens = mx.concatenate([group[0] for group in groups], axis=0)
+    blocks = mx.concatenate([group[1] for group in groups], axis=0) if source else None
+    return tokens, blocks
 
 
 def _dense_slab(
@@ -4318,6 +4629,19 @@ def _dense_slab(
             profile.setdefault("dense_mode", []).append("l20_block_first")
         return _l20_block_first(q, w, vis, k_slab, topk=topk, cand_topk_blocks=cand_topk_blocks)
 
+    if (
+        is_candidate_source and not uses_candidates and not high_pressure
+        and topk == 512 and cand_topk_blocks == 2048 and cand_block_size == 8
+        and T_s >= 131072 and _m5_candidate_shape(q, w, k_slab, vis)
+    ):
+        from . import _m5_candidates as m5
+
+        certified, q, k_slab = m5.checked_inputs(q, k_slab)
+        if certified:
+            if profile is not None:
+                profile.setdefault("dense_mode", []).append("m5_l20")
+            return _m5_l20_certified(q, w, vis, k_slab)
+
     # PR #20 M5-only exact tiles (strictly gated on M5 + DEEPINFER_M5_EXACT_TILES=1).
     if (
         not is_candidate_source
@@ -4352,6 +4676,22 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("block_prescreen_recompute")
         return block_prescreen_recompute_topk(q, w, vis, k_slab, topk), None
+
+    # Opt-in base M4. Keep explicit modes, candidate consumers and pressure fallbacks intact.
+    if (
+        os.environ.get("DEEPINFER_M4_ROW_TOPK") == "1"
+        and dense_mode == "auto" and prescreen_mode == "0" and not high_pressure
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
+        and not uses_candidates and (not is_candidate_source or (cand_topk_blocks, cand_block_size) == (2048, 8))
+        and topk == 512 and 16 <= R <= SLAB_QUERIES and SLC_KEY_TILE <= T_s <= 262272
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M4"
+    ):
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m4_row_topk")
+        return _m4_row_topk(q, w, vis, k_slab, is_candidate_source, profile=profile)
 
     # PR #25: opt-in base Apple M6 MPP dispatch (reuses PR #16 scorer & PR #20 exact tiles).
     if (
@@ -4398,6 +4738,19 @@ def _dense_slab(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("queued")
     elif (
+        dense_mode == "auto" and os.environ.get("DEEPINFER_M2_MAX_PACKED_Q") == "1"
+        and prescreen_mode == "0" and not (is_candidate_source or uses_candidates)
+        and topk == 512 and 16 <= R <= 256 and R % 4 == 0
+        and q.shape[1:] == (32, 128) and w.shape == q.shape[:2]
+        and SLC_KEY_TILE <= T_s <= 262272 and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M2 Max"
+    ):
+        scores = _m2_max_dense_scores(q, w, k_slab, vis)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m2_max_packed_q")
+    elif (
         # PR #26 (wangruiping): opt-in Apple M4 Max 4-query shared-tile dense scorer.
         dense_mode == "auto" and os.environ.get("DEEPINFER_M4_MAX_DENSE") == "1"
         and prescreen_mode == "0" and not (is_candidate_source or uses_candidates)
@@ -4428,8 +4781,7 @@ def _dense_slab(
     if is_candidate_source:
         cand_blocks = select_candidate_block_ids(scores, vis, cand_topk_blocks, cand_block_size)
     elif uses_candidates and cand_mask_slice is not None:
-        neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
-        scores = mx.where(cand_mask_slice[:, :T_s], scores, neg_inf)
+        scores = _masked_scores(scores, cand_mask_slice[:, :T_s])
 
     if prescreen_mode == "1" and not is_candidate_source and topk == 512 and T_s > 16896:
         if profile is not None:
@@ -4484,7 +4836,6 @@ def _paged_refine_overflow_rows(
     B = q_sub.shape[0]
     T_s = k_slab.shape[0]
     n_tiles = tile_counts_sub.shape[1]
-    neg_inf = mx.array(-mx.inf, dtype=mx.bfloat16)
     k_eff = min(topk, T_s)
 
     # Seed running exact winners from visible HOT keys.
@@ -4492,20 +4843,20 @@ def _paged_refine_overflow_rows(
     # HOT keys can never leak an invisible key ID into run_ids.
     hot_valid = (hot_keys >= 0)[None, :] & (hot_keys[None, :] < vis_sub[:, None])
     hot_ids_masked = mx.where(hot_valid, hot_keys[None, :], -1)
-    hot_masked_sc = mx.where(hot_valid, hot_scores_sub, neg_inf)
+    hot_masked_sc = _masked_scores(hot_scores_sub, hot_valid)
     hot_vis_n = mx.full((B,), hot_keys.shape[0], mx.int32)
     sel_h = radix_topk_sorted(hot_masked_sc, hot_vis_n, min(k_eff, hot_keys.shape[0]))
     safe_h = mx.maximum(sel_h, 0)
     run_ids = mx.where(sel_h < 0, -1, mx.take_along_axis(hot_ids_masked, safe_h, axis=1))
-    run_sc = mx.where((sel_h < 0) | (run_ids < 0), neg_inf, mx.take_along_axis(hot_masked_sc, safe_h, axis=1))
+    run_sc = _masked_scores(mx.take_along_axis(hot_masked_sc, safe_h, axis=1), run_ids >= 0)
 
     nb = (T_s + 7) // 8
-    blk_scores_acc: mx.array | None = None
+    blk_keys_acc: mx.array | None = None
     if is_candidate_source:
         empty_surv = mx.zeros((B, 1), dtype=mx.bfloat16)
         empty_ids = mx.full((B, 1), -1, dtype=mx.int32)
         zeros_b = mx.zeros((B,), dtype=mx.int32)
-        blk_scores_acc, _ = _l20_sparse_blockmax_mono_kernel()(
+        _, blk_keys_acc = _l20_sparse_blockmax_mono_kernel()(
             inputs=[hot_scores_sub, hot_keys, empty_surv, empty_ids, zeros_b, zeros_b, vis_sub, mx.array([nb], mx.int32)],
             grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
             output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
@@ -4553,15 +4904,15 @@ def _paged_refine_overflow_rows(
         cnt_p = ends_p[:, -1]
         valid_slot = mx.arange(pitch, dtype=mx.int32)[None, :] < cnt_p[:, None]
         p_ids = mx.where(valid_slot & (p_local_ids >= 0), p_local_ids + key_lo, -1)
-        p_sc = mx.where(p_ids >= 0, p_scores, neg_inf)
+        p_sc = _masked_scores(p_scores, p_ids >= 0)
 
-        if is_candidate_source and blk_scores_acc is not None:
-            blk_p, _ = _l20_sparse_blockmax_mono_kernel()(
+        if is_candidate_source and blk_keys_acc is not None:
+            _, blk_p = _l20_sparse_blockmax_mono_kernel()(
                 inputs=[empty_hot_sc, empty_hot_keys, p_sc, p_ids, cnt_p, zeros_ov, vis_sub, mx.array([nb], mx.int32)],
                 grid=(B * 128, 1, 1), threadgroup=(128, 1, 1),
                 output_shapes=[(B, nb), (B, nb)], output_dtypes=[mx.bfloat16, mx.uint32],
             )
-            blk_scores_acc = mx.maximum(blk_scores_acc, blk_p)
+            blk_keys_acc = mx.maximum(blk_keys_acc, blk_p)
 
         # Exact tie-breaking merge: sort concatenated disjoint IDs ascending before radix Top-K.
         cat_ids = mx.concatenate([run_ids, p_ids], axis=1)
@@ -4573,15 +4924,19 @@ def _paged_refine_overflow_rows(
         sel = radix_topk_sorted(sorted_sc, mx.full((B,), sorted_sc.shape[1], mx.int32), k_eff)
         safe_sel = mx.maximum(sel, 0)
         run_ids = mx.where(sel < 0, -1, mx.take_along_axis(sorted_ids, safe_sel, axis=1))
-        run_sc = mx.where(sel < 0, neg_inf, mx.take_along_axis(sorted_sc, safe_sel, axis=1))
+        run_sc = _masked_scores(mx.take_along_axis(sorted_sc, safe_sel, axis=1), sel >= 0)
 
     if run_ids.shape[1] < topk:
         run_ids = mx.concatenate([run_ids, mx.full((B, topk - run_ids.shape[1]), -1, dtype=mx.int32)], axis=-1)
 
     cand_blocks = None
-    if is_candidate_source and blk_scores_acc is not None:
+    if is_candidate_source and blk_keys_acc is not None:
         vis_nb = mx.minimum(nb, mx.maximum(0, (vis_sub + 7) // 8))
-        cand_blocks = radix_topk_sorted(blk_scores_acc, vis_nb, min(cand_topk_blocks, nb))
+        # Compare monotone integers across pages: mx.maximum on BF16 also
+        # flushes subnormals. Invert bf16_to_monotone_key only once.
+        bits = mx.where(blk_keys_acc >= 0x8000, blk_keys_acc & 0x7fff, 0xffff - blk_keys_acc)
+        scores = bits.astype(mx.uint16).view(mx.bfloat16)
+        cand_blocks = radix_topk_sorted(scores, vis_nb, min(cand_topk_blocks, nb))
     return run_ids, cand_blocks, len(pages)
 
 
@@ -5458,6 +5813,43 @@ def distributed_query_topk(attn, q, w, visible, keys, mesh):
     return mx.concatenate([mx.array(unpack_query_ids(blocks[i])) for i in range(mesh.world)], axis=0).astype(mx.int32) - 1
 
 
+@lru_cache(maxsize=1)
+def _decode_bf16_order():
+    """Ascending sort keys for descending BF16 scores, matching the Metal radix kernel."""
+    import numpy as np
+
+    bits = np.arange(65536, dtype=np.uint16)
+    bits[0x8000] = 0  # equal signed zeros
+    bits[(bits & 0x7fff) > 0x7f80] = 0xff80  # NaNs rank with -inf
+    order = np.where(bits < 0x8000, bits ^ 0x7fff, bits)
+    order.flags.writeable = False
+    return order
+
+
+def _merge_decode_shards(shards, k):
+    """Merge one already host-resident row. Shards must be sorted by global offset."""
+    import numpy as np
+
+    ids = np.concatenate([s[1][0] for s in shards], dtype=np.int32)
+    scores = _decode_bf16_order()[np.concatenate([s[2][0] for s in shards])]
+    padding = (ids == 0) | (scores == 0xff80)
+    pos = 0
+    for offset, local, _, _, _ in shards:
+        end = pos + local.shape[1]
+        ids[pos:end] += offset - 1  # one-based local to zero-based global
+        pos = end
+    ids[padding] = -1
+
+    # Earlier keys win a score tie. Emit in position order, including any
+    # -1 slots selected at the cutoff, just like radix_topk_sorted.
+    chosen = np.argsort(scores, kind="stable")[:k]
+    keep = np.zeros(ids.size, dtype=bool)
+    keep[chosen] = True
+    result = np.full((1, k), -1, dtype=np.int32)
+    result[0, :chosen.size] = ids[keep]
+    return mx.array(result)
+
+
 def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     """Exact key-sharded Top-K for independent 32x128 index layers.
 
@@ -5485,8 +5877,7 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
         if rows == 1:
             dense = _dense_slc_scores(q, w, local_keys)
             idx = radix_topk_sorted(dense, vis, k, pad_to=k)
-            scores = mx.where(idx < 0, mx.array(-mx.inf, mx.bfloat16),
-                              mx.take_along_axis(dense, mx.maximum(idx, 0), axis=1))
+            scores = _winner_scores(dense, idx)
         else:
             idx = run_flash_indexer(attn, q, w, vis, local_keys, local_keys.shape[0], None)
             scores = _compact_refine_kernel(False)(
@@ -5509,6 +5900,9 @@ def distributed_index_topk(attn, q, w, visible, local_keys, start, mesh):
     # A global winner must be in its local top K. Ordering shards by
     # global offset preserves the earlier-key tie rule for equal scores.
     shards.sort(key=lambda x: x[0])
+    if (rows == 1 and k == 512 and 2 <= len(shards) <= 4
+            and os.environ.get("DEEPINFER_HOST_INDEX_MERGE") == "1"):
+        return _merge_decode_shards(shards, k)
     global_ids = []
     global_scores = []
     for offset, local, sc_bits, _, _ in shards:

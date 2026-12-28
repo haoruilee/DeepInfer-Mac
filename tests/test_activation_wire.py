@@ -17,6 +17,48 @@ def test_activation_wire_roundtrips_escaped_exponents_in_each_block():
     np.testing.assert_array_equal(unpack_activation(shape, packed), values)
 
 
+def test_activation_wire_all_escape_masks_and_single_group_tail():
+    from deepinfer_mac.activation_wire import _CHUNK, pack_activation_numpy, unpack_activation_numpy
+
+    # All 256 escape masks in order. Every fourth group starts with 124,
+    # so the sampled histogram chooses the same base throughout the chunk.
+    lanes = np.arange(8, dtype=np.uint16)
+    masks = np.arange(256, dtype=np.uint16)[:, None]
+    # Distinct escaped exponents make errors in their order observable.
+    exps = np.where((masks >> lanes) & 1, 240 + lanes, 124).astype(np.uint16)
+    groups = (exps << 7) | ((masks & 1) << 15) | lanes
+    full = np.tile(groups.ravel(), _CHUNK // groups.size)
+    # A final chunk of eight has only three packed bytes. Exercise both
+    # an empty escape stream and a window straddling the packed bytes.
+    for tail in (groups[0], groups[2], groups[254]):
+        values = np.concatenate((full, tail))
+        reference = pack_activation_numpy(values)
+        blocks = pack_activation(values)
+        assert len(blocks) == len(reference) == 2
+        for actual, expected in zip(blocks, reference, strict=True):
+            np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(unpack_activation(values.shape, reference), values)
+        np.testing.assert_array_equal(unpack_activation_numpy(values.shape, blocks), values)
+
+
+def test_activation_wire_escape_window_and_partial_vector():
+    from deepinfer_mac.activation_wire import _CHUNK, pack_activation_numpy
+
+    # The first two groups have no escapes. The next two fill all 16
+    # positions of one escape window; 0-3 complete groups follow it.
+    values = np.full(_CHUNK + 56, 124 << 7, dtype=np.uint16)
+    values[_CHUNK + 16 : _CHUNK + 32] = np.arange(240, 256, dtype=np.uint16) << 7
+    values[_CHUNK + 33 :: 2] = 0xFF81
+    for tail in (32, 40, 48, 56):
+        x = values[:_CHUNK + tail]
+        expected = pack_activation_numpy(x)
+        blocks = pack_activation(x)
+        for own, ref in zip(blocks, expected, strict=True):
+            assert own.flags.owndata
+            np.testing.assert_array_equal(own, ref)
+        np.testing.assert_array_equal(unpack_activation(x.shape, expected), x)
+
+
 def test_activation_wire_keeps_small_or_incompressible_arrays_raw():
     assert pack_activation(np.zeros(4, dtype=np.uint16)) is None
     assert pack_activation(np.arange(1 << 16, dtype=np.uint16)) is None
