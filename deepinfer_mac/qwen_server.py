@@ -372,7 +372,7 @@ class Backend:
                 for text, finish in self.generate(chat):
                     yield [(row, text, finish)]
             return
-        batch = RollingBatch(self)
+        batch = RollingBatch(self, isolated=len(chats) == 1)
         additions = list(enumerate(chats))
         fork = self.wide_fork(chats) if len(chats) == _WIDE_FORK_ROWS else None
         fresh = (self.fresh_batch(additions, len(chats))
@@ -392,10 +392,12 @@ class Backend:
 class RollingBatch:
     """Worker-owned state. Only committed positions survive a change of membership."""
 
-    def __init__(self, backend, expert_affinity=False, *, streamed_prefill_limit=2048):
+    def __init__(self, backend, expert_affinity=False, *, streamed_prefill_limit=2048, isolated=False):
         self.expert_affinity = expert_affinity
         self.backend = backend
         self.streamed_prefill_limit = streamed_prefill_limit
+        # One synchronous request (Backend.batch with a single chat): nothing else can arrive.
+        self.isolated = isolated
         self.slots = None
         self.wave = self.stream = None
         self.rows = {}
@@ -639,6 +641,13 @@ class RollingBatch:
             # short prompts in one sweep over the expert weights.
             full_width = 1 << (width - 1).bit_length()
             default_limit = min(self.streamed_prefill_limit, max(512, 32 * full_width))
+        elif self.isolated and width == 1 and not mixed and backend.kv_bits == 8:
+            # An isolated request has no decode row to keep responsive and no
+            # request can arrive behind it, and every streamed chunk is one
+            # more sweep over the expert weights. The shared worker keeps 256:
+            # there a request that arrives during a 2,048-token chunk waits
+            # for it (7.2 -> 28.9 s to its first token on a base M1).
+            default_limit = min(2048, self.streamed_prefill_limit)
         else:
             default_limit = 256
         limit = backend.prefill_chunk or default_limit
