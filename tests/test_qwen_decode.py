@@ -140,6 +140,70 @@ def test_q4_decode_plan_splits_expert_fanout_without_changing_products(rows):
     assert mx.array_equal(actual, expected).item()
 
 
+@pytest.mark.parametrize("rows", [9, 12, 16, 17, 24, 31, 32])
+def test_vector_plan_preserves_partial_groups_and_original_pair_order(rows, monkeypatch):
+    # Experts 0..3 leave groups of length 1..4, expert 4 spans multiple groups.
+    rng = np.random.default_rng(103 + rows)
+    routes = []
+    for row in range(rows):
+        fixed = [i for i in range(4) if row <= i] + [4]
+        others = rng.choice(np.arange(5, 24), 8 - len(fixed), replace=False)
+        routes.append(rng.permutation(fixed + others.tolist()))
+    slots = mx.array(np.array(routes, dtype=np.uint32))
+    plan = q._q4_decode_plan(slots)
+    sizes = set(mx.sum(plan < rows * 8, axis=1).tolist())
+    assert sizes == {0, 1, 2, 3, 4}
+
+    def projection(shape, seed):
+        values = mx.random.normal(shape, key=mx.random.key(seed)).astype(mx.bfloat16) * 0.02
+        return (*mx.quantize(values, group_size=64, bits=4), 4)
+
+    x = mx.random.normal((rows, 1, 1, 2048), key=mx.random.key(4)).astype(mx.bfloat16)
+    w = mx.softmax(mx.random.normal((rows, 8), key=mx.random.key(5)))
+    gate, down = projection((24, 1536, 2048), 8), projection((24, 2048, 768), 9)
+
+    def products():
+        act = q._shared_gate_up(x, slots, gate, plan)
+        mixed = q._qwen_moe_group_ffn(x, slots, w, gate, None, down, grouped=False, decode=True)
+        weighted = q._down_mix(act, slots, w, down, plan=plan, ordered=True)
+        mx.eval(act, mixed, weighted)
+        return act, mixed, weighted
+
+    monkeypatch.delenv("DEEPINFER_QWEN_VECTOR_PLAN", raising=False)
+    assert not q._vector_plan(plan)
+    expected = products()
+    monkeypatch.setenv("DEEPINFER_QWEN_VECTOR_PLAN", "1")
+    assert q._vector_plan(plan) and not q._vector_plan(None)
+    for actual, reference in zip(products(), expected, strict=True):
+        assert mx.array_equal(actual.view(mx.uint16), reference.view(mx.uint16)).item()
+
+
+@pytest.mark.parametrize("rows", [8, 9, 16, 17, 32])
+def test_vector_plan_keeps_small_wave_and_four_column_down_paths(rows, monkeypatch):
+    # Capture the launch geometry separately. A numerics-only check would
+    # also pass if the opt-in were ignored or if a wide down tile regressed.
+    monkeypatch.setenv("DEEPINFER_QWEN_VECTOR_PLAN", "on")
+    launches = []
+
+    def record(*flags):
+        def launch(**kwargs):
+            launches.append((flags, kwargs["threadgroup"][0], dict(kwargs["template"]).get("TILE")))
+            return [mx.zeros(kwargs["output_shapes"][0], dtype=mx.bfloat16)]
+        return launch
+
+    monkeypatch.setattr(q, "_shared_gate_up_kernel", record)
+    monkeypatch.setattr(q, "_shared_down_kernel", record)
+    slots = mx.broadcast_to(mx.arange(8, dtype=mx.uint32), (rows, 8))
+    x = mx.zeros((rows, 1, 1, 2048), dtype=mx.bfloat16)
+    gate = (mx.zeros((1, 1536, 1)), None, None, 4)
+    down = (mx.zeros((1, 2048, 1)), None, None, 4)
+    q._qwen_moe_group_ffn(x, slots, mx.ones((rows, 8)), gate, None, down, grouped=False, decode=True)
+    assert launches == [
+        ((rows > 8, rows > 8), 128 if rows > 8 else 64, None),
+        ((False, rows > 8, 8 < rows <= 16), 128 if 8 < rows <= 16 else 64, 4 if rows > 16 else 8),
+    ]
+
+
 def test_single_row_q4_reads_borrowed_prefix():
     n = 8192
     values = mx.ones((1, 1, n, 32), dtype=mx.bfloat16)
