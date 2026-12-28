@@ -3930,9 +3930,10 @@ def _short_query_exact_topk(
         return idx
     use_m4 = os.environ.get("DEEPINFER_M4_SHORT_DENSE") == "1" and 2 <= R <= 8
     use_m2 = os.environ.get("DEEPINFER_M2_MAX_SHORT_DENSE") == "1" and 1 <= R <= 8
+    use_m5 = os.environ.get("DEEPINFER_M5_SHORT_MPP") == "1" and 4 <= R <= 8
     scorer, mode = _dense_slc_scores, "short_query_fast"
     if (
-        (use_m4 or use_m2) and cand_mask_slice is None and topk == 512
+        (use_m4 or use_m2 or use_m5) and cand_mask_slice is None and topk == 512
         and 4 * SLC_KEY_TILE <= t_eff <= 262272
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and index_k.shape[1:] == (128,)
         and q.dtype == w.dtype == index_k.dtype == mx.bfloat16
@@ -3943,6 +3944,16 @@ def _short_query_exact_topk(
             scorer, mode = _m4_short_dense_scores, "short_m4_dense32"
         elif use_m2 and chip == "Apple M2 Max" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
             scorer, mode = _m2_max_short_dense_scores, "short_m2_max_packed_q"
+        elif use_m5 and chip == "Apple M5" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
+            from . import _m5_candidates as m5
+
+            # A changed dot reduction can flip the last ID even on FP4 inputs.
+            # Certify the whole visible span, including the final partial slab.
+            certified, q, index_k = m5.checked_inputs(q, index_k[:t_eff])
+            if certified:
+                scorer, mode = _mpp_dense_scores, "short_m5_mpp"
+                if profile is not None:
+                    profile["m5_short_mpp_rows"] = profile.get("m5_short_mpp_rows", 0) + R
     scores = scorer(q, w, index_k[:t_eff])
     if cand_mask_slice is not None:
         scores = _masked_scores(scores, cand_mask_slice[:, :t_eff])

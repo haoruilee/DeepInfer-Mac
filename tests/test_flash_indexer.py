@@ -1134,6 +1134,126 @@ def test_m4_short_dense_gates(monkeypatch):
     ix._short_query_exact_topk(q, w, vis, keys, 512)
 
 
+def test_short_mpp_dispatch_uses_visible_length(monkeypatch):
+    from deepinfer_mac.model import _m5_candidates as m5
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    q = mx.ones((9, 32, 128), mx.bfloat16)
+    w = mx.ones((9, 32), mx.bfloat16)
+    keys = mx.ones((262273, 128), mx.bfloat16)
+    calls = []
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M5"})
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+
+    def certify(q, k):
+        calls.append(len(k))
+        return True, q, k
+
+    monkeypatch.setattr(m5, "checked_inputs", certify)
+    monkeypatch.setattr(ix, "_mpp_dense_scores", lambda q, w, k: mx.ones((len(q), len(k)), mx.bfloat16))
+    monkeypatch.setattr(ix, "_dense_slc_scores", lambda q, w, k: mx.zeros((len(q), len(k)), mx.bfloat16))
+    monkeypatch.setattr(ix, "radix_topk_sorted", lambda scores, *args, **kwargs: scores)
+
+    def run(n=65536, rows=4, topk=512, mask=None):
+        profile = {}
+        vis = mx.array([1] * (rows - 1) + [n], mx.int32)
+        ix._short_query_exact_topk(q[:rows], w[:rows], vis, keys, topk, mask, profile)
+        return profile["dense_mode"][0]
+
+    monkeypatch.delenv("DEEPINFER_M5_SHORT_MPP", raising=False)
+    assert run() == "short_query_fast"
+    monkeypatch.setenv("DEEPINFER_M5_SHORT_MPP", "1")
+    assert run(65535) == run(262273) == run(rows=3) == run(rows=9) == "short_query_fast"
+    assert run(topk=64) == run(mask=mx.ones((4, 65536), mx.bool_)) == "short_query_fast"
+    assert run() == run(262272, rows=8) == "short_m5_mpp"
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "block")
+    assert run() == "short_query_fast"
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M5 Pro"})
+    assert run() == "short_query_fast"
+    assert calls == [65536, 262272]
+
+
+@pytest.mark.parametrize("case", [
+    "certified", "cancel31", "cancel66", "cancel4", "fp4_tail", "fp4_full",
+    "rejected_q", "rejected_k", "offset_q", "offset_k",
+])
+def test_short_mpp_scores_and_ordered_ids(monkeypatch, case):
+    from deepinfer_mac.model import flash_indexer_mlx as ix
+
+    if not ix._on_m5_gpu() or mx.device_info().get("device_name") != "Apple M5":
+        pytest.skip("base M5 required")
+    monkeypatch.setenv("DEEPINFER_DENSE_MODE", "auto")
+    rows = 2 if case in ("cancel31", "cancel66") else 4
+    n = 65536 + (1 if case == "fp4_tail" else 128)
+    rng = np.random.default_rng(120512)
+    q = rng.integers(-4, 5, (rows, 32, 128)).astype(np.float32)
+    w = rng.standard_normal((rows, 32), dtype=np.float32)
+    k = rng.integers(-4, 5, (n + 32, 128)).astype(np.float32)
+    if case.startswith(("cancel", "fp4")):
+        # #31 plus an adjacent coordinate and a post-FP4 control. The tiny
+        # residual can displace ID 511 when the dot reduction order changes.
+        q.fill(0)
+        w.fill(0)
+        k.fill(0)
+        w[:, 0] = 1
+        if case.startswith("fp4"):
+            q[:, :, [0, 32, 64]] = 1
+            k[:, 96] = 1
+            slot = 65535 if case == "fp4_full" else n - 1
+            k[slot, [0, 32, 64]] = [1, -1, 2**-26]
+        else:
+            q[:, 0] = 1
+            k[n - 1, [0, 64, 65 if case == "cancel31" else 66]] = [1, -1, 2**-26]
+        k[:511, 0] = 1
+        k[511, 0] = 2**-27
+    elif case == "rejected_q":
+        q[0, 0, 0] = 2**-12
+    elif case == "rejected_k":
+        k[n - 1, 0] = 2**-12
+    elif case == "certified":
+        k[n, 0] = 2**-12  # Outside the trimmed cache, must not veto the fast path.
+    q, w, k = (mx.array(x, dtype=mx.bfloat16) for x in (q, w, k))
+    if case.startswith("fp4"):
+        for x in (q, k):
+            assert mx.array_equal(x.view(mx.uint16), fp4_act_quant(x).view(mx.uint16)).item()
+    vis = mx.array([n, n - 1, 511, 0][:rows], mx.int32)
+    expected = ix._dense_slc_scores(q, w, k[:n])
+    ids = ix.radix_topk_sorted(expected, vis, 512)
+    mx.eval(expected, ids)
+
+    def offset(x):
+        buf = mx.concatenate([mx.zeros((1,), mx.bfloat16), x.reshape(-1)])
+        mx.eval(buf)
+        return buf[1:].reshape(x.shape)
+
+    if case == "offset_q":
+        q = offset(q)
+    if case == "offset_k":
+        k = offset(k)
+    if case != "certified":
+        monkeypatch.setattr(ix, "_mpp_dense_scores", lambda *a: pytest.fail("unsafe MPP dispatch"))
+    select = ix.radix_topk_sorted
+    seen = []
+
+    def capture(scores, *args, **kwargs):
+        # Radix recurses on chunks. Observe only the unmasked input.
+        monkeypatch.setattr(ix, "radix_topk_sorted", select)
+        seen.append(scores)
+        return select(scores, *args, **kwargs)
+
+    monkeypatch.setattr(ix, "radix_topk_sorted", capture)
+    monkeypatch.setenv("DEEPINFER_M5_SHORT_MPP", "1")
+    profile = {}
+    result = ix._short_query_exact_topk(q, w, vis, k, 512, profile=profile)
+    assert profile["dense_mode"] == ["short_m5_mpp" if case == "certified" else "short_query_fast"]
+    assert len(seen) == 1
+    assert mx.array_equal(seen[0].view(mx.uint16), expected.view(mx.uint16)).item()
+    assert mx.array_equal(result, ids).item()
+
+
 def test_radix_scan4_matches_baseline(monkeypatch):
     """Issue #12 comment #7 (holyeng): 4-pos/thread scan matches baseline across ties/NaN/tails."""
     rng = np.random.default_rng(1207)
