@@ -25,9 +25,16 @@ class Peer:
         return {} if self.other is None else {1: self.other}
 
 
-@pytest.mark.parametrize("rows,cut", [(2, 16384), (8, 65536), (9, 16384), (16, 32768)])
+@pytest.mark.parametrize("rows,cut,mode", [
+    (2, 16384, "auto"), (8, 65536, "auto"), (9, 16384, "auto"), (16, 32768, "auto"),
+    (16, 16384, "m4_row_topk"), (9, 32768, "chunked"), (9, 32768, "chunked_online"),
+])
 @pytest.mark.parametrize("ends", [(2**-26, -1), (-1, 2**-26)])
-def test_shard_fp4_cutoff(rows, cut, ends):
+def test_shard_fp4_cutoff(rows, cut, mode, ends, monkeypatch):
+    if mode == "m4_row_topk":
+        monkeypatch.setenv("DEEPINFER_M4_ROW_TOPK", "1")
+    else:
+        monkeypatch.setenv("DEEPINFER_DENSE_MODE", mode)
     # Adapt experiments/fp4_index_cutoff.py. The last tile has one key.
     # Both dot-product orders are plausible; compare with this device's
     # *local* ranking scores rather than hard-coding a chip-specific value.
@@ -46,6 +53,43 @@ def test_shard_fp4_cutoff(rows, cut, ends):
         assert bits.shape == ids.shape == (rows, 512)
         src = np.asarray(score.view(mx.uint16))
         np.testing.assert_array_equal(bits, np.take_along_axis(src, ids.astype(np.int32) - 1, axis=1))
+
+
+@pytest.mark.parametrize("mode", ["m4_row_topk", "m6_mpp_dense", "chunked", "chunked_online", "block_chunked"])
+def test_opt_in_dense_winner_bits(mode, monkeypatch):
+    # Check dispatch and row order. Stub the M6-only scorer, not the gather.
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal GPU required")
+    if mode.startswith("m"):
+        device = dict(mx.device_info(), device_name="Apple " + mode[:2].upper())
+        monkeypatch.setattr(mx, "device_info", lambda: device)
+        if mode == "m4_row_topk":
+            monkeypatch.setenv("DEEPINFER_M4_ROW_TOPK", "1")
+        else:
+            monkeypatch.setenv("DEEPINFER_M6_MPP", "1")
+            monkeypatch.setattr(ix, "_mpp_dense_scores", lambda q, w, k: w[:, :1] * k[None, :, 0])
+    else:
+        monkeypatch.setenv("DEEPINFER_DENSE_MODE", mode)
+
+    # 65 x 131073 splits into three groups and a one-key tail on M4.
+    rows, n = (65, 131073) if mode == "m4_row_topk" else (16, 32769)
+    q = mx.zeros((rows, 32, 128), mx.bfloat16)
+    w = mx.zeros((rows, 32), mx.bfloat16)
+    keys = mx.zeros((n, 128), mx.bfloat16)
+    q[:, 0, 0] = 1
+    w[:, 0] = mx.arange(1, rows + 1).astype(mx.bfloat16)
+    keys[:, 0] = (mx.arange(n) % 7).astype(mx.bfloat16)
+    vis = mx.array(np.resize([0, 1, 511, 512, 4098, n - 1, n], rows), mx.int32)
+    kept, prof = [], {}
+    ids, _ = ix._dense_slab(q, w, vis, keys, 512, False, 2048, 8, False, None,
+                            profile=prof, shard_scores=kept)
+    expected = {"chunked": "chunked_flat", "block_chunked": "chunked_flat"}
+    assert prof["dense_mode"] == [expected.get(mode, mode)]
+    assert len(kept) == 1
+    if mode == "m4_row_topk":
+        assert prof["host_syncs"] == 1
+    truth = ix._winner_scores(w[:, :1] * keys[None, :, 0], ids)
+    np.testing.assert_array_equal(np.asarray(kept[0].view(mx.uint16)), np.asarray(truth.view(mx.uint16)))
 
 
 @pytest.mark.parametrize("rows,width", [(4, 3), (4, 32), (9, 23), (257, 25)])
