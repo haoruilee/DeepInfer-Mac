@@ -1289,6 +1289,41 @@ def _projection_window(projections, lo, hi):
     return tuple(None if p is None else (*(x[lo:hi] for x in p[:3]), p[3]) for p in projections)
 
 
+def _projection_take(projections, take):
+    """The slots `take`, gathered into compact arrays (a copy of those slots' weights)."""
+    return tuple(None if p is None else (*(x[take] for x in p[:3]), p[3]) for p in projections)
+
+
+def _wide_wave(rows, top_k, n_experts):
+    """Waves the gather window applies to: the resident prefill width, with enough pairs for MLX to batch
+    one launch over the layer's own experts (what the resident path gives it)."""
+    return rows >= 64 and rows * top_k // n_experts >= 4
+
+
+def _gather_window(projections, pair_slots):
+    """Give a streamed group's sorted `gather_qmm` a launch that MLX batches.
+
+    MLX picks the batched `gather_qmm_rhs` kernel only for `B >= 16` pairs with `B // E >= 4`, where `E` is
+    the number of matrices in the weight array (`GatherQMM::eval_gpu`). Over a whole slab `E` is the slot
+    count, so the kernel a group gets follows the cache size. Pass the group's slot span as a view when that
+    satisfies the rule, otherwise its distinct slots gathered into a compact array; a group with too few
+    pairs per slot is launched with every pair repeated. The batched kernel gives a pair the same bits
+    whatever else is in the launch, so the caller keeps one copy of each. Returns
+    `(projections, pair_slots, repeat)`.
+    """
+    b = int(pair_slots.size)
+    if b >= 16 and b // int(projections[0][0].shape[0]) >= 4:
+        return projections, pair_slots, 1
+    lo, hi = int(pair_slots[0]), int(pair_slots[-1]) + 1
+    if b >= 16 and b // (hi - lo) >= 4:
+        return _projection_window(projections, lo, hi), (pair_slots - lo).astype(np.uint32), 1
+    uniq, inverse = np.unique(pair_slots, return_inverse=True)
+    repeat = max(-(-16 // b), -(-4 * int(uniq.size) // b))
+    gathered = _projection_take(projections, mx.array(uniq.astype(np.uint32)))
+    inverse = inverse.astype(np.uint32)
+    return gathered, (inverse if repeat == 1 else np.repeat(inverse, repeat)), repeat
+
+
 class _ActivationForecast:
     """Calibrate a next-layer router's score margin using its actual routes.
 
@@ -1408,8 +1443,11 @@ class QwenSlabLayer:
         self.crosswave_anchors = crosswave_anchors
         self.hit_first = hit_first
         self.readahead = readahead
+        # Opt-in: batch the sorted gathers of wide waves over the slots they use (see _gather_window).
+        self.gather_window = os.environ.get("DEEPINFER_QWEN_GATHER_WINDOW", "").strip().lower() in ("1", "on", "true", "yes")
         self.routing_counts = np.zeros(a.n_experts, dtype=np.int64) if a.is_moe else None
         self.prefill_slots = None
+        self.compact_slots = None
         self.forecast = _ActivationForecast()
         self.forecast_scales = {}
         self.keep_warm = None  # set by QwenSlabModel when DEEPINFER_KEEP_WARM=1
@@ -1442,13 +1480,24 @@ class QwenSlabLayer:
 
     def resident_projections(self, h, slots, decode=False):
         projections = self.store.slabs[self.key].moe_projections()
-        if not decode and h.shape[0] >= 64 and self.prefill_slots is not None:
+        wide = not decode and h.shape[0] >= 64
+        if self.gather_window:
+            # Decode waves as wide as the streamed groups that get a window (ffn_forward) take it too.
+            wide = wide or _wide_wave(h.shape[0], self.a.top_k, self.a.n_experts)
+        if wide and self.prefill_slots is not None:
             bound, local, lo, hi = self.prefill_slots
             if slots is bound:
                 # Large sorted gathers use the layer's expert count to
                 # choose a GEMM. Expose its contiguous run, not all layers.
                 projections = _projection_window(projections, lo, hi)
                 return local, projections
+        if wide and self.compact_slots is not None:
+            bound, local, take = self.compact_slots
+            if slots is bound:
+                # The layer's slots are interleaved with other layers', so there is no run to expose.
+                # Gather them, as _gather_window does for a scattered streamed group: the launch then
+                # covers the layer's own experts and MLX picks the kernel a contiguous layer gets.
+                return local, _projection_take(projections, take)
         return slots, projections
 
     def issue_readahead(self, ids: list[int] | None) -> None:
@@ -1638,6 +1687,10 @@ class QwenSlabLayer:
         pairs = mx.zeros((flat_e.size, h.shape[1]), dtype=h.dtype if compact_pairs else mx.float32)
         next_queued = False
         prev_y = None
+        # Window every group of a wide wave: there the resident path launches the layer over its own
+        # experts on the batched kernel, and the streamed groups follow it whatever the cache size.
+        window_groups = (self.gather_window and isinstance(st, ExpertStore)
+                         and _wide_wave(h.shape[0], topk, self.a.n_experts))
 
         for gi, group in enumerate(groups):
             if hasattr(st, "prefetch"):
@@ -1685,15 +1738,23 @@ class QwenSlabLayer:
                 s_ord = np.argsort(pair_slots, kind="stable")
                 pair_pos = pair_pos[s_ord]
                 pair_slots = pair_slots[s_ord]
-            rows_np = (pair_pos // topk).astype(np.int32)
+            launch_pos = pair_pos
+            repeat = 1
+            if window_groups:
+                (p1, p3, p2), pair_slots, repeat = _gather_window((p1, p3, p2), pair_slots)
+                if repeat > 1:
+                    launch_pos = np.repeat(pair_pos, repeat)
+            rows_np = (launch_pos // topk).astype(np.int32)
             r = mx.array(rows_np)
             rhs = mx.array(pair_slots)
             xr = h[r][:, None, :]
             wk = None
             if not compact_pairs:
-                cols_np = (pair_pos % topk).astype(np.int32)
+                cols_np = (launch_pos % topk).astype(np.int32)
                 wk = w[r, mx.array(cols_np)].astype(mx.float32)[:, None]
             o = _qwen_moe_group_ffn(xr, rhs, wk, p1, p3, p2)
+            if repeat > 1:
+                o = o[::repeat]
             pairs[mx.array(pair_pos.astype(np.int32))] = o
             if gi + 1 < len(groups):
                 if prev_y is not None:
@@ -1817,6 +1878,12 @@ class QwenSlabModel:
             lo, hi = min(physical), max(physical) + 1
             layer.prefill_slots = ((table[i], mx.array([slot - lo for slot in physical], dtype=mx.uint32), lo, hi)
                                    if hi - lo == len(physical) else None)
+            layer.compact_slots = None
+            if layer.prefill_slots is None and layer.gather_window:
+                # No contiguous run to bind: bind the layer's slots in slot order instead.
+                rank = {slot: j for j, slot in enumerate(sorted(physical))}
+                layer.compact_slots = (table[i], mx.array([rank[slot] for slot in physical], dtype=mx.uint32),
+                                       mx.array(sorted(physical), dtype=mx.uint32))
         return table
 
     def close(self) -> None:
