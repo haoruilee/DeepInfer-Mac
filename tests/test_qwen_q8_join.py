@@ -39,10 +39,12 @@ def test_slab_sweep_keeps_four_arms_balanced(monkeypatch, capsys):
     cost["factory_miss"] = True
     report([row])
     assert "193 + 16 | 4 |" in capsys.readouterr().out
-    trials[0]["bit_mismatches"] = 1
-    with pytest.raises(ValueError, match="trial"):
-        report([row])
-    trials[0]["bit_mismatches"] = 0
+    for field, invalid in (("bit_mismatches", 1), ("peak_delta_bytes", -1), ("ns", 0)):
+        original = trials[0][field]
+        trials[0][field] = invalid
+        with pytest.raises(ValueError, match="trial"):
+            report([row])
+        trials[0][field] = original
     trials.pop()
     with pytest.raises(ValueError, match="incomplete cycle"):
         report([row])

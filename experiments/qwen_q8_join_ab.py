@@ -80,6 +80,16 @@ def join_cost(slabs, k, v, reps, pause):
                 first_ns=ready - t0, hot_ns=warm, median_hot_ns=median(warm))
 
 
+def begin_peak_sample():
+    # An evaluated result can be ready while the previous command buffer
+    # still owns temporaries. Drain it before sampling live bytes, outside
+    # the timer, or those releases can make the next peak delta negative.
+    mx.synchronize()
+    active = mx.get_active_memory()
+    mx.reset_peak_memory()
+    return active
+
+
 def factorial(q, k, v, slabs, reps, seed, pause):
     if q.shape[2] < 2 or reps < 4 or reps % 4 or not kv._can_join_q8(q, k, v, slabs):
         raise ValueError("need a multi-token query, balanced cycles and eligible Q8 slabs")
@@ -113,8 +123,7 @@ def factorial(q, k, v, slabs, reps, seed, pause):
         order = ORDERS[(rep + seed) % 4]
         for arm in order:
             sleep(pause)
-            active = mx.get_active_memory()
-            mx.reset_peak_memory()
+            active = begin_peak_sample()
             start = perf_counter_ns()
             out = sdpa(q, k, v, slabs, *ARMS[arm])
             mx.eval(out)
@@ -154,8 +163,7 @@ def measure(length, chunk, reps, seed, *, four_way=False, slab_tokens=4096):
 
         def call(enabled):
             os.environ["DEEPINFER_Q8_JOIN"] = str(enabled)
-            active = mx.get_active_memory()
-            mx.reset_peak_memory()
+            active = begin_peak_sample()
             start = perf_counter_ns()
             out = kv.direct_read_q8_prefill(q, k, v, slabs)
             mx.eval(out)
