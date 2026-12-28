@@ -124,3 +124,28 @@ def test_mixed_slab_fallback(monkeypatch):
                                                            np.arange(8), -1))
     _, ids, bits, _, _ = peer.packet
     np.testing.assert_array_equal(bits, np.where(ids, 0x4580, 0xff80))
+
+
+@pytest.mark.parametrize("cut", [65535, 65536])
+@pytest.mark.parametrize("rows", [4, 9, 16])
+def test_one_key_shard_enters_at_the_last_row(cut, rows):
+    # The peer keeps its only key without needing a local top-K. It still
+    # competes at the global cutoff, immediately across the ID-width boundary.
+    q, w, keys, _ = replay["cutoff"](rows, cut, (1, 2**-26, -1))
+    left, right = keys[:cut], keys[-1:]
+    vis = mx.array(np.linspace(cut - 3, cut + 1, rows, dtype=np.int32))
+    a = ix._dense_slc_scores(q, w, left)
+    b = ix._dense_slc_scores(q, w, right)
+    expected = ix.radix_topk_sorted(mx.concatenate([a, b], axis=1), vis, 512)
+
+    tail = Peer()
+    ix.distributed_index_topk(layer(), q, w, vis, right, cut, tail)
+    head = Peer(tail.packet)
+    got = ix.distributed_index_topk(layer(), q, w, vis, left, 0, head)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+    assert head.packet[1].dtype == (np.uint16 if cut == 65535 else np.int32)
+    _, ids, bits, _, _ = tail.packet
+    assert ids.shape == bits.shape == (rows, 1)
+    np.testing.assert_array_equal(ids[:, 0], np.asarray(vis) > cut)
+    np.testing.assert_array_equal(bits[:-1], 0xff80)
+    assert bits[-1, 0] == np.asarray(b.view(mx.uint16))[-1, 0]
