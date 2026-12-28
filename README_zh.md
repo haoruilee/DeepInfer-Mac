@@ -396,6 +396,7 @@ DeepSeek 实验记录每个 4,096-token 有界重放块的 Metal 峰值，最终
 | `--prefill-topk 4` | 关闭 | 最后 140 个 token 之外的 prompt token 只用 top-4 专家（有损；只对短到中等长度 prompt 有效）。 |
 | `DEEPINFER_CACHE_POLICY` | `cycle` | 专家替换策略。`cycle` 替换预计最晚被再次使用的专家（decode 按固定顺序循环经过各层）；`lru` 为旧策略。M3 Air 上的匹配 decode：4.5 GiB 时 +6%，3.0 GiB 时 +36%（此时 LRU 命中率跌到 6%）。 |
 | `DEEPINFER_KEEP_WARM=1` | 关闭 | Qwen 流式层。计算线程等待 Metal 期间，辅助线程每次休眠 20 µs，不做其他事（无 I/O、无计算）。在 16 GiB 的 M1 上，性能核全部空闲约 0.2 ms 后，macOS 会让两次 Metal 等待之间的短暂 CPU 计算以 1.2 GHz 运行；专家缓存增大后预读线程不再唤醒性能核，这一现象才显现。辅助线程可保持 3.1 GHz：decode 在 9 GiB 下 7.59 → 12.12 tok/s，4 GiB 下 7.31 → 7.80，输出 ID 相同。仅在一台机器上实测；`scripts/bench_cpu_idle_gap.py` 可在 45 秒内、无需模型地检查其他 Mac。见 [M1 16 GiB 日志](paper/logs/m1-16-clock-idle-gap/)。 |
+| `PIPE_GPU_IDLE_GAP_MS=200` | 关闭，Qwen `single` / `pipe` | 在 decode 步之前休眠 200 ms，每 `PIPE_GPU_IDLE_GAP_EVERY_S`（10 秒）最多一次。基础版 M4 在流式 decode 约 20 秒后降低 GPU 频率，一次这样的空闲即可恢复。单台 M4、256 路、0.6 GiB slab、128 步：63.0 → 71.7 tok/s，p50 4.06 → 3.55 秒，p99 4.9 → 5.3 秒。流水线中只在 M4 上设置，基础版 M1 不降频。休眠计入步时间，也计入 stage 规划器的采样。[观测记录](paper/logs/m4-m1-gpu-idle-gap/)。 |
 | `--spec-k K` | 3 | DeepSeek：需求读完后预读下一层 K 个预测专家。Qwen 投机：最大候选宽度，SSD 复制可选 48，小神经草稿可试 8。`0` 关闭对应功能。 |
 | `--lookahead K` | 关闭 | 与需求读取同时预读预测专家，用于消融实验，不是对已有需求优先预取方法的复现。 |
 | `--moe-topk N` | 6 | 所有 token 使用的专家数（有损）。 |

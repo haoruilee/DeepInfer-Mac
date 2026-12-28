@@ -3531,6 +3531,39 @@ def _store_extra_breakdown(st0: dict, st1: dict) -> dict[str, int]:
     }
 
 
+class GpuIdleGap:
+    """Opt-in pacing: once per `every_s`, leave the GPU idle for `gap_ms` before a decode step.
+
+    `PIPE_GPU_IDLE_GAP_MS` sets the gap (unset or 0 = off) and `PIPE_GPU_IDLE_GAP_EVERY_S` the period,
+    10 s unless set. The period must be positive. Only steps longer than the period get a gap each.
+    An idle the pipeline already imposed counts towards a gap that is due; only the rest is slept.
+    Callers add the returned seconds to the step they time. See `paper/logs/m4-m1-gpu-idle-gap`.
+    """
+
+    EVERY_S = 10.0
+
+    def __init__(self, gap_ms=None, every_s=None, clock=time.perf_counter, sleep=time.sleep):
+        env = os.environ.get
+        self.gap_s = float((env("PIPE_GPU_IDLE_GAP_MS") or 0) if gap_ms is None else gap_ms) / 1e3
+        self.every_s = float((env("PIPE_GPU_IDLE_GAP_EVERY_S") or self.EVERY_S) if every_s is None else every_s)
+        if not 0.0 <= self.gap_s < float("inf"):
+            raise ValueError("PIPE_GPU_IDLE_GAP_MS must be nonnegative")
+        if not 0.0 < self.every_s < float("inf"):
+            raise ValueError("PIPE_GPU_IDLE_GAP_EVERY_S must be positive")
+        self._clock, self._sleep = clock, sleep
+        self._last = clock()
+
+    def before_step(self, idle_s: float = 0.0) -> float:
+        """Seconds spent here; `idle_s` is how long this stage has just waited for its input."""
+        if self.gap_s == 0.0 or self._clock() - self._last < self.every_s:
+            return 0.0
+        t0 = self._clock()
+        if idle_s < self.gap_s:
+            self._sleep(self.gap_s - idle_s)
+        self._last = self._clock()
+        return self._last - t0
+
+
 def cmd_single(args) -> dict:
     slab_dir = Path(args.slab_dir)
     os.environ["DEEPINFER_CACHE_POLICY"] = args.policy
@@ -3601,13 +3634,16 @@ def cmd_single(args) -> dict:
 
     hw_prof = HardwareProfiler(interval_s=0.4).start()
     st0 = dict(model.store.stats)
+    gpu_gap = GpuIdleGap()
     step_times: list[float] = []
     step_gb: list[float] = []
     step_wait: list[float] = []
+    step_gap: list[float] = []
     for k in range(args.steps):
         b0 = model.store.stats["bytes"]
         w0 = model.store.stats["wait_s"]
         ts = time.perf_counter()
+        step_gap.append(gpu_gap.before_step())  # inside the timed step
         hd = model.embed(cur_toks)
         first_key = "L00"
         hd = step_stage_wave(model, ws, hd, next_wave_first_ids=ws.last_ids.get(first_key))
@@ -3679,6 +3715,7 @@ def cmd_single(args) -> dict:
         "tpot_p99_s": round(float(np.percentile(h2, 99)), 3),
         "ssd_gb_per_step": round(float(np.mean(h2_gb)), 3),
         "ssd_wait_s": round(float(np.mean(h2_wt)), 3),
+        "gpu_idle_gap_s": round(float(np.mean(step_gap[len(step_gap) // 2 :])), 4),
         "slab_hit_rate": round(hit_rate, 4),
         "store_breakdown": {
             "resident_hits": int(r_hits),
@@ -3994,17 +4031,19 @@ def cmd_pipe(args) -> dict:
                 swaps_executed += 1
         return (toks if out_t is None else out_t), tuple(swaps)
 
+    gpu_gap = GpuIdleGap()
     if args.schedule == "flexgen":
         # FlexGen weight-major multi-wave sweep: sweeps all `waves` sequentially per layer, barriers per step
         cur_w_toks = [list(first_tokens[w]) for w in range(waves)] if is_first else None
         for k in range(steps):
-            idle_s = 0.0
+            idle_s = gap_s = 0.0
             if not is_first:
                 t_i0 = time.perf_counter()
                 msg = inq.get()
                 idle_s = time.perf_counter() - t_i0
                 if msg[0] == "stop":
                     break
+                gap_s = gpu_gap.before_step(idle_s)
                 hs = [BT._mx(arr, True) for arr in msg[1:]]
             else:
                 if k > 0:
@@ -4014,6 +4053,7 @@ def cmd_pipe(args) -> dict:
                     if msg[0] == "stop":
                         break
                     cur_w_toks = msg[1]
+                    gap_s = gpu_gap.before_step(idle_s)
                 hs = [model.embed(cur_w_toks[w]) for w in range(waves)]
                 mx.eval(*hs)
 
@@ -4063,13 +4103,14 @@ def cmd_pipe(args) -> dict:
             else:
                 outq.put((next_peer, ["hs", *[BT._wire_view(x.astype(mx.bfloat16)) for x in hs]]))
 
-            st_dt = time.perf_counter() - t_s0
+            st_dt = gap_s + time.perf_counter() - t_s0
             step_logs.append(
                 {
                     "wave": 0,
                     "k": k,
                     "s": st_dt / waves,
                     "idle_s": idle_s / waves,
+                    "gap_s": gap_s / waves,
                     "GB": (model.store.stats["bytes"] - b0) / 1e9 / waves,
                     "ssd_wait_s": (model.store.stats["wait_s"] - w0) / waves,
                 }
@@ -4094,6 +4135,7 @@ def cmd_pipe(args) -> dict:
             idle_s = time.perf_counter() - t_idle_start
             if msg[0] == "stop":
                 break
+            gap_s = gpu_gap.before_step(idle_s)
 
             if is_first:
                 _, w, k, toks_in = msg
@@ -4146,10 +4188,10 @@ def cmd_pipe(args) -> dict:
                 mx.eval(h)
                 outq.put((next_peer, ["wave", w, k, swaps, BT._wire_view(h.astype(mx.bfloat16))]))
 
-            st_dt = time.perf_counter() - t_s0
+            st_dt = gap_s + time.perf_counter() - t_s0  # the planner samples this time, so it carries the gap
             gb = (model.store.stats["bytes"] - b0) / 1e9
             wt = model.store.stats["wait_s"] - w0
-            step_logs.append({"wave": w, "k": k, "s": st_dt, "idle_s": idle_s, "GB": gb, "ssd_wait_s": wt})
+            step_logs.append({"wave": w, "k": k, "s": st_dt, "idle_s": idle_s, "gap_s": gap_s, "GB": gb, "ssd_wait_s": wt})
             processed += 1
             if processed % waves == 0 or k == steps - 1:
                 print(
@@ -4211,6 +4253,7 @@ def cmd_pipe(args) -> dict:
         "ttft_s": round(ttft_s, 3),
         "stage_s": round(float(np.mean([r["s"] for r in half])), 4),
         "idle_s": round(float(np.mean([r["idle_s"] for r in half])), 4),
+        "gpu_idle_gap_s": round(float(np.mean([r["gap_s"] for r in half])), 4),
         "ssd_gb_per_wave": round(float(np.mean([r["GB"] for r in half])), 4),
         "ssd_wait_s": round(float(np.mean([r["ssd_wait_s"] for r in half])), 4),
         "slab_hit_rate": round(hit_rate, 4),
