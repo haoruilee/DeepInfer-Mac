@@ -1484,8 +1484,8 @@ def _choose_cascade_config(group_rows: int, repeats: int, dim: int) -> tuple[int
     return row_tile, 1, simds
 
 
-@lru_cache(maxsize=2)
-def _cascade_shared_q8_kernel(borrowed: bool = False):
+@lru_cache(maxsize=4)
+def _cascade_shared_q8_kernel(borrowed: bool = False, *, select_fma: bool = False):
     """Q2/Q4 threadgroup shared-prefix Q8 kernel.
 
     Each SIMD group loads and dequantizes a shared K/V token ONCE and scores all
@@ -1495,11 +1495,12 @@ def _cascade_shared_q8_kernel(borrowed: bool = False):
     input_names = ["query", "keys", "values", "shared_pages", "row_ids"]
     if borrowed:
         input_names.extend(["prefix_keys", "prefix_values"])
+    variant = "_select" if select_fma else ""
     return mx.fast.metal_kernel(
-        name=f"qwen_cascade_shared_q8_{int(borrowed)}",
+        name=f"qwen_cascade_shared_q8_{int(borrowed)}{variant}",
         input_names=input_names,
         output_names=["result", "lse"],
-        header=f"#define BORROWED {int(borrowed)}\n" + _Q8_HELPERS,
+        header=f"#define BORROWED {int(borrowed)}\n#define SELECT_FMA {int(select_fma)}\n" + _Q8_HELPERS,
         source="""
             uint part = threadgroup_position_in_grid.x;
             uint h_sub = threadgroup_position_in_grid.y;
@@ -1565,6 +1566,19 @@ def _cascade_shared_q8_kernel(borrowed: bool = False):
                             for (uint g = 0; g < QGROUP; ++g) {
                                 float dotp = dot(float4(qr[r][g][0], qr[r][g][1], qr[r][g][2], qr[r][g][3]), kv4);
                                 float score = simd_sum(dotp) * scale;
+                                #if SELECT_FMA
+                                // In either branch only the smaller contribution needs scaling.
+                                // Choose the operands, keeping one rounded FMA and the original fold order.
+                                bool up = score > peak[r][g];
+                                float factor = fast::exp(-fabs(score - peak[r][g]));
+                                for (uint j = 0; j < N; ++j) {
+                                    float a = acc[r][g][j];
+                                    float b = vv4[j];
+                                    acc[r][g][j] = fma(factor, up ? a : b, up ? b : a);
+                                }
+                                mass[r][g] = up ? fma(mass[r][g], factor, 1.0f) : mass[r][g] + factor;
+                                peak[r][g] = up ? score : peak[r][g];
+                                #else
                                 if (score > peak[r][g]) {
                                     float decay = fast::exp(peak[r][g] - score);
                                     for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(acc[r][g][j], decay, vv4[j]);
@@ -1575,6 +1589,7 @@ def _cascade_shared_q8_kernel(borrowed: bool = False):
                                     for (uint j = 0; j < N; ++j) acc[r][g][j] = fma(weight, vv4[j], acc[r][g][j]);
                                     mass[r][g] += weight;
                                 }
+                                #endif
                             }
                         }
                     } else {
@@ -2089,6 +2104,7 @@ class PageCursor:
         )
         self.parts = min(32, self.max_pos // (PAGE * 4) + 1)
         self.cascade_groups = cascade_groups or []
+        self.cascade_q8_2x4 = bool(self.cascade_groups) and os.environ.get("DEEPINFER_CASCADE_Q8_2X4") == "1"
         self.adaptive_split = adaptive_split
         self.allow_split_64 = allow_split_64
         self.chip = chip
@@ -2269,7 +2285,12 @@ class PageCursor:
             shared_pages = grp["shared_pages"]
             shared_len = grp["shared_len"]
             has_tail = grp["has_tail"]
-            row_tile, qgroup, simds = _choose_cascade_config(n_g, repeats, dim)
+            use_q8_2x4 = self.cascade_q8_2x4 and is_q8 and n_g >= 2 and (heads, n_kv, dim) == (32, 4, 128)
+            if use_q8_2x4:
+                # Same eight accumulators and four SIMD groups as 4x2, including masked odd rows.
+                row_tile, qgroup, simds = 2, 4, 4
+            else:
+                row_tile, qgroup, simds = _choose_cascade_config(n_g, repeats, dim)
             if row_tile < 2 or shared_len <= 0:
                 continue
             covered.update(g_rows)
@@ -2288,8 +2309,11 @@ class PageCursor:
                 ("PAGE_SIZE", PAGE), ("PARTS", parts),
                 ("ROW_TILE", row_tile), ("QGROUP", qgroup), ("SIMDS", simds),
             ]
-            kernel_fn = _cascade_shared_q8_kernel if is_q8 else _cascade_shared_bf16_kernel
-            p_out, p_lse = kernel_fn(use_borrowed)(
+            if is_q8:
+                kernel = _cascade_shared_q8_kernel(use_borrowed, select_fma=use_q8_2x4)
+            else:
+                kernel = _cascade_shared_bf16_kernel(use_borrowed)
+            p_out, p_lse = kernel(
                 inputs=inputs, template=template,
                 grid=(tg * parts, h_subs, r_blks), threadgroup=(tg, 1, 1),
                 output_shapes=[(n_g, heads, parts, dim), (n_g, heads, parts)],
