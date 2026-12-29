@@ -1,4 +1,4 @@
-"""Untimed M5 Pro checks for #61. Observe real selector calls without changing chip identity."""
+"""Untimed base M5 and M5 Pro dispatch checks. Observe real selector calls without changing chip identity."""
 import json
 import os
 from pathlib import Path
@@ -11,8 +11,6 @@ import numpy as np
 from deepinfer_mac.model import flash_indexer_mlx as ix
 from fp4_index_cutoff import probe
 import m4_radix_split_ab as ab
-
-FLAG = "DEEPINFER_M5_PRO_RADIX_SPLIT"
 
 
 def observe(fn, enabled):
@@ -36,7 +34,8 @@ def observe(fn, enabled):
         active = None
         return ids
 
-    with patch.dict(os.environ, {FLAG: str(int(enabled))}), \
+    chip = ab.CHIPS[mx.device_info()["device_name"]]
+    with patch.dict(os.environ, {f"DEEPINFER_{chip}_RADIX_SPLIT": str(int(enabled))}), \
             patch.object(ix, "radix_topk_sorted", note_scores), \
             patch.object(ix, "_packed_radix_topk", note_packed):
         result = fn()
@@ -100,8 +99,9 @@ def check_visibility(path):
 
 
 if __name__ == "__main__":
-    if mx.default_device() != mx.gpu or mx.device_info()["device_name"] != "Apple M5 Pro":
-        raise SystemExit("Requires M5 Pro Metal")
+    device = mx.device_info()["device_name"]
+    if mx.default_device() != mx.gpu or device not in ("Apple M5", "Apple M5 Pro"):
+        raise SystemExit("Requires M5 or M5 Pro Metal")
     if any(k.startswith("DEEPINFER_") for k in os.environ):
         raise SystemExit("Unset DEEPINFER_* overrides")
     mx.set_cache_limit(96 << 20)

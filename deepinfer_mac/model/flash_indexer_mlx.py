@@ -590,14 +590,18 @@ def _packed_radix_enabled(rows: int, keys: int) -> bool:
     m4 = os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
     m4_pro = rows <= 8 and os.environ.get("DEEPINFER_M4_PRO_SHORT_RADIX") == "1"
     m2 = os.environ.get("DEEPINFER_M2_MAX_RADIX_SPLIT") == "1"
-    # PR #59 exercised only long slabs up to 16 queries on M5 Pro. Keep
-    # score generation independent: changing the dot order can change the 512th winner.
+    # Keep both M5 opt-ins independent of scoring: changing the dot
+    # order can change the 512th winner. Base M5 was tested on long slabs.
+    m5 = rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M5_RADIX_SPLIT") == "1"
     m5_pro = rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1"
-    if not (m4 or m4_pro or m2 or m5_pro) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
+    if not (m4 or m4_pro or m2 or m5 or m5_pro):
+        return False
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
         return False
     chip = mx.device_info().get("device_name")
     return ((m4 and chip == "Apple M4") or (m4_pro and chip == "Apple M4 Pro")
-            or (m2 and chip == "Apple M2 Max") or (m5_pro and chip == "Apple M5 Pro"))
+            or (m2 and chip == "Apple M2 Max") or (m5 and chip == "Apple M5")
+            or (m5_pro and chip == "Apple M5 Pro"))
 
 
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
