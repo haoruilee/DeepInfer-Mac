@@ -88,8 +88,9 @@ def main():
     if args.pairs < 0 or args.pairs % 2:
         parser.error("use an even number of pairs or zero")
     if (not ix._on_m5_gpu() or mx.device_info()["device_name"] != "Apple M5"
-            or mx.__version__ != "0.33.0" or not mx.metal.is_nax_available()):
-        parser.error("requires base M5, MLX 0.33.0 and NAX")
+            or not ix._m5_split_k_backend()
+            or (mx.__version__ == "0.32.4" and not ix._m5_split_k_order().item())):
+        parser.error("requires base M5 and thin NAX GEMM on MLX 0.32.4 or 0.33.0")
     if any(key.startswith("DEEPINFER_") for key in os.environ):
         parser.error("unset DEEPINFER_* overrides")
     mx.set_cache_limit(96 << 20)

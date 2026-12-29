@@ -60,12 +60,22 @@ def test_two_row_gate(clean, monkeypatch):
             off.setattr(obj, name, value)
             assert run()[0] == "stock"
 
+    # The lockfile version has no Python is_nax_available().
+    monkeypatch.setattr(mx, "__version__", "0.32.4")
+    monkeypatch.delattr(mx.metal, "is_nax_available")
+    assert run()[0] == "stock"
+    info["architecture"] = "applegpu_g16g"
+    assert run()[0] == "stock"
+    info["architecture"] = "applegpu_g17g"
+    assert run()[0] == "split"
+
 
 @pytest.fixture
 def base_m5(clean, monkeypatch):
     if (not ix._on_m5_gpu() or mx.device_info()["device_name"] != "Apple M5"
-            or mx.__version__ != "0.33.0" or not mx.metal.is_nax_available()):
-        pytest.skip("requires base M5 with NAX on MLX 0.33.0")
+            or not ix._m5_split_k_backend()
+            or (mx.__version__ == "0.32.4" and not ix._m5_split_k_order().item())):
+        pytest.skip("requires base M5 with thin NAX GEMM on MLX 0.32.4 or 0.33.0")
     monkeypatch.setenv(FLAG, "1")
 
 
@@ -114,6 +124,28 @@ def test_cutoff(base_m5, width, slot, b, c, quant):
     ids = compare(q, w, k, mx.array([slot, width], mx.int32), split=width >= 131072)
     assert ids[0, -1].item() == 511
     assert ids[1, -1].item() in (511, slot)
+
+
+def test_locked_mlx_checks_reduction_once(base_m5, monkeypatch):
+    # A K=128 reduction keeps both epsilons. Its cutoff can differ from split-K.
+    monkeypatch.setattr(mx, "__version__", "0.32.4")
+    calls = []
+
+    def wrong_order(q, w, k):
+        calls.append((q.shape, w.shape, k.shape))
+        return mx.full((2, k.shape[0]), 2.0 ** -26, mx.bfloat16)
+
+    monkeypatch.setattr(ix, "_dense_slc_scores", wrong_order)
+    q = mx.ones((2, 32, 128), mx.bfloat16)
+    w = mx.ones((2, 32), mx.bfloat16)
+    k = mx.ones((ix.SLC_KEY_TILE, 128), mx.bfloat16)
+    ix._m5_split_k_order.cache_clear()
+    try:
+        assert not ix._m5_two_row_layout(q, w, k)
+        assert not ix._m5_two_row_layout(q, w, k)
+        assert calls == [(q.shape, w.shape, k.shape)]
+    finally:
+        ix._m5_split_k_order.cache_clear()
 
 
 def test_irregular_views(base_m5):

@@ -1,9 +1,14 @@
 """Summarize the adjacent raw JSONL. Only Python's standard library is required."""
+import argparse
 import json
 from pathlib import Path
 from statistics import median
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--locked", action="store_true", help="summarize the MLX 0.32.4 run from uv.lock")
 root = Path(__file__).parent
+if parser.parse_args().locked:
+    root = root / "mlx-0.32.4"
 
 
 def rows(name):

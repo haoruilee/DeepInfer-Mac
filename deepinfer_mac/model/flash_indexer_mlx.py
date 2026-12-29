@@ -2832,7 +2832,7 @@ def _m5_dense_kernel(split_k: bool = False):
         tensor<device bfloat, Keys, tensor_inline> b(
             const_cast<device bfloat*>(keys + first * 128), Keys(count));
         #if TWO_ROW_SPLIT_K
-        // Match MLX 0.33's thin NAX GEMM: two nonempty K=64 partitions.
+        // Match MLX's thin NAX GEMM: two nonempty K=64 partitions.
         // A single K=128 matmul can flip the last winner even after FP4.
         auto q0 = a.slice<64, 32>(0, 0);
         auto q1 = a.slice<64, 32>(64, 0);
@@ -3548,11 +3548,37 @@ def _m5_layout_kernel():
     )
 
 
+def _m5_split_k_backend() -> bool:
+    if mx.__version__ == "0.32.4":
+        return mx.device_info().get("architecture") == "applegpu_g17g"
+    return mx.__version__ == "0.33.0" and mx.metal.is_nax_available()
+
+
+@lru_cache(maxsize=1)
+def _m5_split_k_order() -> mx.array:
+    """The locked MLX lacks a Python NAX query. Check its actual two-row reduction once."""
+    q = mx.ones((2, 32, 128), mx.bfloat16)
+    w = mx.zeros((2, 32), mx.bfloat16)
+    w[:, 0] = 1
+    k = mx.zeros((SLC_KEY_TILE, 128), mx.bfloat16)
+    # Across K=64 the small term rounds away in the second partial sum.
+    # Within K=64 the cancellation is exact and the second partial survives.
+    eps = 2.0 ** -26
+    k[:2, 0] = 1
+    k[0, 64], k[0, 96] = -1, eps
+    k[1, 32], k[1, 64] = -1, eps
+    ref = _dense_slc_scores(q, w, k)
+    return mx.array_equal(ref[0, :2], mx.array([0, eps], mx.bfloat16))
+
+
 def _m5_two_row_layout(q: mx.array, w: mx.array, keys: mx.array) -> bool:
-    return _m5_layout_kernel()(
+    ok = _m5_layout_kernel()(
         inputs=[q, w, keys], grid=(1, 1, 1), threadgroup=(1, 1, 1),
         output_shapes=[(1,)], output_dtypes=[mx.bool_],
-    )[0].item()
+    )[0]
+    if mx.__version__ == "0.32.4":
+        ok = ok & _m5_split_k_order()  # Share the layout check's host sync.
+    return ok.item()
 
 
 def _m5_two_row_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
@@ -4004,7 +4030,7 @@ def _short_query_exact_topk(
             scorer, mode = _m2_max_short_dense_scores, "short_m2_max_packed_q"
         elif (
             use_m5 and chip == "Apple M5" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto"
-            and mx.__version__ == "0.33.0" and mx.metal.is_nax_available()
+            and _m5_split_k_backend()
         ):
             if _m5_two_row_layout(q, w, index_k):
                 scorer, mode = _m5_two_row_scores, "short_m5_two_row"
