@@ -2005,6 +2005,19 @@ def logaddexp_merge_lse(
     return merged.astype(out_dtype)
 
 
+def _shared_page_count(first: list[int], other: list[int], start: int, limit: int) -> int:
+    """Compare equal runs in C and only scan the first mismatching chunk in Python."""
+    # Bound temporary slices for long contexts that diverge just after the bucket key.
+    while start < limit:
+        if first[start] != other[start]:
+            return start
+        stop = min(start + 128, limit)
+        if first[start:stop] != other[start:stop]:
+            return next(i for i in range(start, stop) if first[i] != other[i])
+        start = stop
+    return limit
+
+
 def find_cascade_groups(blocks_per_row: list[list[int]], positions: np.ndarray, *, min_shared_pages: int = 4) -> list[dict]:
     """Group active rows that share an identical complete-page physical prefix.
 
@@ -2015,47 +2028,35 @@ def find_cascade_groups(blocks_per_row: list[list[int]], positions: np.ndarray, 
     n_rows = len(blocks_per_row)
     if n_rows < 2 or min_shared_pages <= 0:
         return []
-    complete_counts = [(int(positions[r]) + 1) // PAGE for r in range(n_rows)]
-    remaining = set(range(n_rows))
+    lengths = [int(positions[r]) + 1 for r in range(n_rows)]
+    complete_counts = [length // PAGE for length in lengths]
+    buckets: dict[tuple[int, ...], list[int]] = {}
+    for row, count in enumerate(complete_counts):
+        if count >= min_shared_pages:
+            key = tuple(blocks_per_row[row][:min_shared_pages])
+            buckets.setdefault(key, []).append(row)
+
+    # Buckets are disjoint: taking one never changes another's score. A stable
+    # sort keeps the first-row tie break of repeated greedy selection.
     groups = []
-    while len(remaining) >= 2:
-        best_key = None
-        best_rows = None
-        best_score = 0
-        rem_list = sorted(remaining)
-        buckets: dict[tuple[int, ...], list[int]] = {}
-        for r in rem_list:
-            if complete_counts[r] >= min_shared_pages:
-                key = tuple(blocks_per_row[r][:min_shared_pages])
-                buckets.setdefault(key, []).append(r)
-        for members in buckets.values():
-            if len(members) < 2:
-                continue
-            max_common = min(complete_counts[r] for r in members)
-            common = min_shared_pages
-            while common < max_common:
-                pid = blocks_per_row[members[0]][common]
-                if all(blocks_per_row[r][common] == pid for r in members):
-                    common += 1
-                else:
-                    break
-            score = common * (len(members) - 1)
-            if score > best_score:
-                best_score = score
-                best_rows = members
-                best_key = tuple(blocks_per_row[members[0]][:common])
-        if best_rows is None:
-            break
-        common = len(best_key)
-        has_tail = [((int(positions[r]) + 1) > common * PAGE) for r in best_rows]
+    for members in buckets.values():
+        if len(members) < 2:
+            continue
+        first = blocks_per_row[members[0]]
+        common = min(complete_counts[r] for r in members)
+        for row in members[1:]:
+            common = _shared_page_count(first, blocks_per_row[row], min_shared_pages, common)
+            if common == min_shared_pages:
+                break
+        shared = first[:common]
         groups.append({
-            "rows": best_rows,
-            "shared_pages": list(best_key),
+            "rows": members,
+            "shared_pages": shared,
             "shared_len": common,
-            "has_tail": has_tail,
-            "has_borrowed": any(pid < 0 for pid in best_key),
+            "has_tail": [lengths[r] > common * PAGE for r in members],
+            "has_borrowed": any(pid < 0 for pid in shared),
         })
-        remaining.difference_update(best_rows)
+    groups.sort(key=lambda group: group["shared_len"] * (len(group["rows"]) - 1), reverse=True)
     return groups
 
 
