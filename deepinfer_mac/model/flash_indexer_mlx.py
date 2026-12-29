@@ -590,14 +590,17 @@ def _packed_radix_enabled(rows: int, keys: int) -> bool:
     m4 = os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
     m4_pro = rows <= 8 and os.environ.get("DEEPINFER_M4_PRO_SHORT_RADIX") == "1"
     m2 = os.environ.get("DEEPINFER_M2_MAX_RADIX_SPLIT") == "1"
-    # PR #59 exercised only long slabs up to 16 queries on M5 Pro. Keep
-    # score generation independent: changing the dot order can change the 512th winner.
-    m5_pro = rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1"
+    # Short queries trim to the actual visible width. A 32K-token prefix can
+    # start at 16K keys on Layer 2. Keep the scorer and wider-batch gate intact.
+    m5_pro = (rows <= 16 and keys >= (16384 if rows <= 8 else 131072)
+              and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1")
     if not (m4 or m4_pro or m2 or m5_pro) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
         return False
     chip = mx.device_info().get("device_name")
-    return ((m4 and chip == "Apple M4") or (m4_pro and chip == "Apple M4 Pro")
-            or (m2 and chip == "Apple M2 Max") or (m5_pro and chip == "Apple M5 Pro"))
+    if chip == "Apple M5 Pro":
+        return m5_pro
+    return keys >= 32768 and ((m4 and chip == "Apple M4") or (m4_pro and chip == "Apple M4 Pro")
+                              or (m2 and chip == "Apple M2 Max"))
 
 
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
@@ -611,7 +614,7 @@ def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: 
     bands = os.environ.get("DEEPINFER_RADIX_BANDS") == "1"
     if (
         not (scan4 or bands) and 1 <= R <= 32 and k_eff == 512
-        and (32768 if R <= 8 else 131072) <= T <= 262272
+        and (16384 if R <= 8 else 131072) <= T <= 262272
         and scores_bf16.dtype == mx.bfloat16
         and _packed_radix_enabled(R, T)
     ):

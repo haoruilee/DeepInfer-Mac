@@ -48,7 +48,8 @@ def compare(a, b):
     rows, width = scores.shape
     assert scores.dtype == a["scores"].dtype == mx.bfloat16
     assert a["calls"] == 0
-    assert b["calls"] == int(1 <= rows <= 16 and 131072 <= width <= 262272)
+    min_width = 16384 if rows <= 8 else 131072
+    assert b["calls"] == int(1 <= rows <= 16 and min_width <= width <= 262272)
     assert mx.array_equal(scores.view(mx.uint16), a["scores"].view(mx.uint16)).item()
     assert mx.array_equal(ids, a["ids"]).item()
     return dict(width=width, packed=b["calls"], equal_bf16=scores.size, equal_ids=ids.size)
@@ -86,7 +87,7 @@ def check_visibility(path):
     with np.load(path, allow_pickle=False) as data:
         q, w = [mx.array(data[key][-2:]).view(mx.bfloat16) for key in ("q", "w")]
         keys = mx.array(data["keys"]).view(mx.bfloat16)
-    for limit in (131071, 131072, 131073):
+    for limit in (16383, 16384, 16385, 24576, 24577, 32767, 32768, 65537, 131071, 131072, 131073):
         def run():
             return ix._short_query_exact_topk(q, w, mx.array([511, limit], mx.int32), keys, 512)
 

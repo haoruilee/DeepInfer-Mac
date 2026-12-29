@@ -35,7 +35,8 @@ def test_m5_pro_dispatch(m5_pro, monkeypatch):
     monkeypatch.setenv("DEEPINFER_M5_PRO_RADIX_SPLIT", "1")
     run(1, 131072)
     run(16, 262272)
-    run(1, 131071)
+    run(1, 16383)
+    run(9, 131071)
     run(17, 131072)
     run(16, 262273)
     run(9, 131072, k=511)
@@ -70,3 +71,44 @@ def test_m5_pro_keeps_local_scorer_at_cutoff(m5_pro, monkeypatch):
     assert profile["dense_mode"] == ["short_query_fast"]
     assert mx.array_equal(got, expected).item()
     assert got[1, -1].item() == -1
+
+
+@pytest.mark.parametrize("n", [16384, 16385, 24576, 24577, 32767, 32768, 65537, 131071])
+def test_short_packed_m5_pro(m5_pro, monkeypatch, n):
+    # The packer changes from two to three to four partitions. Keep tied
+    # scores on either side of the seam and a better key at the last column.
+    scores = mx.zeros((8, n), mx.bfloat16)
+    scores[:, -1] = 2
+    parts = (n + 8191) // 8192
+    seam = (n + parts - 1) // parts
+    scores[:, :509] = 1
+    scores[:, seam - 1:seam + 2] = 0.5
+    visible = mx.array([n, n - 1, 511, 512, 0, 12345, n - 2, n], mx.int32)
+    expected = ix.radix_topk_sorted(scores, visible, 512, 517)
+    calls = []
+    packed = ix._packed_radix_topk
+
+    def record(s, v, k):
+        calls.append(s.shape)
+        return packed(s, v, k)
+
+    monkeypatch.setattr(ix, "_packed_radix_topk", record)
+    assert not ix._packed_radix_enabled(8, n)
+    monkeypatch.setenv("DEEPINFER_M5_PRO_RADIX_SPLIT", "1")
+    got = ix.radix_topk_sorted(scores, visible, 512, 517)
+    assert calls == [(8, n)]
+    assert mx.array_equal(got, expected).item()
+    assert got[0, 511].item() == n - 1
+    assert got[0, 509:511].tolist() == [seam - 1, seam]
+    assert got[1, 511].item() == seam + 1
+    assert got[2, 511].item() == -1
+    assert got[4, 0].item() == -1
+    assert not ix._packed_radix_enabled(9, n)
+    for flag in ("DEEPINFER_RADIX_SCAN4", "DEEPINFER_RADIX_BANDS"):
+        monkeypatch.setenv(flag, "1")
+        assert mx.array_equal(ix.radix_topk_sorted(scores, visible, 512, 517), expected).item()
+        monkeypatch.delenv(flag)
+    assert calls == [(8, n)]
+    m5_pro["device_name"] = "Apple M4"
+    monkeypatch.setenv("DEEPINFER_M4_RADIX_SPLIT", "1")
+    assert ix._packed_radix_enabled(8, n) == (n >= 32768)
