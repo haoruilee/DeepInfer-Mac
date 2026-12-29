@@ -10,7 +10,7 @@ from deepinfer_mac.model import flash_indexer_mlx as ix
 def m5_pro(monkeypatch):
     if not mx.metal.is_available() or mx.default_device() != mx.gpu:
         pytest.skip("Metal required")
-    for flag in ("M4_RADIX_SPLIT", "M2_MAX_RADIX_SPLIT", "M5_PRO_RADIX_SPLIT",
+    for flag in ("M4_RADIX_SPLIT", "M2_MAX_RADIX_SPLIT", "M5_RADIX_SPLIT", "M5_PRO_RADIX_SPLIT",
                  "RADIX_BANDS", "RADIX_SCAN4", "M5_DENSE"):
         monkeypatch.delenv("DEEPINFER_" + flag, raising=False)
     info = {"device_name": "Apple M5 Pro"}

@@ -1,0 +1,60 @@
+{"part": "select", "capture": "m4-layer2-262144.npz", "rows": 1, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 131200, "equal_ids": 512}
+{"part": "indexer", "capture": "m4-layer2-262144.npz", "rows": 1, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 131200, "equal_ids": 512}
+{"part": "select", "capture": "m4-layer2-262144.npz", "rows": 2, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
+{"part": "indexer", "capture": "m4-layer2-262144.npz", "rows": 2, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
+{"part": "select", "capture": "m4-layer2-262144.npz", "rows": 4, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 524800, "equal_ids": 2048}
+{"part": "indexer", "capture": "m4-layer2-262144.npz", "rows": 4, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 524800, "equal_ids": 2048}
+{"part": "select", "capture": "m4-layer2-262144.npz", "rows": 8, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 1049600, "equal_ids": 4096}
+{"part": "indexer", "capture": "m4-layer2-262144.npz", "rows": 8, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 1049600, "equal_ids": 4096}
+{"part": "select", "capture": "m4-layer2-262144.npz", "rows": 9, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 1180800, "equal_ids": 4608}
+{"part": "indexer", "capture": "m4-layer2-262144.npz", "rows": 9, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 1180800, "equal_ids": 4608}
+{"part": "select", "capture": "m4-layer2-262144.npz", "rows": 16, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 2099200, "equal_ids": 8192}
+{"part": "indexer", "capture": "m4-layer2-262144.npz", "rows": 16, "keys": 131200, "mlx": "0.33.0", "device": "Apple M5", "width": 131200, "packed": 1, "equal_bf16": 2099200, "equal_ids": 8192}
+{"part": "select", "capture": "m4-layer2-393216.npz", "rows": 1, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 196736, "equal_ids": 512}
+{"part": "indexer", "capture": "m4-layer2-393216.npz", "rows": 1, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 196736, "equal_ids": 512}
+{"part": "select", "capture": "m4-layer2-393216.npz", "rows": 2, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 393472, "equal_ids": 1024}
+{"part": "indexer", "capture": "m4-layer2-393216.npz", "rows": 2, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 393472, "equal_ids": 1024}
+{"part": "select", "capture": "m4-layer2-393216.npz", "rows": 4, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 786944, "equal_ids": 2048}
+{"part": "indexer", "capture": "m4-layer2-393216.npz", "rows": 4, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 786944, "equal_ids": 2048}
+{"part": "select", "capture": "m4-layer2-393216.npz", "rows": 8, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 1573888, "equal_ids": 4096}
+{"part": "indexer", "capture": "m4-layer2-393216.npz", "rows": 8, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 1573888, "equal_ids": 4096}
+{"part": "select", "capture": "m4-layer2-393216.npz", "rows": 9, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 1770624, "equal_ids": 4608}
+{"part": "indexer", "capture": "m4-layer2-393216.npz", "rows": 9, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 1770624, "equal_ids": 4608}
+{"part": "select", "capture": "m4-layer2-393216.npz", "rows": 16, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 3147776, "equal_ids": 8192}
+{"part": "indexer", "capture": "m4-layer2-393216.npz", "rows": 16, "keys": 196736, "mlx": "0.33.0", "device": "Apple M5", "width": 196736, "packed": 1, "equal_bf16": 3147776, "equal_ids": 8192}
+{"part": "select", "capture": "m4-layer2-524288.npz", "rows": 1, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 262272, "equal_ids": 512}
+{"part": "indexer", "capture": "m4-layer2-524288.npz", "rows": 1, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 262272, "equal_ids": 512}
+{"part": "select", "capture": "m4-layer2-524288.npz", "rows": 2, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 524544, "equal_ids": 1024}
+{"part": "indexer", "capture": "m4-layer2-524288.npz", "rows": 2, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 524544, "equal_ids": 1024}
+{"part": "select", "capture": "m4-layer2-524288.npz", "rows": 4, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 1049088, "equal_ids": 2048}
+{"part": "indexer", "capture": "m4-layer2-524288.npz", "rows": 4, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 1049088, "equal_ids": 2048}
+{"part": "select", "capture": "m4-layer2-524288.npz", "rows": 8, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 2098176, "equal_ids": 4096}
+{"part": "indexer", "capture": "m4-layer2-524288.npz", "rows": 8, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 2098176, "equal_ids": 4096}
+{"part": "select", "capture": "m4-layer2-524288.npz", "rows": 9, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 2360448, "equal_ids": 4608}
+{"part": "indexer", "capture": "m4-layer2-524288.npz", "rows": 9, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 2360448, "equal_ids": 4608}
+{"part": "select", "capture": "m4-layer2-524288.npz", "rows": 16, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 4196352, "equal_ids": 8192}
+{"part": "indexer", "capture": "m4-layer2-524288.npz", "rows": 16, "keys": 262272, "mlx": "0.33.0", "device": "Apple M5", "width": 262272, "packed": 1, "equal_bf16": 4196352, "equal_ids": 8192}
+{"part": "select", "capture": "m4-layer2-393216-coherent16.npz", "rows": 16, "keys": 196693, "mlx": "0.33.0", "device": "Apple M5", "width": 196693, "packed": 1, "equal_bf16": 3147088, "equal_ids": 8192}
+{"part": "indexer", "capture": "m4-layer2-393216-coherent16.npz", "rows": 16, "keys": 196693, "mlx": "0.33.0", "device": "Apple M5", "width": 196693, "packed": 1, "equal_bf16": 3147088, "equal_ids": 8192}
+{"part": "visibility", "rows": 2, "keys": 131200, "limits": [511, 131071], "width": 131071, "packed": 0, "equal_bf16": 262142, "equal_ids": 1024}
+{"part": "visibility", "rows": 2, "keys": 131200, "limits": [511, 131072], "width": 131072, "packed": 1, "equal_bf16": 262144, "equal_ids": 1024}
+{"part": "visibility", "rows": 2, "keys": 131200, "limits": [511, 131073], "width": 131073, "packed": 1, "equal_bf16": 262146, "equal_ids": 1024}
+{"part": "fp4", "rows": 1, "slot": 65536, "scorer": "stock", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 65536, "width": 65537, "packed": 0, "equal_bf16": 65537, "equal_ids": 512}
+{"part": "fp4", "rows": 1, "slot": 65536, "scorer": "block", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 65536, "width": 65537, "packed": 0, "equal_bf16": 65537, "equal_ids": 512}
+{"part": "fp4", "rows": 1, "slot": 65536, "scorer": "tiled_tail", "at_511": 7.450580596923828e-09, "at_slot": 0.0, "last_id": 511, "width": 65537, "packed": 0, "equal_bf16": 65537, "equal_ids": 512}
+{"part": "fp4", "rows": 1, "slot": 65536, "scorer": "packed_q", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 65536, "width": 65537, "packed": 0, "equal_bf16": 65537, "equal_ids": 512}
+{"part": "fp4", "rows": 2, "slot": 65536, "scorer": "stock", "at_511": 7.450580596923828e-09, "at_slot": 0.0, "last_id": 511, "width": 65537, "packed": 0, "equal_bf16": 131074, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 65536, "scorer": "block", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 65536, "width": 65537, "packed": 0, "equal_bf16": 131074, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 65536, "scorer": "packed_q", "at_511": 7.450580596923828e-09, "at_slot": 0.0, "last_id": 511, "width": 65537, "packed": 0, "equal_bf16": 131074, "equal_ids": 1024}
+{"part": "fp4", "rows": 16, "slot": 16384, "scorer": "stock", "at_511": 7.450580596923828e-09, "at_slot": 0.0, "last_id": 511, "width": 16385, "packed": 0, "equal_bf16": 262160, "equal_ids": 8192}
+{"part": "fp4", "rows": 16, "slot": 16384, "scorer": "block", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 16384, "width": 16385, "packed": 0, "equal_bf16": 262160, "equal_ids": 8192}
+{"part": "fp4", "rows": 16, "slot": 16384, "scorer": "packed_q", "at_511": 7.450580596923828e-09, "at_slot": 0.0, "last_id": 511, "width": 16385, "packed": 0, "equal_bf16": 262160, "equal_ids": 8192}
+{"part": "fp4", "rows": 2, "slot": 131072, "scorer": "stock", "at_511": 7.450580596923828e-09, "at_slot": 0.0, "last_id": 511, "width": 131073, "packed": 1, "equal_bf16": 262146, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131072, "scorer": "block", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 131072, "width": 131073, "packed": 1, "equal_bf16": 262146, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131072, "scorer": "packed_q", "at_511": 7.450580596923828e-09, "at_slot": 0.0, "last_id": 511, "width": 131073, "packed": 1, "equal_bf16": 262146, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131071, "scorer": "stock", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 131071, "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131071, "scorer": "block", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 131071, "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131071, "scorer": "packed_q", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 131071, "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131199, "scorer": "stock", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 131199, "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131199, "scorer": "block", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 131199, "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
+{"part": "fp4", "rows": 2, "slot": 131199, "scorer": "packed_q", "at_511": 7.450580596923828e-09, "at_slot": 1.4901161193847656e-08, "last_id": 131199, "width": 131200, "packed": 1, "equal_bf16": 262400, "equal_ids": 1024}
