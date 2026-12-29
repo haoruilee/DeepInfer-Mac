@@ -36,12 +36,20 @@ def test_yarn_prefill_and_ragged_decode_share_the_frequency_table():
     # Check a strided multi-token block against precise trig of the FP32
     # phases; the same position must rotate identically in prefill and decode.
     block = mx.broadcast_to(text, (3, 2, 1, 128)).transpose(0, 2, 1, 3)
-    actual = yarn._rotate(block, mx.array(positions, mx.int32))
     inverse = np.array(yarn.rope_inverse)
-    source = np.array(block * yarn.rope_amplitude)
     phase = (np.array(positions, dtype=np.float32)[:, None, None]
              + np.arange(2, dtype=np.float32)[None, :, None]) * inverse[None, None, :]
     sine, cosine = np.sin(phase.astype(np.float64))[:, None], np.cos(phase.astype(np.float64))[:, None]
-    a, b = np.split(source, 2, axis=-1)
-    expected = np.concatenate((a * cosine - b * sine, b * cosine + a * sine), axis=-1)
-    np.testing.assert_allclose(np.array(actual), expected, atol=2e-5, rtol=0)
+    # The amplitude is applied in the input dtype before the FP32 rotation.
+    # Allow half an ulp at 1 for the final low-precision store.
+    for dtype, rtol in ((mx.float32, 0), (mx.float16, 2**-11), (mx.bfloat16, 2**-8)):
+        x = block.astype(dtype)
+        actual = yarn._rotate(x, mx.array(positions, mx.int32))
+        assert actual.dtype == dtype
+        source = np.array((x * yarn.rope_amplitude).astype(mx.float32))
+        a, b = np.split(source, 2, axis=-1)
+        expected = np.concatenate((a * cosine - b * sine, b * cosine + a * sine), axis=-1)
+        np.testing.assert_allclose(np.array(actual.astype(mx.float32)), expected, atol=2e-5, rtol=rtol)
+        for row, position in enumerate(positions):
+            one = yarn._rotate(x[row:row+1], position)
+            assert mx.array_equal(one, actual[row:row+1]).item()

@@ -262,8 +262,8 @@ def _yarn_rope_kernel():
             float a = float(x[base + pair * x_strides[3]]);
             float b = float(x[base + (pair + half_dim) * x_strides[3]]);
             size_t dest = size_t(row) * x_shape[3] + pair;
-            rotated[dest] = a * cosine - b * sine;
-            rotated[dest + half_dim] = b * cosine + a * sine;
+            rotated[dest] = OUT(a * cosine - b * sine);
+            rotated[dest + half_dim] = OUT(b * cosine + a * sine);
         """, header="#pragma clang fp contract(off)\n")
 
 
@@ -388,6 +388,7 @@ class QwenGQA:
         pairs = x.size // 2
         return _yarn_rope_kernel()(
             inputs=[x, self.rope_inverse, offsets],
+            template=[("OUT", x.dtype)],
             grid=(pairs, 1, 1), threadgroup=(min(256, pairs), 1, 1),
             output_shapes=[x.shape], output_dtypes=[x.dtype])[0]
 
