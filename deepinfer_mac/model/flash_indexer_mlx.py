@@ -4672,7 +4672,10 @@ def _dense_slab(
         and dense_mode == "auto" and prescreen_mode == "0" and not high_pressure
         and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
         and not uses_candidates and (not is_candidate_source or (cand_topk_blocks, cand_block_size) == (2048, 8))
-        and topk == 512 and 16 <= R <= SLAB_QUERIES and SLC_KEY_TILE <= T_s <= 262272
+        and topk == 512 and 9 <= R <= SLAB_QUERIES and SLC_KEY_TILE <= T_s <= 262272
+        # Bridge the gap above short decode only on long contexts. Short slabs
+        # can spend more time in the MLX remainder than the fused scorer.
+        and (R >= 16 or T_s >= 8 * SLC_KEY_TILE)
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and k_slab.shape[1:] == (128,)
         and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
         and mx.metal.is_available() and mx.default_device() == mx.gpu

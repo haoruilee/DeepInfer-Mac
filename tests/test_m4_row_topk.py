@@ -10,6 +10,7 @@ from deepinfer_mac.model import flash_indexer_mlx as ix
 
 
 @pytest.mark.parametrize("rows,n,waits", [
+    (9, 131072, 0), (12, 131199, 0), (15, 131201, 0),
     (16, 16384, 0), (17, 16385, 0), (18, 16415, 0), (256, 16512, 0),
     (256, 32800, 6), (255, 32917, 6),
 ])
@@ -43,7 +44,7 @@ def test_row_queue_parity(rows, n, waits, source):
     assert prof.get("host_syncs", 0) == waits
 
 
-@pytest.mark.parametrize("rows,n", [(16, 16385), (16, 131073), (65, 131073)])
+@pytest.mark.parametrize("rows,n", [(9, 131073), (12, 131073), (16, 16385), (16, 131073), (65, 131073)])
 def test_row_queue_tiled_tail_rounding(rows, n):
     if not mx.metal.is_available() or mx.default_device() != mx.gpu:
         pytest.skip("Metal GPU required")
@@ -102,7 +103,10 @@ def test_row_queue_dispatch(monkeypatch):
     for n in (16383, 262273):
         assert route(n=n) == "tiled"
     assert route(rows=17, n=16385) == route(rows=255) == "m4_row_topk"
-    assert route(uses=True) == route(rows=15) == route(k=511) == route(dtype=mx.float16) == "tiled"
+    for rows in range(9, 16):
+        assert route(rows, 131071) == route(rows, 262273) == "tiled"
+        assert route(rows, 131072) == route(rows, 262272, source=True) == "m4_row_topk"
+    assert route(uses=True) == route(rows=8) == route(k=511) == route(dtype=mx.float16) == "tiled"
     assert route(source=True, blocks=512) == route(source=True, size=16) == "tiled"
     device["device_name"] = "Apple M4 Pro"
     assert route() == "tiled"
