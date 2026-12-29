@@ -476,6 +476,30 @@ def test_group_eviction_preserves_order_and_protection_tiers(big_store):
     assert slab.pins[0] == slab.pins[1] == set(slots)
 
 
+@pytest.mark.parametrize("anchored", [False, True])
+def test_shield_fallback_with_overlapping_protections(big_store, anchored):
+    s, data, lay = big_store
+    s.POLICY = "cycle"
+    s.USE_RESERVE = s.LOOP_CUT = True
+    slab = s.slabs["L00"]
+    for i in range(0, 96, 16):
+        _check(s, data, lay, "L00", range(i, i + 16))
+    # 0 and 1 are shielded, 4 is also reserved. Only 2 and 3 are ordinary
+    # victims. Anchoring 0 moves it behind 1 when demand exhausts the spares.
+    s.reserve("L00", range(4, 64))
+    s.set_wave_shield({"L00": [0, 1, 4]})
+    if anchored:
+        s.update_anchors("L00", [0])
+    before = dict(slab.lru)
+    s.prefetch("L00", [96, 97, 98, 99], optional=True)
+    assert [slab.lru["L00", i] for i in (96, 97)] == [before["L00", i] for i in (2, 3)]
+    assert ("L00", 98) not in slab.lru and ("L00", 99) not in slab.lru
+    _, slots = s.get_slots("L00", [96, 97, 98, 99])
+    expected = (2, 3, 1, 0) if anchored else (2, 3, 0, 1)
+    assert slots == [before["L00", e] for e in expected]
+    assert slab.lru["L00", 4] == before["L00", 4]
+
+
 def test_prefetch_lifecycle_upgrade_and_dedup(big_store, monkeypatch):
     """#04: track forecast->queued->done->first_use->evict, upgrade optional inflight future
     on confirmed demand without issuing a second read, and count deduplicated requests."""
