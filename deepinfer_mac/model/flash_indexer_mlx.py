@@ -905,23 +905,45 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=4)
-def _dense32_kernel(single: bool, packed_q: bool):
-    """PR #26 (wangruiping): share a 32-key tile. M2 Max can prepack the query fragments."""
+@lru_cache(maxsize=1)
+def _pack_mma_fragments():
+    """Store the two values owned by each lane, without assuming a lane-to-coordinate map."""
+    return mx.fast.metal_kernel(
+        name="flash_pack_mma_fragments", input_names=["x"], output_names=["out"], header=_METAL_HEADER,
+        source="""
+            // Each 32x128 input tile becomes 16 depth steps of four 8x8 fragments.
+            uint tid = thread_position_in_grid.x;
+            uint frag = tid / 32;
+            uint tile = frag / 64, group = frag % 4, depth = (frag / 4) % 16;
+            simdgroup_bfloat8x8 m;
+            simdgroup_load(m, x + (tile * 32 + group * 8) * 128 + depth * 8,
+                           128, ulong2(0, 0), TRANSPOSE);
+            out[2 * tid] = float(m.thread_elements()[0]);
+            out[2 * tid + 1] = float(m.thread_elements()[1]);
+        """,
+    )
+
+
+@lru_cache(maxsize=5)
+def _dense32_kernel(single: bool, packed_q: bool, fragments: bool = False):
+    """PR #26 (wangruiping): share a 32-key tile. M2 Max packs Q, M1 Pro packs Q and K in lane order."""
     name = "flash_m4_short_dense32" if single else "flash_m4_max_dense32"
     if packed_q:
         name = "flash_m2_max_short_packed_q" if single else "flash_m2_max_packed_q"
+    if fragments:
+        name = "flash_m1_pro_fragments"
     return mx.fast.metal_kernel(
         name=name,
         input_names=["q", "w", "k", "visible"], output_names=["out"],
-        header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n#define PACKED_Q {int(packed_q)}\n",
+        header=(_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n"
+                f"#define PACKED_Q {int(packed_q)}\n#define FRAGMENTS {int(fragments)}\n"),
         source="""
             uint row = thread_position_in_grid.x / 32;
             uint sg = thread_position_in_threadgroup.x / 32;
             uint lane = thread_position_in_threadgroup.x % 32;
             uint col = threadgroup_position_in_grid.y * 32;
             const device auto* qr = q + (size_t)row * 32 * 128;
-            const device bfloat* kt = k + (size_t)col * 128;
+            const device auto* kt = k + (size_t)col * 128;
             threadgroup float dots[QUERY_GROUPS][32 * 32];
             simdgroup_float8x8 acc[4][4];
             #pragma clang loop unroll(full)
@@ -931,13 +953,26 @@ def _dense32_kernel(single: bool, packed_q: bool):
             }
             #pragma clang loop unroll_count(2)
             for (int d = 0; d < 128; d += 8) {
+                #if FRAGMENTS
+                uint offset = (d / 8) * 4 * 32 + lane;
+                simdgroup_float8x8 b[4];
+                #pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j)
+                    reinterpret_cast<thread float2&>(b[j].thread_elements()) =
+                        reinterpret_cast<const device float2*>(kt)[offset + j * 32];
+                #else
                 simdgroup_bfloat8x8 b[4];
                 #pragma clang loop unroll(full)
                 for (int j = 0; j < 4; ++j)
                     simdgroup_load(b[j], kt + j * 8 * 128 + d, 128, ulong2(0, 0), true);
+                #endif
                 #pragma clang loop unroll(full)
                 for (int h = 0; h < 4; ++h) {
-                    #if PACKED_Q
+                    #if FRAGMENTS
+                    simdgroup_float8x8 a;
+                    reinterpret_cast<thread float2&>(a.thread_elements()) =
+                        reinterpret_cast<const device float2*>(qr)[offset + h * 32];
+                    #elif PACKED_Q
                     simdgroup_float8x8 a;
                     simdgroup_load(a, qr + (d / 8 * 4 + h) * 64, 8);
                     #else
@@ -958,7 +993,7 @@ def _dense32_kernel(single: bool, packed_q: bool):
             simdgroup_barrier(mem_flags::mem_threadgroup);
             // Match the two BF16 roundings and head order of the block scorer.
             float total = 0.0f;
-            #if PACKED_Q
+            #if PACKED_Q || FRAGMENTS
             #pragma clang loop unroll(full)
             #endif
             for (int h = 0; h < 32; ++h) {
@@ -988,6 +1023,26 @@ def _dense32_scores(
         grid=(rows * 32, n // 32, 1), threadgroup=(32 * groups, 1, 1),
         output_shapes=[(rows, n)], output_dtypes=[mx.bfloat16],
     )[0]
+
+
+def _m1_pro_fragment_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    """Prepack only whole MLX tiles. Even a 32-aligned remainder can round differently."""
+    n = len(keys) // SLC_KEY_TILE * SLC_KEY_TILE
+    assert len(q) == 256 and n > 0
+
+    def pack(x, transpose):
+        return _pack_mma_fragments()(
+            inputs=[x], template=[("TRANSPOSE", transpose)], grid=(x.size // 2, 1, 1),
+            threadgroup=(128, 1, 1), output_shapes=[x.shape], output_dtypes=[mx.float32])[0]
+
+    # Match _dense_slc_scores: radix applies per-row visibility after scoring.
+    scores = _dense32_kernel(False, False, fragments=True)(
+        inputs=[pack(q, False), w.astype(mx.float32), pack(keys[:n], True), mx.full((len(q),), n, mx.int32)],
+        grid=(len(q) * 32, n // 32, 1), threadgroup=(128, 1, 1),
+        output_shapes=[(len(q), n)], output_dtypes=[mx.bfloat16])[0]
+    if n == len(keys):
+        return scores
+    return mx.concatenate([scores, _dense_slc_scores(q, w, keys[n:])], axis=1)
 
 
 def _m4_max_dense_scores(
@@ -4752,6 +4807,20 @@ def _dense_slab(
         scores = _m4_max_dense_scores(q, w, k_slab, vis)
         if profile is not None:
             profile.setdefault("dense_mode", []).append("m4_max_dense32")
+    elif (
+        dense_mode == "auto" and os.environ.get("DEEPINFER_M1_PRO_FRAGMENTS") == "1"
+        and os.environ.get("DEEPINFER_M1_PRO_PAIRS") != "1"
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
+        and prescreen_mode == "0" and not (is_candidate_source or uses_candidates)
+        and topk == 512 and q.shape == (256, 32, 128) and w.shape == q.shape[:2]
+        and SLC_KEY_TILE <= T_s <= 262272 and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M1 Pro"
+    ):
+        scores = _m1_pro_fragment_scores(q, w, k_slab)
+        if profile is not None:
+            profile.setdefault("dense_mode", []).append("m1_pro_fragments")
     else:
         # PR #24: opt-in pair-wise tile evaluation for Apple M1 Pro long dense slabs.
         eval_pairs = (
