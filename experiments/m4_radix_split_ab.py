@@ -92,7 +92,7 @@ if __name__ == "__main__":
     m5_pro = device == "Apple M5 Pro"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=20)
-    parser.add_argument("--rows", type=int, nargs="+", choices=range(1, 17 if m5_pro else 33),
+    parser.add_argument("--rows", type=int, nargs="+", choices=range(1, 33),
                         default=[1, 2, 4, 8, 9, 16] if m5_pro else [1, 8, 9, 16, 32])
     args = parser.parse_args()
     if args.pairs <= 0 or args.pairs % 2:

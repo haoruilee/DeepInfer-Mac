@@ -590,9 +590,9 @@ def _packed_radix_enabled(rows: int, keys: int) -> bool:
     m4 = os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
     m4_pro = rows <= 8 and os.environ.get("DEEPINFER_M4_PRO_SHORT_RADIX") == "1"
     m2 = os.environ.get("DEEPINFER_M2_MAX_RADIX_SPLIT") == "1"
-    # PR #59 exercised only long slabs up to 16 queries on M5 Pro. Keep
-    # score generation independent: changing the dot order can change the 512th winner.
-    m5_pro = rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1"
+    # Keep the stock M5 Pro scorer: changing the dot order can change the
+    # 512th winner. Rows 17–32 use the same eight slices as rows 9–16.
+    m5_pro = rows <= 32 and keys >= 131072 and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1"
     if not (m4 or m4_pro or m2 or m5_pro) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
         return False
     chip = mx.device_info().get("device_name")

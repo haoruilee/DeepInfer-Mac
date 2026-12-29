@@ -10,7 +10,7 @@ from deepinfer_mac.model import flash_indexer_mlx as ix
 def m5_pro(monkeypatch):
     if not mx.metal.is_available() or mx.default_device() != mx.gpu:
         pytest.skip("Metal required")
-    for flag in ("M4_RADIX_SPLIT", "M2_MAX_RADIX_SPLIT", "M5_PRO_RADIX_SPLIT",
+    for flag in ("M4_RADIX_SPLIT", "M4_PRO_SHORT_RADIX", "M2_MAX_RADIX_SPLIT", "M5_PRO_RADIX_SPLIT",
                  "RADIX_BANDS", "RADIX_SCAN4", "M5_DENSE"):
         monkeypatch.delenv("DEEPINFER_" + flag, raising=False)
     info = {"device_name": "Apple M5 Pro"}
@@ -32,24 +32,48 @@ def test_m5_pro_dispatch(m5_pro, monkeypatch):
 
     monkeypatch.setattr(ix, "_packed_radix_topk", record)
     run(1, 131072)
+    run(32, 131072)
     monkeypatch.setenv("DEEPINFER_M5_PRO_RADIX_SPLIT", "1")
     run(1, 131072)
     run(16, 262272)
     run(1, 131071)
     run(17, 131072)
+    run(32, 262272)
+    run(33, 131072)
+    run(32, 131071)
     run(16, 262273)
     run(9, 131072, k=511)
     for flag in ("DEEPINFER_RADIX_SCAN4", "DEEPINFER_RADIX_BANDS"):
         monkeypatch.setenv(flag, "1")
         run(16, 131072)
+        run(32, 131072)
         monkeypatch.delenv(flag)
     for chip in ("Apple M5", "Apple M5 Max", "Apple M4", "Apple M2 Max"):
         m5_pro["device_name"] = chip
         run(9, 131072)
-    assert calls == [(1, 131072), (16, 262272)]
+        run(17, 131072)
+    assert calls == [(1, 131072), (16, 262272), (17, 131072), (32, 262272)]
     m5_pro["device_name"] = "Apple M5 Pro"
     monkeypatch.setattr(mx, "default_device", lambda: mx.cpu)
     assert not ix._packed_radix_enabled(9, 131072)
+
+
+def test_m5_pro_wide_batch_ties_and_partial_slice(m5_pro, monkeypatch):
+    # A tie for the last spot crosses two slices. Only the last row can
+    # see the stronger score at the end of the short eighth slice.
+    rows, n = 32, 131073
+    width = (n + 7) // 8
+    scores = mx.zeros((rows, n), mx.bfloat16)
+    scores[:, :511] = 2
+    scores[:, width - 1:width + 1] = 1
+    scores[:, -1] = 3
+    vis = mx.array([0, 511] + [n - 1] * (rows - 3) + [n], mx.int32)
+    expected = ix.radix_topk_sorted(scores, vis, 512, pad_to=513)
+    monkeypatch.setenv("DEEPINFER_M5_PRO_RADIX_SPLIT", "1")
+    got = ix.radix_topk_sorted(scores, vis, 512, pad_to=513)
+    assert mx.array_equal(got, expected).item()
+    assert got[:, 511].tolist() == [-1, -1] + [width - 1] * (rows - 3) + [n - 1]
+    assert got[:, 512].tolist() == [-1] * rows
 
 
 def test_m5_pro_keeps_local_scorer_at_cutoff(m5_pro, monkeypatch):

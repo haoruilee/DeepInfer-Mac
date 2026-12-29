@@ -1,4 +1,5 @@
-"""Untimed M5 Pro checks for #61. Observe real selector calls without changing chip identity."""
+"""Untimed M5 Pro checks for #61 or the extended row range (--wide)."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,7 @@ def compare(a, b):
     rows, width = scores.shape
     assert scores.dtype == a["scores"].dtype == mx.bfloat16
     assert a["calls"] == 0
-    assert b["calls"] == int(1 <= rows <= 16 and 131072 <= width <= 262272)
+    assert b["calls"] == int(1 <= rows <= 32 and 131072 <= width <= 262272)
     assert mx.array_equal(scores.view(mx.uint16), a["scores"].view(mx.uint16)).item()
     assert mx.array_equal(ids, a["ids"]).item()
     return dict(width=width, packed=b["calls"], equal_bf16=scores.size, equal_ids=ids.size)
@@ -58,6 +59,8 @@ def check_capture(fn, truth, pairs, **meta):
     # Reuse the upstream loader and indexer invocation, replacing just its timing loop.
     stock, (a,) = observe(fn, False)
     split, (b,) = observe(fn, True)
+    # An internal seed selection would not measure the requested Top-512 batch.
+    assert b["scores"].shape[0] == meta["rows"] and b["ids"].shape == (meta["rows"], 512)
     np.testing.assert_array_equal(np.asarray(stock), truth)
     np.testing.assert_array_equal(np.asarray(split), truth)
     print(json.dumps(dict(**meta, **compare(a, b))), flush=True)
@@ -100,6 +103,9 @@ def check_visibility(path):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wide", action="store_true", help="check 17–32 rows and the 33-row fallback")
+    wide = parser.parse_args().wide
     if mx.default_device() != mx.gpu or mx.device_info()["device_name"] != "Apple M5 Pro":
         raise SystemExit("Requires M5 Pro Metal")
     if any(k.startswith("DEEPINFER_") for k in os.environ):
@@ -108,10 +114,15 @@ if __name__ == "__main__":
     with TemporaryDirectory() as tmp, patch.object(ab, "measure", check_capture):
         ab.unpack(ab.DEFAULT, Path(tmp))
         for prefix in (262144, 393216, 524288):
-            for rows in (1, 2, 4, 8, 9, 16):
+            for rows in (range(17, 34) if wide else (1, 2, 4, 8, 9, 16)):
                 ab.replay(Path(tmp) / f"m4-layer2-{prefix}.npz", rows, 1)
-        ab.replay(Path(tmp) / "m4-layer2-393216-coherent16.npz", 16, 1, trim=True)
-        check_visibility(Path(tmp) / "m4-layer2-262144.npz")
-    for case in [(1, 65537, 65536), (2, 65537, 65536), (16, 16385, 16384),
-                 (2, 131073, 131072), (2, 131200, 131071), (2, 131200, 131199)]:
+        if not wide:
+            ab.replay(Path(tmp) / "m4-layer2-393216-coherent16.npz", 16, 1, trim=True)
+            check_visibility(Path(tmp) / "m4-layer2-262144.npz")
+    # The packed-Q control in probe() requires multiples of four above eight rows.
+    cases = [(20, 131073, 131072), (32, 131200, 131071)] if wide else [
+        (1, 65537, 65536), (2, 65537, 65536), (16, 16385, 16384),
+        (2, 131073, 131072), (2, 131200, 131071), (2, 131200, 131199),
+    ]
+    for case in cases:
         check_cutoff(*case)
