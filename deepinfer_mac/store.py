@@ -574,22 +574,27 @@ class ExpertStore:
                     yield slab.free.pop()
                 continue
             if self._needed or self._anchors or self._shield:
-                spare = [c for c in candidates if c[0] not in self._needed
-                         and c[0] not in self._anchors.get(c[0][0], ())
-                         and c[0] not in self._shield]
+                needed, shield = self._needed, self._shield
+                anchors = self._anchors.get
+                # Hot anchors can cover most of a slab. Reject them before
+                # probing the typically much smaller reservation and shield sets.
+                if self._anchors:
+                    spare = [c for c in candidates if c[0] not in anchors(c[0][0], ())
+                             and c[0] not in needed and c[0] not in shield]
+                else:
+                    spare = [c for c in candidates if c[0] not in needed and c[0] not in shield]
                 if optional:
                     # Optional prefetches must never evict needed, anchored, or shielded entries.
                     if not spare:
                         return
                     candidates = spare
                 else:
-                    if len(spare) < limit and self._shield:
-                        shielded = [c for c in candidates if c[0] not in self._needed
-                                    and c[0] not in self._anchors.get(c[0][0], ())
-                                    and c[0] in self._shield]
+                    if len(spare) < limit and shield:
+                        shielded = [c for c in candidates if c[0] in shield
+                                    and c[0] not in needed and c[0] not in anchors(c[0][0], ())]
                         spare = spare + shielded
-                    if not spare and self._needed:
-                        spare = [c for c in candidates if c[0] not in self._needed]
+                    if not spare and needed:
+                        spare = [c for c in candidates if c[0] not in needed]
                     candidates = spare or candidates
             if not candidates:
                 raise MemoryError("expert cache too small for one layer's experts; raise --cache-gb")
