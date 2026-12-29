@@ -313,6 +313,31 @@ def test_08_find_cascade_groups_boundaries():
     assert g["has_borrowed"] is False
 
 
+def test_08_group_scores_are_stable_and_ignore_incomplete_pages():
+    # A and B score 8 via different row counts. C scores 9 and must come first.
+    a, b, c = list(range(8)), [-2, -3, -4, -5], list(range(20, 29))
+    blocks = [a, b, c, b + [40], a + [41], b + [42], c + [43], a[:4]]
+    # The last row lacks a fourth complete page, even though its physical IDs match.
+    lengths = [8 * PAGE, 4 * PAGE, 9 * PAGE, 5 * PAGE, 8 * PAGE + 1,
+               4 * PAGE + 2, 10 * PAGE, 4 * PAGE - 1]
+    groups = find_cascade_groups(blocks, np.array(lengths) - 1)
+    assert groups == [
+        dict(rows=[2, 6], shared_pages=c, shared_len=9, has_tail=[False, True], has_borrowed=False),
+        dict(rows=[0, 4], shared_pages=a, shared_len=8, has_tail=[False, True], has_borrowed=False),
+        dict(rows=[1, 3, 5], shared_pages=b, shared_len=4, has_tail=[False, True, True], has_borrowed=True),
+    ]
+
+
+@pytest.mark.parametrize("split", [4, 5, 131, 132, 133, 259, 260, 261])
+def test_08_late_member_shortens_shared_run(split):
+    base = list(range(300))
+    third = base.copy()
+    third[split] = -99
+    groups = find_cascade_groups([base, base.copy(), third], np.full(3, 300 * PAGE - 1))
+    assert groups == [dict(rows=[0, 1, 2], shared_pages=base[:split], shared_len=split,
+                           has_tail=[True] * 3, has_borrowed=False)]
+
+
 @pytest.mark.parametrize("kv_bits", [8, 16])
 @pytest.mark.parametrize("dim,heads,hkv", [(32, 8, 2), (64, 8, 2), (128, 32, 4)])
 @pytest.mark.parametrize("n_rows", [2, 4, 5])
