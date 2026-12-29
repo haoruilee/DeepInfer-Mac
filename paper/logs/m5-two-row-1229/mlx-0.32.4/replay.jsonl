@@ -1,0 +1,4 @@
+{"capture": "m4-layer2-262144.npz", "rows": 256, "scores": 33570944, "ordered_ids_per_mode": 131072, "exact": true}
+{"capture": "m4-layer2-393216.npz", "rows": 256, "scores": 50348160, "ordered_ids_per_mode": 131072, "exact": true}
+{"capture": "m4-layer2-524288.npz", "rows": 256, "scores": 67125376, "ordered_ids_per_mode": 131072, "exact": true}
+{"capture": "m4-layer2-393216-coherent16.npz", "rows": 16, "scores": 3146170, "ordered_ids_per_mode": 8192, "exact": true}

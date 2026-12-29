@@ -2810,8 +2810,8 @@ def _on_m5_gpu() -> bool:
             and mx.device_info().get("device_name", "").startswith("Apple M5"))
 
 
-@lru_cache(maxsize=1)
-def _m5_dense_kernel():
+@lru_cache(maxsize=2)
+def _m5_dense_kernel(split_k: bool = False):
     """PR #16 (darkfulqy): fuse a 32-head by 32-key product and weighted reduction on M5 MPP."""
     header = """
         #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
@@ -2831,11 +2831,32 @@ def _m5_dense_kernel():
             const_cast<device bfloat*>(q + row * 32 * 128), Queries());
         tensor<device bfloat, Keys, tensor_inline> b(
             const_cast<device bfloat*>(keys + first * 128), Keys(count));
+        #if TWO_ROW_SPLIT_K
+        // Match MLX's thin NAX GEMM: two nonempty K=64 partitions.
+        // A single K=128 matmul can flip the last winner even after FP4.
+        auto q0 = a.slice<64, 32>(0, 0);
+        auto q1 = a.slice<64, 32>(64, 0);
+        auto k0 = b.slice<64, 32>(0, 0);
+        auto k1 = b.slice<64, 32>(64, 0);
+        constexpr auto desc = matmul2d_descriptor(
+            32, 32, 64, false, true, true, matmul2d_descriptor::mode::multiply_accumulate);
+        matmul2d<desc, execution_simdgroup> op;
+        auto acc = op.get_destination_cooperative_tensor<decltype(q0), decltype(k0), float>();
+        auto high = op.get_destination_cooperative_tensor<decltype(q1), decltype(k1), float>();
+        for (ushort i = 0; i < acc.get_capacity(); ++i) {
+            acc[i] = 0.0f;
+            high[i] = 0.0f;
+        }
+        op.run(q0, k0, acc);
+        op.run(q1, k1, high);
+        for (ushort i = 0; i < acc.get_capacity(); ++i) acc[i] += high[i];
+        #else
         constexpr auto desc = matmul2d_descriptor(
             32, 32, 128, false, true, false, matmul2d_descriptor::mode::multiply);
         matmul2d<desc, execution_simdgroup> op;
         auto acc = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
         op.run(a, b, acc);
+        #endif
 
         threadgroup float dots[32 * 32];
         using Tile = extents<int, 32, 32>;
@@ -2854,8 +2875,9 @@ def _m5_dense_kernel():
         }
     """
     return mx.fast.metal_kernel(
-        name="flash_m5_dense", input_names=["q", "w", "keys"], output_names=["out"],
-        header=header, source=source,
+        name="flash_m5_split_k" if split_k else "flash_m5_dense",
+        input_names=["q", "w", "keys"], output_names=["out"],
+        header=header + f"\n#define TWO_ROW_SPLIT_K {int(split_k)}\n", source=source,
     )
 
 
@@ -3499,14 +3521,75 @@ def flash_indexer_enabled() -> bool:
     return os.environ.get("DEEPINFER_FLASH_INDEXER", "1") != "0"
 
 
-def _mpp_dense_scores(q: mx.array, w: mx.array, k_slab: mx.array) -> mx.array:
+def _mpp_dense_scores(q: mx.array, w: mx.array, k_slab: mx.array, *, split_k: bool = False) -> mx.array:
     """Shared MPP scorer from PR #16. Callers gate the GPU and input shape."""
     T_s = k_slab.shape[0]
-    return _m5_dense_kernel()(
+    if split_k and T_s % 32:
+        raise ValueError("Split-K requires full 32-key tiles")
+    return _m5_dense_kernel(split_k)(
         inputs=[q, w, k_slab],
         grid=(((T_s + 31) // 32) * 32, q.shape[0], 1), threadgroup=(32, 1, 1),
         output_shapes=[(q.shape[0], T_s)], output_dtypes=[mx.bfloat16],
     )[0]
+
+
+@lru_cache(maxsize=1)
+def _m5_layout_kernel():
+    # Inspect the actual views. Copying a strided key matrix first could
+    # change the matmul variant used by the reference.
+    return mx.fast.metal_kernel(
+        name="m5_two_row_layout", input_names=["q", "w", "keys"], output_names=["ok"],
+        ensure_row_contiguous=False, source="""
+            ok[0] = q_strides[2] == 1 && q_strides[1] == 128 && q_strides[0] == 4096
+                && keys_strides[1] == 1 && keys_strides[0] == 128
+                && w_strides[1] == 1 && w_strides[0] == 32
+                && ((reinterpret_cast<ulong>(q) | reinterpret_cast<ulong>(keys)) & 15ul) == 0;
+        """,
+    )
+
+
+def _m5_split_k_backend() -> bool:
+    if mx.__version__ == "0.32.4":
+        return mx.device_info().get("architecture") == "applegpu_g17g"
+    return mx.__version__ == "0.33.0" and mx.metal.is_nax_available()
+
+
+@lru_cache(maxsize=1)
+def _m5_split_k_order() -> mx.array:
+    """The locked MLX lacks a Python NAX query. Check its actual two-row reduction once."""
+    q = mx.ones((2, 32, 128), mx.bfloat16)
+    w = mx.zeros((2, 32), mx.bfloat16)
+    w[:, 0] = 1
+    k = mx.zeros((SLC_KEY_TILE, 128), mx.bfloat16)
+    # Across K=64 the small term rounds away in the second partial sum.
+    # Within K=64 the cancellation is exact and the second partial survives.
+    eps = 2.0 ** -26
+    k[:2, 0] = 1
+    k[0, 64], k[0, 96] = -1, eps
+    k[1, 32], k[1, 64] = -1, eps
+    ref = _dense_slc_scores(q, w, k)
+    return mx.array_equal(ref[0, :2], mx.array([0, eps], mx.bfloat16))
+
+
+def _m5_two_row_layout(q: mx.array, w: mx.array, keys: mx.array) -> bool:
+    ok = _m5_layout_kernel()(
+        inputs=[q, w, keys], grid=(1, 1, 1), threadgroup=(1, 1, 1),
+        output_shapes=[(1,)], output_dtypes=[mx.bool_],
+    )[0]
+    if mx.__version__ == "0.32.4":
+        ok = ok & _m5_split_k_order()  # Share the layout check's host sync.
+    return ok.item()
+
+
+def _m5_two_row_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    """Only fuse full reference slabs. Even a one-key tail keeps MLX's own reduction."""
+    end = len(keys) // SLC_KEY_TILE * SLC_KEY_TILE
+    if end == 0:
+        return _dense_slc_scores(q, w, keys)
+    scores = _mpp_dense_scores(q, w, keys[:end], split_k=True)
+    if end == len(keys):
+        return scores
+    return mx.concatenate([scores, _dense_slc_scores(q, w, keys[end:])], axis=1)
 
 
 def _m6_use_tiles(rows: int, keys: int) -> bool:
@@ -3930,9 +4013,11 @@ def _short_query_exact_topk(
         return idx
     use_m4 = os.environ.get("DEEPINFER_M4_SHORT_DENSE") == "1" and 2 <= R <= 8
     use_m2 = os.environ.get("DEEPINFER_M2_MAX_SHORT_DENSE") == "1" and 1 <= R <= 8
+    use_m5 = (R == 2 and 131072 <= t_eff <= 262272
+              and os.environ.get("DEEPINFER_M5_TWO_ROW") == "1")
     scorer, mode = _dense_slc_scores, "short_query_fast"
     if (
-        (use_m4 or use_m2) and cand_mask_slice is None and topk == 512
+        (use_m4 or use_m2 or use_m5) and cand_mask_slice is None and topk == 512
         and 4 * SLC_KEY_TILE <= t_eff <= 262272
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and index_k.shape[1:] == (128,)
         and q.dtype == w.dtype == index_k.dtype == mx.bfloat16
@@ -3943,6 +4028,14 @@ def _short_query_exact_topk(
             scorer, mode = _m4_short_dense_scores, "short_m4_dense32"
         elif use_m2 and chip == "Apple M2 Max" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
             scorer, mode = _m2_max_short_dense_scores, "short_m2_max_packed_q"
+        elif (
+            use_m5 and chip == "Apple M5" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto"
+            and _m5_split_k_backend()
+        ):
+            if _m5_two_row_layout(q, w, index_k):
+                scorer, mode = _m5_two_row_scores, "short_m5_two_row"
+            if profile is not None:
+                profile["host_syncs"] = profile.get("host_syncs", 0) + 1
     scores = scorer(q, w, index_k[:t_eff])
     if cand_mask_slice is not None:
         scores = _masked_scores(scores, cand_mask_slice[:, :t_eff])
