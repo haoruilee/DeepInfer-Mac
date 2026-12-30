@@ -1232,6 +1232,19 @@ class Block:
         fn, sc, base = self.hc[f"{kind}_fn"], self.hc[f"{kind}_scale"], self.hc[f"{kind}_base"]
         eps = mx.array(a.norm_eps, dtype=mx.float32)
         m5 = _m5_hc_projection()
+        if (
+            m5 and decode and prompt_lengths is None and 64 <= len(x) < _HC_TILE_THRESHOLD
+            and x.shape[1:] == (4, 5120) and fn.shape == (24, 20480)
+            and x.dtype == mx.bfloat16 and fn.dtype == mx.float32
+            and os.environ.get("DEEPINFER_M5_MHC") == "1"
+        ):
+            # Check only resident weights. Inspecting x would force the lazy decode graph.
+            # MLX selects a different single-vector reduction for transposed weight views.
+            if not memoryview(fn).c_contiguous:
+                xf = x.reshape(len(x), -1).astype(mx.float32)
+                dots = mx.concatenate([xf[i:i + 1] @ fn.T for i in range(len(x))])
+                return _hc_finish(xf, dots, sc, base, eps)
+            return ops.hc_decode_m5(x, fn, sc, base, eps)
         if m5 and prompt_lengths is not None:
             assert sum(prompt_lengths) == len(x)
             groups = _hc_prompt_groups(tuple(prompt_lengths), fn.shape[1])

@@ -164,6 +164,110 @@ def _hc_split_sinkhorn(mixes: mx.array, scale: mx.array, base: mx.array, hc: int
     return pre, post, comb
 
 
+# These reductions deliberately follow MLX's FP32 single-token paths for
+# [4, 5120] residuals on M5 Pro. They are not general matrix multiplications.
+@lru_cache(maxsize=1)
+def _m5_hc_project_kernel():
+    return mx.fast.metal_kernel(
+        name="hc_decode_project_8x4",
+        input_names=["x", "weights"], output_names=["proj"],
+        source="""
+            constexpr uint width = 5120;  // 4 x 5120 features in groups of four
+            uint tid = thread_index_in_threadgroup;
+            uint group = simdgroup_index_in_threadgroup;
+            uint lane = thread_index_in_simdgroup;
+            uint first = threadgroup_position_in_grid.x * 8;
+            uint col = threadgroup_position_in_grid.y * 4;
+            uint rows = x_shape[0];
+            threadgroup float partial[8][32];
+            float acc[8][4] = {};
+
+            // Eight independent tokens share the weights. Keep four consecutive
+            // products per lane and the same stride as a 256-thread GEMV.
+            for (uint i = tid; i < width; i += 256) {
+                float4 w[4];
+                #pragma clang loop unroll(full)
+                for (uint j = 0; j < 4; ++j)
+                    for (uint k = 0; k < 4; ++k)
+                        w[j][k] = weights[4 * ((col + j) * width + i) + k];
+                #pragma clang loop unroll(full)
+                for (uint row = 0; row < 8; ++row) {
+                    // Pad only the reads. Every thread must reach the barrier.
+                    uint idx = min(first + row, rows - 1);
+                    float4 v;
+                    for (uint k = 0; k < 4; ++k) v[k] = float(x[4 * (idx * width + i) + k]);
+                    #pragma clang loop unroll(full)
+                    for (uint j = 0; j < 4; ++j)
+                        for (uint k = 0; k < 4; ++k)
+                            acc[row][j] = fma(w[j][k], v[k], acc[row][j]);
+                }
+            }
+
+            // The order of the reductions matters as much as the products.
+            #pragma clang loop unroll(full)
+            for (uint k = 0; k < 32; ++k) {
+                float a = acc[k / 4][k % 4];
+                for (ushort step = 16; step; step >>= 1)
+                    a += simd_shuffle_down(a, step);
+                if (!lane) partial[group][k] = a;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < 32 && first + tid / 4 < rows) {
+                float a = partial[0][tid];
+                for (uint g = 1; g < 8; ++g) a += partial[g][tid];
+                proj[(first + tid / 4) * 24 + col + tid % 4] = a;
+            }
+        """,
+    )
+
+
+@lru_cache(maxsize=1)
+def _m5_hc_squares_kernel():
+    return mx.fast.metal_kernel(
+        name="hc_decode_sum_squares",
+        input_names=["x"], output_names=["sq"],
+        header="#pragma clang fp contract(off)\n",
+        source="""
+            // Match the four-at-a-time FP32 row sum without materializing
+            // the expanded activations or their squares in device memory.
+            uint tid = thread_index_in_threadgroup;
+            uint row = threadgroup_position_in_grid.y;
+            threadgroup float partial[32];
+            float a = 0;
+            for (uint i = tid; i < 5120; i += 1024) {
+                float4 v;
+                for (uint k = 0; k < 4; ++k) v[k] = float(x[4 * (row * 5120 + i) + k]);
+                a += v.x * v.x;
+                a += v.y * v.y;
+                a += v.z * v.z;
+                a += v.w * v.w;
+            }
+            a = simd_sum(a);
+            if (!thread_index_in_simdgroup) partial[simdgroup_index_in_threadgroup] = a;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < 32) {
+                float sum = simd_sum(partial[tid]);
+                if (!tid) sq[row] = sum;
+            }
+        """,
+    )
+
+
+@mx.compile
+def hc_decode_m5(x, fn, scale, base, eps):
+    rows = x.shape[0]
+    proj = _m5_hc_project_kernel()(
+        inputs=[x, fn], grid=(((rows + 7) // 8) * 256, 6, 1), threadgroup=(256, 1, 1),
+        output_shapes=[(rows, 24)], output_dtypes=[mx.float32],
+    )[0]
+    sq = _m5_hc_squares_kernel()(
+        inputs=[x], grid=(1024, rows, 1), threadgroup=(1024, 1, 1),
+        output_shapes=[(rows, 1)], output_dtypes=[mx.float32],
+    )[0]
+    rs = mx.rsqrt(sq * (1.0 / 20480) + eps)
+    return _hc_split_sinkhorn(proj * rs, scale, base, 4, 20, 1e-6)
+
+
 @lru_cache(maxsize=1)
 def _hc_post_kernel():
     return mx.fast.metal_kernel(
