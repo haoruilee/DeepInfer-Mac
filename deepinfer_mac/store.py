@@ -123,6 +123,7 @@ class ExpertStore:
         self.pack_gate_up = pack_gate_up
         self._needed: set = set()  # reserved by the running/next layer, not yet used (see reserve)
         self._anchors: dict[str, set[tuple[str, int]]] = {}  # per-layer loop-cut hot anchors
+        self._anchor_keys: set[tuple[str, int]] = set()
         self._shield: set[tuple[str, int]] = set()  # Shadow-Cohort next-wave eviction shield
         self.remote_client = None
         self._own_remote = False
@@ -574,9 +575,14 @@ class ExpertStore:
                     yield slab.free.pop()
                 continue
             if self._needed or self._anchors or self._shield:
-                spare = [c for c in candidates if c[0] not in self._needed
-                         and c[0] not in self._anchors.get(c[0][0], ())
-                         and c[0] not in self._shield]
+                needed, shield = self._needed, self._shield
+                if self._anchors:
+                    anchors = self._anchor_keys
+                    spare = [c for c in candidates if c[0] not in anchors
+                             and c[0] not in needed and c[0] not in shield]
+                else:
+                    anchors = ()
+                    spare = [c for c in candidates if c[0] not in needed and c[0] not in shield]
                 if optional:
                     # Optional prefetches must never evict needed, anchored, or shielded entries.
                     if not spare:
@@ -585,7 +591,7 @@ class ExpertStore:
                 else:
                     if len(spare) < limit and self._shield:
                         shielded = [c for c in candidates if c[0] not in self._needed
-                                    and c[0] not in self._anchors.get(c[0][0], ())
+                                    and c[0] not in anchors
                                     and c[0] in self._shield]
                         spare = spare + shielded
                     if not spare and self._needed:
@@ -967,13 +973,27 @@ class ExpertStore:
         n_lay = max(1, self._layers_per_slab.get(id(slab), 1))
         return max(0, (slab.slots - 5 * slab.request_limit) // n_lay)
 
+    def _replace_anchors_locked(self, key: str, target: set[tuple[str, int]]) -> None:
+        """Keep layer-specific rankings and a single membership index in sync."""
+        previous = self._anchors.get(key)
+        if previous == target:
+            self._anchors[key] = target  # Keep the ranking set's own iteration order.
+            return
+        if not self._anchors:  # Also supports the CPU replay's constructor-free store.
+            self._anchor_keys = set()
+        if previous:
+            # Each pair includes its layer, so layer sets cannot overlap.
+            self._anchor_keys.difference_update(previous)
+        self._anchor_keys.update(target)
+        self._anchors[key] = target
+
     def update_anchors(self, key: str, ids_ranked) -> None:
         """Anchor the top `anchor_cap(key)` hottest experts of `key` against multi-wave sweep eviction."""
         cap = self.anchor_cap(key)
         if cap <= 0:
             return
         with self.lock:
-            self._anchors[key] = {(key, int(e)) for e in ids_ranked[:cap]}
+            self._replace_anchors_locked(key, {(key, int(e)) for e in ids_ranked[:cap]})
 
     def update_anchors_hysteresis(self, key: str, ids_ranked, *, max_delta: int = 1) -> int:
         """Adjust at most `max_delta` anchors per call to prevent thrashing (#23).
@@ -985,7 +1005,7 @@ class ExpertStore:
             target = {(key, int(e)) for e in ids_ranked[:cap]}
             current = set(self._anchors.get(key, ()))
             if not current:
-                self._anchors[key] = target
+                self._replace_anchors_locked(key, target)
                 return len(target)
             add_candidates = [(key, int(e)) for e in ids_ranked[:cap] if (key, int(e)) not in current]
             drop_candidates = list(current - target)
@@ -999,7 +1019,7 @@ class ExpertStore:
                 if new_item not in current:
                     current.add(new_item)
                     swaps += 1
-            self._anchors[key] = current
+            self._replace_anchors_locked(key, current)
             return swaps
 
     def replan_for_keys(self, keys, max_batch: int = 24) -> None:
@@ -1017,6 +1037,7 @@ class ExpertStore:
         with self.lock:
             self._needed.clear()
             self._anchors.clear()
+            self._anchor_keys = set()
             self._shield.clear()
             self._layers_per_slab.clear()
             self.slabs.clear()
@@ -1771,6 +1792,7 @@ class ExpertStore:
             self._prefetch_throttled = False
             self._needed.clear()
             self._anchors.clear()
+            self._anchor_keys = set()
             self._shield.clear()
             if hasattr(self, "_cw_mask"):
                 self._cw_mask.clear()
