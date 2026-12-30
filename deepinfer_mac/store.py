@@ -1375,6 +1375,17 @@ class ExpertStore:
             self._local_backlog_bytes -= len(local_recs) * lay.nbytes
         return remote_recs, local_recs
 
+    def _writer_done_locked(self, k, future, queued_t):
+        if self.inflight.get(k) is not future:
+            return
+        priority = self._inflight_priority.pop(k, None)
+        # A successful forecast is resident. Retire its Future so later
+        # evictions skip it. Preserve failures for retry and demand reads for waiters.
+        if priority == "optional" and not future.cancelled() and future.exception() is None:
+            del self.inflight[k]
+        if k in self._lifecycle:
+            self._mark_lifecycle_done_locked(k, queued_t)
+
     def _submit_one_group(self, key: str, records, *, target: str, priority: str):
         if not records:
             return
@@ -1402,10 +1413,7 @@ class ExpertStore:
                     with self.lock:
                         self._remote_backlog_bytes = max(0, self._remote_backlog_bytes - _nb)
                         self._remote_inflight_count = max(0, self._remote_inflight_count - 1)
-                        if self.inflight.get(_k) is _fut:
-                            self._inflight_priority.pop(_k, None)
-                        if _k in self._lifecycle:
-                            self._mark_lifecycle_done_locked(_k, _qt)
+                        self._writer_done_locked(_k, _fut, _qt)
 
                 future.add_done_callback(_on_remote_done)
             return
@@ -1446,10 +1454,7 @@ class ExpertStore:
                 self._local_backlog_bytes = max(0, self._local_backlog_bytes - _nb)
                 self._local_inflight_count = max(0, self._local_inflight_count - 1)
                 for k in _keys:
-                    if self.inflight.get(k) is _fut:
-                        self._inflight_priority.pop(k, None)
-                    if k in self._lifecycle:
-                        self._mark_lifecycle_done_locked(k, _qt)
+                    self._writer_done_locked(k, _fut, _qt)
 
         future.add_done_callback(_on_done)
 
@@ -1603,6 +1608,16 @@ class ExpertStore:
             self.prefetch(key, ids, optional=True, cold=self.SPEC_COLD)
 
         self.spec_pool.submit(go)
+
+    def needs_resident_touch(self, key: str, ids) -> bool:
+        """Full-layer binding must still account for the first use of completed forecasts."""
+        with self.lock:
+            lru = self.slabs[key].lru
+            for e in ids:
+                k = key, e
+                if k not in lru or k in self.inflight or k in self._prefetched:
+                    return True
+            return False
 
     def resident(self, key: str, e: int) -> bool:
         k = (key, int(e))

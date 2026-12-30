@@ -278,6 +278,79 @@ def test_cold_start_prefetch_cannot_starve_later_demand_batches(tmp_path):
         s.close()
 
 
+def test_finished_optional_group_is_resident_without_retaining_futures(store, monkeypatch):
+    s, data, lay = store
+    monkeypatch.setattr(s, "COALESCE_IO", True)
+    monkeypatch.setattr(s, "IO_SPLIT", 1)
+    monkeypatch.setattr(s, "MAX_COALESCE_RUN", 3)
+    ids = [7, 8, 9]
+    queued = []
+    f = Future()
+
+    def submit(fn, *args):
+        queued.append((fn, args))
+        return f
+
+    with monkeypatch.context() as m:
+        m.setattr(s.pool, "submit", submit)
+        s.prefetch("L00", ids, optional=True)
+    assert len(queued) == 1
+    fn, args = queued[0]
+    f.set_result(fn(*args))
+    for e in ids:
+        assert s.resident("L00", e)
+        assert ("L00", e) not in s.inflight
+        assert s._lifecycle["L00", e]["state"] == "done"
+    assert s.needs_resident_touch("L00", ids)
+    _check(s, data, lay, "L00", ids)
+    assert not s.needs_resident_touch("L00", ids)
+    assert s.stats["io_requests"] == 1
+    assert s.stats["prefetch_hits"] == len(ids)
+    assert s.stats["spec_used_bytes"] == len(ids) * lay.nbytes
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_failed_optional_read_is_retried(store, monkeypatch, cancel):
+    s, data, lay = store
+    monkeypatch.setattr(s, "IO_SPLIT", 1)
+    f = Future()
+    with monkeypatch.context() as m:
+        m.setattr(s.pool, "submit", lambda *args: f)
+        s.prefetch("L00", [3], optional=True)
+        if cancel:
+            assert f.cancel()
+        else:
+            f.set_exception(OSError("injected prefetch failure"))
+        assert not s.resident("L00", 3)
+        assert s.inflight["L00", 3] is f
+    _check(s, data, lay, "L00", [3])
+    assert s.stats["io_requests"] == 2
+
+
+def test_late_callback_cannot_complete_a_replacement(store, monkeypatch):
+    s, _, _ = store
+    k = "L00", 3
+    old, replacement = Future(), Future()
+    callbacks = []
+    # Hold the first callback until the same key has a new writer.
+    with monkeypatch.context() as m:
+        m.setattr(s, "IO_SPLIT", 1)
+        m.setattr(s.pool, "submit", lambda *args: old)
+        m.setattr(old, "add_done_callback", callbacks.append)
+        s.prefetch("L00", [3], optional=True)
+    old.set_result(None)
+    with s.lock:
+        s.inflight[k] = replacement
+        s._inflight_priority[k] = "optional"
+        s._mark_lifecycle_queued_locked(k, priority="optional")
+    callbacks[0](old)
+    assert s.inflight[k] is replacement
+    assert s._inflight_priority[k] == "optional"
+    assert s._lifecycle[k]["state"] == "queued"
+    assert s.stats["lifecycle_done"] == 0
+    replacement.cancel()
+
+
 def test_failed_read_releases_lease_and_can_retry(store, monkeypatch):
     s, data, lay = store
     original = s._read

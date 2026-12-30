@@ -1809,7 +1809,7 @@ class QwenSlabModel:
         table = {}
         for i, layer in self.layers.items():
             ids = range(self.a.n_experts)
-            if any((layer.key, e) not in slab.lru or (layer.key, e) in self.store.inflight for e in ids):
+            if self.store.needs_resident_touch(layer.key, ids):
                 for start in range(0, len(ids), slab.request_limit):
                     self.store.get_slots(layer.key, ids[start:start + slab.request_limit])
             physical = [slab.lru[layer.key, e] for e in ids]
