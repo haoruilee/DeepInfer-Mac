@@ -2383,6 +2383,27 @@ class PageCursor:
         return self._attend_single_rows(q, keys, values, prefix)
 
 
+def _page_uploads(kv, fresh):
+    """Map each KV segment to the fresh arena slots, skipping shared pages."""
+    (p0, b0), (p1, b1) = fresh[0], fresh[-1]
+    # bind visits logical pages in order, then allocates free blocks in increasing
+    # order before extending the arena. Equal spans rule out holes on both sides.
+    if p1 - p0 == b1 - b0 == len(fresh) - 1:
+        offset = (b0 - p0) * PAGE
+        for lo, hi, keys, values in kv.segments():
+            start, stop = max(lo, p0 * PAGE), min(hi, (p1 + 1) * PAGE)
+            if start < stop:
+                yield slice(start - lo, stop - lo), slice(start + offset, stop + offset), keys, values
+        return
+
+    src = np.concatenate([np.arange(p*PAGE, min(kv.length, (p+1)*PAGE)) for p, _ in fresh])
+    dst = np.concatenate([b*PAGE + np.arange(min(PAGE, kv.length-p*PAGE)) for p, b in fresh])
+    for lo, hi, keys, values in kv.segments():
+        begin, end = np.searchsorted(src, [lo, hi])
+        if begin < end:
+            yield mx.array(src[begin:end] - lo, mx.int32), mx.array(dst[begin:end], mx.int32), keys, values
+
+
 class PagedWave:
     """Physical KV arena for one rolling batch (BF16 or packed affine Q8)."""
 
@@ -2586,35 +2607,20 @@ class PagedWave:
 
         self._grow(high)
         for kv, fresh in uploads:
-            src = np.concatenate([np.arange(p*PAGE, min(kv.length, (p+1)*PAGE)) for p, _ in fresh])
-            dst = np.concatenate([b*PAGE + np.arange(min(PAGE, kv.length-p*PAGE)) for p, b in fresh])
-            if self.kv_bits == 8 and isinstance(kv, (QuantizedPrefixKV, PagedQ8PrefixKV)):
-                reads = mx.array(src, mx.int32)
-                writes = mx.array(dst, mx.int32)
+            for reads, writes, keys, values in _page_uploads(kv, fresh):
                 for i in self.layers:
-                    qk_i, qv_i = kv.q8_layer(i)
-                    self.k_cache[i][writes] = qk_i[0].transpose(1, 0, 2)[reads]
-                    self.v_cache[i][writes] = qv_i[0].transpose(1, 0, 2)[reads]
-                continue
-            for lo, hi, keys, values in kv.segments():
-                begin, end = np.searchsorted(src, [lo, hi])
-                if begin == end:
-                    continue
-                reads = mx.array(src[begin:end] - lo, mx.int32)
-                writes = mx.array(dst[begin:end], mx.int32)
-                if self.kv_bits == 8:
-                    sample_val = next(iter(keys.values()), None)
-                    already_q8 = sample_val is not None and sample_val.dtype == mx.uint32
-                    for i in self.layers:
-                        ks = mx.take(keys[i], reads, axis=2)
-                        vs = mx.take(values[i], reads, axis=2)
-                        qk_i, qv_i = (ks, vs) if already_q8 else quantize_pair(ks, vs)
-                        self.k_cache[i][writes] = qk_i[0].transpose(1, 0, 2)
-                        self.v_cache[i][writes] = qv_i[0].transpose(1, 0, 2)
-                else:
-                    for pool, cache in ((self.k_cache, keys), (self.v_cache, values)):
-                        for i in self.layers:
-                            pool[i][writes] = cache[i][0].transpose(1, 0, 2)[reads]
+                    if self.kv_bits == 8 and keys[i].dtype != mx.uint32:
+                        if isinstance(reads, slice):
+                            ks, vs = keys[i][:, :, reads], values[i][:, :, reads]
+                        else:
+                            ks = mx.take(keys[i], reads, axis=2)
+                            vs = mx.take(values[i], reads, axis=2)
+                        qk, qv = quantize_pair(ks, vs)
+                        self.k_cache[i][writes] = qk[0].transpose(1, 0, 2)
+                        self.v_cache[i][writes] = qv[0].transpose(1, 0, 2)
+                    else:
+                        self.k_cache[i][writes] = keys[i][0].transpose(1, 0, 2)[reads]
+                        self.v_cache[i][writes] = values[i][0].transpose(1, 0, 2)[reads]
 
         if self.kv_bits == 8 and borrowed_source is not None:
             if not isinstance(borrowed_source, (QuantizedPrefixKV, PagedQ8PrefixKV)):
