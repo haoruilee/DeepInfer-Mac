@@ -56,6 +56,74 @@ def test_completed_prompt_pages_reuse_tail_and_first_token():
     assert len(cache.lookup(None, [10, 11, 14, 15])) == 1
 
 
+@pytest.mark.parametrize("kind", ["bf16", "q8", "paged_q8"])
+def test_prompt_pages_extend_across_batches_and_restore_every_layer(kind):
+    from deepinfer_mac.paged_attention import PagedQ8PrefixKV, QuantizedPrefixKV
+
+    n = 10 * 64 + 3
+    tokens = list(range(n))
+    x = mx.arange(2 * n * 32).reshape(1, 2, n, 32)
+    x = (x % 257 - 128).astype(mx.bfloat16)
+    kv = qwen.SeqKV(n, {0: x, 2: -x}, {0: -x, 2: x})
+    if kind != "bf16":
+        kv = QuantizedPrefixKV.from_seq_kv(kv, [0, 2], 32)
+    cache = PromptPages()
+    prefix = cache.store("system", tokens[:64], kv, 7)
+    source = kv
+    if kind == "bf16":
+        # The second page spans a shared base and a private suffix.
+        suffix = kv.span(69, n)
+        source = qwen.SeqKV(n, suffix.k, suffix.v, base=kv.prefix(69))
+    if kind == "paged_q8":
+        source = PagedQ8PrefixKV(32)
+        for i in (0, 2):
+            source.append_q8_layer(i, *kv.q8_layer(i))
+        source.commit(n)
+    ids = cache.store("system", tokens, source, 9)
+    if kind == "paged_q8":
+        source.release()
+    assert len(ids) == 10 and ids[:1] == prefix
+    assert cache.lookup_complete("system", tokens[:64])[0] == 7
+    assert cache.lookup_complete(None, tokens) is None
+    first, pages = cache.lookup_complete("system", tokens)
+    restored = cache.restore(pages)
+    assert first == 9 and restored.length == n
+    for field in (("k", "v") if kind == "bf16" else ("qk", "qv")):
+        for i, expected in getattr(kv, field).items():
+            assert mx.array_equal(getattr(restored, field)[i], expected).item()
+
+
+def test_prompt_pages_exact_budget_and_failed_group(monkeypatch):
+    tokens = list(range(23))
+    x = mx.array(tokens).reshape(1, 1, -1, 1)
+    kv = qwen.SeqKV(len(tokens), {0: x}, {0: -x})
+    cache = PromptPages(page_size=2, budget=10 * 16)
+    cache.store(None, tokens[:2], kv, 5)
+    before = list(cache.pages.items()), cache.used, cache.next_id
+    evaluate = mx.eval
+    calls = 0
+
+    def fail_second_group(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected failure")
+        evaluate(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mx, "eval", fail_second_group)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            cache.store(None, tokens, kv, 9)
+    assert (list(cache.pages.items()), cache.used, cache.next_id) == before
+
+    ids = cache.store(None, tokens, kv, 9)
+    assert len(ids) == 10 and cache.used == cache.budget
+    assert cache.lookup_complete(None, tokens) is None
+    assert cache.store(None, tokens[:20], kv, 7) == ids
+    assert cache.lookup_complete(None, tokens[:20])[0] == 7
+    assert cache.lookup_complete(None, tokens[:2])[0] == 5
+
+
 def test_expert_affinity_has_bounded_bypass():
     jobs = [(Chat(messages=[dict(role="user", content=str(n))]), ReplyQueue()) for n in range(3)]
     history = {Backend.family(chat): {i} for i, (chat, _) in enumerate(jobs)}

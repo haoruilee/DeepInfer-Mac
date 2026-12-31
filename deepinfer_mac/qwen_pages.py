@@ -4,6 +4,9 @@ from collections import OrderedDict
 import mlx.core as mx
 
 
+_EVAL_PAGES = 8
+
+
 class PromptPages:
     """Radix tree with one edge per complete token page and leaf-first LRU eviction."""
 
@@ -14,12 +17,12 @@ class PromptPages:
         self.used = 0
         self.next_id = 0
 
-    def path(self, system, tokens, stop):
+    def path(self, system, tokens, stop, pending=None):
         parent = system
         for end in range(self.size, stop + 1, self.size):
             key = (parent, tuple(tokens[end-self.size:end]))
             yield end, key
-            parent = self.pages[key][0]
+            parent = (pending[key] if pending and key in pending else self.pages[key])[0]
 
     def lookup(self, system, tokens):
         pages = []
@@ -63,62 +66,65 @@ class PromptPages:
         if hasattr(page, "qk"):
             page.qk = {i: mx.contiguous(x) for i, x in page.qk.items()}
             page.qv = {i: mx.contiguous(x) for i, x in page.qv.items()}
-            nbytes = sum(x.nbytes for cache in (page.qk, page.qv) for x in cache.values())
-            return page, nbytes
-        if hasattr(page, "q8_layer"):
-            nbytes = sum(x.nbytes for i in getattr(page, "_pages", {}) for x in page.q8_layer(i))
-            return page, nbytes
-        page.k = {i: mx.contiguous(x) for i, x in page.k.items()}
-        page.v = {i: mx.contiguous(x) for i, x in page.v.items()}
-        nbytes = sum(x.nbytes for cache in (page.k, page.v) for x in cache.values())
-        return page, nbytes
-
-    def _insert(self, key, page, nbytes, first=None):
-        if page is not None:
-            if hasattr(page, "qk"):
-                mx.eval(*page.qk.values(), *page.qv.values())
-            elif hasattr(page, "q8_layer"):
-                for i in getattr(page, "_pages", {}):
-                    mx.eval(*page.q8_layer(i))
-            else:
-                mx.eval(*page.k.values(), *page.v.values())
-        self.next_id += 1
-        self.pages[key] = self.next_id, page, nbytes, first
-        self.used += nbytes
+            arrays = (*page.qk.values(), *page.qv.values())
+        elif hasattr(page, "q8_layer"):
+            arrays = tuple(x for i in getattr(page, "_pages", {}) for x in page.q8_layer(i))
+        else:
+            page.k = {i: mx.contiguous(x) for i, x in page.k.items()}
+            page.v = {i: mx.contiguous(x) for i, x in page.v.items()}
+            arrays = (*page.k.values(), *page.v.values())
+        return page, sum(x.nbytes for x in arrays), arrays
 
     def store(self, system, tokens, kv, first=None):
-        # A new path shares every immutable ancestor.
-        keys = []
-        for end, key in self.path(system, tokens, len(tokens)):
+        # Stage IDs locally so children can reference their parents before
+        # publication. Bound the lazy graph without a device wait per page.
+        pending = {}
+        batch = []
+        keys, ids = [], []
+        path_bytes = 0
+        for end, key in self.path(system, tokens, len(tokens), pending):
+            entry = self.pages.get(key)
+            if entry is None:
+                page, nbytes, arrays = self._copy(kv, end - self.size, end)
+                if end // self.size * nbytes > self.budget:
+                    break
+                entry = self.next_id + len(pending) + 1, page, nbytes, None
+                pending[key] = entry
+                batch.append(arrays)
+                if len(batch) == _EVAL_PAGES:
+                    mx.eval(batch)
+                    batch.clear()
             keys.append(key)
-            if key in self.pages:
-                continue
-            start = end - self.size
-            page, nbytes = self._copy(kv, start, end)
-            if end // self.size * nbytes > self.budget:
-                keys.pop()
-                break
-            self._insert(key, page, nbytes)
-        ids = tuple(self.pages[key][0] for key in keys)
-        # A terminal key (fewer than one page of tokens) shares its complete
-        # ancestor pages and retains the final tail and already-computed token.
-        # Charge tails to the same byte budget as ordinary prefix pages.
+            ids.append(entry[0])
+            path_bytes += entry[2]
+        # An exact prompt retains its first token even for an empty tail.
+        # Charge nonempty tails to the same budget as ordinary prefix pages.
         if first is not None and keys and len(keys) == len(tokens) // self.size:
             end = len(keys) * self.size
             key = (ids[-1], tuple(tokens[end:]))
             if key not in self.pages:
-                tail, nbytes = self._copy(kv, end, len(tokens)) if end < len(tokens) else (None, 0)
-                if sum(self.pages[k][2] for k in keys) + nbytes <= self.budget:
-                    self._insert(key, tail, nbytes, first)
-            if key in self.pages:
+                tail, nbytes, arrays = (None, 0, ())
+                if end < len(tokens):
+                    tail, nbytes, arrays = self._copy(kv, end, len(tokens))
+                if path_bytes + nbytes <= self.budget:
+                    pending[key] = self.next_id + len(pending) + 1, tail, nbytes, first
+                    if arrays:
+                        batch.append(arrays)
+            if key in self.pages or key in pending:
                 keys.append(key)
+        if batch:
+            mx.eval(batch)
+        if pending:
+            self.pages.update(pending)
+            self.next_id += len(pending)
+            self.used += sum(entry[2] for entry in pending.values())
         # Descendants are always older than their ancestors. Evicting the
         # oldest page cannot orphan a cached branch.
         self._touch(keys)
         while self.used > self.budget:
             _, (_, _, released, _) = self.pages.popitem(last=False)
             self.used -= released
-        return ids
+        return tuple(ids)
 
     def restore(self, pages):
         if hasattr(pages[0], "qk"):
