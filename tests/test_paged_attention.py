@@ -122,6 +122,54 @@ def test_paged_upload_crosses_the_retained_prefix_boundary():
     assert mx.array_equal(storage.reshape(-1, 32)[:n], x.reshape(n, 32)).item()
 
 
+@pytest.mark.parametrize("blocked", [0, 1])
+@pytest.mark.parametrize("kind", ["bf16", "quantize", "packed", "paged"])
+def test_bind_upload_preserves_live_page_and_partial_tail(kind, blocked):
+    from deepinfer_mac.paged_attention import PagedQ8PrefixKV, QuantizedPrefixKV
+    from deepinfer_mac.qwen_quantized_kv import quantize_pair
+
+    mx.random.seed(243)
+    model = SimpleNamespace(lo=0, hi=1, a=SimpleNamespace(n_kv_heads=2, head_dim=32))
+    wave = PagedWave(model, kv_bits=16 if kind == "bf16" else 8)
+
+    def state(kv, token):
+        return SimpleNamespace(kv=kv, position=kv.length, prompt_tokens=[token] * kv.length)
+
+    # Keep either the first or second block live. The next upload must use
+    # an offset span in the former case and step around a hole in the latter.
+    small = rand(1, 2, 17, 32)
+    rows = [state(SeqKV(17, {0: small}, {0: -small}), i) for i in range(2)]
+    wave.bind(rows)
+    live = rows[blocked]
+    live.kv = None
+    saved = [pool[0][blocked*PAGE:(blocked+1)*PAGE] for pool in (wave.k_cache, wave.v_cache)]
+    mx.eval(*saved)
+
+    n, cut = 2*PAGE + 7, PAGE + 3
+    k, v = (rand(1, n, 2, 32).transpose(0, 2, 1, 3) for _ in range(2))
+    head = SeqKV(cut, {0: k[:, :, :cut]}, {0: v[:, :, :cut]})
+    kv = SeqKV(n, {0: k[:, :, cut:]}, {0: v[:, :, cut:]}, base=head)
+    expected = (k, v) if kind == "bf16" else quantize_pair(k, v)
+    if kind == "packed":
+        base = QuantizedPrefixKV.from_seq_kv(head, [0], 32)
+        tail_k, tail_v = quantize_pair(kv.k[0], kv.v[0])
+        kv = QuantizedPrefixKV(n, {0: tail_k}, {0: tail_v}, 32, base=base)
+    elif kind == "paged":
+        kv = PagedQ8PrefixKV(32)
+        kv.append_q8_layer(0, *expected)
+        kv.commit(n)
+
+    added = state(kv, 9)
+    wave.bind([live, added])
+    assert added.blocks == ([0, 2, 3] if blocked else [1, 2, 3])
+    for pool, before, want in zip((wave.k_cache, wave.v_cache), saved, expected, strict=True):
+        data = pool[0]
+        assert mx.array_equal(data[blocked*PAGE:(blocked+1)*PAGE], before).item()
+        pages = data.reshape(-1, PAGE, *data.shape[1:])[mx.array(added.blocks)]
+        got = pages.reshape(-1, *data.shape[1:])[:n]
+        assert mx.array_equal(got, want[0].transpose(1, 0, 2)).item()
+
+
 @pytest.mark.parametrize("dim,heads,seed_tail", [(32, 4, 0), (128, 16, 0), (128, 16, 11)])
 def test_paged_attention_borrows_full_prefix_pages(dim, heads, seed_tail):
     kv_heads, n = 2, 8195
