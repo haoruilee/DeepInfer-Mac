@@ -783,8 +783,11 @@ def _score_blocks_kernel(dense=False, aligned=False, wide=False):
         #endif
 
         const device bfloat* q_row = q + (size_t)r * (32 * 128);
+        // A row-contiguous BF16 view can start at a two-byte offset.
+        // A uint4 load there can change the scores even for an aligned tile.
         for (uint i = tid * 8; i < 32 * 128; i += 128 * 8) {
-            *reinterpret_cast<threadgroup uint4*>(q_sh + i) = *reinterpret_cast<const device uint4*>(q_row + i);
+            #pragma clang loop unroll(full)
+            for (uint j = 0; j < 8; ++j) q_sh[i + j] = q_row[i + j];
         }
         if (tid < 32) {
             w_sh[tid] = static_cast<float>(w[r * 32 + tid]);
@@ -905,21 +908,30 @@ def _dense_block_scores(q, w, keys, visible):
         output_shapes=[(len(q), blocks * 8)], output_dtypes=[mx.bfloat16])[0][:, :n]
 
 
-@lru_cache(maxsize=4)
-def _dense32_kernel(single: bool, packed_q: bool):
+@lru_cache(maxsize=5)
+def _dense32_kernel(single: bool, packed_q: bool, *, overlap_tail: bool = False):
     """PR #26 (wangruiping): share a 32-key tile. M2 Max can prepack the query fragments."""
     name = "flash_m4_short_dense32" if single else "flash_m4_max_dense32"
     if packed_q:
         name = "flash_m2_max_short_packed_q" if single else "flash_m2_max_packed_q"
+    if overlap_tail:
+        name += "_overlap"
     return mx.fast.metal_kernel(
         name=name,
         input_names=["q", "w", "k", "visible"], output_names=["out"],
-        header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n#define PACKED_Q {int(packed_q)}\n",
+        header=_METAL_HEADER + f"\n#define QUERY_GROUPS {1 if single else 4}\n#define PACKED_Q {int(packed_q)}\n"
+               + f"#define OVERLAP_TAIL {int(overlap_tail)}\n",
         source="""
             uint row = thread_position_in_grid.x / 32;
             uint sg = thread_position_in_threadgroup.x / 32;
             uint lane = thread_position_in_threadgroup.x % 32;
             uint col = threadgroup_position_in_grid.y * 32;
+            #if OVERLAP_TAIL
+            // Slide a partial last tile left for full in-bounds MMA loads. Only
+            // its new suffix is written, so every score has exactly one writer.
+            uint first = col;
+            col = min(first, uint(k_shape[0]) - 32u);
+            #endif
             const device auto* qr = q + (size_t)row * 32 * 128;
             const device bfloat* kt = k + (size_t)col * 128;
             threadgroup float dots[QUERY_GROUPS][32 * 32];
@@ -965,6 +977,9 @@ def _dense32_kernel(single: bool, packed_q: bool):
                 float x = float(bfloat(dots[sg][h * 32 + lane]));
                 total += float(bfloat(max(x, 0.0f) * float(w[row * 32 + h])));
             }
+            #if OVERLAP_TAIL
+            if (col + lane < first) return;
+            #endif
             out[(size_t)row * k_shape[0] + col + lane] =
                 int(col + lane) < visible[row] ? bfloat(total) : as_type<bfloat>((ushort)0xFF80);
         """,
@@ -3893,6 +3908,17 @@ def _short_dense32_scores(q: mx.array, w: mx.array, keys: mx.array, *, packed_q:
     return mx.concatenate([scores, tail], axis=1)
 
 
+def _m1_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
+    # One visible row, no packed Q, block IDs, tail launch or concatenated score buffer.
+    n = len(keys)
+    assert len(q) == 1 and n >= 32
+    return _dense32_kernel(True, False, overlap_tail=True)(
+        inputs=[q, w, keys, mx.array([n], mx.int32)],
+        grid=(32, (n + 31) // 32, 1), threadgroup=(32, 1, 1),
+        output_shapes=[(1, n)], output_dtypes=[mx.bfloat16],
+    )[0]
+
+
 def _m4_short_dense_scores(q: mx.array, w: mx.array, keys: mx.array) -> mx.array:
     return _short_dense32_scores(q, w, keys, packed_q=False)
 
@@ -3928,18 +3954,21 @@ def _short_query_exact_topk(
         if profile is not None:
             profile.setdefault("dense_mode", []).append("short_direct")
         return idx
+    use_m1 = R == 1 and os.environ.get("DEEPINFER_M1_SHORT_DENSE") == "1"
     use_m4 = os.environ.get("DEEPINFER_M4_SHORT_DENSE") == "1" and 2 <= R <= 8
     use_m2 = os.environ.get("DEEPINFER_M2_MAX_SHORT_DENSE") == "1" and 1 <= R <= 8
     scorer, mode = _dense_slc_scores, "short_query_fast"
     if (
-        (use_m4 or use_m2) and cand_mask_slice is None and topk == 512
+        (use_m1 or use_m4 or use_m2) and cand_mask_slice is None and topk == 512
         and 4 * SLC_KEY_TILE <= t_eff <= 262272
         and q.shape[1:] == (32, 128) and w.shape == q.shape[:2] and index_k.shape[1:] == (128,)
         and q.dtype == w.dtype == index_k.dtype == mx.bfloat16
         and mx.metal.is_available() and mx.default_device() == mx.gpu
     ):
         chip = mx.device_info().get("device_name")
-        if use_m4 and chip == "Apple M4":
+        if use_m1 and chip == "Apple M1" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
+            scorer, mode = _m1_short_dense_scores, "short_m1_dense32"
+        elif use_m4 and chip == "Apple M4":
             scorer, mode = _m4_short_dense_scores, "short_m4_dense32"
         elif use_m2 and chip == "Apple M2 Max" and os.environ.get("DEEPINFER_DENSE_MODE", "auto") == "auto":
             scorer, mode = _m2_max_short_dense_scores, "short_m2_max_packed_q"

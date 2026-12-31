@@ -520,6 +520,49 @@ def test_dense_block_scorer_preserves_half_open_visibility_and_score_bits(n):
                           radix_topk_sorted(expected, visible, 64)).item()
 
 
+@pytest.mark.parametrize("n", [65536, 65537])
+def test_block_scorer_accepts_two_byte_offset_q(n, monkeypatch):
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_slc_scores
+
+    # The only nonzero key must displace ID 511 regardless of the Q view's address.
+    buf = mx.zeros((4097,), mx.bfloat16)
+    buf[1] = 1
+    mx.eval(buf)
+    q = buf[1:].reshape(1, 32, 128)
+    w = mx.zeros((1, 32), mx.bfloat16)
+    keys = mx.zeros((n, 128), mx.bfloat16)
+    w[0, 0] = keys[-1, 0] = 1
+    vis = mx.array([n], mx.int32)
+    for wide in ("0", "1"):
+        monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", wide)
+        scores = _dense_slc_scores(q, w, keys)
+        assert mx.array_equal(scores[0], keys[:, 0]).item()
+        ids = radix_topk_sorted(scores, vis, 512)
+        assert mx.array_equal(ids[0], mx.array([*range(511), n - 1])).item()
+
+
+def test_offset_queries_preserve_distinct_rows_in_dense_and_gathered_blocks(monkeypatch):
+    from deepinfer_mac.model.flash_indexer_mlx import _dense_block_scores, _gathered_scores
+
+    buf = mx.zeros((2 * 4096 + 1,), mx.bfloat16)
+    buf[1], buf[1 + 4096 + 5] = 1, 2
+    mx.eval(buf)
+    q = buf[1:].reshape(2, 32, 128)
+    w = mx.ones((2, 32), mx.bfloat16)
+    keys = mx.zeros((23, 128), mx.bfloat16)
+    keys[:, 0], keys[:, 5] = mx.arange(23), mx.arange(23, 0, -1)
+    vis = mx.array([23, 23], mx.int32)
+    expected = mx.stack([keys[:, 0], keys[:, 5] * 2])
+    blocks = mx.array([[0, 2], [1, 2]], mx.int32)
+    compact = mx.concatenate([mx.stack([expected[0, :8], expected[1, 8:16]]), expected[:, 16:]], axis=1)
+    for wide in ("0", "1"):
+        monkeypatch.setenv("DEEPINFER_BLOCK_WIDE_REDUCE", wide)
+        assert mx.array_equal(_dense_block_scores(q, w, keys, vis), expected).item()
+        gathered = _gathered_scores(q, w, keys, blocks, vis)
+        assert mx.array_equal(gathered[:, :15], compact).item()
+        assert mx.all(gathered[:, 15] == -mx.inf).item()
+
+
 def test_partitioned_decode_matches_dense_across_boundaries():
     from deepinfer_mac.model.flash_indexer_mlx import _dense_slc_scores
     from deepinfer_mac.model.ops import index_head_sum
