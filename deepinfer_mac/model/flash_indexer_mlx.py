@@ -783,8 +783,11 @@ def _score_blocks_kernel(dense=False, aligned=False, wide=False):
         #endif
 
         const device bfloat* q_row = q + (size_t)r * (32 * 128);
+        // A row-contiguous BF16 view can start at a two-byte offset.
+        // A uint4 load there can change the scores even for an aligned tile.
         for (uint i = tid * 8; i < 32 * 128; i += 128 * 8) {
-            *reinterpret_cast<threadgroup uint4*>(q_sh + i) = *reinterpret_cast<const device uint4*>(q_row + i);
+            #pragma clang loop unroll(full)
+            for (uint j = 0; j < 8; ++j) q_sh[i + j] = q_row[i + j];
         }
         if (tid < 32) {
             w_sh[tid] = static_cast<float>(w[r * 32 + tid]);
