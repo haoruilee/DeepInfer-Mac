@@ -4584,6 +4584,24 @@ def _dense_slab(
         )
         return idx, None
 
+    # Bound live scratch before the pressure threshold is reached. Preserve
+    # the block fallback (which can round a short final panel differently).
+    if (
+        os.environ.get("DEEPINFER_M1_STREAM_TOPK") == "1"
+        and not high_pressure
+        and dense_mode == "auto" and os.environ.get("DEEPINFER_BLOCK_PRESCREEN", "0") == "0"
+        and os.environ.get("DEEPINFER_INDEXER_QUEUE") != "1"
+        and not (uses_candidates or is_candidate_source) and cand_mask_slice is None
+        and topk == 512 and q.shape == (256, 32, 128) and w.shape == (256, 32)
+        and vis.shape == (256,)
+        and 65536 <= T_s <= 262272 and k_slab.shape[1:] == (128,)
+        and q.dtype == w.dtype == k_slab.dtype == mx.bfloat16
+        and mx.metal.is_available() and mx.default_device() == mx.gpu
+        and mx.device_info().get("device_name") == "Apple M1"
+    ):
+        from . import _m1_stream
+        return _m1_stream.run(q, w, vis, k_slab, profile=profile), None
+
     # #14: L20 dual-output chunked path (independent token Top-512 + aligned 8-key block Top-2048).
     # Kept opt-in until M4 L20 dual-output benchmarks confirm no latency regression vs `tiled`.
     l20_dual_env = os.environ.get("DEEPINFER_L20_DUAL_CHUNKED", "0")
