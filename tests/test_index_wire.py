@@ -22,3 +22,43 @@ def test_dense_escapes_keep_raw_ids():
     packet = pack_query_ids(ids)
     assert len(packet) == 1
     assert unpack_query_ids(packet) is ids
+
+
+@pytest.mark.parametrize("dtype,cutoff", [(np.uint16, 255), (np.int32, 65535)])
+@pytest.mark.parametrize("rows", [7, 8, 17])
+def test_query_packet_cross_row_boundaries_and_sparse_escapes(dtype, cutoff, rows):
+    gaps = np.ones((rows, 512), dtype=dtype)
+    gaps[::2, 0] = cutoff
+    gaps[1, 1] = cutoff + 1
+    gaps[-1, 40:] = 0
+    ids = np.cumsum(gaps, axis=1, dtype=dtype)
+    ids[-1, 40:] = 0
+    ids.flags.writeable = False
+    for x, expected in ((ids, gaps), (np.asfortranarray(ids), gaps), (ids[::-1], gaps[::-1])):
+        narrow, extra = pack_query_ids(x)
+        np.testing.assert_array_equal(narrow, np.minimum(expected, cutoff))
+        np.testing.assert_array_equal(extra, expected[expected >= cutoff])
+        np.testing.assert_array_equal(unpack_query_ids([narrow, extra]), x)
+
+
+@pytest.mark.parametrize("dtype", [np.uint16, np.int32])
+def test_query_packet_no_escapes_has_typed_empty_payload(dtype):
+    ids = np.tile(np.arange(1, 513, dtype=dtype), (8, 1))
+    narrow, extra = pack_query_ids(ids)
+    assert extra.shape == (0,) and extra.dtype == dtype
+    assert narrow.dtype.itemsize * 2 == ids.dtype.itemsize
+    assert np.all(narrow == 1)
+    np.testing.assert_array_equal(unpack_query_ids([narrow, extra]), ids)
+
+
+def test_large_gap_packet_switches_to_raw_at_equal_cost():
+    # One escape per pair costs as much as sending the original uint16 IDs.
+    gaps = np.tile(np.array([255, 1], dtype=np.uint16), (16, 128))
+    ids = gaps.cumsum(axis=1, dtype=np.uint16)
+    packet = pack_query_ids(ids)
+    assert len(packet) == 1 and packet[0] is ids
+    ids[:, -1] = 0
+    ids[:, -2] = 0
+    packet = pack_query_ids(ids)
+    assert len(packet) == 2
+    np.testing.assert_array_equal(unpack_query_ids(packet), ids)
