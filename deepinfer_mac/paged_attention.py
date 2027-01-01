@@ -2605,9 +2605,17 @@ class PagedWave:
             if fresh:
                 uploads.append((state.kv, fresh))
 
+        new_arena = self.capacity == 0
         self._grow(high)
         for kv, fresh in uploads:
             for reads, writes, keys, values in _page_uploads(kv, fresh):
+                # When the first span fills a new arena except for its last page,
+                # share one zero tail across layers instead of zeroing every pool.
+                padding = None
+                if new_arena and isinstance(writes, slice) and writes.start == 0:
+                    tail = self.capacity * PAGE - writes.stop
+                    if 0 < tail <= PAGE:
+                        padding = mx.zeros((tail, *self.shape), self.dtype)
                 for i in self.layers:
                     if self.kv_bits == 8 and keys[i].dtype != mx.uint32:
                         if isinstance(reads, slice):
@@ -2615,12 +2623,16 @@ class PagedWave:
                         else:
                             ks = mx.take(keys[i], reads, axis=2)
                             vs = mx.take(values[i], reads, axis=2)
-                        qk, qv = quantize_pair(ks, vs)
-                        self.k_cache[i][writes] = qk[0].transpose(1, 0, 2)
-                        self.v_cache[i][writes] = qv[0].transpose(1, 0, 2)
+                        k, v = quantize_pair(ks, vs)
+                        k, v = k[0].transpose(1, 0, 2), v[0].transpose(1, 0, 2)
                     else:
-                        self.k_cache[i][writes] = keys[i][0].transpose(1, 0, 2)[reads]
-                        self.v_cache[i][writes] = values[i][0].transpose(1, 0, 2)[reads]
+                        k = keys[i][0].transpose(1, 0, 2)[reads]
+                        v = values[i][0].transpose(1, 0, 2)[reads]
+                    for pool, data in ((self.k_cache, k), (self.v_cache, v)):
+                        if padding is not None and data.dtype == self.dtype:
+                            pool[i] = mx.concatenate([data, padding])
+                        else:
+                            pool[i][writes] = data
 
         if self.kv_bits == 8 and borrowed_source is not None:
             if not isinstance(borrowed_source, (QuantizedPrefixKV, PagedQ8PrefixKV)):
