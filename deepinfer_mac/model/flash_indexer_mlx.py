@@ -593,11 +593,15 @@ def _packed_radix_enabled(rows: int, keys: int) -> bool:
     # PR #59 exercised only long slabs up to 16 queries on M5 Pro. Keep
     # score generation independent: changing the dot order can change the 512th winner.
     m5_pro = rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M5_PRO_RADIX_SPLIT") == "1"
-    if not (m4 or m4_pro or m2 or m5_pro) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
+    # Base M3: 1–8 rows already split the stock scan. Target only the
+    # next batch range where long rows would otherwise use one group each.
+    m3 = 9 <= rows <= 16 and keys >= 131072 and os.environ.get("DEEPINFER_M3_RADIX_SPLIT") == "1"
+    if not (m4 or m4_pro or m2 or m3 or m5_pro) or not mx.metal.is_available() or mx.default_device() != mx.gpu:
         return False
     chip = mx.device_info().get("device_name")
     return ((m4 and chip == "Apple M4") or (m4_pro and chip == "Apple M4 Pro")
-            or (m2 and chip == "Apple M2 Max") or (m5_pro and chip == "Apple M5 Pro"))
+            or (m2 and chip == "Apple M2 Max") or (m3 and chip == "Apple M3")
+            or (m5_pro and chip == "Apple M5 Pro"))
 
 
 def radix_topk_sorted(scores_bf16: mx.array, visible: mx.array, k: int, pad_to: int | None = None) -> mx.array:
