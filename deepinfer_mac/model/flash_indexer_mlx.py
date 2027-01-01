@@ -588,7 +588,9 @@ def _packed_radix_topk(scores: mx.array, visible: mx.array, k: int) -> mx.array:
 
 def _packed_radix_enabled(rows: int, keys: int) -> bool:
     m4 = os.environ.get("DEEPINFER_M4_RADIX_SPLIT") == "1"
-    m4_pro = rows <= 8 and os.environ.get("DEEPINFER_M4_PRO_SHORT_RADIX") == "1"
+    # Keep the short-query opt-in independent of the 8-way split for larger batches.
+    m4_pro = (os.environ.get("DEEPINFER_M4_PRO_SHORT_RADIX") == "1" if rows <= 8
+              else os.environ.get("DEEPINFER_M4_PRO_RADIX_SPLIT") == "1")
     m2 = os.environ.get("DEEPINFER_M2_MAX_RADIX_SPLIT") == "1"
     # PR #59 exercised only long slabs up to 16 queries on M5 Pro. Keep
     # score generation independent: changing the dot order can change the 512th winner.
