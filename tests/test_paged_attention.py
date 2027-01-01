@@ -122,6 +122,28 @@ def test_paged_upload_crosses_the_retained_prefix_boundary():
     assert mx.array_equal(storage.reshape(-1, 32)[:n], x.reshape(n, 32)).item()
 
 
+@pytest.mark.parametrize("n", [4*PAGE - 1, 4*PAGE, 4*PAGE + 1])
+@pytest.mark.parametrize("bits", [16, 8])
+def test_bind_initial_upload_keeps_zero_tail(n, bits):
+    from deepinfer_mac.qwen_quantized_kv import quantize_pair
+
+    mx.random.seed(510)
+    model = SimpleNamespace(lo=0, hi=2, a=SimpleNamespace(n_kv_heads=2, head_dim=32))
+    wave = PagedWave(model, kv_bits=bits)
+    k, v = ({i: rand(1, n, 2, 32).transpose(0, 2, 1, 3) for i in wave.layers} for _ in range(2))
+    row = SimpleNamespace(kv=SeqKV(n, k, v), position=n, prompt_tokens=list(range(n)))
+    wave.bind([row])
+    # Even at an exact page boundary, reserve a zeroed slot for the next token.
+    assert wave.capacity == n // PAGE + 1
+    for i in wave.layers:
+        expected = (k[i], v[i]) if bits == 16 else quantize_pair(k[i], v[i])
+        for pool, want in zip((wave.k_cache, wave.v_cache), expected, strict=True):
+            assert pool[i].shape == (wave.capacity * PAGE, *wave.shape)
+            assert pool[i].dtype == wave.dtype
+            assert mx.array_equal(pool[i][:n], want[0].transpose(1, 0, 2)).item()
+            assert mx.all(pool[i][n:] == 0).item()
+
+
 @pytest.mark.parametrize("blocked", [0, 1])
 @pytest.mark.parametrize("kind", ["bf16", "quantize", "packed", "paged"])
 def test_bind_upload_preserves_live_page_and_partial_tail(kind, blocked):
