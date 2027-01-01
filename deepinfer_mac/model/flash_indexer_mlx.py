@@ -53,6 +53,44 @@ inline ushort float_to_bf16_rne(float x) {
     return as_type<ushort>(static_cast<bfloat>(x));
 }
 
+inline bool f32_is_finite(float x) {
+    return (as_type<uint>(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+inline float tg_safe_amax_128(float v, uint tid, uint sg, threadgroup float* sg_red) {
+    // Non-finite-safe max |v| across 128 threads; returns INFINITY if any lane is Inf/NaN.
+    uint nf_sg = simd_sum(uint(!f32_is_finite(v)));
+    float amax_sg = simd_max(fabs(v));
+    if ((tid & 31u) == 0u) sg_red[sg] = nf_sg ? INFINITY : amax_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float amax = max(max(sg_red[0], sg_red[1]), max(sg_red[2], sg_red[3]));
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return amax;
+}
+
+inline float tg_safe_l2_128(float v, uint tid, uint sg, threadgroup float* sg_red) {
+    // Overflow/underflow-safe L2 norm across 128 threads (1 coordinate per thread).
+    float amax = tg_safe_amax_128(v, tid, sg, sg_red);
+    uint ab = as_type<uint>(amax);
+    if ((ab & 0x7F800000u) == 0x7F800000u) return INFINITY;
+    if ((ab & 0x7F800000u) == 0u) {
+        uint nz_sg = simd_sum(uint((as_type<uint>(v) & 0x7FFFFFFFu) != 0u));
+        if ((tid & 31u) == 0u) sg_red[sg] = float(nz_sg);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float nz = sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        return (nz > 0.0f) ? (12.0f * 1.1754944e-38f) : 0.0f;
+    }
+    int e = int((ab >> 23) & 0xFFu) - 126;
+    float sv = ldexp(v, -e);
+    float s_sg = simd_sum(sv * sv);
+    if ((tid & 31u) == 0u) sg_red[sg] = s_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float s = sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return ldexp(sqrt(max(s, 0.0f)), e);
+}
+
 inline float prev_bf16_pre_threshold_metal(ushort u) {
     // Exact FP32 pre-rounding floor tau_pre such that bf16_rne(S_fp32) >= tau  ==>  S_fp32 > tau_pre.
     if ((u & 0x7FFF) >= 0x7F80 || u == 0xFF7F) return -INFINITY;
@@ -1264,8 +1302,39 @@ def _key_l2_norm_kernel():
             float v = static_cast<float>(row[d]);
             s = fma(v, v, s);
         }
+        // Fast path when s in [2^-96, 2^126): any underflowed entry (< 2^-63) shifts sqrt(s)
+        // by at most 2^-24 (well inside 1.000004f), and NaN/Inf fall outside this bit range.
+        uint sb = as_type<uint>(s);
+        if (sb >= 0x0F800000u && sb < 0x7E800000u) {
+            rho[t] = sqrt(s) * 1.000004f;
+            return;
+        }
+        ushort max_u = 0u;
+        for (int d = 0; d < 128; d++) {
+            ushort u = as_type<ushort>(row[d]) & 0x7FFFu;
+            max_u = max(max_u, u);
+        }
+        if (max_u == 0u) {
+            rho[t] = 0.0f;
+            return;
+        }
+        if (max_u >= 0x7F80u) {
+            rho[t] = INFINITY;
+            return;
+        }
+        if (max_u < 0x0080u) {
+            // BF16 subnormal (< 2^-126): normal FP32 upper bound sqrt(128) * 2^-126.
+            rho[t] = 12.0f * 1.1754944e-38f;
+            return;
+        }
+        int e = int((max_u >> 7) & 0xFFu) - 126;
+        s = 0.0f;
+        for (int d = 0; d < 128; d++) {
+            float v = ldexp(static_cast<float>(row[d]), -e);
+            s = fma(v, v, s);
+        }
         // Upward safety factor (1 + 2^-18) guarantees rho[t] >= true Euclidean ||k_t||_2
-        rho[t] = sqrt(s) * 1.000004f;
+        rho[t] = ldexp(sqrt(s) * 1.000004f, e);
     """
     return mx.fast.metal_kernel(
         name="flash_key_rho_f32",
@@ -1398,8 +1467,9 @@ def _plan_dosa_kernel():
         int S_samp = k_sample_shape[0];
 
         threadgroup float q_sh[32][128];   // 16 KB
-        threadgroup float V_sh[16][128];   // 8 KB (up to 16 omitted positive heads; overflow uses L2 norm)
+        threadgroup float V_sh[8][128];    // 4 KB (exact hypercube over first 8 omitted heads)
         threadgroup float w_sh[32];
+        threadgroup float q_norm_sh[32];
         threadgroup float strength_sh[32];
         threadgroup int votes_sh[32];
         threadgroup int anc_ids[P_anc];
@@ -1409,8 +1479,7 @@ def _plan_dosa_kernel():
         threadgroup float rhs_sh[P_anc];
         threadgroup float beta_sh[P_anc];
         threadgroup float sg_red[4];
-        threadgroup float2 sg_pair[4];
-        threadgroup float scalars[16];     // [0]=gg, [1]=eps_r, [2]=s_scale, [3]=err_norm, ...
+        threadgroup float scalars[16];     // [0]=gg, [1]=eps_r, [2]=s_scale, ...
         threadgroup int counts_sh[8];      // [0]=n_anc, [1]=n_pos_anc, [2]=n_omit, [3]=valid, [4]=lead_neg
 
         // 1. Load q[r, 32, 128] and w[r, 32]
@@ -1426,14 +1495,35 @@ def _plan_dosa_kernel():
         // 2. Per-head strength and sign votes for negative heads.
         if (tid < 32) {
             int h = (int)tid;
+            bool ok = f32_is_finite(w_sh[h]);
+            float amax = 0.0f;
             float n2 = 0.0f;
-            bool ok = isfinite(w_sh[h]);
             for (int d = 0; d < 128; d++) {
                 float v = q_sh[h][d];
-                ok = ok && isfinite(v);
+                ok = ok && f32_is_finite(v);
+                amax = max(amax, fabs(v));
                 n2 = fma(v, v, n2);
             }
-            strength_sh[h] = ok ? ( fabs(w_sh[h]) * sqrt(max(n2, 0.0f)) ) : -1.0f;
+            float q_norm = 0.0f;
+            if (ok && amax > 0.0f) {
+                uint ab = as_type<uint>(amax);
+                if (ab >= 0x21800000u && ab < 0x5D800000u) {
+                    q_norm = sqrt(max(n2, 0.0f));
+                } else if ((ab & 0x7F800000u) == 0u) {
+                    q_norm = 12.0f * 1.1754944e-38f;
+                } else {
+                    int e = int((ab >> 23) & 0xFFu) - 126;
+                    float sn2 = 0.0f;
+                    for (int d = 0; d < 128; d++) {
+                        float sv = ldexp(q_sh[h][d], -e);
+                        sn2 = fma(sv, sv, sn2);
+                    }
+                    q_norm = ldexp(sqrt(max(sn2, 0.0f)), e);
+                }
+            }
+            q_norm_sh[h] = q_norm;
+            float str = fabs(w_sh[h]) * q_norm;
+            strength_sh[h] = (ok && f32_is_finite(q_norm) && f32_is_finite(str)) ? str : -1.0f;
             int pv = 0;
             for (int s = 0; w_sh[h] < 0.0f && s < S_samp; s++) {
                 const device bfloat* ks = k_sample + (size_t)s * 128;
@@ -1454,13 +1544,13 @@ def _plan_dosa_kernel():
             int n_pos = 0, n_neg = 0;
             float sum_str = 0.0f, sum_abs_w = 0.0f;
             for (int h = 0; h < 32; h++) {
-                if (strength_sh[h] < 0.0f) all_ok = false;
+                if (!f32_is_finite(strength_sh[h]) || strength_sh[h] < 0.0f) all_ok = false;
                 sum_str += max(strength_sh[h], 0.0f);
                 sum_abs_w += fabs(w_sh[h]);
                 if (w_sh[h] > 0.0f) pos_list[n_pos++] = h;
                 else if (w_sh[h] < 0.0f) neg_list[n_neg++] = h;
             }
-            if (!all_ok || n_pos == 0) {
+            if (!all_ok || !f32_is_finite(sum_str) || !f32_is_finite(sum_abs_w) || n_pos == 0) {
                 counts_sh[3] = 0;
             } else {
                 counts_sh[3] = 1;
@@ -1582,7 +1672,8 @@ def _plan_dosa_kernel():
                 }
             }
 
-            int n_store = min(n_omit, 16);
+            const float bf16_min_normal = 1.1754944e-38f;  // 2^-126 (covers Metal FTZ and IEEE RNE)
+            float ce_d = 0.0f;
             for (int m = 0; m < n_omit; m++) {
                 int h = omit_ids[m];
                 float qh_d = q_sh[h][tid];
@@ -1603,14 +1694,23 @@ def _plan_dosa_kernel():
                                 if (k_i != j) dot_gb = fma(G_A[j][k_i], beta_sh[k_i], dot_gb);
                             }
                             float denom = max(G_A[j][j], 1e-27f);
-                            beta_sh[j] = max(0.0f, (rhs_sh[j] - dot_gb) / denom);
+                            float cand_b = (f32_is_finite(G_A[j][j]) && f32_is_finite(rhs_sh[j]))
+                                ? ((rhs_sh[j] - dot_gb) / denom) : 0.0f;
+                            beta_sh[j] = (f32_is_finite(cand_b) && cand_b > 0.0f) ? cand_b : 0.0f;
                         }
                     }
                     float wh = w_sh[h];
+                    // IEEE RNE subnormal round-up slack for omitted positive head.
+                    scalars[1] += (wh + 1.0f) * bf16_min_normal;
                     for (int j = 0; j < n_pos_anc; j++) {
                         if (beta_sh[j] > 0.0f) {
                             int sl = pos_anc_slots[j];
-                            wc_row[sl] = (wc_row[sl] + alpha_cone * wh * beta_sh[j]) * 1.000002f;
+                            float add_wc = alpha_cone * wh * beta_sh[j];
+                            wc_row[sl] = (wc_row[sl] + add_wc) * 1.000002f;
+                            // Additive FTZ slack when bf16(A_j . k) flushes (0, 2^-126) to 0,
+                            // plus FP32 rounding slack for (q_h - sum_j beta_j A_j).
+                            scalars[1] += add_wc * bf16_min_normal;
+                            scalars[0] += 2.5e-6f * add_wc * q_norm_sh[anc_ids[sl]];
                         }
                     }
                 }
@@ -1622,58 +1722,50 @@ def _plan_dosa_kernel():
                     proj_d = fma(beta_sh[j], q_sh[anc_ids[pos_anc_slots[j]]][tid], proj_d);
                 }
                 float v_d = alpha_pos * w_sh[h] * (qh_d - proj_d);
-                if (m < 16) {
+                // Every omitted head contributes 0.5 * v_m to the linear center c_exact so
+                // max(v_m . k, 0) = 0.5 * v_m . k + 0.5 * |v_m . k| holds for all m (including m >= 16).
+                ce_d += v_d;
+                if (m < 8) {
                     V_sh[m][tid] = v_d;
                 } else {
-                    // Fallback L2 norm addition if > 16 omitted heads
-                    float s_sg = simd_sum(v_d * v_d);
-                    if ((tid & 31) == 0) sg_red[sg] = s_sg;
-                    threadgroup_barrier(mem_flags::mem_threadgroup);
-                    if (tid == 0) scalars[0] += 0.5001f * sqrt(max(sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3], 0.0f));
+                    float vn = tg_safe_l2_128(v_d, tid, sg, sg_red);
+                    if (tid == 0) scalars[0] += 0.5002f * vn;
                 }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
 
-            // Slot P - 2: Linear center vector c_exact[d] = 0.5 * sum_{m < n_store} V_sh[m][d]
-            float ce_d = 0.0f;
-            for (int m = 0; m < n_store; m++) ce_d += V_sh[m][tid];
+            // Slot P - 2: Linear center vector c_exact[d] = 0.5 * sum_{m < n_omit} v_m[d]
             ce_d *= 0.5f;
 
-            float amax_sg = simd_max(fabs(ce_d));
-            if ((tid & 31) == 0) sg_red[sg] = amax_sg;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (tid == 0) {
-                float vmax = max(max(sg_red[0], sg_red[1]), max(sg_red[2], sg_red[3]));
-                scalars[2] = (vmax > 1e-30f) ? exp2(floor(log2(vmax))) : 0.0f;
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            float sc_c = scalars[2];
+            float vmax = tg_safe_amax_128(ce_d, tid, sg, sg_red);
+            float sc_c = (vmax > 1e-30f && f32_is_finite(vmax)) ? as_type<float>(as_type<uint>(vmax) & 0x7F800000u) : 0.0f;
             if (sc_c > 0.0f) {
                 bfloat bq = static_cast<bfloat>(ce_d / sc_c);
                 q_scr_row[(P - 2) * 128 + tid] = bq;
                 float vq_d = sc_c * static_cast<float>(bq);
                 float diff_d = vq_d - ce_d;
-                float err_sg = simd_sum(diff_d * diff_d);
-                float mag_sg = simd_sum(vq_d * vq_d);
-                if ((tid & 31) == 0) sg_pair[sg] = float2(err_sg, mag_sg);
-                threadgroup_barrier(mem_flags::mem_threadgroup);
+                float err_tot = tg_safe_l2_128(diff_d, tid, sg, sg_red);
+                float mag_tot = tg_safe_l2_128(vq_d, tid, sg, sg_red);
                 if (tid == 0) {
-                    float2 totals = sg_pair[0] + sg_pair[1] + sg_pair[2] + sg_pair[3];
-                    float err_tot = sqrt(max(totals.x, 0.0f));
-                    float mag_tot = sqrt(max(totals.y, 0.0f));
                     c_scale[r] = sc_c;
                     scalars[0] += err_tot * 1.002f + (u_bf + gamma_dot) * mag_tot * 1.002f;
+                    scalars[1] += sc_c * bf16_min_normal;
                 }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            } else {
+                float ce_norm = tg_safe_l2_128(ce_d, tid, sg, sg_red);
+                if (tid == 0) scalars[0] += ce_norm * 1.002f;
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
 
-            // 128-Thread Exact Hypercube Maximum over first m_cube = min(n_store, 8) omitted residuals!
-            int m_cube = min(n_store, 8);
+            // 128-Thread Exact Hypercube Maximum over first m_cube = min(n_omit, 8) omitted residuals!
+            int m_cube = min(n_omit, 8);
             uint n_pat = 1u << (uint)(m_cube - 1);
             float my_norm = 0.0f;
             if (tid < n_pat) {
                 uint mask = (tid << 1) | 1u;
+                bool pat_ok = true;
+                float amax = 0.0f;
                 float n2 = 0.0f;
                 for (int d = 0; d < 128; d++) {
                     float acc_d = 0.0f;
@@ -1681,62 +1773,67 @@ def _plan_dosa_kernel():
                         float sgn = ((mask >> m) & 1u) ? 1.0f : -1.0f;
                         acc_d += sgn * V_sh[m][d];
                     }
+                    pat_ok = pat_ok && f32_is_finite(acc_d);
+                    amax = max(amax, fabs(acc_d));
                     n2 = fma(acc_d, acc_d, n2);
                 }
-                my_norm = 0.5f * sqrt(max(n2, 0.0f));
+                if (!pat_ok) {
+                    my_norm = INFINITY;
+                } else if (amax > 0.0f) {
+                    uint ab = as_type<uint>(amax);
+                    if (ab >= 0x21800000u && ab < 0x5D800000u) {
+                        my_norm = 0.5f * sqrt(max(n2, 0.0f));
+                    } else if ((ab & 0x7F800000u) == 0u) {
+                        my_norm = 6.0f * bf16_min_normal;
+                    } else {
+                        int e = int((ab >> 23) & 0xFFu) - 126;
+                        float sn2 = 0.0f;
+                        for (int d = 0; d < 128; d++) {
+                            float acc_d = 0.0f;
+                            for (int m = 0; m < m_cube; m++) {
+                                float sgn = ((mask >> m) & 1u) ? 1.0f : -1.0f;
+                                acc_d += sgn * V_sh[m][d];
+                            }
+                            float sv = ldexp(acc_d, -e);
+                            sn2 = fma(sv, sv, sn2);
+                        }
+                        my_norm = 0.5f * ldexp(sqrt(max(sn2, 0.0f)), e);
+                    }
+                }
             }
-            float hmax_sg = simd_max(my_norm);
-            if ((tid & 31) == 0) sg_red[sg] = hmax_sg;
+            float hmax = tg_safe_amax_128(my_norm, tid, sg, sg_red);
+            if (tid == 0) scalars[0] += hmax * 1.0002f;
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (tid == 0) {
-                scalars[0] += max(max(sg_red[0], sg_red[1]), max(sg_red[2], sg_red[3])) * 1.0002f;
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            // Any extra residuals 8 .. n_store - 1 add 0.5 * ||V_sh[m]||_2
-            for (int m = 8; m < n_store; m++) {
-                float vd = V_sh[m][tid];
-                float s_sg = simd_sum(vd * vd);
-                if ((tid & 31) == 0) sg_red[sg] = s_sg;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                if (tid == 0) scalars[0] += 0.5002f * sqrt(max(sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3], 0.0f));
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-            }
         }
 
         // Negative support vector(s): unchosen negative heads with votes >= S_samp / 2 (or S_samp / 3 when 2 slots!)
+        const float neg_bf16_min_normal = 1.1754944e-38f;
         uint chosen_bits = 0u;
         for (int a = 0; a < n_anc; a++) chosen_bits |= (1u << (uint)anc_ids[a]);
 
         if (n_omit > 0) {
             // 1 negative support slot (P - 1)
             float u_d = 0.0f;
+            float neg_ftz_slack = 0.0f;
             int thresh_v = S_samp >> 1;
             for (int h = 0; h < 32; h++) {
                 if (w_sh[h] < 0.0f && !(chosen_bits & (1u << (uint)h)) && votes_sh[h] >= thresh_v) {
-                    u_d = fma(fabs(w_sh[h]), q_sh[h][tid], u_d);
+                    float aw = fabs(w_sh[h]);
+                    u_d = fma(aw, q_sh[h][tid], u_d);
+                    neg_ftz_slack += (aw + 1.0f) * neg_bf16_min_normal;
                 }
             }
-            float amax_sg = simd_max(fabs(u_d));
-            if ((tid & 31) == 0) sg_red[sg] = amax_sg;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (tid == 0) {
-                float vmax = max(max(sg_red[0], sg_red[1]), max(sg_red[2], sg_red[3]));
-                scalars[2] = (vmax > 1e-30f) ? exp2(floor(log2(vmax))) : 0.0f;
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            float su = scalars[2];
+            float vmax = tg_safe_amax_128(u_d, tid, sg, sg_red);
+            float su = (vmax > 1e-30f && f32_is_finite(vmax)) ? as_type<float>(as_type<uint>(vmax) & 0x7F800000u) : 0.0f;
             if (su > 0.0f) {
                 bfloat bq = static_cast<bfloat>(u_d / su);
                 q_scr_row[(P - 1) * 128 + tid] = bq;
                 float diff_d = su * static_cast<float>(bq) - u_d;
-                float err_sg = simd_sum(diff_d * diff_d);
-                if ((tid & 31) == 0) sg_red[sg] = err_sg;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
+                float err_tot = tg_safe_l2_128(diff_d, tid, sg, sg_red);
                 if (tid == 0) {
-                    float err_tot = sqrt(max(sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3], 0.0f));
                     u_scale[r] = alpha_neg * su * 0.999998f;
                     scalars[0] += err_tot * 1.002f;
+                    scalars[1] += neg_ftz_slack;
                 }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
@@ -1775,37 +1872,31 @@ def _plan_dosa_kernel():
 
                 for (int pass = 0; pass < 2; pass++) {
                     float u_d = 0.0f;
+                    float neg_ftz_slack = 0.0f;
                     for (int h = 0; h < 32; h++) {
                         if (w_sh[h] < 0.0f && !(chosen_bits & (1u << (uint)h)) && votes_sh[h] >= thresh_v) {
                             bool in_g2 = (grp2_bits & (1u << (uint)h)) != 0;
                             if ((pass == 0 && !in_g2) || (pass == 1 && in_g2)) {
-                                u_d = fma(fabs(w_sh[h]), q_sh[h][tid], u_d);
+                                float aw = fabs(w_sh[h]);
+                                u_d = fma(aw, q_sh[h][tid], u_d);
+                                neg_ftz_slack += (aw + 1.0f) * neg_bf16_min_normal;
                             }
                         }
                     }
-                    float amax_sg = simd_max(fabs(u_d));
-                    if ((tid & 31) == 0) sg_red[sg] = amax_sg;
-                    threadgroup_barrier(mem_flags::mem_threadgroup);
-                    if (tid == 0) {
-                        float vmax = max(max(sg_red[0], sg_red[1]), max(sg_red[2], sg_red[3]));
-                        scalars[2] = (vmax > 1e-30f) ? exp2(floor(log2(vmax))) : 0.0f;
-                    }
-                    threadgroup_barrier(mem_flags::mem_threadgroup);
-                    float su = scalars[2];
+                    float vmax = tg_safe_amax_128(u_d, tid, sg, sg_red);
+                    float su = (vmax > 1e-30f && f32_is_finite(vmax)) ? as_type<float>(as_type<uint>(vmax) & 0x7F800000u) : 0.0f;
                     if (su > 0.0f) {
                         int slot = (pass == 0) ? (P - 1) : (P - 2);
                         bfloat bq = static_cast<bfloat>(u_d / su);
                         q_scr_row[slot * 128 + tid] = bq;
                         float diff_d = su * static_cast<float>(bq) - u_d;
-                        float err_sg = simd_sum(diff_d * diff_d);
-                        if ((tid & 31) == 0) sg_red[sg] = err_sg;
-                        threadgroup_barrier(mem_flags::mem_threadgroup);
+                        float err_tot = tg_safe_l2_128(diff_d, tid, sg, sg_red);
                         if (tid == 0) {
-                            float err_tot = sqrt(max(sg_red[0] + sg_red[1] + sg_red[2] + sg_red[3], 0.0f));
                             float sc_dn = alpha_neg * su * 0.999998f;
                             if (pass == 0) u_scale[r] = sc_dn;
                             else c_scale[r] = -sc_dn; // negative signals 2nd ReLU negative support!
                             scalars[0] += err_tot * 1.002f;
+                            scalars[1] += neg_ftz_slack;
                         }
                         threadgroup_barrier(mem_flags::mem_threadgroup);
                     }
@@ -1814,8 +1905,27 @@ def _plan_dosa_kernel():
         }
 
         if (tid == 0) {
-            g_rho[r] = scalars[0] * 1.0005f + 1e-7f;
-            eps_floor[r] = scalars[1] * 1.01f;
+            float gr = scalars[0] * 1.0005f + 1e-7f;
+            float ef = scalars[1] * 1.01f;
+            bool cert_ok = f32_is_finite(gr) && gr >= 0.0f
+                && f32_is_finite(ef) && ef >= 0.0f
+                && f32_is_finite(c_scale[r])
+                && f32_is_finite(u_scale[r]) && u_scale[r] >= 0.0f;
+            for (int p = 0; p < P_anc && cert_ok; p++) {
+                if (!f32_is_finite(we_row[p]) || !f32_is_finite(wc_row[p]) || wc_row[p] < 0.0f) {
+                    cert_ok = false;
+                }
+            }
+            if (cert_ok) {
+                g_rho[r] = gr;
+                eps_floor[r] = ef;
+            } else {
+                admit[r] = 0;
+                g_rho[r] = 0.0f;
+                eps_floor[r] = 0.0f;
+                c_scale[r] = 0.0f;
+                u_scale[r] = 0.0f;
+            }
         }
     """
     return mx.fast.metal_kernel(
