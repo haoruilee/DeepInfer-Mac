@@ -101,6 +101,55 @@ def test_split_dispatch(m4, monkeypatch):
     assert run() == [(normal, (9, 131072), 9)]
 
 
+def test_m4_pro_long_rows(m4, monkeypatch):
+    # The M4 Pro's short-query switch must not silently opt in larger batches.
+    for name in ("DEEPINFER_M4_PRO_SHORT_RADIX", "DEEPINFER_M4_PRO_RADIX_SPLIT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(mx, "device_info", lambda: {"device_name": "Apple M4 Pro"})
+    packed = ix._packed_radix_topk
+    calls = []
+
+    def record(scores, vis, k):
+        calls.append(scores.shape)
+        return packed(scores, vis, k)
+
+    def run(rows, size, k=512):
+        # A visible tie crosses a partition. A larger key just after the
+        # visibility limit must not displace the first tied winner.
+        scores = mx.zeros((rows, size), mx.bfloat16)
+        edge = (size + 7) // 8
+        scores[:, :511] = 2
+        scores[:, edge - 1:edge + 1] = 1
+        scores[:, -1] = 10
+        vis = mx.full((rows,), size - 1, mx.int32)
+        vis[0] = 511
+        ids = ix.radix_topk_sorted(scores, vis, k)
+        assert ids[0].tolist() == list(range(511)) + [-1] * (k - 511)
+        assert ids[-1].tolist() == list(range(511)) + [edge - 1] * (k - 511)
+
+    monkeypatch.setattr(ix, "_packed_radix_topk", record)
+    run(9, 131072)
+    monkeypatch.setenv("DEEPINFER_M4_PRO_SHORT_RADIX", "1")
+    run(9, 131072)
+    run(8, 131072)
+    assert calls == [(8, 131072)]
+    calls.clear()
+    monkeypatch.delenv("DEEPINFER_M4_PRO_SHORT_RADIX")
+    monkeypatch.setenv("DEEPINFER_M4_PRO_RADIX_SPLIT", "1")
+    for rows, size in [(8, 131072), (9, 131071), (9, 131072), (17, 196737),
+                       (32, 262272), (32, 262273), (33, 131072)]:
+        run(rows, size)
+    run(9, 131072, 511)
+    for name in ("DEEPINFER_RADIX_BANDS", "DEEPINFER_RADIX_SCAN4"):
+        monkeypatch.setenv(name, "1")
+        run(16, 131072)
+        monkeypatch.delenv(name)
+    for chip in ("Apple M4", "Apple M4 Max", "Apple M5 Pro"):
+        monkeypatch.setattr(mx, "device_info", lambda: {"device_name": chip})
+        run(9, 131072)
+    assert calls == [(9, 131072), (17, 196737), (32, 262272)]
+
+
 def test_winner_scores_preserve_all_bf16_encodings():
     # A mask, including the one before a shard exchange, is a bit copy.
     bits = mx.arange(65536, dtype=mx.int32)[None, :].astype(mx.uint16)
