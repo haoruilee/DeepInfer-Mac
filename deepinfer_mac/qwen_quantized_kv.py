@@ -592,38 +592,31 @@ def _dequantize_q8_pair_bf16_kernel():
         output_names=["ok", "ov"],
         ensure_row_contiguous=True,
         source="""
-            uint g = thread_position_in_grid.x;
-            uint row = thread_position_in_grid.y;
-            uint ng = DIM / 32;
-            size_t base = (size_t(row) * ng + g) * 9;
-            size_t obase = size_t(row) * DIM + g * 32;
+            // Each lane decodes four channels. Eight adjacent lanes share one scale and bias.
+            size_t word = thread_position_in_grid.x;
+            size_t base = (word / 8) * 9;
+            size_t code = base + word % 8;
             uint mk = pk[base + 8], mv = pv[base + 8];
-            float sk = float(as_type<bfloat>(ushort(mk & 65535u)));
-            float bk = float(as_type<bfloat>(ushort(mk >> 16)));
-            float sv = float(as_type<bfloat>(ushort(mv & 65535u)));
-            float bv = float(as_type<bfloat>(ushort(mv >> 16)));
-            for (uint w = 0; w < 8; ++w) {
-                uint ck = pk[base + w], cv = pv[base + w];
-                for (uint b = 0; b < 4; ++b) {
-                    uint d = obase + w * 4 + b;
-                    ok[d] = bfloat(fma(float((ck >> (8u * b)) & 255u), sk, bk));
-                    ov[d] = bfloat(fma(float((cv >> (8u * b)) & 255u), sv, bv));
-                }
+            float4 k = fma(float4(as_type<uchar4>(pk[code])), q8_scale(mk), q8_bias(mk));
+            float4 v = fma(float4(as_type<uchar4>(pv[code])), q8_scale(mv), q8_bias(mv));
+            for (uint i = 0; i < 4; ++i) {
+                ok[word * 4 + i] = bfloat(k[i]);
+                ov[word * 4 + i] = bfloat(v[i]);
             }
         """,
+        header=_DECODE,
     )
 
 
 def dequantize_q8_pair_bf16(pk: mx.array, pv: mx.array, dim: int) -> tuple[mx.array, mx.array]:
     """Dequantize packed affine Q8 `[B, Hkv, T, W]` pair to BF16 in one Metal dispatch."""
     b, hkv, t, _ = pk.shape
-    ng = dim // GROUP
+    groups = b * hkv * t * (dim // GROUP)
     out_shape = (b, hkv, t, dim)
     return _dequantize_q8_pair_bf16_kernel()(
         inputs=[pk, pv],
-        template=[("DIM", dim)],
-        grid=(ng, b * hkv * t, 1),
-        threadgroup=(ng, 1, 1),
+        grid=(groups * 8, 1, 1),
+        threadgroup=(128, 1, 1),
         output_shapes=[out_shape, out_shape],
         output_dtypes=[mx.bfloat16, mx.bfloat16],
     )
