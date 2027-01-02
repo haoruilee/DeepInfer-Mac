@@ -59,6 +59,19 @@ def _same_bits(a, b):
 
 
 @pytest.mark.parametrize("dim", [32, 64, 128])
+@pytest.mark.parametrize("batch,heads,length", [(1, 1, 1), (2, 3, 67)])
+def test_dequantize_pair_matches_mlx_bits(batch, heads, length, dim):
+    mx.random.seed(813)
+    # Exercise a partial threadgroup and strided slabs spanning batches and heads.
+    shape = (batch, heads, length * 2, dim)
+    pk, pv = kv.quantize_pair(mx.random.normal(shape), mx.random.normal(shape))
+    slab = pk[:, :, 1::2], pv[:, :, 1::2]
+    for packed, actual in zip(slab, kv.dequantize_q8_pair_bf16(*slab, dim), strict=True):
+        expected = mx.dequantize(*kv.unpack(packed), group_size=kv.GROUP, bits=8)
+        _same_bits(actual, expected)
+
+
+@pytest.mark.parametrize("dim", [32, 64, 128])
 @pytest.mark.parametrize("lengths,tail", [([1], 1), ([63, 65, 7], 17), ([4] * 15 + [3], 65)])
 def test_join_preserves_packed_history_and_bf16_tail(monkeypatch, dim, lengths, tail):
     mx.random.seed(124)
